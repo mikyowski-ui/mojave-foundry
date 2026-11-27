@@ -1,0 +1,82 @@
+# Megaton for Target B, one map: the megaton.layer.toml layer drawn as
+# painted backdrops instead of floor tiles and wall strips, the world turned
+# a quarter and spread to 67 units per hex: the spacing at which every
+# walkable hex of every elevation lies inside the engine's camera box (64 to
+# 66 leave a few outside). Compare with megaton.layer.toml (Target A) and
+# megaton-b-split.layer.toml; scripts/target-b.sh builds them.
+# Run with --standalone.
+name = "megaton-b"
+start = "megaton"
+# Pass 2: a named actor whose packages lead to another map of the layer gets
+# a hidden copy there (presence copies).
+presence_copies = true
+# Pass 2 (task T9): `all` runs the simulation stage after the map stage
+# (dialogue, scripts, quests, packages into the layer; needs --f2).
+sim = true
+
+render_target = "backdrop"
+
+# Target B settings (docs/contracts.md section 12):
+# the world turned a quarter, spread to 67 units per hex.
+[readability]
+world_yaw_deg = 90
+units_per_hex = 67
+# As the readability variants: the window placed so that the walkable extent
+# sits inside the engine's view border.
+fit_view_border = true
+
+[backdrop]
+fade = true
+ceiling_cut_z = 180
+fade_kerb_z = 60
+lower_level_dim = 0.55
+lower_level_desaturate = 0.25
+# Lighting, tuned by eye on the real Megaton and Super-Duper Mart: the
+# shadows of rust and sheet metal lifted (ambient lift, a floor under the
+# darkest luma) and the floor calmed a little against what stands on it,
+# without washing the lit faces out.
+ambient_lift = 0.35
+shadow_floor = 0.2
+floor_calm = 0.15
+
+[all_maps]
+loot = true
+# Pass 2: children of enable groups that start disabled are placed hidden.
+enable_groups = true
+animations = "combat"
+wire = true
+sight = "visible"
+
+[all_maps.declutter]
+profile = "readable"
+
+[[maps]]
+slice = "megaton.toml"
+map = "megaton"
+levels = "auto"
+# Inside the gate, by the gate door (the town's own arrival point).
+entrance = [-3055.0, -22100.0]
+
+[[maps]]
+slice = "megaton-saloon.toml"
+map = "moriarty"
+
+[[maps]]
+interior = "MegatonCratersideSupply"
+map = "crater"
+cut_height = 150.0
+footprints = true
+navmesh_coverage = "share:0.5"
+
+[[maps]]
+interior = "MegatonClinic"
+map = "clinic"
+cut_height = 150.0
+footprints = true
+navmesh_coverage = "share:0.5"
+
+[sim_options]
+# Pass 2 (spec 7.5, owner decision 11 as refined on 2026-11-26): every
+# member of the town's own faction is on one team; the other actors keep
+# their faction-derived teams. Read by the sim stage, not by the map stage.
+team_factions = ["MegatonResidentFaction"]

@@ -182,6 +182,22 @@ pub struct MapEntry {
     /// Left out for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_yaw_deg: Option<f64>,
+    /// One district of a split source (`[[maps.districts]]`, contracts
+    /// 12.3); left out for a map that is not one. The references of a split
+    /// source that no district places (`unplaced`), its markers and its
+    /// triggers are listed on the district owning them only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub district: Option<DistrictTag>,
+}
+
+/// Which district of which split a map is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DistrictTag {
+    /// The split's name: the source map's stem.
+    pub split: String,
+    /// This district's index, from 0, of `of`.
+    pub index: usize,
+    pub of: usize,
 }
 
 impl Eq for MapEntry {}
@@ -935,6 +951,7 @@ pub fn build(
             file: format!("maps/{}.map", map.stem),
             number: map.number,
             world_yaw_deg: None,
+            district: None,
         });
         let sources: BTreeMap<&str, &SourceRef> = map
             .references
@@ -1298,6 +1315,8 @@ pub struct StageMap<'a> {
     /// (`mir::WorldYaw::degrees`): its hexes are those of the turned
     /// world. 0 for none.
     pub world_yaw_deg: f64,
+    /// The district this map is of a split source; `None` for none.
+    pub district: Option<DistrictTag>,
 }
 
 /// A slicer run's skips as [`StageMap::skipped`] takes them.
@@ -1827,6 +1846,7 @@ impl<'a> StageMap<'a> {
             exits: Vec::new(),
             items: BTreeMap::new(),
             world_yaw_deg: 0.0,
+            district: None,
         }
     }
 }
@@ -1960,6 +1980,11 @@ pub fn write_for_stage(
     if maps.iter().any(|m| m.world_yaw_deg != 0.0) {
         index.world_yaw_deg = maps.first().map(|m| m.world_yaw_deg);
     }
+    for map in maps.iter().filter(|m| m.district.is_some()) {
+        for entry in index.maps.iter_mut().filter(|e| e.stem == map.stem) {
+            entry.district = map.district.clone();
+        }
+    }
     // The layer's other maps (the stubs standing in for interiors outside
     // the build) are listed too: they place no source reference.
     let stubs: Vec<&WrittenMap> = written
@@ -1973,6 +1998,7 @@ pub fn write_for_stage(
                 file: format!("maps/{}.map", stub.stem),
                 number: stub.number,
                 world_yaw_deg: None,
+                district: None,
             });
         }
         index.notes.push(format!(
@@ -2054,6 +2080,7 @@ pub fn reconstruct(
             file: format!("maps/{}.map", map.stem),
             number: map.number,
             world_yaw_deg: None,
+            district: None,
         });
         let people = out.map(|o| people_of(o, &map.stem)).unwrap_or_default();
         for object in &map.objects {

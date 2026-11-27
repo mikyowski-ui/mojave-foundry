@@ -12,13 +12,71 @@
 //! engine gives a meaning by position ([`standalone_reserved`]) and leaves
 //! the rest of the 4,096 to the layer. Stock maps then show the wrong art
 //! while such a layer is mounted.
+//!
+//! **Spill (opt in, off by default).** The engine at the pin resolves a
+//! list longer than 4,096 rows: the list file as the layer ships it, then
+//! `[[art]]` rows registered at explicit indexes past it, and a row of 4096
+//! or more is addressed by an extended identifier ([`art_fid`];
+//! `docs/extended-art-namespaces.md` section 3.2). [`ArtList::with_spill`]
+//! turns that on for one list: once the list file holds 4,096 rows, a new
+//! name is not appended to the file but kept as a *spilled* row (4096,
+//! 4097, ... in push order), and [`ArtList::register_spilled`] writes those
+//! rows as `[[art]]` entries. Critter and head lists never spill (their
+//! identifiers have no room for a wider row). With spill off every byte and
+//! every error is what it was.
+//!
+//! What a caller does, in order, for a list with spill on:
+//!
+//! 1. [`ArtList::push_row`] (or [`ArtList::push_fid`]) for each name,
+//!    instead of [`ArtList::push`] and [`ArtList::fid`] (which never
+//!    spill); a spilled name must be a single list name of 1 to 12 bytes
+//!    (`mf000001.frm` is 12);
+//! 2. use the returned FID ([`art_fid`] of the row: plain below 4096,
+//!    extended from 4096) in every prototype art field
+//!    (`proto::ProtoCommon::fid`, `ItemStats::inventory_art`) and map
+//!    object art field that names the entry, exactly as a plain FID is
+//!    used;
+//! 3. add each art file to the layer at `art/<directory>/<name>`;
+//! 4. add the list file ([`ArtList::to_bytes`], at most 4,096 rows) at
+//!    [`ArtList::list_path`];
+//! 5. call [`ArtList::register_spilled`] with the layer, after steps 3 and
+//!    4 (registration checks that each file is in the layer and that each
+//!    index is past the shipped list).
+//!
+//! Budgets: [`ArtList::len`] and [`ArtList::remaining`] keep describing the
+//! list file; [`ArtList::rows`] counts the spilled rows too, and
+//! [`ArtList::reserve`] allows rows past 4,096 when spill is on.
 
-use crate::{EmitError, lst};
-use vault_formats::fid::{ALIASED_ANIMATIONS, ART_DIRECTORIES, CRITTER_CATEGORY, critter_suffix};
+use crate::{EmitError, ModLayer, lst};
+use vault_formats::fid::{
+    ALIASED_ANIMATIONS, ART_DIRECTORIES, CRITTER_CATEGORY, HEAD_CATEGORY, MAX_EXTENDED_ROW,
+    PLAIN_ROWS, critter_suffix,
+};
+use vault_formats::mod_manifest::{ArtRegistration, is_list_name};
 use vault_formats::{ArtCatalog, Fid, LstKind, LstTable};
 
 /// The most entries a FID can address: indexes 0 to 4,095.
 pub const FID_INDEX_CAP: usize = 1 << 12;
+
+/// The canonical art identifier of row `row` of art category `category`
+/// (0 `items` to 10 `skilldex`), animation, weapon and selector 0, as the
+/// engine's `ArtCatalog::canonical_fid` gives it: the plain FID
+/// (`Fid::try_new`) for a row below 4096, and for a row of 4096 to
+/// 16,777,215 in a category other than critters (1) and heads (8) the
+/// extended FID (`Fid::extended`): `0x80000000 | category << 24 | row`.
+/// Refused: a category above 10, a critter or head row of 4096 or more,
+/// and a row above 16,777,215.
+///
+/// An extended FID resolves only while the category's resolved list (the
+/// list file plus its `[[art]]` rows) has more than 4,096 rows.
+pub fn art_fid(category: u8, row: u32) -> Result<Fid, EmitError> {
+    let made = if row < PLAIN_ROWS {
+        Fid::try_new(category, row, 0, 0, 0)
+    } else {
+        Fid::extended(category, row)
+    };
+    made.map_err(|error| EmitError::Art(format!("category {category} row {row}: {error}")))
+}
 
 /// `art/walls`.
 pub const WALL_CATEGORY: u8 = 3;
@@ -43,7 +101,8 @@ pub fn standalone_reserved(category: u8) -> Option<usize> {
     }
 }
 
-/// One category's art list: the base bytes plus appended names.
+/// One category's art list: the base bytes plus appended names, and with
+/// spill on (see the module notes) the rows past the file.
 #[derive(Debug, Clone)]
 pub struct ArtList {
     category: u8,
@@ -51,6 +110,10 @@ pub struct ArtList {
     /// Each position's name, as the engine reads it (`None` for a line
     /// the parser withheld a name from).
     names: Vec<Option<Vec<u8>>>,
+    /// Whether names past row 4,095 become spilled rows.
+    spill: bool,
+    /// Rows 4096 onward, lowercase, in row order.
+    spilled: Vec<String>,
 }
 
 impl ArtList {
@@ -81,7 +144,141 @@ impl ArtList {
             category,
             bytes,
             names,
+            spill: false,
+            spilled: Vec::new(),
         })
+    }
+
+    /// This list with spill on or off (see the module notes). Refused for
+    /// the critter and head lists when `spill` is true.
+    pub fn with_spill(mut self, spill: bool) -> Result<Self, EmitError> {
+        if spill && matches!(self.category, CRITTER_CATEGORY | HEAD_CATEGORY) {
+            return Err(EmitError::Art(format!(
+                "{} rows past 4,095 have no identifier; that list cannot spill",
+                directory(self.category)?
+            )));
+        }
+        if !spill && !self.spilled.is_empty() {
+            return Err(EmitError::Art(format!(
+                "{} already holds {} spilled rows",
+                self.list_path(),
+                self.spilled.len()
+            )));
+        }
+        self.spill = spill;
+        Ok(self)
+    }
+
+    /// Whether spill is on.
+    pub fn spills(&self) -> bool {
+        self.spill
+    }
+
+    /// The row of `name`, appending it to the file while the file has
+    /// fewer than 4,096 rows, and with spill on keeping it as the next
+    /// spilled row after that. Names compare without ASCII case, the
+    /// spilled rows after the file's (the last match wins, as for
+    /// [`ArtList::find`]). Refused: a name the list format cannot hold, a
+    /// spilled name that is not a single list name of 1 to 12 bytes, and
+    /// with spill off a row past 4,095 ([`EmitError::FidBudget`], as
+    /// [`ArtList::push`]).
+    pub fn push_row(&mut self, name: &str) -> Result<u32, EmitError> {
+        if let Some(row) = self.find_row(name) {
+            return Ok(row);
+        }
+        if self.names.len() < FID_INDEX_CAP || !self.spill {
+            return self.push(name).map(u32::from);
+        }
+        let row = self.rows();
+        if row > MAX_EXTENDED_ROW as usize {
+            return Err(EmitError::Art(format!(
+                "{} would need row {row}; an extended identifier reaches {MAX_EXTENDED_ROW}",
+                self.list_path()
+            )));
+        }
+        if !is_list_name(name) {
+            return Err(EmitError::Art(format!(
+                "{name:?} would be spilled row {row} of {}, and an `[[art]]` file is a single \
+                 list name of 1 to 12 bytes without space, comma, semicolon or TAB",
+                self.list_path()
+            )));
+        }
+        self.spilled.push(name.to_ascii_lowercase());
+        Ok(row as u32)
+    }
+
+    /// [`ArtList::push_row`], returning the row's canonical FID
+    /// ([`art_fid`]).
+    pub fn push_fid(&mut self, name: &str) -> Result<Fid, EmitError> {
+        let row = self.push_row(name)?;
+        art_fid(self.category, row)
+    }
+
+    /// The canonical FID ([`art_fid`]) of a row the list holds, the file's
+    /// or a spilled one.
+    pub fn row_fid(&self, row: u32) -> Result<Fid, EmitError> {
+        if row as usize >= self.rows() {
+            return Err(EmitError::Art(format!(
+                "{} has {} rows, not row {row}",
+                self.list_path(),
+                self.rows()
+            )));
+        }
+        art_fid(self.category, row)
+    }
+
+    /// The last row, file or spilled, whose name equals `name` without
+    /// ASCII case.
+    pub fn find_row(&self, name: &str) -> Option<u32> {
+        if let Some(at) = self
+            .spilled
+            .iter()
+            .rposition(|spilled| spilled.eq_ignore_ascii_case(name))
+        {
+            return Some((FID_INDEX_CAP + at) as u32);
+        }
+        self.find(name).map(u32::from)
+    }
+
+    /// The spilled rows as `(row, name)`, ascending.
+    pub fn spilled(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.spilled
+            .iter()
+            .enumerate()
+            .map(|(at, name)| ((FID_INDEX_CAP + at) as u32, name.as_str()))
+    }
+
+    /// Rows of the resolved list this layer gives: the file's and the
+    /// spilled ones.
+    pub fn rows(&self) -> usize {
+        self.names.len() + self.spilled.len()
+    }
+
+    /// The spilled rows as manifest rows.
+    pub fn registrations(&self) -> Vec<ArtRegistration> {
+        self.spilled()
+            .map(|(index, file)| ArtRegistration {
+                category: self.category,
+                file: file.to_owned(),
+                index,
+            })
+            .collect()
+    }
+
+    /// Register every spilled row on `layer` as `[[art]]` (step 5 of the
+    /// module notes). A row the layer already registers with the same file
+    /// is left as it is, so calling this again after more pushes adds only
+    /// the new rows.
+    pub fn register_spilled(&self, layer: &mut ModLayer) -> Result<(), EmitError> {
+        for row in self.registrations() {
+            let known = layer.manifest().art.iter().any(|art| {
+                (art.category, art.index) == (row.category, row.index) && art.file == row.file
+            });
+            if !known {
+                layer.register_art(row.category, &row.file, row.index)?;
+            }
+        }
+        Ok(())
     }
 
     /// Start from the first `keep` entries of the base list (all of them
@@ -164,8 +361,20 @@ impl ArtList {
     }
 
     /// Check up front that `count` more names would fit, so a caller can
-    /// fail before doing any work.
+    /// fail before doing any work. With spill on, rows past 4,096 fit up to
+    /// the extended identifier's last row.
     pub fn reserve(&self, count: usize) -> Result<(), EmitError> {
+        if self.spill {
+            let requested = self.rows().saturating_add(count);
+            if requested > MAX_EXTENDED_ROW as usize + 1 {
+                return Err(EmitError::FidBudget {
+                    category: directory(self.category)?,
+                    cap: MAX_EXTENDED_ROW as usize + 1,
+                    requested,
+                });
+            }
+            return Ok(());
+        }
         let requested = self.names.len().saturating_add(count);
         if requested > FID_INDEX_CAP {
             return Err(EmitError::FidBudget {
@@ -189,7 +398,8 @@ impl ArtList {
             .map(|index| index as u16)
     }
 
-    /// Entries, base and appended.
+    /// Entries of the list file, base and appended (spilled rows are
+    /// [`ArtList::rows`]).
     pub fn len(&self) -> usize {
         self.names.len()
     }
@@ -215,10 +425,14 @@ impl ArtList {
     }
 
     /// The art file's VFS path for `fid`, through `ArtCatalog::path` over
-    /// this list.
+    /// this list and its spilled rows (registered as the engine registers
+    /// `[[art]]` rows), so an extended FID resolves as it will at run time.
     pub fn path(&self, fid: Fid) -> Result<String, EmitError> {
         let mut catalog = ArtCatalog::default();
         catalog.insert(self.category, LstTable::parse(&self.bytes, LstKind::Art)?);
+        catalog
+            .register(&self.registrations())
+            .map_err(EmitError::Art)?;
         catalog.path(fid).map_err(|error| EmitError::Path {
             path: format!("{fid:?}"),
             message: error.to_string(),

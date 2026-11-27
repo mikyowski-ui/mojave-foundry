@@ -14,9 +14,9 @@
 //!   travel to their place and stand: their furniture action is gap F
 //!   ([`Category::FurnitureAction`]).
 //! - **Places** (spec 7.3, "Locations to hexes"): near a reference, on the
-//!   map that reference is placed on; in a cell, on the map holding the
-//!   cell's placed references, anchored at the actor's own hex when it
-//!   stands there; near the editor location, the actor's own hex; near the
+//!   map that reference is placed on; in a cell, on each map holding the
+//!   cell's placed references (a cell of a source split into districts is
+//!   on several), anchored at the actor's own hex when it stands there; near the editor location, the actor's own hex; near the
 //!   current location, where it stands; the linked reference's hex. The
 //!   radius is `ceil(radius / 70)` hexes (at least 10 for a whole cell).
 //!   Sandbox candidates: up to 16 walkable hexes within the radius in the
@@ -36,7 +36,10 @@
 //! - **Presence** (spec 7.6, owner decision 5): the maps holding the actor,
 //!   its presence copies included, when there is more than one; a place on
 //!   a map with no copy is dropped with a note. Named actors with copies
-//!   get the shared dead global ([`actor_sub::DEAD`]).
+//!   get the shared dead global ([`actor_sub::DEAD`]). The districts of a
+//!   split source are maps like any other: a place or target in another
+//!   district needs the map stage's presence copy there, and a package
+//!   target named by its base prefers a reference on the actor's own maps.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -70,9 +73,19 @@ pub const UNITS_PER_HEX: i32 = 70;
 
 /// Hexes of a radius in source units: `ceil(radius / 70)`.
 pub fn radius_hexes(radius: i32) -> u32 {
-    u32::try_from(radius.max(0))
-        .unwrap_or(0)
-        .div_ceil(UNITS_PER_HEX as u32)
+    radius_hexes_at(radius, f64::from(UNITS_PER_HEX))
+}
+
+/// Hexes of a radius in source units on a map of `units` source units per
+/// hex (`units_per_hex`): `ceil(radius / units)`. At 70 it is
+/// [`radius_hexes`], integer for integer.
+pub fn radius_hexes_at(radius: i32, units: f64) -> u32 {
+    if units == f64::from(UNITS_PER_HEX) || !(units.is_finite() && units > 0.0) {
+        return u32::try_from(radius.max(0))
+            .unwrap_or(0)
+            .div_ceil(UNITS_PER_HEX as u32);
+    }
+    (f64::from(radius.max(0)) / units).ceil() as u32
 }
 
 /// Samples up to [`CANDIDATES`] walkable hexes within `radius` of `anchor`
@@ -324,6 +337,7 @@ fn slot(
     walkable: &BTreeMap<(String, u8), BTreeSet<u32>>,
     no_walk: &mut BTreeSet<String>,
 ) -> RunSlot {
+    let units = pass.config.units_per_hex_or_default();
     let mut runner = package.kind.runner();
     let mut fallback: Option<String> = None;
     if runner == Runner::None {
@@ -415,7 +429,7 @@ fn slot(
                     None => (map, Anchor::Hex(hex), Some(hex)),
                 })
                 .collect();
-            Some((list, (*radius).max(10 * UNITS_PER_HEX)))
+            Some((list, (*radius).max((10.0 * units) as i32)))
         }
         Some(Location::NearEditor { radius }) => Some((
             actor_maps
@@ -469,7 +483,7 @@ fn slot(
         Some(Location::ObjectType(_)) => Some((Vec::new(), 0)),
     };
     if let Some((list, radius)) = &resolved {
-        let hexes = radius_hexes(*radius);
+        let hexes = radius_hexes_at(*radius, units);
         for (map, anchor, at) in list {
             let candidates = match (runner, at) {
                 (Runner::Sandbox, Some(at)) => {
@@ -513,11 +527,22 @@ fn slot(
     let target = match &package.target {
         Some(Target::Ref(r) | Target::Object(r)) if is_player(pass, r) => Some(RunTarget::Player),
         Some(Target::Ref(r)) => Some(RunTarget::Ref(r.clone())),
-        Some(Target::Object(form)) => pass
-            .placed
-            .iter()
-            .find(|(_, objs)| objs.iter().any(|o| o.base.as_ref() == Some(form)))
-            .map(|(r, _)| RunTarget::Ref(r.clone())),
+        // A placed reference of that base, one on a map the actor stands
+        // on first (a source split into districts places the base on
+        // several maps).
+        Some(Target::Object(form)) => {
+            let of_base = |on_actor_maps: bool| {
+                pass.placed.iter().find(|(_, objs)| {
+                    objs.iter().any(|o| {
+                        o.base.as_ref() == Some(form)
+                            && (!on_actor_maps || actor_maps.contains(&o.map))
+                    })
+                })
+            };
+            of_base(true)
+                .or_else(|| of_base(false))
+                .map(|(r, _)| RunTarget::Ref(r.clone()))
+        }
         Some(Target::LinkedRef) => linked.map(RunTarget::Ref),
         Some(Target::ObjectType(_)) | None => None,
     };
@@ -687,6 +712,12 @@ mod tests {
         assert_eq!(radius_hexes(70), 1);
         assert_eq!(radius_hexes(512), 8);
         assert_eq!(radius_hexes(-5), 0);
+        // Spread out (`units_per_hex` 56): more hexes for the same radius;
+        // at 70 exactly the plain rule.
+        assert_eq!(radius_hexes_at(512, 56.0), 10);
+        assert_eq!(radius_hexes_at(56, 56.0), 1);
+        assert_eq!(radius_hexes_at(512, 70.0), radius_hexes(512));
+        assert_eq!(radius_hexes_at(-5, 56.0), 0);
     }
 
     #[test]

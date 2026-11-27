@@ -72,6 +72,19 @@ pub(crate) fn stub_stem(stem: &str, index: usize) -> Result<String, BuildError> 
     Ok(stub)
 }
 
+/// The next stub index of a map named `stem`: indexes count on over every
+/// map whose stem shares its first four letters (the head [`stub_stem`]
+/// keeps), so that two such maps (the districts of one split) never name
+/// the same stub. A head's first map counts from 0, as one map alone does.
+pub(crate) fn next_stub_index(
+    counters: &mut std::collections::BTreeMap<String, usize>,
+    stem: &str,
+) -> usize {
+    let next = counters.entry(stem.chars().take(4).collect()).or_insert(0);
+    *next += 1;
+    *next - 1
+}
+
 /// Text a MSG field can carry: printable ASCII without braces, at most
 /// `limit` bytes; anything else becomes `?`.
 pub(crate) fn message_text(text: &str, limit: usize) -> String {
@@ -111,6 +124,17 @@ mod tests {
         assert!(map_stem("toolongname").is_err());
         assert!(map_stem("a.b").is_err());
         assert_eq!(stub_stem("goodsp", 7).unwrap(), "good_007");
+        // Districts sharing a head count on; another head starts at 0.
+        let mut counters = std::collections::BTreeMap::new();
+        let order = ["megaton", "megaton", "megaton2", "goodsp", "megaton2"];
+        let got: Vec<String> = order
+            .iter()
+            .map(|s| stub_stem(s, next_stub_index(&mut counters, s)).unwrap())
+            .collect();
+        assert_eq!(
+            got,
+            ["mega_000", "mega_001", "mega_002", "good_000", "mega_003"]
+        );
         assert!(stub_stem("good_000", 0).is_err());
         assert_eq!(message_text("a{b}\nc", 10), "a?b??c");
         assert_eq!(message_text("", 10), "unnamed");

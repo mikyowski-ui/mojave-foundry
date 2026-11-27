@@ -8,6 +8,7 @@ license.workspace = true
 description = "The mojave-convert command line: extract, sprites, map, gallery, all."
 
 [dependencies]
+backdrop = { path = "../backdrop" }
 clap.workspace = true
 dds.workspace = true
 emit.workspace = true

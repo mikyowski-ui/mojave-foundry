@@ -117,6 +117,31 @@ pub(crate) struct ElevationPlan<'a> {
     /// blocked.
     pub footprints: crate::furniture::ElevationFootprints,
     pub footprint_blocked: usize,
+    /// Target B: the hexes that get a wall blocker (sorted), and the wall
+    /// hexes left without one because a door stands there.
+    pub wall_hexes: Vec<i32>,
+    pub walls_on_doors: usize,
+    /// District maps: the seam grid hexes found in phase A with the
+    /// district each leads to (sorted by hex), the hexes this district owns,
+    /// the floor squares blanked beyond the margin, the references whose
+    /// placements here are context only (never listed), and the counts of
+    /// [`crate::districts::DistrictReport`].
+    pub seam_grids: Vec<(i32, usize)>,
+    pub owned: Option<Vec<bool>>,
+    pub blank_squares: Option<Vec<bool>>,
+    pub context_refs: BTreeSet<String>,
+    pub district_counts: DistrictCounts,
+}
+
+/// What masking one elevation by its district found.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DistrictCounts {
+    pub owned_walkable: usize,
+    pub clipped: usize,
+    pub foreign: usize,
+    pub unowned: usize,
+    pub dropped: usize,
+    pub context: usize,
 }
 
 impl ElevationPlan<'_> {
@@ -145,6 +170,7 @@ impl ElevationPlan<'_> {
             .iter()
             .flat_map(|d| d.grid.iter().copied())
             .chain(self.stair_grids.iter().flat_map(|s| s.1.iter().copied()))
+            .chain(self.seam_grids.iter().map(|(hex, _)| *hex))
             .collect()
     }
 }
@@ -183,6 +209,26 @@ pub(crate) struct MapPlan<'a> {
     pub exterior_entrance: Option<[f64; 2]>,
     /// The level surfaces of an exterior map of levels.
     pub level_geometry: Option<crate::levels::LevelGeometry>,
+    /// A district map: its build, and its map-wide counts.
+    pub district: Option<DistrictState>,
+    /// Per critter: another district places it.
+    pub critter_foreign: Vec<bool>,
+}
+
+/// A district map's own facts ([`crate::districts`]).
+pub(crate) struct DistrictState {
+    pub build: crate::districts::DistrictBuild,
+    pub owned_hexes: usize,
+    pub context_hexes: usize,
+    pub blanked_squares: usize,
+    pub other_critters: Vec<String>,
+}
+
+impl DistrictState {
+    /// Whether this district owns source point `p`.
+    pub(crate) fn owns(&self, p: [f64; 2]) -> bool {
+        self.build.split.owner_of(p) == Some(self.build.index)
+    }
 }
 
 impl MapPlan<'_> {
@@ -320,6 +366,15 @@ pub(crate) fn validate_elevation(input: &ElevationInput) -> Result<(), BuildErro
             "blocked hex {hex} is outside 0 to 39999"
         )));
     }
+    if let Some(hex) = input.backdrop.as_ref().and_then(|b| {
+        b.wall_hexes
+            .iter()
+            .find(|hex| !(0..HEXES as i32).contains(*hex))
+    }) {
+        return Err(BuildError::Input(format!(
+            "backdrop wall hex {hex} is outside 0 to 39999"
+        )));
+    }
     Ok(())
 }
 
@@ -393,6 +448,31 @@ pub(crate) fn validate_map(
                 "BuildOptions::level is set; in a layer each ElevationInput carries its level"
                     .into(),
             ),
+            map.map_name,
+            None,
+        ));
+    }
+    if map.options.backdrop.is_some() {
+        return Err(locate(
+            BuildError::Input(
+                "BuildOptions::backdrop is set; in a layer each ElevationInput carries its \
+                 backdrop"
+                    .into(),
+            ),
+            map.map_name,
+            None,
+        ));
+    }
+    if let Some(district) = &map.options.district
+        && district.index >= district.split.len()
+    {
+        return Err(locate(
+            BuildError::Input(format!(
+                "district {} of split {}, which has {}",
+                district.index,
+                district.split.name,
+                district.split.len()
+            )),
             map.map_name,
             None,
         ));
@@ -568,12 +648,86 @@ pub(crate) fn plan_map<'a>(
         ..InteractiveReport::default()
     };
     let mut matched: BTreeSet<&str> = BTreeSet::new();
+    let entrance_elevation = usize::from(input.entrance_elevation.unwrap_or_else(|| {
+        input
+            .elevations
+            .iter()
+            .position(|e| {
+                e.interior
+                    .as_ref()
+                    .is_some_and(|i| i.entrance_near.is_some())
+            })
+            .unwrap_or(0) as u8
+    }));
+    // A district map (crate::districts): what it owns, its context, and
+    // where its references stand.
+    let district = input.options.district.as_ref();
+    let masks = district.map(|d| crate::districts::district_masks(&frame, &d.split, d.index));
+    let ref_positions: BTreeMap<String, [f64; 2]> = if district.is_some() {
+        input
+            .cells
+            .iter()
+            .flat_map(|cell| cell.references.iter())
+            .map(|r| {
+                (
+                    r.form.to_string(),
+                    [
+                        f64::from(r.transform.position[0]),
+                        f64::from(r.transform.position[1]),
+                    ],
+                )
+            })
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    let blank_squares = masks.as_ref().map(|m| {
+        let mut keep = vec![false; 10_000];
+        for hex in (0..HEXES as i32).filter(|h| m.context[*h as usize]) {
+            if let Some(square) = Frame::square_of_hex(hex) {
+                keep[square as usize] = true;
+            }
+        }
+        keep.into_iter().map(|k| !k).collect::<Vec<bool>>()
+    });
     for (e, elevation) in input.elevations.iter().enumerate() {
         let mut options = input.options.clone();
         options.interior = elevation.interior.clone();
         options.level = elevation.level.clone();
         let (placements, report) =
             crate::readability::protect(elevation.placements, interactive_keys);
+        // A district keeps its own references, and other districts'
+        // scenery within its margin as context only.
+        let mut counts = DistrictCounts::default();
+        let mut context_refs = BTreeSet::new();
+        let placements = match (district, &masks) {
+            (Some(d), Some(m)) => {
+                let mut kept = Vec::with_capacity(placements.len());
+                for p in placements.iter() {
+                    let owner = match ref_positions.get(&p.reference) {
+                        Some(q) => d.split.owner_of(*q),
+                        None => m.owner[p.hex as usize],
+                    };
+                    if owner == Some(d.index) {
+                        kept.push(p.clone());
+                        continue;
+                    }
+                    let exclusive = matches!(p.role, Role::Door | Role::Container | Role::Item)
+                        || interactive_keys.contains(&p.reference)
+                        || input.options.hidden.contains(&p.reference)
+                        || d.exclusive.contains(&p.reference);
+                    if !exclusive && m.context[p.hex as usize] {
+                        counts.context += 1;
+                        context_refs.insert(p.reference.clone());
+                        kept.push(p.clone());
+                    } else {
+                        counts.dropped += 1;
+                    }
+                }
+                Cow::Owned(kept)
+            }
+            _ => placements,
+        };
         // Hidden placements (children of an enable group that start
         // disabled) stand apart from everything the plan reads.
         let (placements, hidden_placements) = if input.options.hidden.is_empty() {
@@ -611,6 +765,30 @@ pub(crate) fn plan_map<'a>(
             if placement.role == Role::Door {
                 open[hex] = true;
             }
+        }
+        // Target B: a wall blocker on every wall hex (no door's), which
+        // blocks like a wall strip and is never opened.
+        let mut wall_hexes = Vec::new();
+        let mut walls_on_doors = 0;
+        if let Some(backdrop) = &elevation.backdrop {
+            let mut walls = backdrop.wall_hexes.clone();
+            walls.sort_unstable();
+            walls.dedup();
+            for hex in walls {
+                let h = hex as usize;
+                if masks.as_ref().is_some_and(|m| !m.context[h]) {
+                    continue;
+                }
+                if open[h] {
+                    walls_on_doors += 1;
+                    continue;
+                }
+                blocked[h] = true;
+                engine_blocked[h] = true;
+                placement_blocks[h] = true;
+                wall_hexes.push(hex);
+            }
+            options.protected_hexes.extend(wall_hexes.iter().copied());
         }
         // Furniture footprints (crate notes): every hex of the base blocks,
         // and no passage opens it.
@@ -651,11 +829,51 @@ pub(crate) fn plan_map<'a>(
                 ));
             }
         }
+        // A district walks only what it owns; other districts' ground is
+        // remembered for the seams.
+        let mut foreign = Vec::new();
+        if let (Some(d), Some(m)) = (district, &masks) {
+            foreign = vec![false; HEXES];
+            for h in 0..HEXES {
+                let walks = verdicts[h] == Verdict::Walkable;
+                if m.owned[h] {
+                    counts.owned_walkable += usize::from(walks);
+                    continue;
+                }
+                if walks {
+                    match m.owner[h] {
+                        Some(k) if k == d.index => counts.clipped += 1,
+                        Some(_) => {
+                            counts.foreign += 1;
+                            foreign[h] = true;
+                        }
+                        None => counts.unowned += 1,
+                    }
+                }
+                verdicts[h] = Verdict::OffGrid;
+            }
+            stats.walkable = counts.owned_walkable;
+            options
+                .protected_hexes
+                .extend((0..HEXES as i32).filter(|h| !m.owned[*h as usize]));
+            if counts.clipped > d.max_clipped {
+                return Err(BuildError::Input(format!(
+                    "map {}, elevation {e}: {} walkable hexes of district {} of {} lie outside \
+                     the engine's view border (at most {} allowed); fit its window with \
+                     districts::plan_split or districts::fit_window",
+                    input.map_name, counts.clipped, d.index, d.split.name, d.max_clipped
+                )));
+            }
+        }
         let walkable: Vec<bool> = verdicts
             .iter()
             .map(|v| *v == walk::Verdict::Walkable)
             .collect();
-        if stats.walkable == 0 {
+        if stats.walkable == 0 && district.is_some() && e != entrance_elevation {
+            notes.push(format!(
+                "elevation {e}: this district owns no walkable ground here"
+            ));
+        } else if stats.walkable == 0 {
             return Err(if single {
                 BuildError::NoWalkableHex
             } else {
@@ -741,6 +959,26 @@ pub(crate) fn plan_map<'a>(
             .filter(|placement| placement.role == Role::Door)
             .map(|placement| placement.hex)
             .collect();
+        // Seam grids: owned walkable hexes next to another district's
+        // walkable ground, unless a door or a door's grid takes them.
+        let mut seam_grids = Vec::new();
+        if let Some(m) = &masks {
+            let door_grids: BTreeSet<i32> =
+                doors.iter().flat_map(|d| d.grid.iter().copied()).collect();
+            for hex in 0..HEXES as i32 {
+                let h = hex as usize;
+                if !walkable[h] || open[h] || islands::on_border(hex) || door_grids.contains(&hex) {
+                    continue;
+                }
+                let to = walk::neighbours(hex)
+                    .filter(|n| foreign[*n as usize])
+                    .filter_map(|n| m.owner[n as usize])
+                    .min();
+                if let Some(to) = to {
+                    seam_grids.push((hex, to));
+                }
+            }
+        }
         let cover = Cover::new(elevation.art, &placements);
         elevations.push(ElevationPlan {
             input: elevation,
@@ -775,6 +1013,17 @@ pub(crate) fn plan_map<'a>(
             skipped_critters: Vec::new(),
             footprints,
             footprint_blocked,
+            wall_hexes,
+            walls_on_doors,
+            seam_grids,
+            owned: masks.as_ref().map(|m| m.owned.clone()),
+            blank_squares: if elevation.backdrop.is_some() {
+                None
+            } else {
+                blank_squares.clone()
+            },
+            context_refs,
+            district_counts: counts,
         });
     }
     interactive.matched = matched.len();
@@ -809,17 +1058,6 @@ pub(crate) fn plan_map<'a>(
             .collect();
         elevations[0].skipped = skipped;
     }
-    let entrance_elevation = usize::from(input.entrance_elevation.unwrap_or_else(|| {
-        input
-            .elevations
-            .iter()
-            .position(|e| {
-                e.interior
-                    .as_ref()
-                    .is_some_and(|i| i.entrance_near.is_some())
-            })
-            .unwrap_or(0) as u8
-    }));
     let window = &input.window;
     let window_centre = [
         f64::from(window.x_west) + f64::from(window.size) / 2.0,
@@ -850,8 +1088,39 @@ pub(crate) fn plan_map<'a>(
             .map(|e| e.level.as_ref())
             .collect::<Vec<_>>(),
     );
-    let (critter_elevation, critter_radius, levels) =
+    let (critter_elevation, mut critter_radius, levels) =
         assign_critters(input, entrance_elevation, level_geometry.as_ref());
+    // A district places only the critters standing on its ground.
+    let mut critter_foreign = vec![false; input.critters.len()];
+    let district = district.map(|d| {
+        let mut other_critters = Vec::new();
+        for (i, critter) in input.critters.iter().enumerate() {
+            let p = [
+                f64::from(critter.position[0]),
+                f64::from(critter.position[1]),
+            ];
+            let owner = d.split.owner_of(p);
+            if owner != Some(d.index) {
+                critter_foreign[i] = true;
+                critter_radius[i] = Err(format!(
+                    "placed by district {} of {}",
+                    owner.map_or("none".to_owned(), |k| k.to_string()),
+                    d.split.name
+                ));
+                other_critters.push(critter.reference.clone());
+            }
+        }
+        let m = masks.as_ref().expect("masks with a district");
+        DistrictState {
+            build: d.clone(),
+            owned_hexes: m.owned.iter().filter(|o| **o).count(),
+            context_hexes: m.context.iter().filter(|c| **c).count(),
+            blanked_squares: blank_squares
+                .as_ref()
+                .map_or(0, |b| b.iter().filter(|b| **b).count()),
+            other_critters,
+        }
+    });
     Ok(MapPlan {
         input,
         stem,
@@ -869,6 +1138,8 @@ pub(crate) fn plan_map<'a>(
         entrance_near,
         exterior_entrance,
         level_geometry,
+        district,
+        critter_foreign,
     })
 }
 
@@ -1033,7 +1304,11 @@ fn place_on(
         critters::place(&plan.frame, plan.input.critters, walkable, reserved, radius);
     let skipped = skipped
         .into_iter()
-        .filter(|s| plan.critter_elevation[s.index] == e && !plan.input.critters[s.index].hidden)
+        .filter(|s| {
+            plan.critter_elevation[s.index] == e
+                && !plan.input.critters[s.index].hidden
+                && !plan.critter_foreign[s.index]
+        })
         .collect();
     (spots, skipped)
 }
@@ -1058,7 +1333,8 @@ pub(crate) fn place_hidden_critters(plan: &mut MapPlan) {
         let walkable = &plan.elevations[e].walkable;
         let radius = |index: usize| {
             let critter = &plan.input.critters[index];
-            if plan.critter_elevation[index] != e || !critter.hidden {
+            if plan.critter_elevation[index] != e || !critter.hidden || plan.critter_foreign[index]
+            {
                 Err(OTHER_ELEVATION.to_owned())
             } else {
                 Ok(HIDDEN_CRITTER_RADIUS)
@@ -1073,7 +1349,11 @@ pub(crate) fn place_hidden_critters(plan: &mut MapPlan) {
         );
         let skipped: Vec<SkippedCritter> = skipped
             .into_iter()
-            .filter(|s| plan.critter_elevation[s.index] == e && plan.input.critters[s.index].hidden)
+            .filter(|s| {
+                plan.critter_elevation[s.index] == e
+                    && plan.input.critters[s.index].hidden
+                    && !plan.critter_foreign[s.index]
+            })
             .collect();
         plan.elevations[e].hidden_spots = spots;
         plan.elevations[e].skipped_critters.extend(skipped);
@@ -1125,6 +1405,7 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
                     match l.kind {
                         LinkKind::Door => format!("exit {}", l.from),
                         LinkKind::Stairs => format!("stairs {}", l.from),
+                        LinkKind::Seam => format!("seam {}", l.from),
                     },
                     l.grid.clone(),
                 )

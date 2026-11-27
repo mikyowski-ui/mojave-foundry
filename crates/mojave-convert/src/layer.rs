@@ -100,12 +100,24 @@ fn without_sim_options(text: &str) -> String {
     let mut skipping = false;
     for line in text.split_inclusive('\n') {
         let head = line.trim_start();
+        // A one-line `render_target = ...` is left out like the tables: the
+        // effective target is in each map's own key when it is not `tiles`.
+        if !skipping
+            && head
+                .strip_prefix("render_target")
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+        {
+            continue;
+        }
         if head.starts_with('[') {
             skipping = [
                 "[sim_options]",
                 "[readability]",
                 "[all_maps.readability]",
                 "[maps.readability]",
+                "[backdrop]",
+                "[all_maps.backdrop]",
+                "[maps.backdrop]",
             ]
             .iter()
             .any(|t| head.starts_with(t));
@@ -203,6 +215,12 @@ struct LayerFile {
     /// keys (`[all_maps]` and a `[[maps]]` entry's go over them).
     #[serde(default)]
     readability: Option<toml::Table>,
+    /// `render_target` and `[backdrop]` at the top level: laid under every
+    /// map's own keys, as `[readability]` is (`crate::target_b`).
+    #[serde(default)]
+    render_target: Option<toml::Value>,
+    #[serde(default)]
+    backdrop: Option<toml::Table>,
 }
 
 /// Keys of an exterior slice an interior made from it does not take.
@@ -215,6 +233,9 @@ const EXTERIOR_ONLY: &[&str] = &[
     "map",
     "name",
     "interior",
+    "districts",
+    "split",
+    "district_margin_hexes",
 ];
 
 fn slice_table(slice: &SliceSpec) -> toml::Table {
@@ -342,6 +363,18 @@ impl LayerSpec {
                 merge(&mut under, &table);
                 table = under;
             }
+            // Target B's top-level keys sit under the map's own, as above.
+            for (key, value) in [
+                ("render_target", file.render_target.clone()),
+                ("backdrop", file.backdrop.clone().map(toml::Value::Table)),
+            ] {
+                if let Some(value) = value {
+                    let mut under = toml::Table::new();
+                    under.insert(key.into(), value);
+                    merge(&mut under, &table);
+                    table = under;
+                }
+            }
             merge(&mut table, &file.all_maps);
             merge(&mut table, &over);
             if !table.contains_key("interior") && base.is_none() {
@@ -448,6 +481,24 @@ impl LayerSpec {
                         map.slice.worldspace,
                         first.map_stem(),
                         first.worldspace
+                    ));
+                }
+            }
+        }
+        // District stems: unique in the layer, and not another map's own.
+        let mut district_stems: BTreeSet<&str> = BTreeSet::new();
+        for map in &self.maps {
+            let own = map.slice.map_stem();
+            for district in map.slice.districts.iter().flatten() {
+                let stem = district.map.as_str();
+                if stem != own && stems.contains(stem) {
+                    return Err(format!(
+                        "district {stem:?} of map {own} is the stem of another map of the layer"
+                    ));
+                }
+                if !district_stems.insert(stem) {
+                    return Err(format!(
+                        "district {stem:?} is listed twice in the layer (map {own}); district stems are unique in the layer"
                     ));
                 }
             }
@@ -697,6 +748,10 @@ struct Run {
     /// The lower-level context this elevation draws (`lower_level_dim`);
     /// `None`: none, as before.
     context: Option<ContextPlan>,
+    /// Target B: the ground as one image (instead of `ground`), and the
+    /// finished elevation as composed and written (for the preview).
+    ground_image: Option<map_terrain::GroundImage>,
+    painted: Option<backdrop::Planes>,
 }
 
 /// One elevation's lower-level context (`map_builder::context`), planned.
@@ -758,6 +813,24 @@ struct MapRun {
     pub(crate) clip: crate::readability::Clip,
     /// The window's placement for the view border (`fit_view_border`).
     pub(crate) view_fit: Option<crate::view_fit::ViewFit>,
+    /// Target B (`render_target = "backdrop"`): the map's effective
+    /// `[backdrop]` settings; `None`: Target A.
+    backdrop: Option<crate::target_b::Backdrop>,
+    /// One district of a split source (`[[maps.districts]]`).
+    district: Option<DistrictOf>,
+}
+
+/// What makes a map of the plan one district of a split source.
+#[derive(Debug, Clone)]
+struct DistrictOf {
+    /// The split's name (the source map's stem), this district's index and
+    /// how many there are.
+    split: std::sync::Arc<map_builder::districts::DistrictSplit>,
+    index: usize,
+    of: usize,
+    /// The split's own lines (cuts, shares, windows), on the first
+    /// district only.
+    lines: Vec<String>,
 }
 
 /// The planned layer.
@@ -851,6 +924,8 @@ fn empty_run(label: String, what: String, elevation: u8) -> Run {
         placements: Vec::new(),
         doors_demoted: 0,
         context: None,
+        ground_image: None,
+        painted: None,
     }
 }
 
@@ -1033,6 +1108,14 @@ fn exterior_entrance(
         })
 }
 
+/// A district's planning inputs (contracts 12.3): its window, and the
+/// whole source's level split, so that elevation `e` is the same surface
+/// on every district.
+struct DistrictInput<'a> {
+    window: MapWindow,
+    levels: Option<&'a map_builder::levels::LevelSplit>,
+}
+
 /// Plans one exterior map: one run, or one per level with `levels = "auto"`.
 fn plan_exterior(
     inputs: &Inputs,
@@ -1040,7 +1123,26 @@ fn plan_exterior(
     map_index: usize,
     stairs: &mut Vec<map_builder::StairLink>,
 ) -> Result<MapRun, ConvertError> {
-    let mut scene = map::scene(inputs, mir)?;
+    plan_exterior_with(inputs, mir, map_index, stairs, None).map(|(run, _)| run)
+}
+
+/// [`plan_exterior`], for a district of a split source when `district` is
+/// given (its stairs are not made: the whole source's are moved to the
+/// districts, `map_builder::districts::assign_stairs`); returns the level
+/// split it used.
+fn plan_exterior_with(
+    inputs: &Inputs,
+    mir: &Mir,
+    map_index: usize,
+    stairs: &mut Vec<map_builder::StairLink>,
+    district: Option<&DistrictInput>,
+) -> Result<(MapRun, Option<map_builder::levels::LevelSplit>), ConvertError> {
+    let mut scene = map::scene_in(inputs, mir, district.map(|d| d.window))?;
+    if district.is_some() {
+        // A district's window is fitted to its own ground: a door of
+        // another district outside it is that district's to place.
+        scene.clip.references.clear();
+    }
     let declutter = map::apply_declutter(inputs, mir, &mut scene)?;
     let footprints_on = inputs.slice.footprints == Some(true);
     if footprints_on {
@@ -1054,13 +1156,14 @@ fn plan_exterior(
     let mut entrance_elevation = None;
     let stem = inputs.slice.map_stem();
     let levels = inputs.slice.levels.as_deref() == Some("auto");
-    let split = levels.then(|| {
-        map_builder::levels::split_levels(
+    let split = levels.then(|| match district.and_then(|d| d.levels) {
+        Some(whole) => whole.clone(),
+        None => map_builder::levels::split_levels(
             &scene.cells,
             &frame,
             &scene.sampler,
             &map_builder::levels::LevelOptions::default(),
-        )
+        ),
     });
     if let Some(split) = split.as_ref().filter(|s| s.level_count() > 1) {
         split_lines = split.summary();
@@ -1220,7 +1323,9 @@ fn plan_exterior(
             run.decks = decks.len();
             runs.push(run);
         }
-        stairs.extend(split.stair_links(map_index));
+        if district.is_none() {
+            stairs.extend(split.stair_links(map_index));
+        }
     } else {
         if let Some(split) = &split {
             split_lines = split.summary();
@@ -1251,33 +1356,38 @@ fn plan_exterior(
     }
     let mut options = scene.build_options.clone();
     options.level = None;
-    Ok(MapRun {
-        inputs: inputs.clone(),
-        stem,
-        window: scene.window,
-        projection: scene.projection,
-        worldspace: scene.worldspace,
-        sampler: scene.sampler,
-        cells: scene.cells,
-        builder_cells,
-        references: scene.references,
-        build_options: options,
-        declutter,
-        interior: None,
-        footprints_on,
-        split_lines,
-        entrance_elevation,
-        runs,
-        critters: Vec::new(),
-        people_skipped: Vec::new(),
-        groups: scene.groups,
-        critter_band: None,
-        readability: scene.readability,
-        yaw: scene.yaw,
-        calibration: scene.calibration,
-        clip: scene.clip,
-        view_fit: scene.view_fit,
-    })
+    Ok((
+        MapRun {
+            inputs: inputs.clone(),
+            stem,
+            window: scene.window,
+            projection: scene.projection,
+            worldspace: scene.worldspace,
+            sampler: scene.sampler,
+            cells: scene.cells,
+            builder_cells,
+            references: scene.references,
+            build_options: options,
+            declutter,
+            interior: None,
+            footprints_on,
+            split_lines,
+            entrance_elevation,
+            runs,
+            critters: Vec::new(),
+            people_skipped: Vec::new(),
+            groups: scene.groups,
+            critter_band: None,
+            readability: scene.readability,
+            yaw: scene.yaw,
+            calibration: scene.calibration,
+            clip: scene.clip,
+            view_fit: scene.view_fit,
+            backdrop: None,
+            district: None,
+        },
+        split,
+    ))
 }
 
 /// Plans one interior: one run per storey with `storeys = "auto"` (the
@@ -1339,6 +1449,8 @@ fn plan_interior(
         calibration: scene.calibration.clone(),
         clip: scene.clip.clone(),
         view_fit: None,
+        backdrop: None,
+        district: None,
     };
 
     let auto = slice.storeys.as_deref() == Some("auto");
@@ -1710,12 +1822,253 @@ fn plan(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<Plan, ConvertEr
         if map.slice.is_interior() {
             let runs = plan_interior(&one, mir, index, &mut plan.stairs)?;
             plan.maps.extend(runs);
+        } else if let Some(districts) = one.districts()? {
+            plan_districts(&one, mir, index, &districts, &mut plan)?;
         } else {
             let run = plan_exterior(&one, mir, index, &mut plan.stairs)?;
             plan.maps.push(run);
         }
     }
+    apply_backdrop(&mut plan)?;
     Ok(plan)
+}
+
+/// Target B on every map whose target is `backdrop`: each run's slicer
+/// paints its elevation ([`crate::backdrop_stage::slicer_config`]), the
+/// interactive and hidden references staying objects; the lower-level
+/// context comes from the composer (the finished elevation below), not
+/// from floor tiles. Nothing changes on a map of the tile target.
+fn apply_backdrop(plan: &mut Plan) -> Result<(), ConvertError> {
+    for map in &mut plan.maps {
+        map.backdrop = map.inputs.backdrop()?;
+        let Some(settings) = &map.backdrop else {
+            continue;
+        };
+        let interactive: BTreeSet<String> = map
+            .build_options
+            .interactive
+            .iter()
+            .chain(map.build_options.hidden.iter())
+            .cloned()
+            .collect();
+        let indoors = map.interior.is_some();
+        for run in &mut map.runs {
+            // Indoors the storey's floor; outdoors each reference's own
+            // ground (the terrain under it, or on a level above the
+            // ground its origin: one height cannot serve a level whose
+            // decks stand at many).
+            let floor_z = match run.terrain {
+                Terrain::Blank(z) if indoors => Some(z),
+                _ => None,
+            };
+            run.slicer_config.backdrop = Some(crate::backdrop_stage::slicer_config(
+                settings,
+                interactive.clone(),
+                floor_z,
+            ));
+            run.context = None;
+        }
+    }
+    Ok(())
+}
+
+/// Target B: the ground of run `r` of `map` as one image
+/// (`map_terrain::build_ground_image`), with the same land, tone and
+/// overlays (the slicer's flat ground meshes and, indoors, its baked floor)
+/// as the tile ground of Target A.
+fn ground_image(
+    inputs: &Inputs,
+    mir: &Mir,
+    palette_map: &PaletteMap,
+    map: &MapRun,
+    r: usize,
+) -> Result<map_terrain::GroundImage, ConvertError> {
+    let run = &map.runs[r];
+    let sliced = run.sliced.as_ref().expect("sliced above");
+    let overlays: Vec<map_terrain::Overlay<'_>> = sliced
+        .overlays
+        .iter()
+        .map(|o| map_terrain::Overlay {
+            origin: o.origin,
+            width: o.width,
+            height: o.height,
+            rgba: &o.rgba,
+        })
+        .collect();
+    let _t = crate::timings::span(format!("ground image {}", run.label));
+    let options = map_terrain::TerrainOptions {
+        library_cap: map_terrain::TerrainOptions::default().library_cap,
+        jobs: inputs.jobs,
+        texture_lod_bias: map::GROUND_LOD_BIAS,
+        blank_without_land: matches!(run.terrain, Terrain::Blank(_)),
+        tone: map::terrain_tone(
+            &map.inputs.slice,
+            &run.slicer_config,
+            map.readability.ground_calm,
+        ),
+        vertex_color_floor: map.inputs.slice.vertex_color_floor.unwrap_or(0.0),
+        ..map_terrain::TerrainOptions::default()
+    };
+    let image = match run.terrain {
+        Terrain::Blank(z) => map_terrain::build_ground_image_from(
+            &map_terrain::MemoryLand::default(),
+            &map.window,
+            &GroundSampler::flat(z),
+            &map.projection,
+            &map.calibration,
+            palette_map,
+            &overlays,
+            &options,
+        ),
+        Terrain::Land => map_terrain::build_ground_image(
+            mir,
+            &map.worldspace,
+            &map.window,
+            &map.sampler,
+            &map.projection,
+            &map.calibration,
+            palette_map,
+            &overlays,
+            &options,
+        ),
+    };
+    image.map_err(|e| stage(format!("{}: {e}", run.label)))
+}
+
+/// Plans the districts of one exterior map (contracts 12.3, the steps of
+/// `map_builder::districts`): the whole source once, for its walkable
+/// ground per elevation; the split; then one map per district, each with
+/// its fitted window and the whole source's levels, its stairs the whole
+/// source's moved to the district owning each landing.
+fn plan_districts(
+    inputs: &Inputs,
+    mir: &Mir,
+    first: usize,
+    districts: &crate::target_b::Districts,
+    plan: &mut Plan,
+) -> Result<(), ConvertError> {
+    use map_builder::districts as d;
+    let stem = inputs.slice.map_stem();
+    let mut whole_stairs = Vec::new();
+    let (whole, levels) = plan_exterior_with(inputs, mir, first, &mut whole_stairs, None)?;
+    let frame = map_builder::walk::Frame::new(&whole.window, &whole.projection).map_err(stage)?;
+    let masks: Vec<Vec<bool>> = whole
+        .runs
+        .iter()
+        .map(|run| {
+            let mut mask = vec![false; 40_000];
+            for &h in run.slicer_config.landmark_walkers.iter().flatten() {
+                if let Some(m) = usize::try_from(h).ok().and_then(|h| mask.get_mut(h)) {
+                    *m = true;
+                }
+            }
+            mask
+        })
+        .collect();
+    let samples = d::WalkSamples::from_masks(&frame, &masks);
+    let spec = match districts.cuts {
+        crate::target_b::Cuts::Auto(n) => d::SplitSpec::Auto(n as usize),
+        crate::target_b::Cuts::Polygons => d::SplitSpec::Polygons(
+            districts
+                .districts
+                .iter()
+                .map(|x| x.polygon.clone())
+                .collect(),
+        ),
+    };
+    let w = &whole.window;
+    let centre = [w.x_west + w.size * 0.5, w.y_north - w.size * 0.5];
+    let split = d::plan_split(&d::SplitRequest {
+        name: &stem,
+        spec: &spec,
+        samples: &samples,
+        projection: &whole.projection,
+        yaw: &whole.yaw,
+        centre,
+        margin_hexes: districts.margin_hexes as i32,
+        min_share: d::MIN_SHARE,
+    })
+    .map_err(|e| stage(format!("{stem}: districts: {e}")))?;
+    let mut lines = whole.split_lines.clone();
+    lines.extend(split.lines());
+    for line in split.lines() {
+        eprintln!("districts: {stem}: {line}");
+    }
+    let exclusive = exclusive_of(mir, &whole.references);
+    // The slice's entrance belongs to the district owning it; another
+    // district's is its own `entrance`, else none (the builder takes the
+    // walkable hex nearest the window's centre).
+    let parent_entrance = inputs.slice.entrance.map(|[x, y]| whole.yaw.apply_xy(x, y));
+    let entrance_owner =
+        parent_entrance.and_then(|[x, y]| split.split.owner_of([f64::from(x), f64::from(y)]));
+    let mut indices = Vec::new();
+    for (k, (spec, fitted)) in districts.districts.iter().zip(&split.districts).enumerate() {
+        let mut one = inputs.clone();
+        one.slice.map = Some(spec.map.clone());
+        one.slice.entrance = match spec.entrance {
+            Some([x, y]) => Some([x as f32, y as f32]),
+            None if entrance_owner == Some(k) => inputs.slice.entrance,
+            None => None,
+        };
+        let index = plan.maps.len();
+        let (mut run, _) = plan_exterior_with(
+            &one,
+            mir,
+            index,
+            &mut Vec::new(),
+            Some(&DistrictInput {
+                window: fitted.window,
+                levels: levels.as_ref(),
+            }),
+        )?;
+        if one.slice.entrance.is_none() {
+            run.build_options.entrance_near = None;
+        }
+        let mut build = split.build(k);
+        build.exclusive = exclusive.clone();
+        run.build_options.district = Some(build);
+        run.district = Some(DistrictOf {
+            split: split.split.clone(),
+            index: k,
+            of: split.districts.len(),
+            lines: if k == 0 { lines.clone() } else { Vec::new() },
+        });
+        if k == 0 {
+            run.split_lines = lines.clone();
+        }
+        indices.push(index);
+        plan.maps.push(run);
+    }
+    let (stairs, dropped) = d::assign_stairs(&whole_stairs, &split.split, first, &indices);
+    plan.stairs.extend(stairs);
+    if let Some(map) = plan.maps.get_mut(first) {
+        map.split_lines.extend(dropped);
+    }
+    Ok(())
+}
+
+/// The references a district places only where it owns them and never as
+/// context: those the placement index lists beyond the builder's own
+/// exclusive kinds (quest and script targets, enable parents and
+/// children, both ends of a linked reference).
+fn exclusive_of(mir: &Mir, references: &[mir::Reference]) -> BTreeSet<String> {
+    let (referenced, _) = crate::placements::referenced_of(mir);
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for r in references {
+        let key = r.form.to_string();
+        if referenced.contains(&r.form) {
+            out.insert(key.clone());
+        }
+        if let Some(parent) = &r.enable_parent {
+            out.insert(key.clone());
+            out.insert(parent.reference.to_string());
+        }
+        if let Some(linked) = &r.linked_ref {
+            out.insert(key);
+            out.insert(linked.to_string());
+        }
+    }
+    out
 }
 
 // --- The budget split -----------------------------------------------------
@@ -2217,9 +2570,24 @@ fn demote_doors(run: &mut Run) {
 /// Leaves the layer's `[sim_options]` for the `sim` stage in
 /// `<out>/sim-options.toml`, or removes a stale one; on every run, cached
 /// or not, so the file always follows the layer file.
-fn write_sim_options(out: &Path, layer: &LayerSpec) -> Result<(), ConvertError> {
+///
+/// A start map spread to `units_per_hex` other than 70 adds that key (the
+/// transpiler converts package radii and `GetDistance` at it), unless the
+/// table sets it already; at 70 the file is the table, as before.
+fn write_sim_options(
+    out: &Path,
+    layer: &LayerSpec,
+    units_per_hex: Option<f64>,
+) -> Result<(), ConvertError> {
     let path = out.join(SIM_OPTIONS_FILE);
-    match &layer.sim_options {
+    let mut options = layer.sim_options.clone();
+    if let Some(units) = units_per_hex {
+        options
+            .get_or_insert_with(toml::Table::new)
+            .entry("units_per_hex")
+            .or_insert(toml::Value::Float(units));
+    }
+    match &options {
         Some(table) => {
             std::fs::create_dir_all(out).map_err(io(out))?;
             let text = toml::to_string(table).map_err(|e| ConvertError::Slice {
@@ -2244,7 +2612,13 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     let maps = layer.resolve(inputs, &mir)?;
 
     let mod_dir = inputs.mod_dir();
-    write_sim_options(&inputs.out, layer)?;
+    let start_units = maps
+        .first()
+        .map(|m| inputs.for_map(&m.slice).readability())
+        .transpose()?
+        .map(|r| r.units_per_hex)
+        .filter(|u| *u != crate::readability::Readability::default().units_per_hex);
+    write_sim_options(&inputs.out, layer, start_units)?;
     let (key, per_map_keys) = layer_key(inputs, layer, &maps, &palette_bytes, &base)?;
     let cache_dir = inputs.out.join("cache");
     let key_path = cache_dir.join("map.key");
@@ -2416,6 +2790,15 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     };
     let mut tile_carry = 0usize;
     for (m, r) in order {
+        if plan.maps[m].backdrop.is_some() {
+            // Target B: the ground is one image under the painted
+            // statics (no tile library; every square is the blank tile).
+            let map = &mut plan.maps[m];
+            let image = ground_image(inputs, &mir, &palette_map, map, r)?;
+            map.runs[r].ground_image = Some(image);
+            map.runs[r].squares = vec![map_builder::BLANK_SQUARE; 10_000];
+            continue;
+        }
         // The lower-level context: the picture of the elevation below, as
         // the engine draws it, dimmed, under this elevation's own floor.
         let context: Vec<map_builder::context::ContextSquare> =
@@ -2570,6 +2953,21 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             &mut sets,
             &mut critter_art,
         )?;
+        // A district places the people standing in its own region.
+        if let Some(d) = &map.district {
+            let owner_of: BTreeMap<String, Option<usize>> = map
+                .references
+                .iter()
+                .map(|r| {
+                    let [x, y, _] = r.transform.position;
+                    (
+                        r.form.to_string(),
+                        d.split.owner_of([f64::from(x), f64::from(y)]),
+                    )
+                })
+                .collect();
+            critters.retain(|c| owner_of.get(&c.reference) == Some(&Some(d.index)));
+        }
         if let Some([lo, hi]) = map.critter_band {
             let z_of: BTreeMap<String, f32> = map
                 .references
@@ -2671,7 +3069,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 .map(|run| map_builder::ElevationInput {
                     sampler: &map.sampler,
                     ground: map_builder::GroundTiles {
-                        tiles: &run.ground.as_ref().expect("built above").tiles,
+                        tiles: run.ground.as_ref().map_or(&[][..], |g| &g.tiles[..]),
                         squares: &run.squares,
                     },
                     art: &run.art,
@@ -2679,10 +3077,28 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     blocked_hexes: &run.sliced.as_ref().expect("sliced above").blocked_hexes,
                     interior: run.interior.clone(),
                     level: run.level.clone(),
+                    // Target B: one wall blocker per painted wall hex.
+                    backdrop: run
+                        .sliced
+                        .as_ref()
+                        .and_then(|s| s.backdrop.as_ref())
+                        .map(|b| map_builder::BackdropBuild {
+                            wall_hexes: b.wall_hexes.clone(),
+                        }),
                 })
                 .collect();
             let mut options = map.build_options.clone();
             options.standalone = inputs.standalone;
+            if map.backdrop.as_ref().is_some_and(|b| b.clean_descriptions) {
+                options.clean_descriptions = true;
+                options.display_names = crate::backdrop_stage::display_names(
+                    &mir,
+                    &map.references,
+                    map.runs
+                        .iter()
+                        .flat_map(|r| r.placements.iter().map(|p| p.reference.as_str())),
+                );
+            }
             map_inputs.push(map_builder::MapInput {
                 map_name: &map.stem,
                 map_number: None,
@@ -2707,6 +3123,69 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         .map_err(stage)?
     };
     drop(build_time);
+    let mut built = built;
+
+    // Target B: every painted map's backdrop into the layer, before it is
+    // written (`crate::backdrop_stage::compose`).
+    let mut backdrops: Vec<Option<backdrop::Report>> = Vec::new();
+    {
+        let _t = crate::timings::span("compose the backdrops");
+        for (m, map) in plan.maps.iter_mut().enumerate() {
+            let Some(settings) = map.backdrop.clone() else {
+                backdrops.push(None);
+                continue;
+            };
+            // A district draws its region and the margin past it.
+            let keep = match &map.district {
+                Some(d) => {
+                    let frame = map_builder::walk::Frame::new(&map.window, &map.projection)
+                        .map_err(stage)?;
+                    Some(map_builder::districts::district_masks(&frame, &d.split, d.index).context)
+                }
+                None => None,
+            };
+            let mut painted = Vec::new();
+            for run in &map.runs {
+                let mut ground = run
+                    .ground_image
+                    .as_ref()
+                    .and_then(crate::backdrop_stage::ground_planes);
+                let mut statics = run
+                    .sliced
+                    .as_ref()
+                    .and_then(|s| s.backdrop.as_ref())
+                    .and_then(crate::backdrop_stage::statics_planes);
+                if let Some(keep) = &keep {
+                    for planes in ground.iter_mut().chain(statics.iter_mut()) {
+                        crate::backdrop_stage::keep_context(planes, keep);
+                    }
+                }
+                painted.push(crate::backdrop_stage::Painted {
+                    elevation: run.elevation,
+                    ground,
+                    statics,
+                });
+            }
+            let stem = built.maps[m]
+                .file
+                .trim_start_matches("maps/")
+                .trim_end_matches(".map")
+                .to_owned();
+            let (report, finished) = crate::backdrop_stage::compose(
+                &mut built.layer,
+                &stem,
+                &palette_bytes,
+                painted,
+                &settings,
+            )?;
+            for (e, planes) in finished {
+                if let Some(run) = map.runs.iter_mut().find(|r| r.elevation == e) {
+                    run.painted = planes;
+                }
+            }
+            backdrops.push(Some(report));
+        }
+    }
 
     let write_time = crate::timings::span("write and verify the layer");
     if let Some(parent) = mod_dir.parent() {
@@ -2740,10 +3219,15 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     std::fs::create_dir_all(&gallery_dir).map_err(io(&gallery_dir))?;
     for map in &plan.maps {
         for run in &map.runs {
-            let (indexed, width, height) = map::compose_preview(
-                run.ground.as_ref().expect("built above"),
-                run.sliced.as_ref().expect("sliced above"),
-            );
+            let sliced = run.sliced.as_ref().expect("sliced above");
+            let (indexed, width, height) = match &run.ground {
+                Some(ground) => map::compose_preview(ground, sliced),
+                None => crate::backdrop_stage::preview(
+                    run.painted.as_ref(),
+                    &sliced.art,
+                    &sliced.placements,
+                ),
+            };
             let name = if run.elevation == 0 {
                 format!("map-{}.png", map.stem)
             } else {
@@ -2824,14 +3308,35 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             .flat_map(|m| m.references.iter().map(|r| r.form.to_string()))
             .collect();
         let items = crate::placements::item_pids_of(built.loot.as_ref());
+        // A district lists the references its region owns: every other
+        // district's are its own to list (placed, unplaced, markers,
+        // triggers), so each is named on one map.
+        let owned: Vec<Option<Vec<mir::Reference>>> = plan
+            .maps
+            .iter()
+            .map(|map| {
+                map.district.as_ref().map(|d| {
+                    map.references
+                        .iter()
+                        .filter(|r| {
+                            let [x, y, _] = r.transform.position;
+                            d.split.owner_of([f64::from(x), f64::from(y)]) == Some(d.index)
+                        })
+                        .cloned()
+                        .collect()
+                })
+            })
+            .collect();
         let stage_maps: Vec<crate::placements::StageMap<'_>> = plan
             .maps
             .iter()
             .zip(&built.maps)
-            .map(|(map, built_map)| {
+            .zip(&owned)
+            .map(|((map, built_map), owned)| {
+                let references: &[mir::Reference] = owned.as_deref().unwrap_or(&map.references);
                 let mut stage = crate::placements::StageMap::of_layer(
                     &map.stem,
-                    &map.references,
+                    references,
                     built_map,
                     map.people_skipped
                         .iter()
@@ -2856,20 +3361,22 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 stage.key_pids = crate::placements::key_pids_of(built.loot.as_ref());
                 stage.originals = map.groups.originals.clone();
                 if let Ok(frame) = map_builder::walk::Frame::new(&map.window, &map.projection) {
-                    stage.triggers =
-                        crate::placements::trigger_spots(&map.references, &frame, |r| {
-                            trigger_elevation(map, r)
-                        });
+                    stage.triggers = crate::placements::trigger_spots(references, &frame, |r| {
+                        trigger_elevation(map, r)
+                    });
                     let placed: BTreeSet<&str> = built_map
                         .objects
                         .iter()
                         .map(|o| o.reference.as_str())
                         .collect();
                     stage.positions =
-                        crate::placements::marker_spots(&map.references, &placed, &frame, |r| {
+                        crate::placements::marker_spots(references, &placed, &frame, |r| {
                             marker_elevation(map, r)
                         });
+                    // A split source's outside markers go on its first
+                    // district only.
                     if map.interior.is_none()
+                        && map.district.as_ref().is_none_or(|d| d.index == 0)
                         && let Some(records) = &records
                         && let Some(worldspace) = worldspace_form(&map.cells)
                     {
@@ -2892,6 +3399,14 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 stage.exits = exits_of(built_map);
                 stage.items = items.clone();
                 stage.world_yaw_deg = map.yaw.degrees();
+                stage.district = map
+                    .district
+                    .as_ref()
+                    .map(|d| crate::placements::DistrictTag {
+                        split: d.split.name.clone(),
+                        index: d.index,
+                        of: d.of,
+                    });
                 stage
             })
             .collect();
@@ -2919,6 +3434,8 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         redirected,
         started.elapsed().as_secs_f64(),
     );
+    let mut report = report;
+    target_b_section(&mut report, &plan, &built, &backdrops);
     let report_path = inputs.out.join("map-report.md");
     std::fs::write(&report_path, report).map_err(io(&report_path))?;
 
@@ -2986,6 +3503,119 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
 }
 
 // --- The report -----------------------------------------------------------
+
+/// `## Target B`: per painted map its settings, what the slicer painted,
+/// the backdrop written, the wall blockers, the share of walkable hexes
+/// the camera can centre on and, for a district, its split and seams.
+/// Nothing for a layer without a painted map or a district.
+fn target_b_section(
+    text: &mut String,
+    plan: &Plan,
+    built: &map_builder::BuiltLayer,
+    backdrops: &[Option<backdrop::Report>],
+) {
+    if plan
+        .maps
+        .iter()
+        .all(|m| m.backdrop.is_none() && m.district.is_none())
+    {
+        return;
+    }
+    let _ = writeln!(text, "\n## Target B\n");
+    for (m, map) in plan.maps.iter().enumerate() {
+        if map.backdrop.is_none() && map.district.is_none() {
+            continue;
+        }
+        let built_map = &built.maps[m];
+        let _ = writeln!(text, "### Map `{}`\n", built_map.file);
+        if let Some(settings) = &map.backdrop {
+            for line in settings.lines() {
+                let _ = writeln!(text, "- {line}");
+            }
+        }
+        for run in &map.runs {
+            let Some(b) = run.sliced.as_ref().and_then(|s| s.backdrop.as_ref()) else {
+                continue;
+            };
+            let st = &b.stats;
+            let _ = writeln!(
+                text,
+                "- elevation {}: painted {} references ({} interactive made sprites), {} by {} \
+                 pixels at ({}, {}); floor {} px, upright {} px ({} faded, {} snapped to a wall \
+                 hex, {} clamped, {} dropped); {} wall hexes; triangles {} floor, {} cut, {} \
+                 ceiling; {} render windows",
+                run.elevation,
+                st.references,
+                st.interactive_sprites,
+                b.width,
+                b.height,
+                b.origin[0],
+                b.origin[1],
+                st.floor_pixels,
+                st.upright_pixels,
+                st.faded_pixels,
+                st.snapped_pixels,
+                st.clamped_pixels,
+                st.dropped_pixels,
+                b.wall_hexes.len(),
+                st.floor_triangles,
+                st.cut_triangles,
+                st.ceiling_triangles,
+                st.windows
+            );
+        }
+        for (e, walkable) in built_map.walkable.iter().enumerate() {
+            let total = walkable.iter().filter(|w| **w).count();
+            let inside = walkable
+                .iter()
+                .enumerate()
+                .filter(|(h, w)| **w && map_builder::inside_view_border(*h as i32))
+                .count();
+            let _ = writeln!(
+                text,
+                "- elevation {e}: {inside} of {total} walkable hexes inside the camera box ({:.1} %)",
+                if total == 0 {
+                    100.0
+                } else {
+                    100.0 * inside as f64 / total as f64
+                }
+            );
+        }
+        if let Some(b) = &built_map.backdrop {
+            let _ = writeln!(
+                text,
+                "- wall blockers per elevation {:?} (PID {:#010x}, `{}`; art FID {:#010x}, entry {}), \
+                 {} wall hexes left to doors, {} library tiles not written",
+                b.blockers,
+                b.blocker_pid,
+                b.blocker_file,
+                b.art_fid,
+                b.art_entry,
+                b.skipped_on_doors,
+                b.tiles_not_written
+            );
+        }
+        if let Some(d) = &map.district {
+            let _ = writeln!(
+                text,
+                "- district {} of {} of split `{}`",
+                d.index, d.of, d.split.name
+            );
+            for line in &d.lines {
+                let _ = writeln!(text, "  - {line}");
+            }
+        }
+        if let Some(report) = &built_map.district {
+            for line in report.lines() {
+                let _ = writeln!(text, "- {line}");
+            }
+        }
+        let _ = writeln!(text);
+        if let Some(Some(report)) = backdrops.get(m) {
+            let _ = writeln!(text, "{}", report.to_markdown());
+        }
+    }
+}
 
 fn elevation_reach(text: &mut String, e: &map_builder::ElevationReport) {
     let components = &e.components;
@@ -3490,6 +4120,7 @@ fn report_text(
             let kind = match link.kind {
                 map_builder::LinkKind::Door => "door",
                 map_builder::LinkKind::Stairs => "stairs",
+                map_builder::LinkKind::Seam => "seam",
             };
             let _ = writeln!(
                 text,
@@ -3817,6 +4448,99 @@ mod tests {
             std::fs::write(dir.path().join(name), text).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn target_b_keys_are_laid_under_every_map_and_left_out_of_the_layer_key() {
+        use crate::target_b::{Cuts, RenderTarget};
+        let dir = dir_with(&[("town.toml", EXTERIOR)]);
+        let plain = "name = \"town-layer\"\n\n\
+                     [[maps]]\nslice = \"town.toml\"\nmap = \"town\"\n\n\
+                     [[maps]]\nslice = \"town.toml\"\nmap = \"other\"\n";
+        let base = LayerSpec::from_toml(plain, dir.path()).unwrap();
+        // The top level, `[all_maps.backdrop]` and a `[[maps]]` entry, in
+        // that order of precedence; districts on one map.
+        let text = "name = \"town-layer\"\nrender_target = \"backdrop\"\n\n\
+                    [backdrop]\nchunk_size = 128\nfade_kerb_z = 40\n\n\
+                    [all_maps.backdrop]\nfade_kerb_z = 50\n\n\
+                    [[maps]]\nslice = \"town.toml\"\nmap = \"town\"\n\
+                    split = \"auto:2\"\ndistrict_margin_hexes = 5\n\n\
+                    [[maps.districts]]\nmap = \"town\"\n\n\
+                    [[maps.districts]]\nmap = \"town2\"\nentrance = [10, 20]\n\n\
+                    [[maps]]\nslice = \"town.toml\"\nmap = \"other\"\n\
+                    render_target = \"tiles\"\n";
+        let layer = LayerSpec::from_toml(text, dir.path()).unwrap();
+        let (town, other) = (&layer.maps[0].slice, &layer.maps[1].slice);
+        assert_eq!(town.render_target, Some(RenderTarget::Backdrop));
+        assert_eq!(other.render_target, Some(RenderTarget::Tiles));
+        let table = town.backdrop.as_ref().unwrap();
+        assert_eq!(
+            (table.chunk_size, table.fade_kerb_z),
+            (Some(128), Some(50.0))
+        );
+        let districts = crate::target_b::Districts::from_slice(town)
+            .unwrap()
+            .unwrap();
+        assert_eq!(districts.cuts, Cuts::Auto(2));
+        assert_eq!(districts.margin_hexes, 5);
+        assert_eq!(districts.districts[1].entrance, Some([10.0, 20.0]));
+        assert!(other.districts.is_none());
+        // The table and the target line are not part of the layer's key
+        // text: the effective values are in each map's own key.
+        let lines_only = "name = \"town-layer\"\nrender_target = \"tiles\"\n\n\
+                          [[maps]]\nslice = \"town.toml\"\nmap = \"town\"\n\n\
+                          [[maps]]\nslice = \"town.toml\"\nmap = \"other\"\nrender_target = \"tiles\"\n";
+        assert_eq!(
+            LayerSpec::from_toml(lines_only, dir.path()).unwrap().source,
+            base.source
+        );
+        assert!(layer.source.contains("[[maps.districts]]"));
+        assert!(!layer.source.contains("chunk_size"));
+        // A top-level target with no table is a plain backdrop.
+        let bare = "name = \"l\"\nrender_target = \"backdrop\"\n\n\
+                    [[maps]]\nslice = \"town.toml\"\nmap = \"town\"\n";
+        let bare = LayerSpec::from_toml(bare, dir.path()).unwrap();
+        assert_eq!(
+            bare.maps[0].slice.render_target,
+            Some(RenderTarget::Backdrop)
+        );
+        assert!(bare.maps[0].slice.backdrop.is_none());
+        // A bad value or an unknown key is refused when the file is read.
+        let bad = text.replace("chunk_size = 128", "chunk_size = 100");
+        assert!(
+            LayerSpec::from_toml(&bad, dir.path())
+                .unwrap_err()
+                .contains("chunk_size")
+        );
+        let bad = text.replace("chunk_size = 128", "chunk = 128");
+        assert!(LayerSpec::from_toml(&bad, dir.path()).is_err());
+        // District stems: unique in the layer, not another map's.
+        let clash = text.replace("map = \"town2\"", "map = \"other\"");
+        let error = LayerSpec::from_toml(&clash, dir.path()).unwrap_err();
+        assert!(error.contains("another map of the layer"), "{error}");
+        let twice = format!(
+            "{text}\nsplit = \"auto:2\"\n\n[[maps.districts]]\nmap = \"town2\"\n\n\
+             [[maps.districts]]\nmap = \"town3\"\n"
+        );
+        assert!(LayerSpec::from_toml(&twice, dir.path()).is_err());
+        let two_parents = text.replace(
+            "render_target = \"tiles\"\n",
+            "split = \"auto:2\"\n\n[[maps.districts]]\nmap = \"town2\"\n\n\
+             [[maps.districts]]\nmap = \"q\"\n",
+        );
+        let error = LayerSpec::from_toml(&two_parents, dir.path()).unwrap_err();
+        assert!(error.contains("listed twice"), "{error}");
+        // An interior made from the exterior does not take its districts.
+        let base_table = {
+            let mut t = slice_table(town);
+            t.insert("name".into(), toml::Value::String("town".into()));
+            t
+        };
+        let interior = interior_table(&base_table, "TownInn");
+        for key in ["districts", "split", "district_margin_hexes", "map"] {
+            assert!(!interior.contains_key(key), "{key}");
+        }
+        assert!(interior.contains_key("render_target"));
     }
 
     #[test]

@@ -761,3 +761,85 @@ most 60 walkable hexes, no other stair or door) is dropped and listed.
 from warm output directories into `out/readability-ab/`, runs the engine
 checks, takes the same viewpoints in each (named by reference, not hex)
 and writes the contact sheets and `summary.md`.
+
+## Target B and districts
+
+`render_target = "backdrop"` (in a slice file, at the top of a layer file,
+in `[all_maps]` or a `[[maps]]` entry, or `--render-target backdrop` on
+`map`, `all` and `estimate`) paints each elevation's ground, walls and
+props into one image with a hex depth and a fade bit per pixel, shipped as
+`maps/<map>.bkd` and `maps/<map>/e<E>/<CX>_<CY>.bkc` (`docs/contracts.md`
+section 12). Doors, containers, items, terminals, critters and the
+references a quest or script names stay map objects. The `[backdrop]`
+table (or the repeatable `--backdrop KEY=VALUE`) sets:
+
+| Key | Default | What |
+|---|---|---|
+| `chunk_size` | 256 | Side of one `.bkc` chunk in pixels: 64, 128, 256 or 512. |
+| `ceiling_cut_z` | 180 | Geometry more than this many source units above its ground (indoors the storey floor; on an exterior level above the ground the reference's own origin) is clipped away: decks, stilts, beams and roofs vanish and walls get a straight top. `0` or `"off"`: no cut outdoors. |
+| `fade`, `fade_kerb_z` | true, 60 | Upright pixels taller than the kerb that could hide a walker carry the fade bit: the engine dissolves them around the player. |
+| `lower_level_dim`, `lower_level_desaturate` | 0.55, 0.25 | An elevation above another shows the finished elevation below, dimmed and greyed, where it paints nothing itself. 0 turns the context off. |
+| `ambient_lift`, `shadow_floor`, `floor_calm` | 0, 0, 0 | Legibility lighting of the painted image (`foundry_render::Lighting`). |
+| `clean_descriptions` | true | Prototype names and descriptions are the source's display names, never a model path. |
+| `extended_art` | true | Accepted and keyed, not yet acted on: the Target B art lists are small (interactive objects only), so no list has had to spill past 4,096. |
+
+What changes under the target: every floor square is the blank tile and no
+tile library is shipped; each painted wall hex gets one invisible wall
+blocker (one shared art entry and prototype), which the backdrop's
+suppression hides; indoors, an upper storey drops the geometry of the
+storey below (it is that storey's context instead). `map-report.md` gains a
+`## Target B` section per painted map: the settings, what each elevation
+painted, the share of walkable hexes inside the camera box, the wall
+blockers, the backdrop file and its chunks (present of total, raw and
+written bytes). The gallery's `map-<stem>.png` previews draw the backdrop
+as the engine does (floor, then per hex its objects and the upright pixels
+standing on it). With no Target B key set, every output byte and cache key
+is what it was.
+
+**Districts.** In a layer file, a `[[maps]]` entry of an exterior may split
+its source into two to eight maps:
+
+```toml
+[[maps]]
+slice = "megaton.toml"
+map = "megaton"
+split = "auto:2"              # or a polygon per district
+district_margin_hexes = 8
+
+[[maps.districts]]
+map = "megaton"               # the first may keep the parent's stem
+[[maps.districts]]
+map = "megaton2"
+# polygon = [[x, y], ...]     # source units, before world_yaw_deg
+# entrance = [x, y]           # where this district's entrance is sought
+```
+
+The map stage plans the whole source once (its walkable ground per
+elevation, its levels and stairs), finds the cuts (`map_builder::districts::plan_split`)
+and builds one map per district with its own fitted window, the whole
+source's levels (elevation `e` is the same surface on every district) and
+the whole source's stairs moved to the district owning each landing. A
+walkable hex belongs to one district; the margin past it is painted as
+context and not walkable; where walkable ground crosses a cut, both sides
+get exit grids into the other map. The slice's `entrance` goes to the
+district owning it. People are placed by the district owning their
+position, and the placement index lists every unplaced reference, marker
+and trigger of the source on its owning district only; each district's
+`MapEntry` carries `district = { split, index, of }`. A district needs a
+layer file: a slice file with districts on the one-map path is refused.
+
+**Sim.** A layer whose start map is spread to `units_per_hex` other than 70
+gets that value in `<out>/sim-options.toml` (`[sim_options]` wins when it
+sets it); the transpiler converts package radii and `GetDistance` at it
+(`transpile::ir::SimConfig::units_per_hex`, default 70).
+
+**The comparison.** `scripts/target-b.sh` builds the variants of
+`scripts/tb/variants.conf` (Target A and B of the Super-Duper Mart and of
+Megaton, one map and two districts) from warm Target A output directories
+into `out/target-b/`, checks each in the Wave 2A engine
+(`scripts/layer-check.sh`), takes the viewpoint frames, replays a scripted
+walk on both render paths for the frame-time table and writes
+`target-b-megaton.png`, `target-b-mart.png` and `summary.md`. Build the
+converter with `cargo build --release -p mojave-convert` and pass it as
+`AB_BIN=target/release/mojave-convert`.
+

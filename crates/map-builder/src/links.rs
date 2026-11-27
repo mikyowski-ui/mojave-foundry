@@ -241,7 +241,12 @@ fn prune_dead_end_stairs(plans: &mut [MapPlan], layer: &LayerInput) {
                         .chain(crate::walk::neighbours(d.door_hex))
                         .any(|h| comps.of(h) == Some(id))
                 });
-                if !other_stair && !door {
+                // A seam into another district is a way out too.
+                let seam = elevation
+                    .seam_grids
+                    .iter()
+                    .any(|(h, _)| comps.of(*h) == Some(id));
+                if !other_stair && !door && !seam {
                     dead.entry(*s).or_insert_with(|| {
                         format!(
                             "its landing on elevation {e} is a dead end ({size} walkable hexes, no other stair or door there)"
@@ -333,7 +338,10 @@ pub(crate) fn resolve(
             .iter()
             .any(|e| e.doors.iter().any(|d| d.kind == DoorKind::Link))
     });
-    if !any_link && layer.stairs.is_empty() {
+    let any_seam = plans
+        .iter()
+        .any(|p| p.elevations.iter().any(|e| !e.seam_grids.is_empty()));
+    if !any_link && layer.stairs.is_empty() && !any_seam {
         return Ok(());
     }
     // Per elevation: its grids and components (before passages).
@@ -375,8 +383,22 @@ pub(crate) fn resolve(
                     reason,
                 };
                 let cell = door.cell.form.to_string();
-                let owners = index.cells.get(&cell).cloned().unwrap_or_default();
                 let point = door.teleport.position;
+                // Of the districts of a split source, only the one owning
+                // the arrival point.
+                let owners: Vec<usize> = index
+                    .cells
+                    .get(&cell)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|om| {
+                        plans[*om]
+                            .district
+                            .as_ref()
+                            .is_none_or(|d| d.owns([f64::from(point[0]), f64::from(point[1])]))
+                    })
+                    .collect();
                 let partner = doors_at
                     .get(&door.teleport.door.to_string())
                     .and_then(|places| places.iter().find(|(pm, _, _)| owners.contains(pm)))
@@ -536,6 +558,10 @@ pub(crate) fn resolve(
             ));
         }
     }
+    // Seams between the districts of a split source.
+    for (m, e, link) in seam_links(plans, &grids, &components)? {
+        results.push((m, e, Ok(link)));
+    }
     for (m, e, result) in results {
         match result {
             Ok(link) => {
@@ -543,6 +569,7 @@ pub(crate) fn resolve(
                 let what = match link.kind {
                     LinkKind::Door => format!("arrival of {}", link.from),
                     LinkKind::Stairs => format!("arrival of stairs {}", link.from),
+                    LinkKind::Seam => format!("arrival of seam {}", link.from),
                 };
                 plans[dm].elevations[usize::from(de)]
                     .arrivals
@@ -553,6 +580,154 @@ pub(crate) fn resolve(
         }
     }
     Ok(())
+}
+
+/// The seam links of every district map (crate::districts notes): per
+/// crossing, the arrival on the same elevation of the other district,
+/// checked to lead back.
+#[allow(clippy::type_complexity)]
+fn seam_links(
+    plans: &[MapPlan],
+    grids: &BTreeMap<(usize, usize), BTreeSet<i32>>,
+    components: &BTreeMap<(usize, usize), Components>,
+) -> Result<Vec<(usize, usize, PlannedLink)>, crate::BuildError> {
+    let error = crate::BuildError::Input;
+    let mut districts: BTreeMap<(&str, usize), usize> = BTreeMap::new();
+    for (m, plan) in plans.iter().enumerate() {
+        if let Some(d) = &plan.district {
+            let key = (d.build.split.name.as_str(), d.build.index);
+            if let Some(other) = districts.insert(key, m) {
+                return Err(error(format!(
+                    "maps {} and {} are both district {} of {}",
+                    plans[other].input.map_name, plan.input.map_name, key.1, key.0
+                )));
+            }
+        }
+    }
+    // Every district of one split shares its regions.
+    for plan in plans {
+        let Some(d) = &plan.district else { continue };
+        for other in plans.iter().filter_map(|p| p.district.as_ref()) {
+            if other.build.split.name == d.build.split.name && other.build.split != d.build.split {
+                return Err(error(format!(
+                    "the districts of {} disagree on the split's regions or margin",
+                    d.build.split.name
+                )));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (m, plan) in plans.iter().enumerate() {
+        let Some(d) = &plan.district else { continue };
+        for (e, elevation) in plan.elevations.iter().enumerate() {
+            if elevation.seam_grids.is_empty() {
+                continue;
+            }
+            for (to, chunks) in crate::districts::crossings(&elevation.seam_grids) {
+                let Some(&dm) = districts.get(&(d.build.split.name.as_str(), to)) else {
+                    return Err(error(format!(
+                        "map {} elevation {e}: walkable ground crosses into district {to} of {}, \
+                         which is not a map of the layer",
+                        plan.input.map_name, d.build.split.name
+                    )));
+                };
+                let target = &plans[dm];
+                if e >= target.elevations.len() {
+                    return Err(error(format!(
+                        "map {} elevation {e}: walkable ground crosses into district {to} \
+                         ({}), which has no elevation {e}; give every district the same levels",
+                        plan.input.map_name, target.input.map_name
+                    )));
+                }
+                let seams_there: Vec<i32> = target.elevations[e]
+                    .seam_grids
+                    .iter()
+                    .map(|(h, _)| *h)
+                    .collect();
+                let arrival = Arrival {
+                    frame: &target.frame,
+                    walkable: &target.elevations[e].walkable,
+                    components: &components[&(dm, e)],
+                    grids: &grids[&(dm, e)],
+                };
+                for chunk in chunks {
+                    let points: Vec<[f64; 2]> = chunk
+                        .iter()
+                        .filter_map(|h| crate::districts::hex_source(&plan.frame, *h))
+                        .collect();
+                    let n = points.len().max(1) as f64;
+                    let centre = points
+                        .iter()
+                        .fold([0.0, 0.0], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
+                    let label = format!(
+                        "{} {}-{to} elevation {e} hex {}",
+                        d.build.split.name, d.build.index, chunk[0]
+                    );
+                    let around = target.frame.hex_of_source(centre[0], centre[1]);
+                    let keep_off: Vec<i32> = match around {
+                        Some(a) => seams_there
+                            .iter()
+                            .copied()
+                            .filter(|h| {
+                                HexGrid::lattice_distance(a, *h)
+                                    .is_ok_and(|s| s <= RETURN_RADIUS + 2)
+                            })
+                            .collect(),
+                        None => Vec::new(),
+                    };
+                    let target_point = [centre[0] as f32, centre[1] as f32, 0.0];
+                    let Some((around, hex)) = around.and_then(|a| {
+                        arrival
+                            .find(a, &keep_off, target_point, &[])
+                            .map(|h| (a, h))
+                    }) else {
+                        return Err(error(format!(
+                            "seam {label} of map {}: no safe walkable hex on {} within \
+                             {RETURN_RADIUS} steps of the crossing; the crossing would be one way",
+                            plan.input.map_name, target.input.map_name
+                        )));
+                    };
+                    out.push((
+                        m,
+                        e,
+                        PlannedLink {
+                            kind: LinkKind::Seam,
+                            from: label,
+                            door_hex: None,
+                            grid: chunk,
+                            steps: 0,
+                            to: (dm, e as u8, hex, orientation_towards(around, hex)),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    // Every crossing leads back: a seam of the destination leads to this
+    // map near the arrival.
+    for (m, e, link) in &out {
+        let (dm, de, hex, _) = link.to;
+        let back = out.iter().any(|(bm, be, b)| {
+            *bm == dm
+                && *be == usize::from(de)
+                && b.to.0 == *m
+                && b.grid.iter().any(|g| {
+                    HexGrid::lattice_distance(*g, hex)
+                        .is_ok_and(|s| s <= crate::districts::SEAM_RETURN_REACH)
+                })
+        });
+        if !back {
+            return Err(error(format!(
+                "seam {} of map {} elevation {e} is one way: it arrives on hex {hex} of {} and no \
+                 seam there leads back within {} steps",
+                link.from,
+                plans[*m].input.map_name,
+                plans[dm].input.map_name,
+                crate::districts::SEAM_RETURN_REACH
+            )));
+        }
+    }
+    Ok(out)
 }
 
 /// Check the stairs' ends against the maps (indices, elevations).

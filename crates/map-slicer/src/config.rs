@@ -278,6 +278,85 @@ pub struct SlicerConfig {
     /// projection spreads the ground out (the map's units per hex over the
     /// calibration's). 1 (the default): drawn as before.
     pub item_scale: f32,
+    /// Target B, the painted backdrop ([`BackdropConfig`], the `backdrop`
+    /// module): the static architecture and non-interactive props of the
+    /// elevation are painted into one image with a hex depth and a fade bit
+    /// per pixel ([`crate::Sliced::backdrop`]) instead of being cut into
+    /// strips; only interactive references stay art and placements. Off
+    /// (`None`, the default, Target A), nothing changes.
+    pub backdrop: Option<BackdropConfig>,
+}
+
+/// Target B's painting options (`docs/contracts.md` section 12.2; the
+/// `backdrop` module has the rules).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackdropConfig {
+    /// Source units above the storey's floor: solid geometry of sliced
+    /// objects and landmarks (indoors, of everything painted) above it is
+    /// clipped away triangle by triangle, so a wall keeps its lower part
+    /// with a clean cut and upper decks, beams and roofs vanish; one-sided
+    /// downward faces above the floor band (undersides, soffits) are dropped
+    /// with it. Indoors the lower of this and the interior's own
+    /// `cut_height` holds. `None`: no cut outdoors, the interior's indoors.
+    pub ceiling_cut_z: Option<f32>,
+    /// Set the fade bit on foreground pixels (module documentation).
+    pub fade: bool,
+    /// Upright geometry at most this high (source units above its floor)
+    /// never fades: kerbs, low walls, the foot of every wall.
+    pub fade_kerb_z: f32,
+    /// Legibility lighting before quantizing (`foundry_render::Lighting`);
+    /// the identity by default.
+    pub lighting: foundry_render::Lighting,
+    /// References (form keys) that stay ordinary objects besides doors,
+    /// containers and items: the map builder's interactive set. One that
+    /// would be sliced, a landmark or ground is placed as one scenery
+    /// sprite instead.
+    pub interactive: BTreeSet<String>,
+    /// Base kinds that stay ordinary objects the same way (`TERM`).
+    pub interactive_kinds: Vec<String>,
+    /// The storey floor's source height the ceiling cut is measured from.
+    /// `None`: each reference's own ground (the interior floor, or the
+    /// terrain under its origin, or its origin where there is none).
+    pub floor_z: Option<f32>,
+    /// Ordered dither strength (Oklab lightness) of the painted image, at
+    /// absolute map screen coordinates; 0 is none.
+    pub dither_strength: f32,
+}
+
+impl Default for BackdropConfig {
+    fn default() -> Self {
+        BackdropConfig {
+            ceiling_cut_z: None,
+            fade: true,
+            fade_kerb_z: 60.0,
+            lighting: foundry_render::Lighting::IDENTITY,
+            interactive: BTreeSet::new(),
+            interactive_kinds: strings(&["TERM"]),
+            floor_z: None,
+            dither_strength: quantize::Dither::DEFAULT_STRENGTH,
+        }
+    }
+}
+
+impl BackdropConfig {
+    fn validate(&self) -> Result<(), String> {
+        if self
+            .ceiling_cut_z
+            .is_some_and(|z| !(z.is_finite() && z > 0.0))
+        {
+            return Err("backdrop ceiling_cut_z must be finite and positive".into());
+        }
+        if !(self.fade_kerb_z.is_finite() && self.fade_kerb_z >= 0.0) {
+            return Err("backdrop fade_kerb_z must be finite and not negative".into());
+        }
+        if self.floor_z.is_some_and(|z| !z.is_finite()) {
+            return Err("backdrop floor_z must be finite".into());
+        }
+        if !(self.dither_strength.is_finite() && self.dither_strength >= 0.0) {
+            return Err("backdrop dither_strength must be finite and not negative".into());
+        }
+        self.lighting.validate().map_err(|e| e.to_string())
+    }
 }
 
 /// Whether a material blends by multiplying what is behind it: blending
@@ -487,6 +566,7 @@ impl Default for SlicerConfig {
             wall_z_scale: 1.0,
             wall_kinds: strings(&["STAT", "SCOL"]),
             item_scale: 1.0,
+            backdrop: None,
         }
     }
 }
@@ -567,6 +647,9 @@ impl SlicerConfig {
                 && (0.0..=1.0).contains(&w.cutoff))
         {
             return bad("wire min_masked_share must be finite and cutoff in 0..=1");
+        }
+        if let Some(b) = &self.backdrop {
+            b.validate().map_err(crate::SliceError::Config)?;
         }
         if let Some(profile) = &self.declutter {
             profile.validate().map_err(crate::SliceError::Config)?;

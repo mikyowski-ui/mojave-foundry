@@ -1,8 +1,8 @@
 //! Behaviour of the public API on the synthetic palette.
 
 use quantize::{
-    BAYER, Dither, OutlineOptions, PaletteMap, QuantizeError, Reserved, fixture, oklab_from_rgb8,
-    outline, outline_with, quantize, quantize_at, stats, to_rgba,
+    BAYER, Dither, LAST_STATIC_INDEX, OutlineOptions, PaletteMap, QuantizeError, Reserved, fixture,
+    oklab_from_rgb8, outline, outline_with, quantize, quantize_at, stats, to_rgba,
 };
 use std::sync::OnceLock;
 use vault_formats::Palette;
@@ -549,4 +549,41 @@ fn everything_is_deterministic() {
         outline(&mut o2, 33, 17, &b).unwrap();
         assert_eq!(o1, o2);
     }
+}
+
+#[test]
+fn a_capped_map_never_produces_an_index_above_the_cap() {
+    let map = map();
+    let capped = map.capped(LAST_STATIC_INDEX).unwrap();
+    assert!(
+        capped
+            .allowed()
+            .iter()
+            .all(|i| (1..=LAST_STATIC_INDEX).contains(i))
+    );
+    assert!(capped.reservation(255).is_some());
+    // Reasons already given are kept; new ones are `Excluded`.
+    assert_eq!(capped.reservation(230), Some(Reserved::ColourCycle));
+    for i in 0..=255u8 {
+        if i > LAST_STATIC_INDEX && map.is_allowed(i) {
+            assert_eq!(capped.reservation(i), Some(Reserved::Excluded));
+        }
+        if i <= LAST_STATIC_INDEX {
+            assert_eq!(capped.reservation(i), map.reservation(i));
+        }
+    }
+    // Every colour, dithered or not, maps inside the cap and never to 0.
+    let mut rng = Rng(7);
+    let rgba: Vec<u8> = (0..4096)
+        .flat_map(|_| {
+            let [r, g, b] = rng.rgb();
+            [r, g, b, 255]
+        })
+        .collect();
+    for dither in [Dither::None, Dither::ordered()] {
+        let out = quantize_at(&rgba, 64, 64, &capped, dither, [-13, 5]).unwrap();
+        assert!(out.iter().all(|&i| (1..=LAST_STATIC_INDEX).contains(&i)));
+    }
+    // A cap leaving nothing is an error.
+    assert_eq!(capped.capped(0).unwrap_err(), QuantizeError::NoAllowedIndex);
 }

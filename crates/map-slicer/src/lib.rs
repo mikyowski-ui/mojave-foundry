@@ -157,6 +157,19 @@
 //! draws wire and lattice props (shopping carts) solid, or drops them.
 //! Both off by default.
 //!
+//! # Target B: the painted backdrop
+//!
+//! [`SlicerConfig::backdrop`] ([`BackdropConfig`]) paints the elevation's
+//! static architecture and non-interactive props into one image in map
+//! screen space with a shared depth test, and gives every pixel a hex depth
+//! and a fade bit ([`Sliced::backdrop`], [`BackdropStatics`]): floor and
+//! ground-level surfaces depth 0, upright geometry the hex it stands over
+//! plus one (a wall face the wall's own hex), with an optional per-triangle
+//! ceiling cut and legibility lighting. Only doors, containers, items and
+//! the interactive set stay [`Sliced::art`] and [`Sliced::placements`], with
+//! no budget ladder; flat ground meshes stay [`Sliced::overlays`]. The
+//! `backdrop` module has the rules. Off (the default), nothing changes.
+//!
 //! # Budget
 //!
 //! Art is deduplicated over the whole run by content (category, size,
@@ -190,6 +203,7 @@
 
 use std::collections::BTreeMap;
 
+mod backdrop;
 mod classify;
 mod config;
 mod cutaway;
@@ -213,8 +227,8 @@ mod tests;
 
 pub use classify::{Class, ClassKind, Footprint, MeshFacts, SkipReason, classify, masked_share};
 pub use config::{
-    Budget, BudgetLadder, FLAT_FILL_SPAN, SlicerConfig, WireRule, adds, blends_onto_scene,
-    fills_flat, multiplies,
+    BackdropConfig, Budget, BudgetLadder, FLAT_FILL_SPAN, SlicerConfig, WireRule, adds,
+    blends_onto_scene, fills_flat, multiplies,
 };
 pub use declutter::{
     ClutterRules, Cutaway, DecalMode, DeclutterProfile, DensityRule, DoorStub, OverhangRule,
@@ -358,4 +372,64 @@ pub struct Sliced {
     /// `[x east, y north]` (source units) of [`Footprint::of`]`(transform,
     /// bounds).polygon`, counter-clockwise. Empty otherwise.
     pub footprints: BTreeMap<String, Vec<[f32; 2]>>,
+    /// With [`SlicerConfig::backdrop`] (Target B): the painted statics of
+    /// the elevation. `None` otherwise.
+    pub backdrop: Option<BackdropStatics>,
+}
+
+/// The painted statics of one elevation (`docs/contracts.md` sections 12.1
+/// and 12.2; the rules are in the crate documentation, "Target B"). Three
+/// planes over one rectangle of map screen space, row-major.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackdropStatics {
+    /// Map screen position of pixel `(0, 0)`.
+    pub origin: [i32; 2],
+    /// The painted pixels' bounding box; 0 × 0 when nothing was painted.
+    pub width: u32,
+    pub height: u32,
+    /// Palette index, 0 where nothing is painted; never 229 to 255.
+    pub colour: Vec<u8>,
+    /// 0: floor, drawn under every object. `hex + 1` (1 to 40,000): upright
+    /// geometry drawn after the objects of `hex` and before later hexes'.
+    /// 0 where nothing is painted.
+    pub depth: Vec<u16>,
+    /// 1 where the engine may dissolve the pixel around the player or the
+    /// cursor; only ever set where `depth >= 1`.
+    pub fade: Vec<u8>,
+    /// Sorted: the hexes where painted upright geometry blocks movement and
+    /// sight (the map builder puts one wall blocker on each). Not repeated
+    /// in [`Sliced::blocked_hexes`], which keeps only the interactive
+    /// objects' own.
+    pub wall_hexes: Vec<i32>,
+    pub stats: BackdropStats,
+}
+
+/// What painting one elevation did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackdropStats {
+    /// References painted (sliced, landmarks, relief, scenery sprites).
+    pub references: usize,
+    /// Interactive references made scenery sprites instead of being painted
+    /// or cut (they would have been sliced, landmarks or ground).
+    pub interactive_sprites: usize,
+    /// Pixels painted as floor (depth 0) and as upright geometry.
+    pub floor_pixels: u64,
+    pub upright_pixels: u64,
+    /// Upright pixels with the fade bit.
+    pub faded_pixels: u64,
+    /// Upright pixels given the wall hex beside the hex their surface
+    /// stands over (the wall-face rule).
+    pub snapped_pixels: u64,
+    /// Upright pixels whose surface point lies off the hex grid, given the
+    /// nearest grid hex.
+    pub clamped_pixels: u64,
+    /// Covered pixels left out: no grid hex near their surface point.
+    pub dropped_pixels: u64,
+    /// Triangles split off as floor, clipped by the ceiling cut, and
+    /// dropped as downward faces above the floor band.
+    pub floor_triangles: usize,
+    pub cut_triangles: usize,
+    pub ceiling_triangles: usize,
+    /// Render windows (each renders the floor and the upright scene).
+    pub windows: usize,
 }

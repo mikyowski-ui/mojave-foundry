@@ -32,7 +32,13 @@
 //! - [`append`]: appenders for the data files a simulation layer extends
 //!   (messages, `vault13.gam`, `scripts.lst`, `quests.txt`, `holodisk.txt`).
 //! - [`map::attach_scripts`]: script records and bindings in a built map.
-//! - [`ModLayer`]: the mod folder and its manifest.
+//! - [`ModLayer`]: the mod folder and its manifest, with the `[[art]]`,
+//!   `[[protos]]` and `[[tile_remap]]` rows ([`ModLayer::register_art`],
+//!   [`ModLayer::register_proto`], [`ModLayer::add_tile_remap`]).
+//! - [`art_fid`]: the canonical plain or extended art identifier of a row;
+//!   [`ArtList::with_spill`] for lists past 4,096 rows.
+//! - [`backdrop`]: painted backdrops (`.bkd`, `.bkc`), `docs/contracts.md`
+//!   section 12; [`tile_remap`]: the `VTLX` sidecar.
 
 /// The pinned Fallout 2 format crate every adapter here targets.
 pub use vault_formats;
@@ -40,7 +46,9 @@ pub use vault_formats;
 pub mod animation;
 pub mod append;
 pub mod art;
+pub mod backdrop;
 pub mod critter;
+mod deflate;
 mod error;
 pub mod fighter;
 pub mod frm;
@@ -57,6 +65,7 @@ mod overlay;
 pub mod proto;
 pub mod rebalance;
 pub mod text;
+pub mod tile_remap;
 pub mod transit;
 mod writers;
 
@@ -67,12 +76,13 @@ pub use append::{
 };
 pub use art::{
     ArtList, CRITTER_LIST_PATH, CritterArt, CritterList, FID_INDEX_CAP, RESERVED_TILE_ENTRIES,
-    TILE_CATEGORY, WALL_CATEGORY, critter_fid, standalone_reserved,
+    TILE_CATEGORY, WALL_CATEGORY, art_fid, critter_fid, standalone_reserved,
 };
 pub use critter::{
     CritterFrames, FrmOptions, HEX_STEPS, Motion, RenderedFrame, critter_frm, critter_frm_with,
     still_frm,
 };
+pub use deflate::zlib_compress;
 pub use error::EmitError;
 pub use fighter::{FighterSpec, fighter_prototype};
 pub use frm::{

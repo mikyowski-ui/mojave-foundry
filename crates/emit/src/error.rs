@@ -52,6 +52,14 @@ pub enum EmitError {
     /// A row or base file an appender (`append`) cannot extend.
     #[error("append: {0}")]
     Append(String),
+    /// An art identifier, art row or tile remap the engine cannot address
+    /// (`art_fid`, `ArtList` spill, `tile_remap`).
+    #[error("art: {0}")]
+    Art(String),
+    /// Backdrop planes or options the `.bkd` and `.bkc` files cannot carry
+    /// (`backdrop`).
+    #[error("backdrop: {0}")]
+    Backdrop(String),
     /// A mod manifest that cannot be written or registered.
     #[error("mod manifest: {0}")]
     Manifest(String),

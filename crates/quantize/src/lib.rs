@@ -16,7 +16,7 @@ pub mod fixture;
 mod map;
 
 pub use color::oklab_from_rgb8;
-pub use map::{PaletteMap, Reserved};
+pub use map::{LAST_STATIC_INDEX, PaletteMap, Reserved};
 
 use vault_formats::Palette;
 

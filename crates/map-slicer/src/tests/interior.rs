@@ -15,7 +15,7 @@ const CEILING_TEXTURE: &str = "textures\\test\\ceiling.dds";
 /// A kit room piece in one mesh: a 256 x 256 floor at z 0 (facing up),
 /// four 16-unit thick walls 256 high and a two-sided ceiling at 256, its
 /// origin at floor level in the middle.
-fn room_mesh() -> StaticMesh {
+pub(super) fn room_mesh() -> StaticMesh {
     let floor = [
         [-128.0, -128.0, 0.0],
         [128.0, -128.0, 0.0],
@@ -687,4 +687,39 @@ fn interior_settings_are_checked_and_off_by_default() {
     .unwrap();
     assert!(none.report.interior.is_none());
     assert!(!none.report.to_string().contains("Interior"));
+}
+
+/// Target B paints an upper storey without the storey below it: a triangle
+/// wholly under the `below` height is dropped (the composer shows that
+/// storey as dimmed context), and `split_at` (Target A) keeps it.
+#[test]
+fn a_painted_upper_storey_drops_the_storey_below() {
+    let room = room_mesh();
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    // The room's floor 100 units under this storey's floor.
+    let settings = InteriorSlice {
+        floor_z: 0.0,
+        cut_height: 210.0,
+        floor_band: [-16.0, 32.0],
+        hang_clearance: f32::INFINITY,
+    };
+    let plain = crate::interior::split_at(&room, &identity, -100.0, &settings, 0.7, 210.0);
+    let painted = crate::interior::split_between(
+        &room,
+        &identity,
+        -100.0,
+        &settings,
+        0.7,
+        210.0,
+        settings.floor_band[0],
+    );
+    assert_eq!(plain.below_triangles, 0);
+    // The floor quad, and the walls' bottom faces at the same height.
+    assert!(painted.below_triangles >= 2, "{}", painted.below_triangles);
+    assert_eq!(plain.floor_triangles, painted.floor_triangles);
+    assert!(painted.walls.is_some(), "the walls reaching up stay");
 }

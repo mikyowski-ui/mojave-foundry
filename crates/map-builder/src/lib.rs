@@ -275,6 +275,36 @@
 //! be walked into ([`furniture`] notes). [`BuildOptions::footprints`]
 //! blocks every hex a reference's placed base covers; without it the
 //! builder reports such furniture ([`FurnitureReport::suspects`]).
+//!
+//! # Target B
+//!
+//! An elevation with [`ElevationInput::backdrop`] (for [`build_map`],
+//! [`BuildOptions::backdrop`]) is painted beside the map (contracts 12.2):
+//! every floor square is the blank tile (index 1) and none of its library
+//! tiles is written, so it adds nothing to the tile list. Each of its
+//! [`BackdropBuild::wall_hexes`] (but a door's hex) gets one wall-category
+//! blocker that blocks movement, sight and shots as a blocking wall strip
+//! does; it is planned as such a strip (blocked, never opened, never given
+//! an invisible blocker) and written after the placements. Every blocker of
+//! the layer shares one 1 by 1 transparent wall art entry and one wall
+//! prototype ([`BuiltMap::backdrop`], [`Built::backdrop`]). The engine's
+//! backdrop index suppresses wall-category objects, so they are never
+//! drawn. Reach, islands, links, exits, the entrance and the view border
+//! are as in Target A. Without a backdrop nothing of this runs.
+//!
+//! # Examine text
+//!
+//! A prototype the builder names from its art is today `"<Role>
+//! (<source>)"`, `"Converted from <source>."`, and the source is often a
+//! model path. With [`BuildOptions::clean_descriptions`] it is the
+//! placement's display name ([`BuildOptions::display_names`]; a catalogue's
+//! name wins as always), else a short text by role ("Wall", "A wall.").
+//!
+//! # Districts
+//!
+//! [`BuildOptions::district`] makes a map one district of a source split
+//! into several linked maps; the [`districts`] notes give the API and the
+//! rules (ownership, context margin, seams).
 
 mod assemble;
 mod budget;
@@ -282,6 +312,7 @@ pub mod clearance;
 pub mod context;
 pub mod cover;
 pub mod critters;
+pub mod districts;
 mod error;
 pub mod exits;
 pub mod furniture;
@@ -613,6 +644,61 @@ pub struct BuildOptions {
     /// Link cues in the floor art under exit grids and arrival hexes
     /// ([`marks`]). Default `None`: no cue, the layer byte-identical.
     pub mark_links: Option<marks::LinkCues>,
+    /// Target B, a painted backdrop (contracts 12.2), for [`build_map`]'s
+    /// one elevation (crate notes, "Target B"). In [`build_layer`] each
+    /// [`ElevationInput::backdrop`] carries its own and a map's must be
+    /// `None`. Default `None`: Target A, every byte as before.
+    pub backdrop: Option<BackdropBuild>,
+    /// Prototype names and descriptions that never name a model path
+    /// (crate notes, "Examine text"): a placement's clean display name
+    /// ([`BuildOptions::display_names`], or the catalogue's name) when it
+    /// has one, else a short generic text by its role. Default `false`:
+    /// today's `"<Role> (<source>)"` and `"Converted from <source>."`.
+    pub clean_descriptions: bool,
+    /// Clean display names by reference form key ([`Placement::reference`]),
+    /// read only with [`BuildOptions::clean_descriptions`]: such a placement
+    /// gets a prototype named so. Default empty.
+    pub display_names: BTreeMap<String, String>,
+    /// This map is one district of a source split into several linked maps
+    /// ([`districts`] notes, contracts 12.3). Default `None`: the map owns
+    /// every hex, as before.
+    pub district: Option<districts::DistrictBuild>,
+}
+
+/// Target B for one elevation (contracts 12.2): the floor, static
+/// architecture and props are one painted image shipped beside the map, so
+/// every floor square is the blank tile (index 1), the elevation adds
+/// nothing to the tile list, and each hex of `wall_hexes` gets one
+/// wall-category blocker ([`BackdropReport`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackdropBuild {
+    /// Hexes where painted upright geometry blocks movement and sight
+    /// (`BackdropStatics::wall_hexes`); any order, duplicates ignored.
+    pub wall_hexes: Vec<i32>,
+}
+
+/// What Target B added to the layer ([`BuiltMap::backdrop`]): one
+/// placeholder wall art entry and one wall prototype shared by every
+/// blocker of the layer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackdropReport {
+    /// The blocker prototype's PID (`proto/walls`), its file, and its row
+    /// in `proto/walls/walls.lst` (the PID's index part).
+    pub blocker_pid: u32,
+    pub blocker_file: String,
+    /// The placeholder art: its FID and its entry (0-based) in
+    /// `art/walls/walls.lst`.
+    pub art_fid: u32,
+    pub art_entry: usize,
+    /// Wall blockers written on this map, per elevation (0 on an elevation
+    /// without a backdrop), and wall hexes left without one because a door
+    /// stands there.
+    pub blockers: Vec<usize>,
+    pub skipped_on_doors: usize,
+    /// Elevations of this map with a backdrop.
+    pub elevations: Vec<u8>,
+    /// Library tiles not written because their elevation is painted.
+    pub tiles_not_written: usize,
 }
 
 /// One level of a multi-level exterior map ([`levels::LevelSplit::exterior_level`]):
@@ -746,6 +832,10 @@ impl Default for BuildOptions {
             close_unreached: true,
             hidden: BTreeSet::new(),
             mark_links: None,
+            backdrop: None,
+            clean_descriptions: false,
+            display_names: BTreeMap::new(),
+            district: None,
         }
     }
 }
@@ -845,6 +935,8 @@ pub struct Built {
     /// Furniture footprints used, and upright art that does not block
     /// where a walker can stand ([`FurnitureReport::summary`]).
     pub furniture: FurnitureReport,
+    /// What Target B added ([`BuildOptions::backdrop`]); `None` without it.
+    pub backdrop: Option<BackdropReport>,
 }
 
 /// One door that became an exit.
@@ -1495,6 +1587,8 @@ pub struct ElevationInput<'a> {
     /// `None`: every exterior triangle, as a one-level exterior. Not with
     /// [`ElevationInput::interior`].
     pub level: Option<ExteriorLevel>,
+    /// Target B for this elevation ([`BackdropBuild`]); `None`: Target A.
+    pub backdrop: Option<BackdropBuild>,
 }
 
 /// One map of a layer: one to three elevations sharing a window.
@@ -1634,6 +1728,9 @@ pub enum LinkKind {
     Door,
     /// A [`StairLink`] end.
     Stairs,
+    /// A district seam ([`districts`]): walkable ground that crosses into
+    /// another district map of the same source.
+    Seam,
 }
 
 /// One door or stair end whose exit grids lead to a map of the layer.
@@ -1757,6 +1854,13 @@ pub struct BuiltMap {
     /// Furniture footprints used on this map, and upright art that does
     /// not block where a walker can stand.
     pub furniture: FurnitureReport,
+    /// The map's district account ([`districts::DistrictReport`]: owned
+    /// ground, context, seams); `None` unless [`BuildOptions::district`].
+    pub district: Option<districts::DistrictReport>,
+    /// What Target B added ([`ElevationInput::backdrop`]): the blocker
+    /// prototype and art entry, and the blockers per elevation; `None` when
+    /// no elevation of the map has a backdrop.
+    pub backdrop: Option<BackdropReport>,
 }
 
 impl BuiltMap {
@@ -1781,6 +1885,7 @@ impl BuiltMap {
                 let kind = match link.kind {
                     LinkKind::Door => "door",
                     LinkKind::Stairs => "stairs",
+                    LinkKind::Seam => "seam",
                 };
                 let at = match link.door_hex {
                     Some(hex) => format!(" on hex {hex}"),

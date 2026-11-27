@@ -110,6 +110,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "backdrop"
+version = "0.1.0"
+dependencies = [
+ "emit",
+ "quantize",
+ "thiserror 2.0.21",
+ "vault-formats",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1106,6 +1116,7 @@ dependencies = [
 name = "mojave-convert"
 version = "0.1.0"
 dependencies = [
+ "backdrop",
  "clap",
  "dds",
  "emit",
@@ -1925,7 +1936,7 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 [[package]]
 name = "vault-formats"
 version = "0.1.0"
-source = "git+https://github.com/mikyowski-ui/vault-engine.git?rev=2e632c294129229b630b6d9c06bb83352de664d7#2e632c294129229b630b6d9c06bb83352de664d7"
+source = "git+https://github.com/mikyowski-ui/vault-engine.git?rev=a84701f87961fc75da32f8f4dca84a2d6ffc0943#a84701f87961fc75da32f8f4dca84a2d6ffc0943"
 dependencies = [
  "cap-std",
  "thiserror 2.0.21",
@@ -1934,7 +1945,7 @@ dependencies = [
 [[package]]
 name = "vault-vm"
 version = "0.1.0"
-source = "git+https://github.com/mikyowski-ui/vault-engine.git?rev=2e632c294129229b630b6d9c06bb83352de664d7#2e632c294129229b630b6d9c06bb83352de664d7"
+source = "git+https://github.com/mikyowski-ui/vault-engine.git?rev=a84701f87961fc75da32f8f4dca84a2d6ffc0943#a84701f87961fc75da32f8f4dca84a2d6ffc0943"
 dependencies = [
  "thiserror 2.0.21",
 ]

@@ -135,6 +135,7 @@ fn elevation(scene: &Scene) -> ElevationInput<'_> {
         blocked_hexes: &scene.blocked,
         interior: scene.options.interior.clone(),
         level: None,
+        backdrop: None,
     }
 }
 
@@ -384,6 +385,7 @@ fn tower_layer_pruned(t: &Tower, mark: Option<LinkCues>, prune: bool) -> BuiltLa
                     blocked_hexes: &[],
                     interior: Some(t.split.floors[*f].interior_build(&SplitOptions::default())),
                     level: None,
+                    backdrop: None,
                 })
                 .collect(),
             entrance_elevation: None,
@@ -777,6 +779,7 @@ fn tower_layer_with(t: &Tower, grounds: &[(Vec<Vec<u8>>, Vec<u16>)]) -> BuiltLay
                     blocked_hexes: &[],
                     interior: Some(t.split.floors[*f].interior_build(&SplitOptions::default())),
                     level: None,
+                    backdrop: None,
                 })
                 .collect(),
             entrance_elevation: None,

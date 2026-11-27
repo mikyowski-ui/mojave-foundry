@@ -293,6 +293,20 @@ pub struct SimConfig {
     /// before the default rule, the first the actor is a member of naming
     /// its team. Empty by default: every team follows the default rule.
     pub team_factions: Vec<String>,
+    /// Source units per hex of the layer's maps (the map stage's
+    /// `units_per_hex` readability dial): package radii and `GetDistance`
+    /// convert at it. `None` (the default, left out of the table): 70.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub units_per_hex: Option<f64>,
+}
+
+impl SimConfig {
+    /// [`SimConfig::units_per_hex`], 70 when unset.
+    pub fn units_per_hex_or_default(&self) -> f64 {
+        self.units_per_hex
+            .filter(|u| u.is_finite() && *u > 0.0)
+            .unwrap_or(f64::from(crate::packages::UNITS_PER_HEX))
+    }
 }
 
 impl Default for SimConfig {
@@ -302,6 +316,7 @@ impl Default for SimConfig {
             hello_barks: false,
             quest_depth: 1,
             team_factions: Vec::new(),
+            units_per_hex: None,
         }
     }
 }

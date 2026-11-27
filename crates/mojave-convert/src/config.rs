@@ -236,6 +236,27 @@ pub struct SliceSpec {
     /// effective dials are, when any differs from its default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readability: Option<crate::readability::ReadabilitySpec>,
+    /// `render_target = "tiles" | "backdrop"` (`crate::target_b`): how the
+    /// map's static architecture is drawn. Default `tiles`. `--render-target`
+    /// wins. Not hashed as written: the effective settings are, when they
+    /// differ from the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_target: Option<crate::target_b::RenderTarget>,
+    /// `[backdrop]`: the painted backdrop's settings, only with
+    /// `render_target = "backdrop"`. `--backdrop KEY=VALUE` wins key by key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<crate::target_b::BackdropSpec>,
+    /// `[[districts]]` (`[[maps.districts]]` in a layer's `[[maps]]`
+    /// entry): the maps this map's ground is split into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub districts: Option<Vec<crate::target_b::DistrictSpec>>,
+    /// `split = "auto:N"`: the pipeline finds the districts' cuts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
+    /// `district_margin_hexes` (default 8): context painted past a
+    /// district's border.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub district_margin_hexes: Option<u32>,
 }
 
 /// `game = "fo3" | "fnv"` (the longer ids `fallout3` and `falloutnv` are
@@ -314,6 +335,11 @@ impl Default for SliceSpec {
             sim: None,
             hostile_packet: None,
             readability: None,
+            render_target: None,
+            backdrop: None,
+            districts: None,
+            split: None,
+            district_margin_hexes: None,
         }
     }
 }
@@ -460,6 +486,7 @@ impl SliceSpec {
         if let Some(readability) = &self.readability {
             crate::readability::Readability::from_spec(readability)?;
         }
+        crate::target_b::validate_slice(self)?;
         self.critter_settings()?;
         self.validate_interior()
     }
@@ -883,6 +910,12 @@ pub struct Inputs {
     /// `--readability KEY=VALUE` (repeatable, later wins): the readability
     /// dials over every file's (`crate::readability`). Empty: the files'.
     pub readability_cli: crate::readability::ReadabilitySpec,
+    /// `--render-target tiles|backdrop`: over the slice's `render_target`
+    /// (`crate::target_b`). `None`: the files'.
+    pub render_target_cli: Option<crate::target_b::RenderTarget>,
+    /// `--backdrop KEY=VALUE` (repeatable, later wins): over the `[backdrop]`
+    /// tables, key by key.
+    pub backdrop_cli: crate::target_b::BackdropSpec,
 }
 
 impl Inputs {
@@ -937,6 +970,8 @@ impl Inputs {
             cache_dir: None,
             sim: transpile::ir::SimConfig::default(),
             readability_cli: crate::readability::ReadabilitySpec::default(),
+            render_target_cli: None,
+            backdrop_cli: crate::target_b::BackdropSpec::default(),
         })
     }
 
@@ -957,6 +992,36 @@ impl Inputs {
             name: self.slice.name.clone(),
             reason,
         })
+    }
+
+    /// This run's slice's effective Target B settings (`crate::target_b`),
+    /// validated: `--render-target` and `--backdrop` over the slice's keys.
+    pub fn target_b(&self) -> Result<crate::target_b::Resolved, ConvertError> {
+        crate::target_b::Resolved::of(self).map_err(|reason| ConvertError::Slice {
+            name: self.slice.name.clone(),
+            reason,
+        })
+    }
+
+    /// The render target of this run's slice (one map's, through
+    /// [`Inputs::for_map`]): `tiles` unless `render_target` or
+    /// `--render-target` says `backdrop`.
+    pub fn render_target(&self) -> Result<crate::target_b::RenderTarget, ConvertError> {
+        Ok(self.target_b()?.render_target)
+    }
+
+    /// The effective `[backdrop]` settings: `Some` (every default laid
+    /// under the table's and `--backdrop`'s keys) exactly when the render
+    /// target is `backdrop`; a `[backdrop]` table with the `tiles` target
+    /// is an error.
+    pub fn backdrop(&self) -> Result<Option<crate::target_b::Backdrop>, ConvertError> {
+        Ok(self.target_b()?.backdrop)
+    }
+
+    /// The districts of this run's slice (one map's, through
+    /// [`Inputs::for_map`]), `None` when the map is not split.
+    pub fn districts(&self) -> Result<Option<crate::target_b::Districts>, ConvertError> {
+        Ok(self.target_b()?.districts)
     }
 
     /// The layer this run builds, if any: the layer file's, or the
@@ -1131,6 +1196,12 @@ impl Inputs {
     /// An interior slice builds a standalone demo map only: without
     /// `--standalone` it is refused, before any stage runs.
     pub fn check_mode(&self) -> Result<(), ConvertError> {
+        // Target B's options are checked before any stage runs. (A layer's
+        // own inputs hold the union slice; each of its maps is checked
+        // below, with its own keys.)
+        if self.layer.is_none() {
+            crate::target_b::check(self)?;
+        }
         // Declutter keys with the pass off are refused here too, before
         // extract, not only by the map stage.
         if self.declutter_profile() == "off" {
@@ -1498,6 +1569,8 @@ interior = "TestRoomInterior"
             cache_dir: None,
             sim: transpile::ir::SimConfig::default(),
             readability_cli: crate::readability::ReadabilitySpec::default(),
+            render_target_cli: None,
+            backdrop_cli: crate::target_b::BackdropSpec::default(),
         };
         let error = inputs.check_mode().expect_err("refused").to_string();
         assert!(error.contains("--standalone"), "{error}");
@@ -1533,6 +1606,8 @@ interior = "TestRoomInterior"
             cache_dir: None,
             sim: transpile::ir::SimConfig::default(),
             readability_cli: crate::readability::ReadabilitySpec::default(),
+            render_target_cli: None,
+            backdrop_cli: crate::target_b::BackdropSpec::default(),
         };
         let look = |i: &Inputs| i.critter_settings().expect("settings").look;
         // Declutter off: nothing set, at any level.

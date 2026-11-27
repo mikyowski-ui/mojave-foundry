@@ -39,6 +39,7 @@ fn elevation(scene: &Scene) -> ElevationInput<'_> {
         blocked_hexes: &scene.blocked,
         interior: scene.options.interior.clone(),
         level: None,
+        backdrop: None,
     }
 }
 

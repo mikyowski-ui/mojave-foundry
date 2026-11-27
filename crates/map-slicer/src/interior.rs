@@ -159,6 +159,9 @@ pub(crate) struct Split {
     pub ceiling_triangles: usize,
     /// Triangles wholly or partly above the cut.
     pub cut_triangles: usize,
+    /// Triangles wholly below the `below` height of [`split_between`]
+    /// (the storey under this one's), dropped.
+    pub below_triangles: usize,
 }
 
 /// New vertices of one primitive, made where an edge crosses the cut.
@@ -268,6 +271,22 @@ pub(crate) fn split_at(
     min_up: f32,
     cut: f32,
 ) -> Split {
+    split_between(mesh, matrix, lift, interior, min_up, cut, f32::NEG_INFINITY)
+}
+
+/// [`split_at`], also dropping every triangle whose corners all lie below
+/// `below` (heights above the floor, as `cut`): geometry of the storey
+/// underneath, which a painted upper storey shows as its dimmed context
+/// instead (Target B). `f32::NEG_INFINITY` drops nothing.
+pub(crate) fn split_between(
+    mesh: &StaticMesh,
+    matrix: &[[f32; 4]; 3],
+    lift: f32,
+    interior: &InteriorSlice,
+    min_up: f32,
+    cut: f32,
+    below: f32,
+) -> Split {
     let mut out = Split::default();
     let mut walls = Vec::new();
     let mut floors = Vec::new();
@@ -293,6 +312,10 @@ pub(crate) fn split_at(
                 continue;
             }
             let heights = corners.map(|p| p[2] + lift);
+            if heights.iter().all(|h| *h < below) {
+                out.below_triangles += 1;
+                continue;
+            }
             let low = heights.iter().copied().fold(f32::INFINITY, f32::min);
             if !two_sided
                 && low > interior.floor_band[1]

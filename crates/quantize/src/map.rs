@@ -16,7 +16,15 @@ pub enum Reserved {
     RedPulse,
     /// A palette triple with a channel above 63.
     Unmapped,
+    /// Left out by the caller ([`PaletteMap::capped`]): an entry above the
+    /// last index a painted image may use.
+    Excluded,
 }
+
+/// The last palette index a static painted image may use: indexes 229 to
+/// 255 are the engine's animated colour-cycling ranges, the red pulse and
+/// the entry after it, which a backdrop must never hold.
+pub const LAST_STATIC_INDEX: u8 = 228;
 
 /// Side of the lookup table: one cell per 6-bit channel value.
 const SIDE: usize = 64;
@@ -98,6 +106,28 @@ impl PaletteMap {
                 None
             }
         });
+        Self::from_parts(colours, labs, reasons)
+    }
+
+    /// This map with every index above `last` reserved as well
+    /// ([`Reserved::Excluded`]): for images that must never hold an
+    /// animated entry, `capped(LAST_STATIC_INDEX)`. An index already
+    /// reserved keeps its reason. Fails only when nothing is left.
+    pub fn capped(&self, last: u8) -> Result<Self, QuantizeError> {
+        let mut reasons = self.reasons;
+        for (i, reason) in reasons.iter_mut().enumerate() {
+            if i > usize::from(last) && reason.is_none() {
+                *reason = Some(Reserved::Excluded);
+            }
+        }
+        Self::from_parts(self.colours, self.labs, reasons)
+    }
+
+    fn from_parts(
+        colours: [[u8; 3]; 256],
+        labs: [[f64; 3]; 256],
+        reasons: [Option<Reserved>; 256],
+    ) -> Result<Self, QuantizeError> {
         let (allowed, reserved): (Vec<u8>, Vec<u8>) =
             (0..=255u8).partition(|i| reasons[usize::from(*i)].is_none());
         if allowed.is_empty() {

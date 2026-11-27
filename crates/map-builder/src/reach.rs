@@ -92,6 +92,7 @@ fn holdings(plan: &MapPlan, e: usize) -> BTreeMap<i32, Vec<String>> {
         let label = match link.kind {
             LinkKind::Door => format!("door {}", link.from),
             LinkKind::Stairs => format!("stairs {}", link.from),
+            LinkKind::Seam => format!("seam {}", link.from),
         };
         for hex in &link.grid {
             out.entry(*hex).or_default().push(label.clone());
@@ -126,7 +127,10 @@ pub(crate) fn diagnose(plan: &MapPlan, e: usize, main_hex: Option<i32>) -> Vec<I
         &[],
         &elevation.options,
     );
-    let ground = |h: i32| free[h as usize] == Verdict::Walkable || walkable[h as usize];
+    // A district's ground is only what it owns.
+    let owned = |h: i32| elevation.owned.as_ref().is_none_or(|o| o[h as usize]);
+    let ground =
+        |h: i32| (free[h as usize] == Verdict::Walkable && owned(h)) || walkable[h as usize];
     let ground_comps = islands::components(ground);
     let main_ground = comps.first_hex(main).and_then(|h| ground_comps.of(h));
     let tolerance_comps = (elevation.options.navmesh_coverage != walk::NavmeshCoverage::Tolerance)
@@ -142,7 +146,9 @@ pub(crate) fn diagnose(plan: &MapPlan, e: usize, main_hex: Option<i32>) -> Vec<I
                 &[],
                 &options,
             );
-            islands::components(|h| free[h as usize] == Verdict::Walkable || walkable[h as usize])
+            islands::components(|h| {
+                (free[h as usize] == Verdict::Walkable && owned(h)) || walkable[h as usize]
+            })
         });
     let holds = holdings(plan, e);
     let main_mask = comps.mask(main);
@@ -396,6 +402,7 @@ pub(crate) fn close_unreached(plans: &mut [MapPlan]) -> usize {
                     let label = match link.kind {
                         LinkKind::Door => format!("door {}", link.from),
                         LinkKind::Stairs => format!("stairs {}", link.from),
+                        LinkKind::Seam => format!("seam {}", link.from),
                     };
                     link.grid.iter().map(move |hex| (*hex, label.clone()))
                 })

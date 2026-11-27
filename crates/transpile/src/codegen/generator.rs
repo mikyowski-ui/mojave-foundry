@@ -77,6 +77,10 @@ pub(crate) struct Ctx<'a> {
     pub group_of_parent: BTreeMap<FormKey, SimId>,
     /// Groups of each child reference, with the opposite flag.
     pub groups_of_child: BTreeMap<FormKey, Vec<(SimId, bool)>>,
+    /// Source units per hex of the layer's maps (`GetDistance` returns hex
+    /// distances times this); [`crate::packages::UNITS_PER_HEX`] unless
+    /// [`crate::ir::SimConfig::units_per_hex`] says otherwise.
+    pub units_per_hex: i32,
 }
 
 impl<'a> Ctx<'a> {
@@ -149,6 +153,7 @@ impl<'a> Ctx<'a> {
             ref_codes,
             group_of_parent,
             groups_of_child,
+            units_per_hex: crate::packages::UNITS_PER_HEX,
         }
     }
 }

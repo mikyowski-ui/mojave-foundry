@@ -58,7 +58,7 @@ pub fn keep_clear<'a>(
     let mut set = BTreeSet::new();
     for (kind, hexes) in grids {
         let radius = match kind {
-            LinkKind::Door => DOOR_KEEP_CLEAR_RADIUS,
+            LinkKind::Door | LinkKind::Seam => DOOR_KEEP_CLEAR_RADIUS,
             LinkKind::Stairs => STAIRS_KEEP_CLEAR_RADIUS,
         };
         for hex in hexes {

@@ -248,12 +248,16 @@ pub(crate) fn cache_key(
     // without them (or with every one at its default) keeps its key.
     let slice = crate::SliceSpec {
         readability: None,
-        ..inputs.slice.clone()
+        ..crate::target_b::cleared(&inputs.slice)
     };
     hasher.update(slice.to_toml().as_bytes());
     let readability = inputs.readability()?;
     if !readability.is_default() {
         hasher.update(readability.key_text().as_bytes());
+    }
+    // Target B likewise: the effective settings, only when not today's.
+    if let Some(text) = crate::target_b::key_text(&inputs.target_b()?) {
+        hasher.update(text.as_bytes());
     }
     // Only a standalone run hashes its mode, so that every key made before
     // the mode existed stays valid.
@@ -741,6 +745,17 @@ pub(crate) struct InteriorScene {
 }
 
 pub(crate) fn scene(inputs: &Inputs, mir: &Mir) -> Result<Scene, ConvertError> {
+    scene_in(inputs, mir, None)
+}
+
+/// [`scene`] with the window given (a district's, contracts 12.3) instead
+/// of placed from the slice: no view fit, and the slice's entrance is not
+/// required to lie in it.
+pub(crate) fn scene_in(
+    inputs: &Inputs,
+    mir: &Mir,
+    given: Option<MapWindow>,
+) -> Result<Scene, ConvertError> {
     if let Some(id) = &inputs.slice.interior {
         return interior_scene(inputs, mir, id);
     }
@@ -754,7 +769,10 @@ pub(crate) fn scene(inputs: &Inputs, mir: &Mir) -> Result<Scene, ConvertError> {
     // reads (the window itself for no turn, and for quarter turns about
     // its own centre).
     let yaw = readability.yaw(centre, &inputs.calibration);
-    let (window, view_fit) = placed_window(inputs, mir, &readability, &projection, &yaw)?;
+    let (window, view_fit) = match given {
+        Some(window) => (window, None),
+        None => placed_window(inputs, mir, &readability, &projection, &yaw)?,
+    };
     let source_window = crate::readability::source_window(&window, &yaw);
     let worldspace = inputs.slice.worldspace.to_ascii_lowercase();
     let sampler = GroundSampler::load(mir, &worldspace, &source_window)
@@ -785,7 +803,9 @@ pub(crate) fn scene(inputs: &Inputs, mir: &Mir) -> Result<Scene, ConvertError> {
             .tile_units(),
     );
     let clip = crate::readability::Clip::of(&cells, &today, &window, &yaw);
-    check_entrance(&inputs.slice, &clip, &yaw, &window)?;
+    if given.is_none() {
+        check_entrance(&inputs.slice, &clip, &yaw, &window)?;
+    }
     for cell in &mut cells {
         yaw.turn_cell(cell);
     }
@@ -1571,6 +1591,41 @@ pub struct EstimateSummary {
     pub report: map_slicer::BudgetReport,
 }
 
+/// Target B on the one-map path (`render_target = "backdrop"`): the slicer
+/// paints the map, the interactive and hidden references staying objects;
+/// returns the effective settings (`None`: Target A, nothing changed).
+/// Districts need a layer file (several maps) and are refused here.
+pub(crate) fn apply_backdrop(
+    inputs: &Inputs,
+    scene: &mut Scene,
+) -> Result<Option<crate::target_b::Backdrop>, ConvertError> {
+    if inputs.districts()?.is_some() {
+        return Err(ConvertError::Slice {
+            name: inputs.slice.name.clone(),
+            reason: "[[maps.districts]] split one source into several maps: put the map in a \
+                     layer file (`<name>.layer.toml`, docs/running.md \"Target B and districts\")"
+                .to_owned(),
+        });
+    }
+    let settings = inputs.backdrop()?;
+    if let Some(settings) = &settings {
+        let interactive: BTreeSet<String> = scene
+            .build_options
+            .interactive
+            .iter()
+            .chain(scene.build_options.hidden.iter())
+            .cloned()
+            .collect();
+        let floor_z = scene.interior.as_ref().map(|i| i.floor_z);
+        scene.slicer_config.backdrop = Some(crate::backdrop_stage::slicer_config(
+            settings,
+            interactive,
+            floor_z,
+        ));
+    }
+    Ok(settings)
+}
+
 /// The slicer's fast pre-check (`map_slicer::estimate`) of the slice's
 /// window against the budget of the chosen mode. Needs `extract`; renders
 /// and writes nothing.
@@ -1582,6 +1637,7 @@ pub fn estimate(inputs: &Inputs) -> Result<EstimateSummary, ConvertError> {
     let mut scene = scene(inputs, &mir)?;
     apply_declutter(inputs, &mir, &mut scene)?;
     apply_enable_groups(inputs, &mir, &mut scene)?;
+    apply_backdrop(inputs, &mut scene)?;
     let report = map_slicer::estimate(
         &mir,
         &scene.references,
@@ -1984,6 +2040,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     }
     apply_slice_keys(&inputs.slice, &mut scene);
     apply_enable_groups(inputs, &mir, &mut scene)?;
+    let backdrop_settings = apply_backdrop(inputs, &mut scene)?;
     let ground_tone = terrain_tone(
         &inputs.slice,
         &scene.slicer_config,
@@ -2124,6 +2181,37 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     };
     let terrain_time = crate::timings::span("terrain");
     let manifest_digest = manifest_digest(inputs)?;
+    // Target B: the ground as one image under the painted statics.
+    let ground_image = match &backdrop_settings {
+        None => None,
+        Some(_) => Some(
+            if interior.is_some() {
+                map_terrain::build_ground_image_from(
+                    &map_terrain::MemoryLand::default(),
+                    &window,
+                    &sampler,
+                    &projection,
+                    &calibration,
+                    &palette_map,
+                    &overlays,
+                    &terrain_options,
+                )
+            } else {
+                map_terrain::build_ground_image(
+                    &mir,
+                    &worldspace,
+                    &window,
+                    &sampler,
+                    &projection,
+                    &calibration,
+                    &palette_map,
+                    &overlays,
+                    &terrain_options,
+                )
+            }
+            .map_err(stage)?,
+        ),
+    };
     let ground_key = crate::cache::GroundKey {
         land: interior
             .is_none()
@@ -2136,51 +2224,79 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
         overlays: &overlays,
         options: &terrain_options,
     };
-    let (ground, ground_reused) = crate::cache::cached_ground(&store, &ground_key, || {
-        if interior.is_some() {
-            // A room has no land: its coordinates would read the worldspace's.
-            map_terrain::build_ground_from(
-                &map_terrain::MemoryLand::default(),
-                &window,
-                &sampler,
-                &projection,
-                &calibration,
-                &palette_map,
-                &overlays,
-                &terrain_options,
-            )
-        } else {
-            map_terrain::build_ground(
-                &mir,
-                &worldspace,
-                &window,
-                &sampler,
-                &projection,
-                &calibration,
-                &palette_map,
-                &overlays,
-                &terrain_options,
-            )
-        }
-    })
-    .map_err(stage)?;
-    if ground_reused {
-        crate::timings::note("ground reused");
-    }
-    drop(terrain_time);
-    // Blank squares get the engine's blank tile, not a library tile.
-    let squares: Vec<u16> = ground
-        .squares
-        .iter()
-        .enumerate()
-        .map(|(q, tile)| {
-            if ground.is_blank(q) {
-                map_builder::BLANK_SQUARE
+    let tiles_ground = ground_image.is_none().then(|| {
+        crate::cache::cached_ground(&store, &ground_key, || {
+            if interior.is_some() {
+                // A room has no land: its coordinates would read the worldspace's.
+                map_terrain::build_ground_from(
+                    &map_terrain::MemoryLand::default(),
+                    &window,
+                    &sampler,
+                    &projection,
+                    &calibration,
+                    &palette_map,
+                    &overlays,
+                    &terrain_options,
+                )
             } else {
-                *tile
+                map_terrain::build_ground(
+                    &mir,
+                    &worldspace,
+                    &window,
+                    &sampler,
+                    &projection,
+                    &calibration,
+                    &palette_map,
+                    &overlays,
+                    &terrain_options,
+                )
             }
         })
-        .collect();
+    });
+    let ground = match tiles_ground {
+        Some(result) => {
+            let (ground, ground_reused) = result.map_err(stage)?;
+            if ground_reused {
+                crate::timings::note("ground reused");
+            }
+            Some(ground)
+        }
+        None => None,
+    };
+    drop(terrain_time);
+    // Blank squares get the engine's blank tile, not a library tile; under
+    // a backdrop every square is blank.
+    let squares: Vec<u16> = match &ground {
+        Some(ground) => ground
+            .squares
+            .iter()
+            .enumerate()
+            .map(|(q, tile)| {
+                if ground.is_blank(q) {
+                    map_builder::BLANK_SQUARE
+                } else {
+                    *tile
+                }
+            })
+            .collect(),
+        None => vec![map_builder::BLANK_SQUARE; 10_000],
+    };
+    if let Some(settings) = &backdrop_settings {
+        build_options.backdrop = sliced
+            .backdrop
+            .as_ref()
+            .map(|b| map_builder::BackdropBuild {
+                wall_hexes: b.wall_hexes.clone(),
+            });
+        if settings.clean_descriptions {
+            build_options.clean_descriptions = true;
+            build_options.display_names = crate::backdrop_stage::display_names(
+                &mir,
+                &references,
+                sliced.placements.iter().map(|p| p.reference.as_str()),
+            );
+        }
+    }
 
     let art: Vec<map_builder::ArtImage> = sliced
         .art
@@ -2246,7 +2362,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
         sampler: &sampler,
         projection: &projection,
         ground: map_builder::GroundTiles {
-            tiles: &ground.tiles,
+            tiles: ground.as_ref().map_or(&[][..], |g| &g.tiles[..]),
             squares: &squares,
         },
         art: &art,
@@ -2260,6 +2376,32 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     })
     .map_err(stage)?;
     drop(build_time);
+    let mut built = built;
+    // Target B: the backdrop into the layer before it is written.
+    let mut backdrop_report = None;
+    let mut painted = None;
+    if let Some(settings) = &backdrop_settings {
+        let _t = crate::timings::span("compose the backdrop");
+        let elevation = crate::backdrop_stage::Painted {
+            elevation: 0,
+            ground: ground_image
+                .as_ref()
+                .and_then(crate::backdrop_stage::ground_planes),
+            statics: sliced
+                .backdrop
+                .as_ref()
+                .and_then(crate::backdrop_stage::statics_planes),
+        };
+        let (report, mut finished) = crate::backdrop_stage::compose(
+            &mut built.layer,
+            &stem,
+            &palette_bytes,
+            vec![elevation],
+            settings,
+        )?;
+        painted = finished.pop().and_then(|(_, p)| p);
+        backdrop_report = Some(report);
+    }
 
     let write_time = crate::timings::span("write and verify the layer");
     if let Some(parent) = mod_dir.parent() {
@@ -2274,7 +2416,10 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     let _report_time = crate::timings::span("previews, report, features");
 
     // The preview and the report sit beside the layer, never inside it.
-    let (indexed, width, height) = compose_preview(&ground, &sliced);
+    let (indexed, width, height) = match &ground {
+        Some(ground) => compose_preview(ground, &sliced),
+        None => crate::backdrop_stage::preview(painted.as_ref(), &sliced.art, &sliced.placements),
+    };
     let gallery_dir = inputs.gallery_dir();
     std::fs::create_dir_all(&gallery_dir).map_err(io(&gallery_dir))?;
     let preview_path = gallery_dir.join(format!("map-{stem}.png"));
@@ -2295,7 +2440,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
         references: references.len(),
         art_entries: art.len(),
         placements: placements.len(),
-        floor_tiles: ground.tiles.len(),
+        floor_tiles: ground.as_ref().map_or(0, |g| g.tiles.len()),
         walkable_hexes: report.walk.walkable,
         blockers: report.blockers,
         exits: report.exits.len(),
@@ -2352,12 +2497,16 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
         &[FidRow::of(
             format!("{stem} elevation 0"),
             &sliced,
-            ground.tiles.len(),
+            ground.as_ref().map_or(0, |g| g.tiles.len()),
         )],
         &report.art_lists,
     );
     write_slicer_sections(&mut text, &sliced);
-    write_ground_section(&mut text, &ground.stats);
+    match (&ground, &ground_image) {
+        (Some(ground), _) => write_ground_section(&mut text, &ground.stats),
+        (None, Some(image)) => write_ground_section(&mut text, &image.stats),
+        (None, None) => {}
+    }
     write_open_section(&mut text, &open, protected);
     let _ = writeln!(text, "## Walkability\n\n```\n{:#?}\n```\n", report.walk);
     write_reach_sections(&mut text, report);
@@ -2454,6 +2603,32 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     for note in &report.notes {
         let _ = writeln!(text, "- {note}");
     }
+    if let Some(settings) = &backdrop_settings {
+        let _ = writeln!(text, "\n## Target B\n");
+        for line in settings.lines() {
+            let _ = writeln!(text, "- {line}");
+        }
+        if let Some(b) = &sliced.backdrop {
+            let _ = writeln!(
+                text,
+                "- painted {} references, {} wall hexes, {} upright pixels ({} faded)",
+                b.stats.references,
+                b.wall_hexes.len(),
+                b.stats.upright_pixels,
+                b.stats.faded_pixels
+            );
+        }
+        if let Some(b) = &built.backdrop {
+            let _ = writeln!(
+                text,
+                "- wall blockers {:?} (PID {:#010x}), {} wall hexes left to doors",
+                b.blockers, b.blocker_pid, b.skipped_on_doors
+            );
+        }
+        if let Some(report) = &backdrop_report {
+            let _ = writeln!(text, "\n{}", report.to_markdown());
+        }
+    }
     let _ = writeln!(
         text,
         "\n## Parsed back through vault-formats\n\n```\n{verified:#?}\n```"
@@ -2534,6 +2709,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
                 })
                 .collect(),
             items: crate::placements::item_pids_of(built.loot.as_ref()),
+            district: None,
         };
         crate::placements::write_for_stage(
             &inputs.out,

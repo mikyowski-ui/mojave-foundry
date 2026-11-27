@@ -229,7 +229,7 @@ impl RenderKey {
 /// building shell (a sliced reference of a wall kind) compressed by
 /// [`SlicerConfig::wall_z_scale`]; an item kept at its size by
 /// [`SlicerConfig::item_scale`]. `(1, 1)` for everything else.
-fn stretch_of(r: &Reference, class: &Class, config: &SlicerConfig) -> (f32, f32) {
+pub(crate) fn stretch_of(r: &Reference, class: &Class, config: &SlicerConfig) -> (f32, f32) {
     match class {
         Class::Sliced
             if config.wall_z_scale != 1.0
@@ -245,20 +245,20 @@ fn stretch_of(r: &Reference, class: &Class, config: &SlicerConfig) -> (f32, f32)
 }
 
 /// [`RenderKey`] look bits.
-const LOOK_WIRE: u8 = 1;
-const LOOK_TWO_SIDED: u8 = 2;
+pub(crate) const LOOK_WIRE: u8 = 1;
+pub(crate) const LOOK_TWO_SIDED: u8 = 2;
 
 type MeshSlot = Result<(StaticMesh, MeshFacts), String>;
 
 /// References sorted and classified, with their meshes.
-struct Prepared<'r> {
-    refs: Vec<&'r Reference>,
-    classes: Vec<Class>,
-    meshes: BTreeMap<String, MeshSlot>,
+pub(crate) struct Prepared<'r> {
+    pub(crate) refs: Vec<&'r Reference>,
+    pub(crate) classes: Vec<Class>,
+    pub(crate) meshes: BTreeMap<String, MeshSlot>,
     /// The classes before the declutter pass (the baseline's).
     plain: Vec<Class>,
     /// The declutter pass's decisions, when it is on.
-    decision: Option<Decision>,
+    pub(crate) decision: Option<Decision>,
     /// Floor square side, source units.
     tile_units: f32,
 }
@@ -500,7 +500,7 @@ impl ArtStore {
 /// The model a skipped reference is listed under: its model path; for a
 /// trigger volume whose base has none (the usual case: the volume is a
 /// primitive), `base <editor id>` when the base has one.
-fn skipped_model(r: &Reference, reason: &SkipReason) -> Option<String> {
+pub(crate) fn skipped_model(r: &Reference, reason: &SkipReason) -> Option<String> {
     match (&r.model, reason) {
         (Some(model), _) => Some(model.clone()),
         (None, SkipReason::TriggerVolume) => {
@@ -511,7 +511,7 @@ fn skipped_model(r: &Reference, reason: &SkipReason) -> Option<String> {
 }
 
 /// A skip found after classification moves its reference out of its class.
-fn demote(report: &mut BudgetReport, kind: ClassKind) {
+pub(crate) fn demote(report: &mut BudgetReport, kind: ClassKind) {
     report.class_mut(kind).references -= 1;
     report.class_mut(ClassKind::Skipped).references += 1;
 }
@@ -588,6 +588,34 @@ pub fn slice_with(
     let tile_units = projection.tile_units();
     let mut prepared = prepare(assets, references, tile_units, config);
     prepared.declutter(&plane, projection, window, config);
+    if let Some(settings) = &config.backdrop {
+        // Target B (the `backdrop` module): the interactive references are
+        // a plain run of their own, without the ladder; everything else is
+        // painted.
+        let (classes, painted) = crate::backdrop::classes(&prepared, settings);
+        let inputs = Inputs {
+            assets,
+            window,
+            sampler,
+            projection,
+            map,
+            budget,
+            plane: &plane,
+            painted: Some(&painted),
+        };
+        let mut done = run_once(&inputs, renderer, &prepared, &classes, config)?;
+        crate::backdrop::paint(
+            &inputs,
+            renderer,
+            &prepared,
+            &classes,
+            config,
+            settings,
+            &mut done.sliced,
+        )?;
+        done.sliced.report.check()?;
+        return Ok(done.sliced);
+    }
     let inputs = Inputs {
         assets,
         window,
@@ -596,6 +624,7 @@ pub fn slice_with(
         map,
         budget,
         plane: &plane,
+        painted: None,
     };
     let first = run_once(&inputs, renderer, &prepared, &prepared.classes, config)?;
     let mut done = if first.sliced.report.fits() || !config.ladder.enabled {
@@ -654,14 +683,18 @@ fn measure(
 }
 
 /// What every run of one window shares.
-struct Inputs<'a> {
-    assets: &'a dyn Assets,
-    window: &'a MapWindow,
-    sampler: &'a GroundSampler,
-    projection: &'a Projection,
-    map: &'a PaletteMap,
-    budget: &'a Budget,
-    plane: &'a Plane,
+pub(crate) struct Inputs<'a> {
+    pub(crate) assets: &'a dyn Assets,
+    pub(crate) window: &'a MapWindow,
+    pub(crate) sampler: &'a GroundSampler,
+    pub(crate) projection: &'a Projection,
+    pub(crate) map: &'a PaletteMap,
+    pub(crate) budget: &'a Budget,
+    pub(crate) plane: &'a Plane,
+    /// Target B: the references the backdrop paints, index-aligned with
+    /// the prepared references. A run leaves them out entirely (they are
+    /// still counted in their class). `None` for Target A.
+    pub(crate) painted: Option<&'a [bool]>,
 }
 
 /// One run's result, with every contributor (the report keeps the top).
@@ -682,7 +715,7 @@ impl Run {
 }
 
 /// The model key contributors are counted under.
-fn model_of(reference: &Reference) -> String {
+pub(crate) fn model_of(reference: &Reference) -> String {
     reference.model.clone().unwrap_or_default()
 }
 
@@ -932,7 +965,10 @@ fn run_once(
         map,
         budget,
         plane,
+        painted,
     } = *inputs;
+    // Target B: the painted references take no part in this run.
+    let painted = |i: usize| painted.is_some_and(|p| p[i]);
     // Interior mode (the `interior` module): no land, every height comes
     // from the floor.
     let interior = config.interior.as_ref();
@@ -996,6 +1032,9 @@ fn run_once(
         };
         (0..classes.len())
             .map(|i| {
+                if painted(i) {
+                    return 0;
+                }
                 look_of(
                     prepared,
                     i,
@@ -1015,7 +1054,7 @@ fn run_once(
     let mut roof_masks: BTreeMap<u64, Vec<Vec<bool>>> = BTreeMap::new();
     if let (Some(rule), Some(walkers)) = (roof_rule, &walkers) {
         for (i, class) in classes.iter().enumerate() {
-            if !matches!(class, Class::Sliced | Class::Landmark) {
+            if !matches!(class, Class::Sliced | Class::Landmark) || painted(i) {
                 continue;
             }
             let r = prepared.refs[i];
@@ -1048,6 +1087,7 @@ fn run_once(
     }
     let mut furniture_choice: BTreeMap<usize, &'static str> = match &config.furniture {
         Some(rule) => (0..classes.len())
+            .filter(|&i| !painted(i))
             .filter_map(|i| {
                 furniture_of(prepared, i, &classes[i], rule, config, sampler, decision)
                     .map(|why| (i, why))
@@ -1065,6 +1105,9 @@ fn run_once(
     let mut relief = Vec::new();
     for (i, (r, class)) in prepared.refs.iter().zip(classes).enumerate() {
         report.class_mut(class.kind()).references += 1;
+        if painted(i) {
+            continue;
+        }
         match class {
             Class::Skip(reason) => skip(&mut skipped, r, reason.clone()),
             Class::GroundFlat => flat.push(i),
@@ -2189,13 +2232,14 @@ fn run_once(
             skipped,
             report,
             footprints,
+            backdrop: None,
         },
         contributors,
     })
 }
 
 /// The facts of reference `i`'s mesh, when it was read.
-fn facts_of(prepared: &Prepared<'_>, i: usize) -> Option<MeshFacts> {
+pub(crate) fn facts_of(prepared: &Prepared<'_>, i: usize) -> Option<MeshFacts> {
     let r = prepared.refs[i];
     match r.mesh.as_ref().map(|h| prepared.meshes.get(h)) {
         Some(Some(Ok((_, facts)))) => Some(*facts),
@@ -2215,9 +2259,9 @@ fn model_path(r: &Reference) -> String {
 /// Whether a wire candidate's render loses its lattice to the alpha test:
 /// rendered with its materials' cutoffs, it keeps at most `max_kept` of the
 /// opaque pixels it has at the wire cutoff. Cached by render.
-struct WireTest<'a> {
-    renderer: &'a mut dyn Renderer,
-    verdicts: BTreeMap<RenderKey, bool>,
+pub(crate) struct WireTest<'a> {
+    pub(crate) renderer: &'a mut dyn Renderer,
+    pub(crate) verdicts: BTreeMap<RenderKey, bool>,
 }
 
 impl WireTest<'_> {
@@ -2265,7 +2309,7 @@ impl WireTest<'_> {
 
 /// The wire rule's look bits for reference `i` ([`crate::WireRule`]).
 #[allow(clippy::too_many_arguments)]
-fn look_of(
+pub(crate) fn look_of(
     prepared: &Prepared<'_>,
     i: usize,
     class: &Class,
@@ -2434,14 +2478,14 @@ fn without_triangles(mesh: &StaticMesh, mask: &[Vec<bool>]) -> StaticMesh {
 /// Furniture reasons that are furniture (the others say why not).
 const FURNITURE: [&str; 3] = ["scenery sprite", "container", "sliced"];
 
-fn is_furniture(why: &str) -> bool {
+pub(crate) fn is_furniture(why: &str) -> bool {
     FURNITURE.contains(&why)
 }
 
 /// What the furniture rule makes of reference `i` (the `furniture`
 /// module): one of [`FURNITURE`], a reason it is not, or `None` when it is
 /// not considered at all (doors, items, ground art, landmarks).
-fn furniture_of(
+pub(crate) fn furniture_of(
     prepared: &Prepared<'_>,
     i: usize,
     class: &Class,
@@ -2560,7 +2604,7 @@ fn components(hexes: &BTreeSet<i32>) -> usize {
 
 /// Reference `i`'s placed footprint polygon, source `x, y`, as the builder
 /// takes it.
-fn footprint_of(prepared: &Prepared<'_>, i: usize) -> Option<Vec<[f32; 2]>> {
+pub(crate) fn footprint_of(prepared: &Prepared<'_>, i: usize) -> Option<Vec<[f32; 2]>> {
     let r = prepared.refs[i];
     let bounds = facts_of(prepared, i)?.bounds?;
     let polygon = Footprint::of(&r.transform, bounds).polygon;
@@ -2588,9 +2632,17 @@ pub fn estimate_with(
     let mut renders: BTreeMap<ClassKind, BTreeSet<RenderKey>> = BTreeMap::new();
     let mut contributions: BTreeMap<(ArtCategory, String, ClassKind), (usize, usize)> =
         BTreeMap::new();
-    for (i, (r, class)) in prepared.refs.iter().zip(&prepared.classes).enumerate() {
+    // Target B: painted references cost no entry.
+    let (classes, painted) = match &config.backdrop {
+        Some(settings) => crate::backdrop::classes(&prepared, settings),
+        None => (prepared.classes.clone(), Vec::new()),
+    };
+    for (i, (r, class)) in prepared.refs.iter().zip(&classes).enumerate() {
         let kind = class.kind();
         report.class_mut(kind).references += 1;
+        if painted.get(i).copied().unwrap_or(false) {
+            continue;
+        }
         let model = r.model.clone().unwrap_or_default();
         match class {
             Class::Skip(reason) => {

@@ -3,6 +3,7 @@
 //! thin argument parser over these stages, so integration tests can run
 //! either.
 
+pub mod backdrop_stage;
 pub mod cache;
 pub mod catalogue;
 pub mod config;
@@ -23,6 +24,7 @@ pub mod shots;
 pub mod sim;
 pub mod source;
 pub mod sprites;
+pub mod target_b;
 pub mod timings;
 pub mod view_fit;
 

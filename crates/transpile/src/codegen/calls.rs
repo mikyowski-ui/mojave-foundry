@@ -479,7 +479,8 @@ impl Gen<'_, '_> {
                         p.store_local(a);
                         self.object(p, &other);
                         p.store_local(b);
-                        // Both present: hexes times 70; else far away.
+                        // Both present: hexes times the map's units per
+                        // hex (70 by default); else far away.
                         let far = p.label();
                         let end = p.label();
                         p.branch_false(&far, |p| p.fetch_local(a));
@@ -487,7 +488,7 @@ impl Gen<'_, '_> {
                         p.fetch_local(a);
                         p.fetch_local(b);
                         p.host(hw::TILE_DISTANCE_OBJS);
-                        p.push_i(70);
+                        p.push_i(self.ctx.units_per_hex);
                         p.binary("mul");
                         p.jump(&end);
                         p.place(&far);
@@ -506,16 +507,20 @@ impl Gen<'_, '_> {
                 compiled(self);
             }
             "IsInInterior" => {
-                let interior = self
-                    .program_map()
-                    .map(|m| self.ctx.facts.interiors.contains(&m));
+                // Static when every map the program runs on agrees: a
+                // source split into districts runs one program on several
+                // exterior maps.
+                let interior = self.program_interior();
                 match interior {
                     Some(v) => {
                         p.push_i(i32::from(v));
                         self.count(Outcome::Folded, "IsInInterior, static per map");
                     }
                     None => {
-                        self.fallback("IsInInterior in a program not bound to one map; read as 0");
+                        self.fallback(
+                            "IsInInterior in a program bound to no map, or to interiors and \
+                             exteriors both; read as 0",
+                        );
                         p.push_i(0);
                     }
                 }
@@ -588,28 +593,31 @@ impl Gen<'_, '_> {
         p.place(&end);
     }
 
-    /// The map a program runs on, when it runs on one only.
-    fn program_map(&self) -> Option<String> {
+    /// The maps a program runs on: its own map, or the maps of the objects
+    /// that run it.
+    fn program_maps(&self) -> std::collections::BTreeSet<String> {
         use crate::numbering::ProgramKey;
         match &self.key {
-            ProgramKey::Map(m) => Some(m.clone()),
-            _ => {
-                let maps: std::collections::BTreeSet<&str> = self
-                    .ctx
-                    .facts
-                    .placement
-                    .objects
-                    .iter()
-                    .filter(|o| self.program_owns(o))
-                    .map(|o| o.map.as_str())
-                    .collect();
-                if maps.len() == 1 {
-                    maps.into_iter().next().map(str::to_owned)
-                } else {
-                    None
-                }
-            }
+            ProgramKey::Map(m) => std::iter::once(m.clone()).collect(),
+            _ => self
+                .ctx
+                .facts
+                .placement
+                .objects
+                .iter()
+                .filter(|o| self.program_owns(o))
+                .map(|o| o.map.clone())
+                .collect(),
         }
+    }
+
+    /// Whether the program runs indoors: `Some` when it runs on at least
+    /// one map and every map it runs on is an interior, or none is.
+    fn program_interior(&self) -> Option<bool> {
+        let maps = self.program_maps();
+        let mut flags = maps.iter().map(|m| self.ctx.facts.interiors.contains(m));
+        let first = flags.next()?;
+        flags.all(|f| f == first).then_some(first)
     }
 
     /// Whether a placed object runs this program.

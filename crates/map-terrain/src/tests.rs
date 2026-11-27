@@ -1461,3 +1461,126 @@ fn the_tone_darkens_the_land_and_leaves_opaque_overlays_alone() {
         Err(TerrainError::InvalidOption { key: "tone", .. })
     ));
 }
+
+fn build_image(world: &World, overlays: &[Overlay], options: &TerrainOptions) -> GroundImage {
+    build_ground_image_from(
+        &world.land,
+        &window(),
+        &world.sampler,
+        &projection(),
+        &Calibration::default(),
+        &palette_map(),
+        overlays,
+        options,
+    )
+    .expect("ground image")
+}
+
+#[test]
+fn the_ground_image_is_every_square_s_own_tile_at_its_corner() {
+    // With a cap above the distinct tiles nothing is substituted, so the
+    // composed library is exactly the undeduplicated ground.
+    let world = gradient_world();
+    let blue = rgba_block([0, 0, 255, 160], 50, 30);
+    let overlays = [Overlay {
+        origin: [3910, 610],
+        width: 50,
+        height: 30,
+        rgba: &blue,
+    }];
+    let exact = TerrainOptions {
+        library_cap: SQUARES,
+        ..options()
+    };
+    let ground = build(&world, &overlays, &exact);
+    assert_eq!(ground.stats.substituted_squares, 0);
+    let image = build_image(&world, &overlays, &exact);
+    let (origin, width, height) = Ground::bounds();
+    assert_eq!(
+        (image.origin, image.width, image.height),
+        (origin, width, height)
+    );
+    let (composed, w, h) = ground.compose();
+    assert_eq!((w, h), (width, height));
+    assert_eq!(image.indexed, composed);
+    // Index 0 only outside the squares.
+    let grid = HexGrid::default();
+    for (i, &index) in image.indexed.iter().enumerate().step_by(97) {
+        let x = origin[0] + (i % width as usize) as i32;
+        let y = origin[1] + (i / width as usize) as i32;
+        assert_eq!(
+            index == 0,
+            grid.pick_square([x, y], false).is_none(),
+            "({x}, {y})"
+        );
+    }
+    // The land's tallies agree with the library build's.
+    assert_eq!(image.stats.fallback_pixels, ground.stats.fallback_pixels);
+    assert_eq!(image.stats.cells_with_land, ground.stats.cells_with_land);
+    assert_eq!(image.stats.tiles_after, SQUARES);
+}
+
+#[test]
+fn the_ground_image_ignores_the_cap_and_the_jobs() {
+    let world = gradient_world();
+    let one = build_image(
+        &world,
+        &[],
+        &TerrainOptions {
+            library_cap: 8,
+            jobs: 1,
+            ..options()
+        },
+    );
+    let many = build_image(
+        &world,
+        &[],
+        &TerrainOptions {
+            library_cap: 3000,
+            jobs: 7,
+            library_method: LibraryMethod::GreedyMerge,
+            ..options()
+        },
+    );
+    assert_eq!(one.indexed, many.indexed);
+    // The library build at a small cap differs: the image is not deduplicated.
+    let small = build(
+        &world,
+        &[],
+        &TerrainOptions {
+            library_cap: 8,
+            ..options()
+        },
+    );
+    assert_ne!(small.compose().0, one.indexed);
+}
+
+#[test]
+fn a_blank_interior_ground_image_is_zero_where_nothing_is_drawn() {
+    let world = landless_world();
+    let blank = TerrainOptions {
+        blank_without_land: true,
+        dither_strength: 0.0,
+        ..options()
+    };
+    let rug = rgba_block([200, 40, 40, 255], 30, 20);
+    let overlays = [Overlay {
+        origin: [3900, 600],
+        width: 30,
+        height: 20,
+        rgba: &rug,
+    }];
+    let image = build_image(&world, &overlays, &blank);
+    let red = palette_map().nearest([200, 40, 40]);
+    let at = |x: i32, y: i32| {
+        image.indexed[((y - image.origin[1]) * image.width as i32 + (x - image.origin[0])) as usize]
+    };
+    assert_eq!(at(3910, 610), red);
+    assert_eq!(at(3700, 610), 0);
+    let painted = image.indexed.iter().filter(|&&i| i != 0).count();
+    assert_eq!(painted, 30 * 20);
+    assert_eq!(
+        image.stats.blank_squares,
+        build(&world, &overlays, &blank).stats.blank_squares
+    );
+}

@@ -256,6 +256,7 @@ fn elevation<'a>(t: &'a Town, level: usize, exterior: Option<ExteriorLevel>) -> 
         blocked_hexes: &[],
         interior: None,
         level: exterior,
+        backdrop: None,
     }
 }
 

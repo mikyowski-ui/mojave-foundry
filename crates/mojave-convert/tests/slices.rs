@@ -323,12 +323,33 @@ fn every_checked_in_layer_resolves() {
                     .map(String::from)
                     .collect()
             ),
+            // The Target B comparison's layers (`scripts/target-b.sh`): the
+            // same maps, the same stems (a split map's districts are not
+            // maps of the file).
+            (
+                "megaton-b".to_owned(),
+                vec!["megaton", "moriarty", "crater", "clinic"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            ),
+            (
+                "megaton-b-split".to_owned(),
+                vec!["megaton", "moriarty", "crater", "clinic"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            ),
             (
                 "springvale".to_owned(),
                 vec!["springva".to_owned(), "bandits".to_owned()]
             ),
             (
                 "super-duper-mart".to_owned(),
+                vec!["sdmart".to_owned(), "sdmartin".to_owned()]
+            ),
+            (
+                "super-duper-mart-b".to_owned(),
                 vec!["sdmart".to_owned(), "sdmartin".to_owned()]
             ),
         ])

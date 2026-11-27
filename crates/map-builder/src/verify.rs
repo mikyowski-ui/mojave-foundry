@@ -318,6 +318,13 @@ pub fn verify_layer(
                 }
                 report.maps_txt = true;
             }
+            // Target B (contracts 12): a map's backdrop index and its
+            // chunks, each read back with the engine's own parser.
+            Some("bkd") if path.starts_with("maps/") => {
+                vault_formats::backdrop::BackdropIndex::parse(bytes)
+                    .map_err(|e| BuildError::verify(path, e))?;
+            }
+            Some("bkc") => verify_backdrop_chunk(layer, path, bytes)?,
             _ => return Err(BuildError::verify(path, "is not a file this layer writes")),
         }
     }
@@ -1091,6 +1098,35 @@ fn check_critter_prototype(
             ));
         }
     }
+    Ok(())
+}
+
+/// A backdrop chunk, `maps/<map>/e<E>/<CX>_<CY>.bkc`: its map's index is
+/// in the layer and the chunk parses against it.
+fn verify_backdrop_chunk(
+    layer: &emit::ModLayer,
+    path: &str,
+    bytes: &[u8],
+) -> Result<(), BuildError> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let (stem, elevation) = match parts.as_slice() {
+        ["maps", stem, e, file] if file.ends_with(".bkc") && e.len() == 2 && e.starts_with('e') => {
+            match e[1..].parse::<u8>() {
+                Ok(elevation) => (*stem, elevation),
+                Err(_) => return Err(BuildError::verify(path, "is not a backdrop chunk path")),
+            }
+        }
+        _ => return Err(BuildError::verify(path, "is not a backdrop chunk path")),
+    };
+    let index_path = format!("maps/{stem}.bkd");
+    let index_bytes = layer
+        .files()
+        .get(&index_path)
+        .ok_or_else(|| BuildError::verify(path, format!("has no {index_path}")))?;
+    let index = vault_formats::backdrop::BackdropIndex::parse(index_bytes)
+        .map_err(|e| BuildError::verify(&index_path, e))?;
+    vault_formats::backdrop::BackdropChunk::parse(bytes, &index, elevation)
+        .map_err(|e| BuildError::verify(path, e))?;
     Ok(())
 }
 

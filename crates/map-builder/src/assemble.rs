@@ -19,7 +19,7 @@ use vault_formats::map::{MAX_OBJECTS, MapObject, ObjectDetail, ObjectState, Tile
 use vault_formats::pro::{BasicFlags, Category, LockFlags};
 use vault_formats::{Fid, Prototype};
 
-use crate::budget::{ART_CRITTERS, ART_MISC, ART_SCENERY, ART_TILES, BUILD_LISTS};
+use crate::budget::{ART_CRITTERS, ART_MISC, ART_SCENERY, ART_TILES, ART_WALLS, BUILD_LISTS};
 use crate::critters::{self, AI_TXT};
 use crate::exits::{DoorExit, STUB_ENTRY, STUB_EXIT_RADIUS, STUB_FLOOR_RADIUS};
 use crate::furniture::FurnitureReport;
@@ -40,12 +40,14 @@ use crate::{
 /// Records the top-level objects a placement just became (`objects[first..]`)
 /// in the exact reference-to-object map, and for a hidden placement sets
 /// the hidden flag on each and lists it.
+#[allow(clippy::too_many_arguments)]
 fn note_objects(
     objects: &mut [MapObject],
     first: usize,
     placement: &crate::Placement,
     level: u8,
     hidden: bool,
+    listed: bool,
     refs: &mut Vec<ObjectRef>,
     hidden_objects: &mut Vec<(String, u8, i32)>,
 ) {
@@ -54,6 +56,11 @@ fn note_objects(
             object.flags = BasicFlags(object.flags.0 | BasicFlags::HIDDEN.0);
         }
         let hex = object.hex.unwrap_or(placement.hex);
+        // Another district's scenery drawn as context is no object of
+        // this map's references.
+        if !listed {
+            continue;
+        }
         refs.push(ObjectRef {
             reference: placement.reference.clone(),
             elevation: level,
@@ -119,6 +126,47 @@ fn material(role: Role) -> Material {
         Role::Door | Role::Container => Material::Wood,
         _ => Material::Stone,
     }
+}
+
+/// The part of a placement's prototype key beyond its art, role and
+/// blocking: the catalogue's label, else (with clean descriptions) its
+/// display name.
+fn proto_extra(
+    options: &crate::BuildOptions,
+    placement: &crate::Placement,
+    extra: Option<&crate::loot_build::Extra>,
+) -> Option<String> {
+    match extra {
+        Some(x) => Some(x.label.clone()),
+        None if options.clean_descriptions => options
+            .display_names
+            .get(&placement.reference)
+            .map(|name| format!("\u{1}name {name}")),
+        None => None,
+    }
+}
+
+/// A prototype's name and description that never name a model path
+/// ([`crate::BuildOptions::clean_descriptions`]): the placement's display
+/// name, else a short text by its role.
+fn clean_text(options: &crate::BuildOptions, placement: &crate::Placement) -> (String, String) {
+    if let Some(name) = options
+        .display_names
+        .get(&placement.reference)
+        .map(|n| message_text(n, 128))
+        .filter(|n| !n.trim().is_empty())
+    {
+        return (name.clone(), format!("{name}."));
+    }
+    let (name, description) = match placement.role {
+        Role::WallStrip => ("Wall", "A wall."),
+        Role::Scenery => ("Scenery", "Part of the surroundings."),
+        Role::Door => ("Door", "A door."),
+        Role::Container => ("Container", "A container."),
+        Role::Item => ("Item", "An item."),
+        Role::FloorPiece => ("Floor", "The floor."),
+    };
+    (name.to_owned(), description.to_owned())
 }
 
 /// The AI packet for this layer's critters, and a note when it fell back.
@@ -309,6 +357,7 @@ pub(crate) fn build(input: &BuildInput) -> Result<Built, BuildError> {
                 blocked_hexes: input.blocked_hexes,
                 interior,
                 level: options.level.take(),
+                backdrop: options.backdrop.take(),
             }],
             entrance_elevation: None,
             cells: input.cells,
@@ -331,7 +380,61 @@ pub(crate) fn build(input: &BuildInput) -> Result<Built, BuildError> {
         objects: map.objects,
         loot: built.loot,
         furniture: map.furniture,
+        backdrop: map.backdrop,
     })
+}
+
+/// A district map's account: its counts and its seams, by elevation and
+/// destination.
+fn district_report(
+    plans: &[crate::plan::MapPlan],
+    m: usize,
+    d: &crate::plan::DistrictState,
+) -> crate::districts::DistrictReport {
+    use crate::districts::{SeamCrossing, SeamReport};
+    let plan = &plans[m];
+    let counts: Vec<_> = plan.elevations.iter().map(|e| e.district_counts).collect();
+    let mut seams: BTreeMap<(u8, usize), SeamReport> = BTreeMap::new();
+    for (e, elevation) in plan.elevations.iter().enumerate() {
+        for link in elevation
+            .links
+            .iter()
+            .filter(|l| l.kind == crate::LinkKind::Seam)
+        {
+            let (dm, _, hex, facing) = link.to;
+            let to = plans[dm].district.as_ref().map_or(0, |x| x.build.index);
+            seams
+                .entry((e as u8, to))
+                .or_insert_with(|| SeamReport {
+                    elevation: e as u8,
+                    to_district: to,
+                    to_file: format!("maps/{}.map", plans[dm].stem),
+                    to_number: plans[dm].number,
+                    crossings: Vec::new(),
+                })
+                .crossings
+                .push(SeamCrossing {
+                    grid_hexes: link.grid.clone(),
+                    arrival_hex: hex,
+                    arrival_orientation: facing,
+                });
+        }
+    }
+    crate::districts::DistrictReport {
+        split: d.build.split.name.clone(),
+        index: d.build.index,
+        owned_walkable: counts.iter().map(|c| c.owned_walkable).collect(),
+        clipped: counts.iter().map(|c| c.clipped).collect(),
+        foreign_walkable: counts.iter().map(|c| c.foreign).collect(),
+        unowned_walkable: counts.iter().map(|c| c.unowned).collect(),
+        owned_hexes: d.owned_hexes,
+        context_hexes: d.context_hexes,
+        blanked_squares: d.blanked_squares,
+        dropped_placements: counts.iter().map(|c| c.dropped).sum(),
+        context_placements: counts.iter().map(|c| c.context).sum(),
+        other_critters: d.other_critters.clone(),
+        seams: seams.into_values().collect(),
+    }
 }
 
 /// A stub map planned for a door leading outside the build.
@@ -599,7 +702,10 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                         .tiles
                         .iter()
                         .map(|tile| {
-                            elevation.input.interior.is_some() && tile.iter().all(|p| *p == 0)
+                            // A painted elevation writes no tile at all.
+                            elevation.input.backdrop.is_some()
+                                || (elevation.input.interior.is_some()
+                                    && tile.iter().all(|p| *p == 0))
                         })
                         .collect()
                 })
@@ -633,6 +739,15 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         .entry(ART_SCENERY)
         .or_default()
         .push("invisible blocker".into());
+    let any_backdrop = plans
+        .iter()
+        .any(|p| p.elevations.iter().any(|e| e.input.backdrop.is_some()));
+    if any_backdrop {
+        new_labels
+            .entry(ART_WALLS)
+            .or_default()
+            .push("backdrop wall blocker".into());
+    }
     let any_grid = plans.iter().any(|p| {
         p.elevations
             .iter()
@@ -689,6 +804,12 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     let blocker_fid = builder.add_marker(ART_SCENERY)?;
     let exit_fid = if any_grid {
         Some(builder.add_marker(ART_MISC)?)
+    } else {
+        None
+    };
+    // Target B: one placeholder wall art entry for every wall blocker.
+    let wall_fid = if any_backdrop {
+        Some(builder.add_marker(ART_WALLS)?)
     } else {
         None
     };
@@ -825,7 +946,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     placement.art,
                     placement.role,
                     blocking,
-                    extra.as_ref().map(|x| x.label.clone()),
+                    proto_extra(&plan.input.options, placement, extra.as_ref()),
                 );
                 if map_protos.contains_key(&key) {
                     continue;
@@ -833,9 +954,15 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 let role = placement.role;
                 let fid = art_fid[m][e][placement.art];
                 let flags = object_flags(role, blocking);
-                let source = message_text(&elevation.input.art[placement.art].source, 48);
-                let name = format!("{} ({source})", role.label());
-                let description = format!("Converted from {source}.");
+                let (name, description) = if plan.input.options.clean_descriptions {
+                    clean_text(&plan.input.options, placement)
+                } else {
+                    let source = message_text(&elevation.input.art[placement.art].source, 48);
+                    (
+                        format!("{} ({source})", role.label()),
+                        format!("Converted from {source}."),
+                    )
+                };
                 let common = |pid, message_base| ProtoCommon {
                     pid,
                     fid,
@@ -905,6 +1032,28 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         "Impassable ground",
         "You cannot go that way.",
     )?;
+    // Target B: one wall prototype, blocking movement, sight and shots as
+    // a blocking wall strip does; the backdrop draws it.
+    let wall_blocker = match wall_fid {
+        Some(fid) => {
+            let (prototype, file) = builder.lists.add_prototype_file(
+                &mut builder.layer,
+                Category::Wall,
+                |pid, message_base| ProtoCommon {
+                    pid,
+                    fid,
+                    message_base,
+                    flags: object_flags(Role::WallStrip, true),
+                    material: Material::Stone,
+                },
+                proto::wall,
+                "Wall",
+                "A wall.",
+            )?;
+            Some((prototype, file, fid))
+        }
+        None => None,
+    };
     let exit_flags = ObjectFlags::DECAL.bits();
     if let Some(exit_fid) = exit_fid {
         // Exit grids are misc PIDs 16 to 23 by number: a base list that
@@ -1015,6 +1164,10 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     // numbered after every real map.
     let mut stubs: Vec<Stub> = Vec::new();
     let mut stub_number = numbers.iter().copied().max().unwrap_or(first_number);
+    // Stub indexes count on over maps whose stems share their first four
+    // letters (the districts of one split, `megaton` and `megaton2`), so
+    // their stubs never collide; a map alone counts from 0 as before.
+    let mut next_stub: BTreeMap<String, usize> = BTreeMap::new();
     for (m, plan) in plans.iter().enumerate() {
         let mut doors: BTreeMap<String, (usize, Vec<usize>)> = BTreeMap::new();
         for (e, elevation) in plan.elevations.iter().enumerate() {
@@ -1025,7 +1178,8 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 }
             }
         }
-        for (index, (door, (e, exits))) in doors.into_iter().enumerate() {
+        for (door, (e, exits)) in doors {
+            let index = crate::names::next_stub_index(&mut next_stub, &plan.stem);
             stub_number = stub_number
                 .checked_add(1)
                 .ok_or_else(|| BuildError::Input("map numbers overflow".into()))?;
@@ -1123,6 +1277,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                         placement,
                         level,
                         hidden,
+                        !elevation.context_refs.contains(&placement.reference),
                         &mut object_refs,
                         &mut hidden_objects,
                     );
@@ -1137,7 +1292,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     placement.art,
                     placement.role,
                     blocking,
-                    extra.as_ref().map(|x| x.label.clone()),
+                    proto_extra(&plan.input.options, placement, extra.as_ref()),
                 )];
                 if let Some(loot) = loot.as_mut() {
                     counts.named_placements +=
@@ -1157,6 +1312,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                             placement,
                             level,
                             hidden,
+                            !elevation.context_refs.contains(&placement.reference),
                             &mut object_refs,
                             &mut hidden_objects,
                         );
@@ -1187,9 +1343,22 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     placement,
                     level,
                     hidden,
+                    !elevation.context_refs.contains(&placement.reference),
                     &mut object_refs,
                     &mut hidden_objects,
                 );
+            }
+            if let Some((wall, _, fid)) = &wall_blocker {
+                for hex in &elevation.wall_hexes {
+                    objects.push(plain_object(
+                        take_id(),
+                        wall.pid,
+                        *fid,
+                        *hex,
+                        level,
+                        wall.flags,
+                    ));
+                }
             }
             for hex in &elevation.border {
                 objects.push(plain_object(
@@ -1503,13 +1672,21 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             .map_err(|e| BuildError::emit(map_file.clone(), e))?;
         map.header.entry_elevation = plan.entrance_elevation as u8;
         for (e, elevation) in plan.elevations.iter().enumerate() {
+            let blank = elevation.blank_squares.as_deref();
             map.tiles[e] = Some(
                 elevation
                     .input
                     .ground
                     .squares
                     .iter()
-                    .map(|library| tile_word(floor_of(&tile_index[m][e], *library)))
+                    .enumerate()
+                    .map(|(square, library)| {
+                        if blank.is_some_and(|b| b[square]) {
+                            tile_word(BLANK_TILE)
+                        } else {
+                            tile_word(floor_of(&tile_index[m][e], *library))
+                        }
+                    })
                     .collect(),
             );
         }
@@ -1526,6 +1703,36 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         )?;
         report.map_file = format!("maps/{map_file}");
         report.map_number = plan.number;
+        let mut backdrop = None;
+        if let Some((wall, file, fid)) = &wall_blocker
+            && plan.elevations.iter().any(|e| e.input.backdrop.is_some())
+        {
+            backdrop = Some(crate::BackdropReport {
+                blocker_pid: wall.pid,
+                blocker_file: file.clone(),
+                art_fid: fid.0,
+                art_entry: usize::from(fid.base()),
+                blockers: plan.elevations.iter().map(|e| e.wall_hexes.len()).collect(),
+                skipped_on_doors: plan.elevations.iter().map(|e| e.walls_on_doors).sum(),
+                elevations: plan
+                    .elevations
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.input.backdrop.is_some())
+                    .map(|(e, _)| e as u8)
+                    .collect(),
+                tiles_not_written: plan
+                    .elevations
+                    .iter()
+                    .filter(|e| e.input.backdrop.is_some())
+                    .map(|e| e.input.ground.tiles.len())
+                    .sum(),
+            });
+        }
+        let district = plan
+            .district
+            .as_ref()
+            .map(|d| district_report(&plans, m, d));
         built_maps.push(BuiltMap {
             file: format!("maps/{map_file}"),
             number: plan.number,
@@ -1537,6 +1744,8 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             objects: object_refs,
             report,
             furniture,
+            district,
+            backdrop,
         });
     }
 
@@ -1628,6 +1837,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                         match link.kind {
                             crate::LinkKind::Door => "door",
                             crate::LinkKind::Stairs => "stairs",
+                            crate::LinkKind::Seam => "seam",
                         },
                         link.from,
                         plans[dm].stem

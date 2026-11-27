@@ -118,7 +118,7 @@ pub enum CueKind {
 impl From<LinkKind> for CueKind {
     fn from(kind: LinkKind) -> Self {
         match kind {
-            LinkKind::Door => CueKind::Door,
+            LinkKind::Door | LinkKind::Seam => CueKind::Door,
             LinkKind::Stairs => CueKind::Stairs,
         }
     }
@@ -490,6 +490,10 @@ pub(crate) fn draw(plans: &mut [MapPlan<'_>], builder: &LayerBuilder) -> Drawn {
         let mut left = options.max_tiles;
         let several = plan.elevations.len() > 1;
         for (e, elevation) in plan.elevations.iter().enumerate() {
+            // A painted elevation has no floor tiles to mark.
+            if elevation.input.backdrop.is_some() {
+                continue;
+            }
             let mut cues = Vec::new();
             let mut keep = BTreeSet::new();
             for link in &elevation.links {
@@ -585,6 +589,7 @@ pub(crate) fn inputs<'c>(
                             blocked_hexes: input.blocked_hexes,
                             interior: input.interior.clone(),
                             level: input.level.clone(),
+                            backdrop: input.backdrop.clone(),
                         }
                     })
                 })

@@ -15,10 +15,15 @@ use crate::EmitError;
 use std::collections::BTreeMap;
 use std::path::Path;
 use vault_formats::VfsPath;
+use vault_formats::fid::{ART_DIRECTORIES, CRITTER_CATEGORY, HEAD_CATEGORY};
 use vault_formats::mod_manifest::{
-    GlobalScriptRegistration, HookRegistration, MANIFEST, MAP_NUMBERS, MOD_API, MapRegistration,
-    ModManifest, ModRegistry, README, ScriptRegistration, write_mod_folder,
+    ART_INDEXES, ArtRegistration, CAPPED_ART_INDEXES, GlobalScriptRegistration, HookRegistration,
+    MANIFEST, MAP_NUMBERS, MOD_API, MapRegistration, ModManifest, ModRegistry, PROTO_INDEXES,
+    ProtoRegistration, README, ScriptRegistration, TileRemapRegistration, is_list_name,
+    write_mod_folder,
 };
+use vault_formats::pro::Category;
+use vault_formats::tile_remap::TileRemap;
 use vault_formats::{LstKind, LstTable};
 
 /// A mod layer in memory.
@@ -71,6 +76,14 @@ impl ModLayer {
     /// the canonical lowercase form). The folder's own manifest and README
     /// cannot be added.
     pub fn insert(&mut self, path: &str, bytes: Vec<u8>) -> Result<(), EmitError> {
+        let canonical = self.check_insert(path)?;
+        self.files.insert(canonical, bytes);
+        Ok(())
+    }
+
+    /// What [`ModLayer::insert`] checks, without inserting: the canonical
+    /// path, or the refusal `insert` would give.
+    pub(crate) fn check_insert(&self, path: &str) -> Result<String, EmitError> {
         let canonical = VfsPath::new(path).map_err(|error| EmitError::Path {
             path: path.into(),
             message: error.to_string(),
@@ -94,8 +107,7 @@ impl ModLayer {
                 message: format!("{other} needs it as a file and a folder"),
             });
         }
-        self.files.insert(canonical, bytes);
-        Ok(())
+        Ok(canonical)
     }
 
     /// The first file, in path order, that is a folder of `canonical` or
@@ -233,6 +245,234 @@ impl ModLayer {
         })
     }
 
+    /// Remove every file whose canonical path `drop` selects (a writer
+    /// replacing its own earlier output, such as `backdrop::write`).
+    pub(crate) fn remove_where(&mut self, drop: impl Fn(&str) -> bool) {
+        self.files.retain(|path, _| !drop(path));
+    }
+
+    /// Register `art/<directory>/<file>` as row `index` of art category
+    /// `category`'s resolved list (`[[art]]`, `docs/extended-art-namespaces.md`
+    /// section 3.4 at the pin), without replacing the list file. The FID of
+    /// the row is [`crate::art_fid`]`(category, index)`.
+    ///
+    /// Refused (`EmitError::Manifest`, the layer unchanged): a category
+    /// above 10; a `file` that is not a single list name of 1 to 12 bytes
+    /// without space, comma, semicolon, TAB or folder (`mf000001.frm` is
+    /// exactly 12); an index above 16,777,215, or above 4095 for critters
+    /// and heads; a file not yet in the layer (add it first); an index
+    /// inside the layer's own `art/<directory>/<directory>.lst` when it
+    /// ships one (the engine wants an index at least the served list's
+    /// length; a base list the layer does not replace is not known here);
+    /// and a (category, index) registered twice. File names are
+    /// lowercased. [`ModLayer::write`] checks the same again.
+    pub fn register_art(&mut self, category: u8, file: &str, index: u32) -> Result<(), EmitError> {
+        let row = ArtRegistration {
+            category,
+            file: file.to_ascii_lowercase(),
+            index,
+        };
+        self.check_art(&row)?;
+        self.amend(|manifest| manifest.art.push(row))
+    }
+
+    /// Register `proto/<directory>/<file>` as prototype entry `index`
+    /// (one-based) of `category` (`[[protos]]`), without replacing the
+    /// prototype list; its PID is `category << 24 | index`
+    /// ([`crate::proto::pid`]).
+    ///
+    /// Refused (`EmitError::Manifest`, the layer unchanged): a `file` that
+    /// is not a `.pro` name without a space or folder; an index of 0 or
+    /// above 16,777,215; a file not yet in the layer; a file whose stored
+    /// PID (its first four bytes, big-endian) is not that PID; an index at
+    /// or below the row count of the layer's own
+    /// `proto/<directory>/<directory>.lst` when it ships one; and a
+    /// (category, index) registered twice. [`ModLayer::write`] checks the
+    /// same again.
+    pub fn register_proto(
+        &mut self,
+        category: Category,
+        file: &str,
+        index: u32,
+    ) -> Result<(), EmitError> {
+        let row = ProtoRegistration {
+            category: category as u8,
+            file: file.to_ascii_lowercase(),
+            index,
+        };
+        self.check_proto(&row)?;
+        self.amend(|manifest| manifest.protos.push(row))
+    }
+
+    /// Register the `VTLX` sidecar at layer path `file` as the tile remap of
+    /// `maps/<map>` (`[[tile_remap]]`). Both must already be in the layer,
+    /// and the sidecar must read back through the engine's
+    /// `TileRemap::parse` ([`crate::tile_remap::bytes`] writes one).
+    /// Refused (`EmitError::Manifest`, the layer unchanged): a `map` that
+    /// is not a `.map` file name without a folder, either file missing, a
+    /// sidecar that does not parse, and a second remap for one map.
+    /// [`ModLayer::write`] checks the same again.
+    pub fn add_tile_remap(&mut self, map: &str, file: &str) -> Result<(), EmitError> {
+        let path = VfsPath::new(file).map_err(|error| EmitError::Path {
+            path: file.into(),
+            message: error.to_string(),
+        })?;
+        let row = TileRemapRegistration {
+            map: map.to_ascii_lowercase(),
+            file: path.as_str().to_owned(),
+        };
+        self.check_tile_remap(&row)?;
+        self.amend(|manifest| manifest.tile_remaps.push(row))
+    }
+
+    /// The rows of the layer's own list file at `path`, if it ships one.
+    fn own_rows(&self, path: &str, kind: LstKind) -> Result<Option<usize>, EmitError> {
+        self.files
+            .get(path)
+            .map(|bytes| Ok(LstTable::parse(bytes, kind)?.entries().len()))
+            .transpose()
+    }
+
+    fn check_art(&self, row: &ArtRegistration) -> Result<(), EmitError> {
+        let bad = |message: String| Err(EmitError::Manifest(format!("[[art]]: {message}")));
+        let Some(directory) = ART_DIRECTORIES.get(usize::from(row.category)) else {
+            return bad(format!("art category {} is outside 0 to 10", row.category));
+        };
+        if !is_list_name(&row.file) {
+            return bad(format!(
+                "{:?} is not a single list name of 1 to 12 bytes without space, comma, \
+                 semicolon, TAB or folder",
+                row.file
+            ));
+        }
+        let capped = matches!(row.category, CRITTER_CATEGORY | HEAD_CATEGORY);
+        let range = if capped {
+            CAPPED_ART_INDEXES
+        } else {
+            ART_INDEXES
+        };
+        if !range.contains(&row.index) {
+            return bad(format!(
+                "{directory} row {} is outside {} to {}",
+                row.index,
+                range.start(),
+                range.end()
+            ));
+        }
+        let path = format!("art/{directory}/{}", row.file);
+        if !self.files.contains_key(&path) {
+            return bad(format!(
+                "{directory} row {} names {path}, which is not in the layer",
+                row.index
+            ));
+        }
+        let list = format!("art/{directory}/{directory}.lst");
+        if let Some(rows) = self.own_rows(&list, LstKind::Art)?
+            && (row.index as usize) < rows
+        {
+            return bad(format!(
+                "{directory} row {} is inside the layer's {list} ({rows} rows)",
+                row.index
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_proto(&self, row: &ProtoRegistration) -> Result<(), EmitError> {
+        let bad = |message: String| Err(EmitError::Manifest(format!("[[protos]]: {message}")));
+        let category = Category::from_pid(u32::from(row.category) << 24)
+            .map_err(|error| EmitError::Manifest(format!("[[protos]]: {error}")))?;
+        let directory = category.directory();
+        let valid = row.file.ends_with(".pro")
+            && !row.file.contains(['/', '\\', ' '])
+            && VfsPath::new(&row.file).is_ok();
+        if !valid {
+            return bad(format!(
+                "{:?} is not a .pro file name without a space or folder",
+                row.file
+            ));
+        }
+        if !PROTO_INDEXES.contains(&row.index) {
+            return bad(format!(
+                "{directory} entry {} is outside {} to {}",
+                row.index,
+                PROTO_INDEXES.start(),
+                PROTO_INDEXES.end()
+            ));
+        }
+        let pid = (u32::from(row.category) << 24) | row.index;
+        let path = format!("proto/{directory}/{}", row.file);
+        let Some(bytes) = self.files.get(&path) else {
+            return bad(format!(
+                "{directory} entry {} names {path}, which is not in the layer",
+                row.index
+            ));
+        };
+        let stored = bytes
+            .get(..4)
+            .map(|word| u32::from_be_bytes([word[0], word[1], word[2], word[3]]));
+        if stored != Some(pid) {
+            return bad(format!(
+                "{path} stores PID {}, and entry {} of {directory} is {pid:#010x}",
+                stored.map_or("none".into(), |pid| format!("{pid:#010x}")),
+                row.index
+            ));
+        }
+        let list = format!("proto/{directory}/{directory}.lst");
+        if let Some(rows) = self.own_rows(&list, LstKind::Prototype)?
+            && (row.index as usize) <= rows
+        {
+            return bad(format!(
+                "{directory} entry {} is inside the layer's {list} ({rows} rows)",
+                row.index
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_tile_remap(&self, row: &TileRemapRegistration) -> Result<(), EmitError> {
+        let bad = |message: String| Err(EmitError::Manifest(format!("[[tile_remap]]: {message}")));
+        let valid = row.map.ends_with(".map")
+            && !row.map.contains(['/', '\\'])
+            && VfsPath::new(&row.map).is_ok();
+        if !valid {
+            return bad(format!(
+                "{:?} is not a .map file name without a folder",
+                row.map
+            ));
+        }
+        let map = format!("maps/{}", row.map);
+        if !self.files.contains_key(&map) {
+            return bad(format!("{map} is not in the layer"));
+        }
+        let Some(sidecar) = self.files.get(&row.file) else {
+            return bad(format!(
+                "the remap of {map}, {}, is not in the layer",
+                row.file
+            ));
+        };
+        TileRemap::parse(sidecar).map_err(|error| {
+            EmitError::Manifest(format!("[[tile_remap]]: {}: {error}", row.file))
+        })?;
+        Ok(())
+    }
+
+    /// What [`ModLayer::write`] checks about `[[art]]`, `[[protos]]` and
+    /// `[[tile_remap]]`: what registration checked, against the files the
+    /// layer holds now.
+    fn check_rows(&self) -> Result<(), EmitError> {
+        for row in &self.manifest.art {
+            self.check_art(row)?;
+        }
+        for row in &self.manifest.protos {
+            self.check_proto(row)?;
+        }
+        for row in &self.manifest.tile_remaps {
+            self.check_tile_remap(row)?;
+        }
+        Ok(())
+    }
+
     /// What [`ModLayer::write`] checks about scripts: every registered file
     /// is in the layer, no registered index is a row of the layer's own
     /// `scripts/scripts.lst`, and every hook's procedure is in its program.
@@ -312,6 +552,7 @@ impl ModLayer {
             .map(|(path, bytes)| (path.clone(), bytes.clone()))
             .collect();
         self.check_scripts()?;
+        self.check_rows()?;
         self.prepare(dir)?;
         write_mod_folder(dir, &self.manifest, &files).map_err(|error| EmitError::io(dir, error))
     }

@@ -130,6 +130,7 @@ fn elevation(scene: &Scene) -> ElevationInput<'_> {
         blocked_hexes: &scene.blocked,
         interior: scene.options.interior.clone(),
         level: None,
+        backdrop: None,
     }
 }
 
@@ -689,6 +690,7 @@ fn tower_maps(t: &Tower) -> Vec<MapInput<'_>> {
                     blocked_hexes: &[],
                     interior: Some(t.split.floors[*f].interior_build(&SplitOptions::default())),
                     level: None,
+                    backdrop: None,
                 })
                 .collect(),
             entrance_elevation: None,

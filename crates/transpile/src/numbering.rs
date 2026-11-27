@@ -467,6 +467,29 @@ pub fn number(
             .find(|o| !o.presence)
             .or_else(|| placement.of_reference(form).next())
             .cloned();
+        // One slot per reference: a reference placed (not as a presence
+        // copy) on several maps, such as two districts of a split source
+        // that both list it, keeps the first.
+        let maps: BTreeSet<&str> = placement
+            .of_reference(form)
+            .filter(|o| !o.presence && !o.marker)
+            .map(|o| o.map.as_str())
+            .collect();
+        if maps.len() > 1 {
+            diags.push(
+                Diag::warning(
+                    Category::RefOutsideSlice,
+                    format!(
+                        "placed on {} maps ({}); its slot is the one on {}: a split source places \
+                         each reference on the district owning it",
+                        maps.len(),
+                        maps.iter().copied().collect::<Vec<_>>().join(", "),
+                        placed.as_ref().map_or("none", |p| p.map.as_str())
+                    ),
+                )
+                .about(form.to_string()),
+            );
+        }
         slots.insert(
             form.clone(),
             RefSlot {

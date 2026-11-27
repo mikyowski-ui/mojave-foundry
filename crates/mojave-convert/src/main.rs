@@ -153,6 +153,18 @@ struct Mode {
     /// foreground_kerb_narrow, narrow_width_hexes, ground_calm, mark_links.
     #[arg(long, value_name = "KEY=VALUE")]
     readability: Vec<String>,
+    /// How static architecture is drawn: tiles (Target A, the default) or
+    /// backdrop (Target B). Wins over the slice's and the layer's
+    /// `render_target`.
+    #[arg(long, value_name = "tiles|backdrop")]
+    render_target: Option<String>,
+    /// A backdrop setting, KEY=VALUE (repeatable; wins over the `[backdrop]`
+    /// tables; needs the backdrop target): chunk_size, ceiling_cut_z (a
+    /// height, 0 or off), fade, fade_kerb_z, lower_level_dim,
+    /// lower_level_desaturate, ambient_lift, shadow_floor, floor_calm,
+    /// clean_descriptions, extended_art.
+    #[arg(long, value_name = "KEY=VALUE")]
+    backdrop: Vec<String>,
 }
 
 impl Common {
@@ -168,6 +180,24 @@ impl Common {
         // Checked now, before any stage runs.
         mojave_convert::readability::Readability::from_spec(&inputs.readability_cli)
             .map_err(|e| ConvertError::stage("arguments", e))?;
+        if let Some(text) = &mode.render_target {
+            inputs.render_target_cli = Some(
+                text.parse::<mojave_convert::target_b::RenderTarget>()
+                    .map_err(|e| {
+                        ConvertError::stage("arguments", format!("--render-target: {e}"))
+                    })?,
+            );
+        }
+        for text in &mode.backdrop {
+            let one = mojave_convert::target_b::BackdropSpec::parse_assignment(text)
+                .map_err(|e| ConvertError::stage("arguments", e))?;
+            inputs.backdrop_cli = inputs.backdrop_cli.over(&one);
+        }
+        mojave_convert::target_b::Backdrop::from_spec(&inputs.backdrop_cli)
+            .map_err(|e| ConvertError::stage("arguments", e))?;
+        // The settings themselves, with the flags over each map's own, are
+        // checked by `Inputs::check_mode`, which every stage that builds
+        // maps (and `estimate`) calls before it starts.
         if let Some(name) = &mode.declutter {
             if !mojave_convert::declutter::PROFILES.contains(&name.as_str()) {
                 return Err(ConvertError::stage(

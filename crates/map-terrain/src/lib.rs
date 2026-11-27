@@ -34,6 +34,11 @@
 //!    Oklab thumbnails with medoid representatives or a greedy merge
 //!    ([`LibraryMethod`]), then a seam-aware choice per square.
 //!
+//! **One image.** [`build_ground_image`] runs steps 1 to 4 through the
+//! same code and paints every square's own tile into one indexed image of
+//! map screen space ([`GroundImage`]) instead of deduplicating: the ground
+//! of a painted backdrop (`docs/contracts.md` section 12).
+//!
 //! **Tile shape.** Square `q`'s tile is the 80 × 36 box at
 //! `square_corner(q, false)`; a box pixel belongs to `q` exactly when
 //! `pick_square` returns `q`, and every other pixel is index 0.
@@ -600,6 +605,260 @@ pub fn build_ground_from(
     overlays: &[Overlay],
     options: &TerrainOptions,
 ) -> Result<Ground, TerrainError> {
+    let evaluated = evaluate(
+        source,
+        window,
+        sampler,
+        projection,
+        calibration,
+        map,
+        overlays,
+        options,
+    )?;
+    let Evaluated {
+        land,
+        repeat,
+        phase_period,
+        grid,
+        tiles,
+        fallback_pixels,
+        missing_texture_pixels,
+        defaulted_texture_pixels,
+        blank_squares,
+        load_time,
+        evaluate_time,
+    } = evaluated;
+    let blank_count = blank_squares.iter().filter(|&&b| b).count();
+
+    let started = Instant::now();
+    let shape = square_shape(grid, 5050);
+    // Blank squares form one class past the phase classes, so the blank
+    // tile is never substituted for a drawn one nor by one.
+    let blank_class = phase_period[0] * phase_period[1];
+    let class_of: Vec<usize> = (0..SQUARES)
+        .map(|q| {
+            if blank_squares.get(q).copied().unwrap_or(false) {
+                return blank_class;
+            }
+            let (s, t) = (99 - q % 100, q / 100);
+            (s % phase_period[0]) * phase_period[1] + t % phase_period[1]
+        })
+        .collect();
+    let library = library::build(
+        tiles,
+        &class_of,
+        &shape,
+        options.library_cap,
+        options.library_method,
+        options.cluster_iterations,
+        options.seam_weight,
+        map,
+        options.jobs,
+    );
+    let mut library = library;
+    if blank_count > 0 {
+        settle_blank_tile(&mut library.tiles, &mut library.squares, &blank_squares);
+    }
+    let deduplicate_time = started.elapsed();
+
+    let stats = GroundStats {
+        tiles_before: SQUARES,
+        distinct_tiles: library.distinct,
+        exact_duplicates: SQUARES - library.distinct,
+        clusters: library.clusters,
+        texture_repeat_used: repeat as f32,
+        phase_period,
+        tiles_after: library.tiles.len(),
+        substituted_squares: library.substituted,
+        mean_substitution_error: library.mean_error,
+        worst_substitution_error: library.worst_error,
+        fallback_pixels,
+        blank_squares: blank_count,
+        missing_texture_pixels,
+        missing_texture_layers: land.missing_layers,
+        unnamed_texture_layers: land.unnamed_layers,
+        borrowed_base_layers: land.borrowed_bases,
+        defaulted_texture_pixels,
+        defaulted_texture_layers: land.defaulted_layers,
+        textures_loaded: land.textures_loaded,
+        textures_missing: land.textures_missing,
+        cells_with_land: land.cells_with_land,
+        cells_without_land: land.cells_without_land,
+        load_time,
+        evaluate_time,
+        deduplicate_time,
+    };
+    Ok(Ground {
+        tiles: library.tiles,
+        squares: library.squares,
+        blank_squares,
+        stats,
+    })
+}
+
+/// The ground of one map as one indexed image in map screen space
+/// (`docs/contracts.md` section 12.2), for a painted backdrop instead of a
+/// tile library: pixel `(0, 0)` is at `origin`, row-major, index 0 where
+/// there is no ground (outside every square, or not drawn under
+/// [`TerrainOptions::blank_without_land`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroundImage {
+    /// Map screen position of pixel `(0, 0)`: [`Ground::bounds`]'s origin.
+    pub origin: [i32; 2],
+    pub width: u32,
+    pub height: u32,
+    /// `width * height` palette indexes.
+    pub indexed: Vec<u8>,
+    /// The land's tallies, as [`build_ground`] reports them. Nothing is
+    /// deduplicated: `distinct_tiles`, `tiles_after` and `tiles_before` are
+    /// the 10,000 squares, and the substitution figures are 0.
+    pub stats: GroundStats,
+}
+
+/// [`build_ground`]'s ground as one image ([`GroundImage`]) instead of a
+/// tile library: the same per-pixel evaluation (land layers, vertex colour,
+/// relief, tone, overlays in order, ordered dither at absolute coordinates)
+/// through the same code, so each pixel holds exactly the index the
+/// undeduplicated tile of its square holds there. `options.library_cap`,
+/// `library_method`, `cluster_iterations` and `seam_weight` are not used
+/// (but are still validated). The result does not depend on `jobs`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_ground_image(
+    mir: &Mir,
+    worldspace: &str,
+    window: &MapWindow,
+    sampler: &GroundSampler,
+    projection: &Projection,
+    calibration: &Calibration,
+    map: &PaletteMap,
+    overlays: &[Overlay],
+    options: &TerrainOptions,
+) -> Result<GroundImage, TerrainError> {
+    let source = MirLand { mir, worldspace };
+    build_ground_image_from(
+        &source,
+        window,
+        sampler,
+        projection,
+        calibration,
+        map,
+        overlays,
+        options,
+    )
+}
+
+/// [`build_ground_image`] over any [`LandSource`].
+#[allow(clippy::too_many_arguments)]
+pub fn build_ground_image_from(
+    source: &dyn LandSource,
+    window: &MapWindow,
+    sampler: &GroundSampler,
+    projection: &Projection,
+    calibration: &Calibration,
+    map: &PaletteMap,
+    overlays: &[Overlay],
+    options: &TerrainOptions,
+) -> Result<GroundImage, TerrainError> {
+    let evaluated = evaluate(
+        source,
+        window,
+        sampler,
+        projection,
+        calibration,
+        map,
+        overlays,
+        options,
+    )?;
+    let (origin, width, height) = Ground::bounds();
+    let (w, h) = (i64::from(width), i64::from(height));
+    let mut indexed = vec![0u8; (w * h) as usize];
+    for (q, tile) in evaluated.tiles.iter().enumerate() {
+        let Some(corner) = evaluated.grid.square_corner(q as i32, false) else {
+            continue;
+        };
+        let x0 = corner[0] - i64::from(origin[0]);
+        let y0 = corner[1] - i64::from(origin[1]);
+        for py in 0..i64::from(TILE_HEIGHT) {
+            let y = y0 + py;
+            if !(0..h).contains(&y) {
+                continue;
+            }
+            for px in 0..i64::from(TILE_WIDTH) {
+                let x = x0 + px;
+                let index = tile[(py * i64::from(TILE_WIDTH) + px) as usize];
+                if index != 0 && (0..w).contains(&x) {
+                    indexed[(y * w + x) as usize] = index;
+                }
+            }
+        }
+    }
+    let land = &evaluated.land;
+    let stats = GroundStats {
+        tiles_before: SQUARES,
+        distinct_tiles: SQUARES,
+        exact_duplicates: 0,
+        clusters: 0,
+        texture_repeat_used: evaluated.repeat as f32,
+        phase_period: evaluated.phase_period,
+        tiles_after: SQUARES,
+        substituted_squares: 0,
+        mean_substitution_error: 0.0,
+        worst_substitution_error: 0.0,
+        fallback_pixels: evaluated.fallback_pixels,
+        blank_squares: evaluated.blank_squares.iter().filter(|&&b| b).count(),
+        missing_texture_pixels: evaluated.missing_texture_pixels,
+        missing_texture_layers: land.missing_layers,
+        unnamed_texture_layers: land.unnamed_layers,
+        borrowed_base_layers: land.borrowed_bases,
+        defaulted_texture_pixels: evaluated.defaulted_texture_pixels,
+        defaulted_texture_layers: land.defaulted_layers,
+        textures_loaded: land.textures_loaded,
+        textures_missing: land.textures_missing,
+        cells_with_land: land.cells_with_land,
+        cells_without_land: land.cells_without_land,
+        load_time: evaluated.load_time,
+        evaluate_time: evaluated.evaluate_time,
+        deduplicate_time: Duration::ZERO,
+    };
+    Ok(GroundImage {
+        origin,
+        width,
+        height,
+        indexed,
+        stats,
+    })
+}
+
+/// Every square's own tile, before deduplication, with the land's tallies:
+/// the shared first half of [`build_ground_from`] and
+/// [`build_ground_image_from`], so the two cannot drift.
+struct Evaluated {
+    land: terrain::Terrain,
+    repeat: f64,
+    phase_period: [usize; 2],
+    grid: HexGrid,
+    /// One tile per square, numbered as `HexGrid` does.
+    tiles: Vec<Vec<u8>>,
+    fallback_pixels: u64,
+    missing_texture_pixels: u64,
+    defaulted_texture_pixels: u64,
+    /// With `blank_without_land`, whether each square is blank; else empty.
+    blank_squares: Vec<bool>,
+    load_time: Duration,
+    evaluate_time: Duration,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate(
+    source: &dyn LandSource,
+    window: &MapWindow,
+    sampler: &GroundSampler,
+    projection: &Projection,
+    calibration: &Calibration,
+    map: &PaletteMap,
+    overlays: &[Overlay],
+    options: &TerrainOptions,
+) -> Result<Evaluated, TerrainError> {
     options.validate()?;
     for (index, overlay) in overlays.iter().enumerate() {
         let expected = u64::from(overlay.width) * u64::from(overlay.height) * 4;
@@ -670,72 +929,19 @@ pub fn build_ground_from(
             blank_squares.push(square.blank);
         }
     }
-    let blank_count = blank_squares.iter().filter(|&&b| b).count();
     let evaluate_time = started.elapsed();
-
-    let started = Instant::now();
-    let shape = square_shape(grid, 5050);
-    // Blank squares form one class past the phase classes, so the blank
-    // tile is never substituted for a drawn one nor by one.
-    let blank_class = phase_period[0] * phase_period[1];
-    let class_of: Vec<usize> = (0..SQUARES)
-        .map(|q| {
-            if blank_squares.get(q).copied().unwrap_or(false) {
-                return blank_class;
-            }
-            let (s, t) = (99 - q % 100, q / 100);
-            (s % phase_period[0]) * phase_period[1] + t % phase_period[1]
-        })
-        .collect();
-    let library = library::build(
-        tiles,
-        &class_of,
-        &shape,
-        options.library_cap,
-        options.library_method,
-        options.cluster_iterations,
-        options.seam_weight,
-        map,
-        options.jobs,
-    );
-    let mut library = library;
-    if blank_count > 0 {
-        settle_blank_tile(&mut library.tiles, &mut library.squares, &blank_squares);
-    }
-    let deduplicate_time = started.elapsed();
-
-    let stats = GroundStats {
-        tiles_before: SQUARES,
-        distinct_tiles: library.distinct,
-        exact_duplicates: SQUARES - library.distinct,
-        clusters: library.clusters,
-        texture_repeat_used: repeat as f32,
+    Ok(Evaluated {
+        land,
+        repeat,
         phase_period,
-        tiles_after: library.tiles.len(),
-        substituted_squares: library.substituted,
-        mean_substitution_error: library.mean_error,
-        worst_substitution_error: library.worst_error,
+        grid,
+        tiles,
         fallback_pixels,
-        blank_squares: blank_count,
         missing_texture_pixels,
-        missing_texture_layers: land.missing_layers,
-        unnamed_texture_layers: land.unnamed_layers,
-        borrowed_base_layers: land.borrowed_bases,
         defaulted_texture_pixels,
-        defaulted_texture_layers: land.defaulted_layers,
-        textures_loaded: land.textures_loaded,
-        textures_missing: land.textures_missing,
-        cells_with_land: land.cells_with_land,
-        cells_without_land: land.cells_without_land,
+        blank_squares,
         load_time,
         evaluate_time,
-        deduplicate_time,
-    };
-    Ok(Ground {
-        tiles: library.tiles,
-        squares: library.squares,
-        blank_squares,
-        stats,
     })
 }
 

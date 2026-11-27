@@ -1,6 +1,7 @@
 //! Synthetic tests: `nif::fixture` meshes, hand-built references and
 //! terrain, the synthetic palette, the CPU renderer.
 
+mod backdrop;
 mod classes;
 mod declutter;
 mod dials;

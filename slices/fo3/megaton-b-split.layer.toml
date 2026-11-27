@@ -1,0 +1,97 @@
+# Megaton for Target B in two districts: the megaton.layer.toml layer drawn as
+# painted backdrops, the world turned a quarter and spread to 56 units per
+# hex, the town's map split in two so that each backdrop stays small. Compare
+# with megaton-b.layer.toml (one map at 67 units per hex);
+# scripts/target-b.sh builds both. Run with --standalone.
+name = "megaton-b-split"
+start = "megaton"
+# Pass 2: a named actor whose packages lead to another map of the layer gets
+# a hidden copy there (presence copies).
+presence_copies = true
+# Pass 2 (task T9): `all` runs the simulation stage after the map stage
+# (dialogue, scripts, quests, packages into the layer; needs --f2).
+sim = true
+
+render_target = "backdrop"
+
+# Target B settings (docs/contracts.md section 12):
+# the world turned a quarter, spread to 56 units per hex.
+[readability]
+world_yaw_deg = 90
+units_per_hex = 56
+# As the readability variants: the window placed so that the walkable extent
+# sits inside the engine's view border.
+fit_view_border = true
+
+[backdrop]
+fade = true
+ceiling_cut_z = 180
+fade_kerb_z = 60
+lower_level_dim = 0.55
+lower_level_desaturate = 0.25
+# Lighting, tuned by eye on the real Megaton and Super-Duper Mart: the
+# shadows of rust and sheet metal lifted (ambient lift, a floor under the
+# darkest luma) and the floor calmed a little against what stands on it,
+# without washing the lit faces out.
+ambient_lift = 0.35
+shadow_floor = 0.2
+floor_calm = 0.15
+
+[all_maps]
+loot = true
+# Pass 2: children of enable groups that start disabled are placed hidden.
+enable_groups = true
+animations = "combat"
+wire = true
+sight = "visible"
+
+[all_maps.declutter]
+profile = "readable"
+
+[[maps]]
+slice = "megaton.toml"
+map = "megaton"
+levels = "auto"
+# Inside the gate, by the gate door (the town's own arrival point).
+entrance = [-3055.0, -22100.0]
+# Two districts, each its own map with eight hexes of painted context past
+# its border: the town cut along the east-west line through the map centre
+# (y = -26624, source units before the turn), the gate's north half first
+# (it keeps the parent's stem and the start map's role). `split = "auto:2"`
+# finds a 45-degree cut with fewer hexes on it, but that cut leaves a sliver
+# of an upper walkway on the far side with no safe arrival (the seam would
+# be one way) and is refused; a cut along x = -2048 leaves 586 walkable hexes
+# outside the camera box.
+district_margin_hexes = 8
+
+[[maps.districts]]
+map = "megaton"
+polygon = [[-40000, -26624], [40000, -26624], [40000, 0], [-40000, 0]]
+
+[[maps.districts]]
+map = "megaton2"
+polygon = [[-40000, -60000], [40000, -60000], [40000, -26624], [-40000, -26624]]
+
+[[maps]]
+slice = "megaton-saloon.toml"
+map = "moriarty"
+
+[[maps]]
+interior = "MegatonCratersideSupply"
+map = "crater"
+cut_height = 150.0
+footprints = true
+navmesh_coverage = "share:0.5"
+
+[[maps]]
+interior = "MegatonClinic"
+map = "clinic"
+cut_height = 150.0
+footprints = true
+navmesh_coverage = "share:0.5"
+
+[sim_options]
+# Pass 2 (spec 7.5, owner decision 11 as refined on 2026-11-26): every
+# member of the town's own faction is on one team; the other actors keep
+# their faction-derived teams. Read by the sim stage, not by the map stage.
+team_factions = ["MegatonResidentFaction"]

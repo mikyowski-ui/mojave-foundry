@@ -2137,3 +2137,188 @@ needs no `[[scripts]]` rows: the transpiler ships a whole list, decision 7); and
 every hook's program is readable by `emit::int::procedure_names` and holds the
 named procedure (compared without case). `write` replaces a previous output
 directory and gives byte-identical folders for identical layers.
+
+## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
+
+Engine pin: `a84701f` (Engine Wave 2A). The engine's own description of the
+files is in its checkout: `docs/prerendered-backdrop-cutaway.md`,
+`docs/extended-art-namespaces.md`, SPEC-022 section 3.17, SPEC-007 sections
+2.1.1 and 2.1.2, SPEC-024a section 2.4, and the modules
+`vault_formats::{backdrop, tile_remap, fid, mod_manifest}`. Where a brief and
+the spec differ, the spec is right.
+
+**Target A** is everything before this section: floor tiles, wall strips,
+scenery objects. It stays the default, and with no Target B key set every
+output byte is what it was (the gate's two baselines).
+
+**Target B** (`render_target = "backdrop"`): each elevation's ground, static
+architecture and non-interactive props are one painted image with a hex
+depth and a fade bit per pixel, shipped as `maps/<map>.bkd` and
+`maps/<map>/e<E>/<CX>_<CY>.bkc`. Doors, containers, terminals, items and
+critters stay map objects.
+
+### 12.1 Planes (the shape every crate exchanges)
+
+All in **map screen space** (section 9: `HexGrid::default()`, origin zero),
+row-major, one entry per pixel:
+
+- `colour: Vec<u8>`: palette index; 0 = nothing painted here.
+- `depth: Vec<u16>`: 0 = floor (drawn under every object); `hex + 1`
+  (1..=40000) = upright geometry standing on `hex`, drawn after the objects
+  of that hex and before those of later hexes. A wall's pixels carry the
+  hex of its own blocker, which no critter can stand on.
+- `fade: Vec<u8>`: 0 or 1; meaningful only where depth >= 1.
+
+### 12.2 Seams
+
+```rust
+// map-slicer: SlicerConfig::backdrop: Option<BackdropConfig>; None = Target A.
+pub struct BackdropConfig {
+    pub ceiling_cut_z: Option<f32>, // source units above the storey floor; geometry above is clipped
+    pub fade: bool,
+    pub fade_kerb_z: f32,           // upright geometry taller than this over/near walkable ground fades
+    pub lighting: Lighting,         // ambient_lift, shadow_floor, floor_calm (foundry-render)
+    pub interactive: BTreeSet<String>, // stay objects (the builder's interactive and hidden sets)
+    pub interactive_kinds: Vec<String>, // ["TERM"]
+    pub floor_z: Option<f32>,       // the floor the cut is measured from; None: each reference's ground
+    pub dither_strength: f32,
+}
+pub struct BackdropStatics {
+    pub origin: [i32; 2], pub width: u32, pub height: u32,
+    pub colour: Vec<u8>, pub depth: Vec<u16>, pub fade: Vec<u8>,
+    pub wall_hexes: Vec<i32>,       // sorted: hexes where painted upright geometry blocks movement and sight
+    pub stats: BackdropStats,
+}
+// Sliced::backdrop: Option<BackdropStatics>. In this mode Sliced::art and
+// Sliced::placements hold only the interactive roles (Door, Container, Item
+// and any reference in the interactive set); no WallStrip, Scenery strip,
+// landmark piece or FloorPiece is produced. Walking surfaces that Target A
+// places as FloorPiece are painted with depth 0.
+
+// map-terrain: the ground as one image instead of a tile library.
+pub struct GroundImage { pub origin: [i32; 2], pub width: u32, pub height: u32, pub indexed: Vec<u8> }
+pub fn build_ground_image(/* as build_ground */) -> Result<GroundImage, TerrainError>;
+
+// map-builder: BuildOptions (and the layer's per-elevation options) gain
+//   backdrop: Option<BackdropBuild { wall_hexes: Vec<i32> }>
+// With it: every floor square is blank (tile 1), no tile library is shipped
+// for the map, each wall hex gets one wall-category blocker object sharing a
+// single placeholder art entry, and Built reports the blocker PID(s).
+
+// backdrop (new crate): compose and write.
+pub struct ElevationInput<'a> {
+    pub elevation: u8,
+    pub ground: Option<&'a Planes>,   // depth 0 everywhere
+    pub statics: Option<&'a Planes>,  // over the ground
+    pub lower: Option<&'a Planes>,    // the finished elevation below, for context where nothing is painted
+}
+pub fn compose_and_write(layer: &mut emit::ModLayer, map_stem: &str, palette_file: &[u8],
+                         elevations: &[ElevationInput], options: &Options) -> Result<Report, Error>;
+
+// emit: writers (round-trip through vault_formats at the pin).
+emit::backdrop::write(layer, map_stem, chunk_size, palette_file, &[ElevationPlanes]) -> BackdropStats
+emit::tile_remap::bytes(&[(u16, u32)]);  ModLayer::{register_art, register_proto, add_tile_remap}
+emit::art_fid(category, row) -> canonical plain (< 4096) or extended identifier
+```
+
+Suppression is `Walls` on every painted elevation: the blockers keep every
+world role and are never drawn.
+
+`map_builder::verify_layer` reads `maps/<map>.bkd` back with
+`vault_formats::backdrop::BackdropIndex::parse` and every
+`maps/<map>/e<E>/<CX>_<CY>.bkc` with `BackdropChunk::parse` against its
+map's index; any other file of an unknown kind is still refused.
+
+### 12.3 Districts
+
+A layer `[[maps]]` entry may carry `[[maps.districts]]`: two or more maps
+built from the same slice, each owning a region of the source's ground
+plane. A walkable hex belongs to exactly one district. Geometry outside a
+district's region is painted for a margin as context and is not walkable.
+Where walkable ground crosses a boundary, both sides get exit grids that
+lead to the matching hexes of the other map, set back to a safe hex.
+`split = "auto:N"` finds the cuts; `polygon = [[x, y], ...]` (source units,
+before `world_yaw_deg`) states them.
+
+A district map's `MapEntry` in the placement index (11.2) carries
+`district = { split, index, of }` (left out for a map that is not one): the
+split's name (the source map's stem), the district's index from 0 and the
+number of districts. The references of a split source are listed only on
+the district whose region holds their position: `unplaced`, markers and
+`triggers` of a district name only its own, and the outside markers go on
+district 0. The builder's `DistrictBuild::exclusive` is every reference a
+quest or script names, every enable parent and child and both ends of a
+linked reference.
+
+### 12.4 As built (the map stage, 2026-11-27)
+
+`mojave_convert::backdrop_stage` is the glue; `layer.rs` and `map.rs` call
+it. Per map whose effective target is `backdrop` (`Inputs::backdrop`):
+
+1. **Plan.** `layer::apply_backdrop` (after `plan`, so on every map of a
+   layer) and `map::apply_backdrop` (the one-map path, also run by
+   `estimate`) set `SlicerConfig::backdrop` on every elevation run:
+   `interactive` = `BuildOptions::interactive` ∪ `BuildOptions::hidden`
+   (computed before slicing, by `apply_declutter` and
+   `apply_enable_groups`); `floor_z` = the storey floor indoors, `None`
+   outdoors (the reference's own ground: the terrain under it on the ground
+   level, its origin on a level above, whose decks stand at many heights).
+   Target A's floor-tile lower-level context (`ContextPlan`) is turned off;
+   the composer's `lower` replaces it.
+2. **Slice** as Target A (same renderer cache, same budget carry).
+3. **Ground.** `map_terrain::build_ground_image` (land on an exterior's
+   ground level, `build_ground_image_from` a blank land elsewhere) with the
+   slicer's overlays and Target A's tone; every square is
+   `BLANK_SQUARE` and no tile library is built (`Run::ground` stays
+   `None`).
+4. **Build.** Each elevation's `ElevationInput::backdrop` (or
+   `BuildOptions::backdrop`) is `BackdropBuild { wall_hexes }` from
+   `Sliced::backdrop`; with `clean_descriptions`,
+   `BuildOptions::display_names` holds the base record's `FULL` of every
+   placed reference.
+5. **Compose** (`backdrop_stage::compose`, after the build, before the
+   layer is written): elevations lowest first; with `lower_level_dim` above
+   0 each one's `lower` is the finished planes of the nearest painted
+   elevation below; then `backdrop::compose_and_write(layer, stem,
+   color.pal of the Fallout 2 install, ..)`. A district first clears every
+   pixel whose hex (an upright pixel's `depth - 1`, a floor pixel's
+   `pick_hex`) is outside its `district_masks(..).context`.
+6. **Report.** `map-report.md` gains `## Target B`: the settings, the
+   slicer's `BackdropStats` per elevation, the walkable hexes inside the
+   camera box per elevation, the builder's `BackdropReport`, the district
+   lines and seams, and `backdrop::Report::to_markdown`. The previews
+   (`gallery/map-<stem>[-e<E>].png`) are `backdrop_stage::preview`.
+
+**Districts** (`layer::plan_districts`): the whole source is planned once
+(`plan_exterior_with`, its fitted window); the walkable masks of its runs
+(`SlicerConfig::landmark_walkers`) become `WalkSamples`; `plan_split` at
+the map's own projection and yaw; one `MapRun` per district from
+`map::scene_in` with the district's window (no view fit, no entrance
+check, no clipped-door check), the whole source's `LevelSplit`, the
+district's stem and entrance (its own `entrance`, else the slice's when the
+district owns it), `BuildOptions::district = Some(plan.build(k))` with
+`exclusive`; the whole source's stairs through `assign_stairs`. People are
+kept by `DistrictSplit::owner_of` their position. A district on the
+one-map path is refused (a layer file is needed).
+
+**Cache keys.** Unchanged for Target A: `target_b::key_text` is hashed only
+for a painted map or one with districts, as before.
+
+**Sim.** The map stage adds `units_per_hex` (the start map's, when not 70)
+to `<out>/sim-options.toml`; `transpile::ir::SimConfig::units_per_hex`
+(default `None`, 70) sets package radii (`packages::radius_hexes_at`) and
+`GetDistance` (hexes times it, `codegen::Ctx::units_per_hex`).
+
+**Library changes made while wiring:** an indoor painted storey drops
+triangles wholly below its floor band (`interior::split_between`; the
+storey below is its dimmed context); outdoors the ceiling cut applies to
+scenery sprites too (stilts, posts); stub map indexes count on over maps
+whose stems share their first four letters (`names::next_stub_index`), so
+two districts' stubs never collide; `verify_layer` reads backdrop files.
+
+**Not done.** `extended_art` is parsed and keyed but not acted on: the art
+lists stay plain (no spill), which the three Target B layers do not need.
+A faded pixel is blended by the engine with what lies under it on the
+canvas, and under a painted wall nothing does (the floor squares are
+blank): the egg around a player behind a wall shows black there.
+

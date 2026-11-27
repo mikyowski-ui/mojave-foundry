@@ -1,0 +1,17 @@
+[package]
+name = "backdrop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Composes one elevation's painted backdrop (colour, hex depth, fade) and writes it through emit."
+
+[dependencies]
+emit = { path = "../emit" }
+quantize = { path = "../quantize" }
+vault-formats.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

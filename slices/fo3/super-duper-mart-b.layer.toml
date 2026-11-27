@@ -1,0 +1,64 @@
+# The Super-Duper Mart for Target B: the super-duper-mart.layer.toml layer
+# drawn as painted backdrops, spread to 56 units per hex (the world not
+# turned). Compare with super-duper-mart.layer.toml (Target A);
+# scripts/target-b.sh builds both. Run with --standalone.
+name = "super-duper-mart-b"
+start = "sdmart"
+# Pass 2: a named actor whose packages lead to another map of the layer gets
+# a hidden copy there (presence copies).
+presence_copies = true
+# Pass 2 (task T9): `all` runs the simulation stage after the map stage
+# (dialogue, scripts, quests, packages into the layer; needs --f2).
+sim = true
+
+render_target = "backdrop"
+
+# Target B settings (docs/contracts.md section 12):
+# spread to 56 units per hex, not turned.
+[readability]
+units_per_hex = 56
+# As the readability variants: the window placed so that the walkable extent
+# sits inside the engine's view border.
+fit_view_border = true
+
+[backdrop]
+fade = true
+ceiling_cut_z = 180
+fade_kerb_z = 60
+lower_level_dim = 0.55
+lower_level_desaturate = 0.25
+# Lighting, tuned by eye on the real Megaton and Super-Duper Mart: the
+# shadows of rust and sheet metal lifted (ambient lift, a floor under the
+# darkest luma) and the floor calmed a little against what stands on it,
+# without washing the lit faces out.
+ambient_lift = 0.35
+shadow_floor = 0.2
+floor_calm = 0.15
+
+# Laid over both slices: items and armed, sided people; the readable
+# declutter pass (door stubs, cutaway); shopping carts drawn solid.
+
+[all_maps]
+loot = true
+# Pass 2: children of enable groups that start disabled are placed hidden.
+enable_groups = true
+animations = "combat"
+wire = true
+sight = "visible"
+
+[all_maps.declutter]
+profile = "readable"
+
+[[maps]]
+slice = "super-duper-mart-exterior.toml"
+map = "sdmart"
+# In the car park in front of the doors (the window centre is inside the
+# store, whose footprint the car park's navmesh reaches under).
+entrance = [19800.0, -16800.0]
+
+[[maps]]
+slice = "super-duper-mart.toml"
+map = "sdmartin"
+storeys = "auto"
+footprints = true
+navmesh_coverage = "share:0.5"
