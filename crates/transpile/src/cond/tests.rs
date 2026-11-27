@@ -454,3 +454,74 @@ fn is_in_list_is_a_get_is_id_disjunction_that_folds_on_the_speaker() {
     assert_eq!(fold(&member, &facts(0x62)), Cond::True);
     assert_eq!(fold(&member, &facts(0x70)), Cond::False);
 }
+
+/// `Variable01` to `Variable10` are state: a runtime read, on whatever the
+/// condition runs on (here the linked reference), not a fallback.
+#[test]
+fn state_actor_values_are_runtime_reads() {
+    let (cond, uses) = lower_one(
+        SourceCondition::literal(14, ">=", 1.0)
+            .with_params(62, 0)
+            .on(4, None),
+    );
+    let Cond::Cmp { lhs, op, rhs } = &cond else {
+        panic!("{cond:?}");
+    };
+    assert_eq!(call_name(lhs), Some("GetActorValue"));
+    let Expr::Call(call) = lhs else {
+        unreachable!()
+    };
+    assert_eq!(call.on, Some(RefExpr::Linked(Box::new(RefExpr::SelfRef))));
+    assert_eq!(call.args, [Expr::Int(62)]);
+    assert_eq!((*op, rhs), (CmpOp::Ge, &Expr::Int(1)));
+    assert!(uses.diags.is_empty(), "{:?}", uses.diags);
+    // Another value with no engine read stays a fallback.
+    let (cond, _) = lower_one(SourceCondition::literal(14, ">=", 1.0).with_params(72, 0));
+    assert!(matches!(&cond, Cond::Not(inner) if matches!(**inner, Cond::Fallback { .. })));
+}
+
+/// The player's reference of the first plugin, as a parameter or as the
+/// reference a condition runs on, is the player.
+#[test]
+fn the_player_reference_is_the_player() {
+    let mut names = names();
+    names.set_plugins(vec!["test.esm".into()]);
+    let player = key(0x14);
+    let mut uses = CondUses::default();
+    let detected = SourceCondition::literal(45, "==", 1.0).with_form(player.clone());
+    let cond = lower(&[detected], &owner(), &names, &mut uses);
+    let Cond::Cmp {
+        lhs: Expr::Call(call),
+        ..
+    } = &cond
+    else {
+        panic!("{cond:?}");
+    };
+    assert_eq!(call.args, [Expr::Ref(RefExpr::Player)]);
+    let count = SourceCondition::literal(47, ">", 0.0)
+        .with_form(key(0x30))
+        .on(2, Some(player));
+    let cond = lower(&[count], &owner(), &names, &mut uses);
+    let Cond::Cmp {
+        lhs: Expr::Call(call),
+        ..
+    } = &cond
+    else {
+        panic!("{cond:?}");
+    };
+    assert_eq!(call.on, Some(RefExpr::Player));
+    assert!(uses.refs.is_empty(), "the player is no placed reference");
+    // The player's reference is no record: its raw id alone.
+    let raw = SourceCondition::literal(45, "==", 1.0).with_params(PLAYER_REF, 0);
+    let mut uses = CondUses::default();
+    let cond = lower(&[raw], &owner(), &names, &mut uses);
+    let Cond::Cmp {
+        lhs: Expr::Call(call),
+        ..
+    } = &cond
+    else {
+        panic!("{cond:?}");
+    };
+    assert_eq!(call.args, [Expr::Ref(RefExpr::Player)]);
+    assert!(uses.diags.is_empty(), "{:?}", uses.diags);
+}

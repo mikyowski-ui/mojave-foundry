@@ -356,8 +356,43 @@ fn critter_inputs(
     let mut sets: BTreeMap<String, usize> = BTreeMap::new();
     let mut art = Vec::new();
     let (placements, skipped) =
-        critter_inputs_into(inputs, cells, references, &mut sets, &mut art)?;
+        critter_inputs_into(inputs, cells, references, &mut sets, &mut art, None)?;
     Ok((art, placements, skipped))
+}
+
+/// Creatures for the builder (Target B, contracts 12.4 "Creatures"): the
+/// MIR their figures are read from, and the builder's
+/// `BuildOptions::creatures` they are added to.
+pub(crate) struct CreatureSink<'a> {
+    pub(crate) mir: &'a Mir,
+    pub(crate) creatures: &'a mut BTreeMap<String, map_builder::Creature>,
+}
+
+/// A placed creature's fighting figures from its actor document
+/// (`CreatureFacts` and the skeleton's folder), `None` when the document
+/// has none.
+fn creature_stats(
+    mir: &Mir,
+    base: &mir::FormKey,
+    health: i32,
+) -> Option<emit::critter::CreatureStats> {
+    let doc = mir.actor(base).ok().flatten()?;
+    let facts = doc.creature?;
+    let folder = doc
+        .skeleton_path
+        .as_deref()
+        .and_then(|p| p.rsplit('/').nth(1))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    Some(emit::critter::CreatureStats {
+        creature_type: facts.creature_type,
+        folder,
+        health: health.max(1),
+        level: doc.level,
+        damage: i32::from(facts.damage),
+        attributes: facts.attributes.map(|a| a.clamp(1, 10)),
+        combat_skill: facts.combat_skill.min(100),
+    })
 }
 
 /// [`critter_inputs`] into a layer's shared sprite sets: `sets` maps a set
@@ -368,6 +403,7 @@ pub(crate) fn critter_inputs_into(
     references: &[mir::Reference],
     sets: &mut BTreeMap<String, usize>,
     art: &mut Vec<map_builder::CritterArt>,
+    mut creatures: Option<CreatureSink<'_>>,
 ) -> Result<(Vec<map_builder::CritterPlacement>, Vec<PersonSkip>), ConvertError> {
     let interior = inputs.slice.is_interior();
     let place_disabled = interior && inputs.slice.place_disabled;
@@ -402,8 +438,10 @@ pub(crate) fn critter_inputs_into(
         .collect();
     let mut placements = Vec::new();
     for reference in references {
+        let creature = reference.base_kind.as_deref() == Some("CREA");
+        let with_creatures = creatures.is_some();
         let mut skip = |reason: String| {
-            if interior {
+            if interior || (creature && with_creatures) {
                 skipped.push(PersonSkip {
                     name: label(reference),
                     reference: reference.form.to_string(),
@@ -411,11 +449,12 @@ pub(crate) fn critter_inputs_into(
                 });
             }
         };
-        if reference.base_kind.as_deref() == Some("CREA") && !reference.flags.deleted {
+        if creature && !reference.flags.deleted && !with_creatures {
             skip("a creature: creatures are not rendered yet".to_owned());
             continue;
         }
-        if reference.base_kind.as_deref() != Some("NPC_") || reference.flags.deleted {
+        if !(reference.base_kind.as_deref() == Some("NPC_") || creature) || reference.flags.deleted
+        {
             continue;
         }
         let member = members.get(&reference.form.to_string());
@@ -450,11 +489,26 @@ pub(crate) fn critter_inputs_into(
             ));
             continue;
         };
-        if interior && entry.health < 1 {
+        // A creature of no health is a corpse in the data (a carcass the
+        // source places dead), wherever it lies.
+        if (interior || creature) && entry.health < 1 {
             skip(format!("dead in the data ({} hit points)", entry.health));
             continue;
         }
         let name = person_name(entry);
+        if creature && let Some(sink) = creatures.as_mut() {
+            let Some(stats) = creature_stats(sink.mir, &reference.base, entry.health) else {
+                skip("a creature without figures in its actor document".to_owned());
+                continue;
+            };
+            sink.creatures.insert(
+                reference.form.to_string(),
+                map_builder::Creature {
+                    fighter: emit::critter::creature_fighter(&stats, 0, 0),
+                    keep_ai: false,
+                },
+            );
+        }
         let set = match sets.get(key) {
             Some(set) => *set,
             None => {
@@ -470,7 +524,11 @@ pub(crate) fn critter_inputs_into(
         placements.push(map_builder::CritterPlacement {
             art: set,
             reference: reference.form.to_string(),
-            description: format!("You see {name}."),
+            description: if creature {
+                format!("You see {}.", with_article(&name))
+            } else {
+                format!("You see {name}.")
+            },
             name,
             position: [x, y],
             yaw: reference.transform.rotation[2],
@@ -1177,6 +1235,18 @@ pub(crate) fn apply_declutter(
                     scripted: o.script.is_some(),
                 })
             });
+        // A cheap item whose base a script names (the ID a robot asks
+        // for, a part a quest counts) is not decoration.
+        let named = records.script_named_forms().unwrap_or_default();
+        let base_of: BTreeMap<String, &mir::FormKey> = scene
+            .references
+            .iter()
+            .map(|r| (r.form.to_string(), &r.base))
+            .collect();
+        let items: BTreeSet<String> = items
+            .into_iter()
+            .filter(|k| base_of.get(k).is_none_or(|b| !named.contains(*b)))
+            .collect();
         choice.decorative = Some((rule, items.len()));
         declutter.decorative_items = items;
     }
@@ -1597,6 +1667,7 @@ pub struct EstimateSummary {
 /// Districts need a layer file (several maps) and are refused here.
 pub(crate) fn apply_backdrop(
     inputs: &Inputs,
+    mir: &Mir,
     scene: &mut Scene,
 ) -> Result<Option<crate::target_b::Backdrop>, ConvertError> {
     if inputs.districts()?.is_some() {
@@ -1609,6 +1680,18 @@ pub(crate) fn apply_backdrop(
     }
     let settings = inputs.backdrop()?;
     if let Some(settings) = &settings {
+        // Every interactive reference stays an object (contracts 12.4,
+        // "Interaction"); terminals and scripted activators are usable.
+        let (all, usable) = crate::backdrop_stage::interaction(
+            mir,
+            &scene.references,
+            &scene.build_options.interactive,
+        )?;
+        scene.build_options.interactive = all;
+        scene.build_options.interaction = Some(map_builder::Interaction {
+            usable,
+            talk: BTreeSet::new(),
+        });
         let interactive: BTreeSet<String> = scene
             .build_options
             .interactive
@@ -1617,11 +1700,22 @@ pub(crate) fn apply_backdrop(
             .cloned()
             .collect();
         let floor_z = scene.interior.as_ref().map(|i| i.floor_z);
-        scene.slicer_config.backdrop = Some(crate::backdrop_stage::slicer_config(
-            settings,
-            interactive,
-            floor_z,
-        ));
+        let mut config = crate::backdrop_stage::slicer_config(settings, interactive, floor_z);
+        if settings.local_floor_cut {
+            // The map's one elevation: indoors the triangles of the floor's
+            // band, outdoors every triangle of the window's cells.
+            let band = floor_z.map(|z| {
+                (
+                    z - map_builder::INTERIOR_BAND_BELOW,
+                    z + map_builder::INTERIOR_BAND_ABOVE,
+                )
+            });
+            let triangles = crate::backdrop_stage::walkable_triangles(&scene.cells, |_, _, t| {
+                band.is_none_or(|(lo, hi)| t.iter().all(|p| p[2] >= lo && p[2] <= hi))
+            });
+            config.floor_field = crate::backdrop_stage::floor_field(settings, &triangles, floor_z);
+        }
+        scene.slicer_config.backdrop = Some(config);
     }
     Ok(settings)
 }
@@ -1637,7 +1731,7 @@ pub fn estimate(inputs: &Inputs) -> Result<EstimateSummary, ConvertError> {
     let mut scene = scene(inputs, &mir)?;
     apply_declutter(inputs, &mir, &mut scene)?;
     apply_enable_groups(inputs, &mir, &mut scene)?;
-    apply_backdrop(inputs, &mut scene)?;
+    apply_backdrop(inputs, &mir, &mut scene)?;
     let report = map_slicer::estimate(
         &mir,
         &scene.references,
@@ -2040,7 +2134,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     }
     apply_slice_keys(&inputs.slice, &mut scene);
     apply_enable_groups(inputs, &mir, &mut scene)?;
-    let backdrop_settings = apply_backdrop(inputs, &mut scene)?;
+    let backdrop_settings = apply_backdrop(inputs, &mir, &mut scene)?;
     let ground_tone = terrain_tone(
         &inputs.slice,
         &scene.slicer_config,
@@ -2281,12 +2375,29 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
             .collect(),
         None => vec![map_builder::BLANK_SQUARE; 10_000],
     };
+    let mut fade_floor_report = None;
     if let Some(settings) = &backdrop_settings {
+        let under_floor = match (&sliced.backdrop, settings.under_floor) {
+            (Some(statics), true) => crate::backdrop_stage::fade_floor(
+                ground_image.as_ref(),
+                statics,
+                &palette_map,
+                terrain_options.library_cap,
+                inputs.jobs,
+                None,
+            )?,
+            _ => None,
+        };
+        let under_floor = under_floor.map(|(under, report)| {
+            fade_floor_report = Some(report);
+            under
+        });
         build_options.backdrop = sliced
             .backdrop
             .as_ref()
             .map(|b| map_builder::BackdropBuild {
                 wall_hexes: b.wall_hexes.clone(),
+                under_floor: under_floor.clone(),
             });
         if settings.clean_descriptions {
             build_options.clean_descriptions = true;
@@ -2324,6 +2435,10 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
         .collect();
     let people_time = crate::timings::span("people and catalogue");
     let (critter_art, critters, people_skipped) = critter_inputs(inputs, &cells, &references)?;
+    // Target B: the people the player can talk to (contracts 12.4).
+    if let Some(interaction) = build_options.interaction.as_mut() {
+        interaction.talk = crate::backdrop_stage::talkers(&mir, &critters)?;
+    }
     // Items, loot, armed and sided people (`crate::catalogue`), when on.
     let catalogue = if inputs.loot_on() {
         let rebalance = inputs.rebalance()?;
@@ -2380,9 +2495,10 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     // Target B: the backdrop into the layer before it is written.
     let mut backdrop_report = None;
     let mut painted = None;
+    let mut interaction: Option<crate::backdrop_stage::InteractionReport> = None;
     if let Some(settings) = &backdrop_settings {
         let _t = crate::timings::span("compose the backdrop");
-        let elevation = crate::backdrop_stage::Painted {
+        let mut elevation = crate::backdrop_stage::Painted {
             elevation: 0,
             ground: ground_image
                 .as_ref()
@@ -2392,6 +2508,19 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
                 .as_ref()
                 .and_then(crate::backdrop_stage::statics_planes),
         };
+        // The pick clearance over the objects as written (contracts 12.4,
+        // "Interaction"), then the check over the finished planes.
+        let drawn = map_builder::drawn::drawn_objects(&built.layer, &base, &format!("{stem}.map"))
+            .map_err(stage)?;
+        let ids: BTreeSet<u32> = built.objects.iter().map(|o| o.id).collect();
+        let mut clearance = Vec::new();
+        if let Some(statics) = elevation.statics.as_mut() {
+            let objects: Vec<&map_builder::drawn::DrawnObject> = drawn
+                .iter()
+                .filter(|o| o.elevation == 0 && ids.contains(&o.id))
+                .collect();
+            clearance.push((0, crate::backdrop_stage::clear_picks(statics, &objects)));
+        }
         let (report, mut finished) = crate::backdrop_stage::compose(
             &mut built.layer,
             &stem,
@@ -2399,6 +2528,17 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
             vec![elevation],
             settings,
         )?;
+        let checked = crate::backdrop_stage::check_picks(&drawn, &built.objects, &finished);
+        let dropped: Vec<String> = placements
+            .iter()
+            .filter(|p| !built.objects.iter().any(|o| o.reference == p.reference))
+            .map(|p| format!("{} (elevation 0)", p.reference))
+            .collect();
+        interaction = Some(crate::backdrop_stage::InteractionReport {
+            clearance,
+            checked,
+            dropped,
+        });
         painted = finished.pop().and_then(|(_, p)| p);
         backdrop_report = Some(report);
     }
@@ -2624,6 +2764,27 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
                 "- wall blockers {:?} (PID {:#010x}), {} wall hexes left to doors",
                 b.blockers, b.blocker_pid, b.skipped_on_doors
             );
+            if b.under_floor_squares > 0 || b.under_floor_tiles > 0 {
+                let _ = writeln!(
+                    text,
+                    "- under-floor tiles: {} squares drawn with {} tiles ({} new to the tile list)",
+                    b.under_floor_squares, b.under_floor_tiles, b.under_floor_new
+                );
+            }
+        }
+        if let Some(f) = &fade_floor_report {
+            let _ = writeln!(text, "- {}", f.to_line());
+        }
+        if let Some(i) = &interaction {
+            for line in i.lines(built.backdrop.as_ref()) {
+                let _ = writeln!(text, "{line}");
+            }
+            let problems = i.problems(built.backdrop.as_ref());
+            if problems > 0 {
+                eprintln!(
+                    "warning: Target B interaction check: {problems} problems (map-report.md, \"interaction check\")"
+                );
+            }
         }
         if let Some(report) = &backdrop_report {
             let _ = writeln!(text, "\n{}", report.to_markdown());

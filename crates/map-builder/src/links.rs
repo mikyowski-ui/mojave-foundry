@@ -42,7 +42,7 @@ use crate::{LayerInput, LinkKind, SkippedTeleport, StairLink};
 
 /// The grids of a landing on one elevation (module notes): hexes and the
 /// steps from the landing's hex to the nearest of them.
-fn landing_grids(
+pub(crate) fn landing_grids(
     frame: &Frame,
     walkable: &[bool],
     landing: [f32; 3],
@@ -280,9 +280,27 @@ pub(crate) fn resolve(
     plans: &mut [MapPlan],
     layer: &LayerInput,
     index: &CellIndex,
+    collapsed: &BTreeMap<usize, String>,
 ) -> Result<(), crate::BuildError> {
     // Stairs grids.
     for (s, stair) in layer.stairs.iter().enumerate() {
+        // Collapsed by the coherent-routes pass (crate::routes): no grid on
+        // either end; its landings are ordinary ground.
+        if let Some(why) = collapsed.get(&s) {
+            let mut ends: Vec<(usize, usize)> = stair
+                .ends
+                .iter()
+                .map(|end| (end.map, usize::from(end.elevation)))
+                .collect();
+            ends.dedup();
+            for (m, e) in ends {
+                plans[m].elevations[e].skipped.push(SkippedTeleport {
+                    door: format!("stairs {}", stair.label),
+                    reason: format!("collapsed by coherent routes: {why}"),
+                });
+            }
+            continue;
+        }
         for i in 0..2 {
             let end = stair.ends[i];
             let other = stair.ends[1 - i];

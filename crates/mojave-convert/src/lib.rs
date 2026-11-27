@@ -12,6 +12,7 @@ pub mod declutter;
 pub mod gallery;
 pub mod layer;
 pub mod map;
+pub mod picks;
 pub mod pipeline;
 pub mod placements;
 pub mod probe;

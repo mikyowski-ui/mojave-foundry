@@ -348,6 +348,10 @@ fn terminals_notes_and_packages_read_back() {
         records.script_references(&r.town.terminal).unwrap(),
         [("item 0".to_owned(), r.town.terminal_target.clone())]
     );
+    // Every form any script names, placed or not, in one sorted set.
+    let named = records.script_named_forms().unwrap();
+    assert!(named.contains(&r.town.script_target), "{named:?}");
+    assert!(named.contains(&r.town.terminal_target), "{named:?}");
 }
 
 #[test]

@@ -121,6 +121,12 @@ pub(crate) struct ElevationPlan<'a> {
     /// hexes left without one because a door stands there.
     pub wall_hexes: Vec<i32>,
     pub walls_on_doors: usize,
+    /// Target B: wall hexes left without a blocker because an interactive
+    /// object stands there, wall hexes opened for an approach, and the
+    /// interactive references still without one.
+    pub walls_on_objects: usize,
+    pub opened_for_approach: usize,
+    pub unreachable: Vec<(String, i32)>,
     /// District maps: the seam grid hexes found in phase A with the
     /// district each leads to (sorted by hex), the hexes this district owns,
     /// the floor squares blanked beyond the margin, the references whose
@@ -213,6 +219,8 @@ pub(crate) struct MapPlan<'a> {
     pub district: Option<DistrictState>,
     /// Per critter: another district places it.
     pub critter_foreign: Vec<bool>,
+    /// What the build made of the map's route plan ([`crate::routes`]).
+    pub routes: Option<crate::routes::RouteBuildReport>,
 }
 
 /// A district map's own facts ([`crate::districts`]).
@@ -374,6 +382,38 @@ pub(crate) fn validate_elevation(input: &ElevationInput) -> Result<(), BuildErro
         return Err(BuildError::Input(format!(
             "backdrop wall hex {hex} is outside 0 to 39999"
         )));
+    }
+    if let Some(under) = input.backdrop.as_ref().and_then(|b| b.under_floor.as_ref()) {
+        if under.squares.len() != 10_000 {
+            return Err(BuildError::Input(format!(
+                "the under-floor has {} squares; a map has 10000",
+                under.squares.len()
+            )));
+        }
+        if let Some((index, tile)) = under
+            .tiles
+            .iter()
+            .enumerate()
+            .find(|(_, tile)| tile.len() != TILE_WIDTH * TILE_HEIGHT)
+        {
+            return Err(BuildError::Input(format!(
+                "under-floor tile {index} has {} bytes; a tile is 80 × 36",
+                tile.len()
+            )));
+        }
+        if let Some((square, value)) = under
+            .squares
+            .iter()
+            .enumerate()
+            .find(|(_, v)| under.tile_of(**v).is_some_and(|t| t >= under.tiles.len()))
+        {
+            return Err(BuildError::Input(format!(
+                "under-floor square {square} names tile entry {value}; entries 0 and 1 are \
+                 blank and the {} tiles are entries 2 to {}",
+                under.tiles.len(),
+                under.tiles.len() + 1
+            )));
+        }
     }
     Ok(())
 }
@@ -690,6 +730,9 @@ pub(crate) fn plan_map<'a>(
         }
         keep.into_iter().map(|k| !k).collect::<Vec<bool>>()
     });
+    // Target B: references with a reachable approach on an elevation
+    // already planned.
+    let mut reached_refs: BTreeSet<String> = BTreeSet::new();
     for (e, elevation) in input.elevations.iter().enumerate() {
         let mut options = input.options.clone();
         options.interior = elevation.interior.clone();
@@ -766,10 +809,24 @@ pub(crate) fn plan_map<'a>(
                 open[hex] = true;
             }
         }
-        // Target B: a wall blocker on every wall hex (no door's), which
-        // blocks like a wall strip and is never opened.
+        // Target B: a wall blocker on every wall hex but a door's or an
+        // interactive object's (crate notes, "Target B"), which blocks like
+        // a wall strip; the approach pass below may open a few.
         let mut wall_hexes = Vec::new();
         let mut walls_on_doors = 0;
+        let mut walls_on_objects = 0;
+        // Wall hexes that nothing else blocks (the approach pass may open
+        // them).
+        let mut wall_only = vec![false; HEXES];
+        let interactive_hexes: BTreeSet<i32> = if elevation.backdrop.is_some() {
+            placements
+                .iter()
+                .filter(|p| interactive_placement(p, interactive_keys))
+                .map(|p| p.hex)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         if let Some(backdrop) = &elevation.backdrop {
             let mut walls = backdrop.wall_hexes.clone();
             walls.sort_unstable();
@@ -783,6 +840,11 @@ pub(crate) fn plan_map<'a>(
                     walls_on_doors += 1;
                     continue;
                 }
+                if interactive_hexes.contains(&hex) {
+                    walls_on_objects += 1;
+                    continue;
+                }
+                wall_only[h] = !blocked[h];
                 blocked[h] = true;
                 engine_blocked[h] = true;
                 placement_blocks[h] = true;
@@ -796,6 +858,7 @@ pub(crate) fn plan_map<'a>(
             crate::furniture::elevation_footprints(&frame, &input.options.footprints, &placements);
         let mut footprint_blocked = 0;
         for hex in &footprints.hexes {
+            wall_only[*hex as usize] = false;
             if !blocked[*hex as usize] {
                 footprint_blocked += 1;
                 blocked[*hex as usize] = true;
@@ -827,6 +890,70 @@ pub(crate) fn plan_map<'a>(
                     },
                     added.len()
                 ));
+            }
+        }
+        // Target B: every interactive object gets a walkable neighbour in
+        // the elevation's main walkable component, opening wall hexes (and
+        // only those) on the shortest way to it (crate notes, "Target B").
+        let mut opened_for_approach = 0;
+        let mut unreachable = Vec::new();
+        if elevation.backdrop.is_some() && wall_only.iter().any(|w| *w) {
+            let mut relaxed_blocked = blocked.clone();
+            for (h, only) in wall_only.iter().enumerate() {
+                if *only {
+                    relaxed_blocked[h] = false;
+                }
+            }
+            let (relaxed, _) = walk::verdicts(
+                &frame,
+                elevation.sampler,
+                input.cells,
+                &relaxed_blocked,
+                &options,
+            );
+            // First through wall hexes whose ground walks once the blocker
+            // goes; then, a short way, through any wall hex on the grid (the
+            // edge of a desk or counter the navmesh leaves out).
+            let strict: Vec<bool> = (0..HEXES)
+                .map(|h| wall_only[h] && relaxed[h] == Verdict::Walkable)
+                .collect();
+            let loose: Vec<bool> = (0..HEXES)
+                .map(|h| wall_only[h] && relaxed[h] != Verdict::OffGrid)
+                .collect();
+            // A reference already reachable on a lower elevation (a storey's
+            // copy of the one below) is not a target again.
+            let targets: Vec<(&str, i32)> = {
+                let mut t: Vec<(&str, i32)> = placements
+                    .iter()
+                    .filter(|p| p.role == Role::Door || interactive_placement(p, interactive_keys))
+                    .filter(|p| !reached_refs.contains(&p.reference))
+                    .map(|p| (p.reference.as_str(), p.hex))
+                    .collect();
+                t.sort_unstable_by_key(|(r, h)| (*h, *r));
+                t.dedup_by_key(|(_, h)| *h);
+                t
+            };
+            let outcome = open_approaches(
+                &mut verdicts,
+                &[(&strict, APPROACH_MAX), (&loose, APPROACH_LOOSE_MAX)],
+                &targets,
+            );
+            for (reference, _) in &targets {
+                if !outcome.unreachable.iter().any(|(r, _)| r == reference) {
+                    reached_refs.insert((*reference).to_owned());
+                }
+            }
+            for hex in &outcome.opened {
+                let h = *hex as usize;
+                blocked[h] = false;
+                engine_blocked[h] = false;
+                placement_blocks[h] = false;
+            }
+            opened_for_approach = outcome.opened.len();
+            wall_hexes.retain(|h| !outcome.opened.contains(h));
+            unreachable = outcome.unreachable;
+            if opened_for_approach > 0 {
+                stats.walkable += opened_for_approach;
             }
         }
         // A district walks only what it owns; other districts' ground is
@@ -1015,6 +1142,9 @@ pub(crate) fn plan_map<'a>(
             footprint_blocked,
             wall_hexes,
             walls_on_doors,
+            walls_on_objects,
+            opened_for_approach,
+            unreachable,
             seam_grids,
             owned: masks.as_ref().map(|m| m.owned.clone()),
             blank_squares: if elevation.backdrop.is_some() {
@@ -1140,6 +1270,7 @@ pub(crate) fn plan_map<'a>(
         level_geometry,
         district,
         critter_foreign,
+        routes: None,
     })
 }
 
@@ -1624,4 +1755,219 @@ pub(crate) fn entrance(
         in_main: comps.of(nearest) == Some(sought),
         steps_from_centre: 0,
     })
+}
+
+/// Whether a placement is an interactive object of Target B's guarantee
+/// (crate notes, "Target B"): a container or item, or scenery the caller
+/// marks interactive ([`BuildOptions::interactive`]: terminals, scripted
+/// activators). Doors are handled apart (their hexes are open already).
+pub(crate) fn interactive_placement(placement: &Placement, interactive: &BTreeSet<String>) -> bool {
+    match placement.role {
+        Role::Container | Role::Item => true,
+        Role::Scenery => interactive.contains(&placement.reference),
+        Role::Door | Role::WallStrip | Role::FloorPiece => false,
+    }
+}
+
+/// What [`open_approaches`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Approaches {
+    /// Openable hexes made walkable, sorted.
+    pub opened: BTreeSet<i32>,
+    /// Targets still without a walkable neighbour in the main component.
+    pub unreachable: Vec<(String, i32)>,
+}
+
+/// The longest way (in hexes) opened for one approach through wall hexes
+/// whose ground walks, and through any wall hex on the grid.
+pub(crate) const APPROACH_MAX: usize = 8;
+pub(crate) const APPROACH_LOOSE_MAX: usize = 3;
+
+/// Components of walkable hexes (six-neighbour); `u32::MAX` where not
+/// walkable. Returns the labels and each component's size.
+fn components(verdicts: &[Verdict]) -> (Vec<u32>, Vec<usize>) {
+    let mut label = vec![u32::MAX; HEXES];
+    let mut sizes = Vec::new();
+    for start in 0..HEXES {
+        if verdicts[start] != Verdict::Walkable || label[start] != u32::MAX {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        label[start] = id;
+        let mut queue = std::collections::VecDeque::from([start as i32]);
+        let mut size = 0;
+        while let Some(h) = queue.pop_front() {
+            size += 1;
+            for n in walk::neighbours(h) {
+                let n = n as usize;
+                if verdicts[n] == Verdict::Walkable && label[n] == u32::MAX {
+                    label[n] = id;
+                    queue.push_back(n as i32);
+                }
+            }
+        }
+        sizes.push(size);
+    }
+    (label, sizes)
+}
+
+/// Target B's approach rule: every target (an interactive object's hex)
+/// needs a walkable neighbour in the largest walkable component. A target
+/// without one gets the shortest way to that component opened through
+/// `openable` hexes (wall hexes nothing else blocks, walkable once their
+/// blocker goes), walking through walkable hexes of other components too,
+/// at most [`APPROACH_MAX`] hexes from the target; the opened hexes become
+/// walkable in `verdicts`. Ties go to the lowest hex numbers, so the
+/// result does not depend on the order of anything but the targets
+/// (handled in order).
+pub(crate) fn open_approaches(
+    verdicts: &mut [Verdict],
+    passes: &[(&[bool], usize)],
+    targets: &[(&str, i32)],
+) -> Approaches {
+    let mut out = Approaches::default();
+    let (mut label, mut sizes) = components(verdicts);
+    'target: for (reference, target) in targets {
+        for (openable, max) in passes {
+            match open_one(verdicts, openable, *max, *target, &label, &sizes) {
+                Some(opened) => {
+                    if !opened.is_empty() {
+                        out.opened.extend(opened);
+                        (label, sizes) = components(verdicts);
+                    }
+                    continue 'target;
+                }
+                None => continue,
+            }
+        }
+        out.unreachable.push(((*reference).to_owned(), *target));
+    }
+    out
+}
+
+/// One target of [`open_approaches`] through one pass: `Some` with the
+/// hexes opened (none when a neighbour reaches already), `None` when no
+/// way of at most `max` hexes exists.
+fn open_one(
+    verdicts: &mut [Verdict],
+    openable: &[bool],
+    max: usize,
+    target: i32,
+    label: &[u32],
+    sizes: &[usize],
+) -> Option<Vec<i32>> {
+    {
+        let target = &target;
+        let main = sizes
+            .iter()
+            .enumerate()
+            .max_by_key(|(i, s)| (**s, std::cmp::Reverse(*i)))
+            .map(|(i, _)| i as u32)?;
+        let reached = |h: i32, label: &[u32]| label[h as usize] == main;
+        if walk::neighbours(*target).any(|n| reached(n, label)) {
+            return Some(Vec::new());
+        }
+        // Breadth first from the target's neighbours.
+        let mut parent: BTreeMap<i32, i32> = BTreeMap::new();
+        let mut depth: BTreeMap<i32, usize> = BTreeMap::new();
+        let mut queue = std::collections::VecDeque::new();
+        let passable = |h: i32| {
+            let h = h as usize;
+            openable[h] || verdicts[h] == Verdict::Walkable
+        };
+        let mut first: Vec<i32> = walk::neighbours(*target).filter(|n| passable(*n)).collect();
+        first.sort_unstable();
+        for n in first {
+            depth.insert(n, 1);
+            parent.insert(n, *target);
+            queue.push_back(n);
+        }
+        let mut goal = None;
+        while let Some(h) = queue.pop_front() {
+            if reached(h, label) {
+                goal = Some(h);
+                break;
+            }
+            let d = depth[&h];
+            if d >= max {
+                continue;
+            }
+            let mut next: Vec<i32> = walk::neighbours(h)
+                .filter(|n| *n != *target && passable(*n) && !depth.contains_key(n))
+                .collect();
+            next.sort_unstable();
+            for n in next {
+                depth.insert(n, d + 1);
+                parent.insert(n, h);
+                queue.push_back(n);
+            }
+        }
+        let mut h = goal?;
+        let mut opened = Vec::new();
+        while h != *target {
+            if openable[h as usize] && verdicts[h as usize] != Verdict::Walkable {
+                verdicts[h as usize] = Verdict::Walkable;
+                opened.push(h);
+            }
+            h = parent[&h];
+        }
+        Some(opened)
+    }
+}
+
+#[cfg(test)]
+mod approach_tests {
+    use super::*;
+
+    fn line(verdicts: &mut [Verdict], from: i32, to: i32) {
+        for h in from..=to {
+            verdicts[h as usize] = Verdict::Walkable;
+        }
+    }
+
+    #[test]
+    fn a_sealed_object_gets_the_shortest_way_through_wall_hexes() {
+        // A big walkable block, and a container at 20_110 with six columns
+        // of openable wall hexes between it and the block.
+        let mut verdicts = vec![Verdict::OffNavmesh; HEXES];
+        for row in 95..105 {
+            line(&mut verdicts, row * 200 + 117, row * 200 + 140);
+        }
+        let mut openable = vec![false; HEXES];
+        for row in 99..102 {
+            for column in 111..117 {
+                openable[row * 200 + column] = true;
+            }
+        }
+        let target = 100 * 200 + 110;
+        let out = open_approaches(
+            &mut verdicts,
+            &[(&openable, APPROACH_MAX)],
+            &[("box", target)],
+        );
+        assert!(out.unreachable.is_empty(), "{out:?}");
+        assert!(!out.opened.is_empty() && out.opened.len() <= 6, "{out:?}");
+        // Now a neighbour is walkable and joined to the block.
+        let (label, sizes) = components(&verdicts);
+        let main = sizes.iter().enumerate().max_by_key(|(_, s)| **s).unwrap().0 as u32;
+        assert!(walk::neighbours(target).any(|n| label[n as usize] == main));
+        // Only openable hexes were opened.
+        assert!(out.opened.iter().all(|h| openable[*h as usize]));
+    }
+
+    #[test]
+    fn a_reachable_object_opens_nothing_and_an_isolated_one_is_listed() {
+        let mut verdicts = vec![Verdict::OffNavmesh; HEXES];
+        line(&mut verdicts, 20_000 + 100, 20_000 + 150);
+        let openable = vec![false; HEXES];
+        let near = 20_200 + 120;
+        let far = 30_000 + 50;
+        let out = open_approaches(
+            &mut verdicts,
+            &[(&openable, APPROACH_MAX)],
+            &[("near", near), ("far", far)],
+        );
+        assert!(out.opened.is_empty());
+        assert_eq!(out.unreachable, vec![("far".to_owned(), far)]);
+    }
 }

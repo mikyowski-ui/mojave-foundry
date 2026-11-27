@@ -1,0 +1,98 @@
+{
+  "variant": "mart-target-b",
+  "layer": "out/target-b-v2/mart-target-b",
+  "map": "sdmartin.map",
+  "settle": 0,
+  "pause_at_start": false,
+  "steps": [
+    {
+      "name": "no fight, the Protectron left standing (setup)",
+      "do": "calm",
+      "all": true,
+      "except": [
+        "fallout3.esm:06d921"
+      ],
+      "wait": 30
+    },
+    {
+      "name": "go to the Protectron terminal",
+      "do": "recentre",
+      "near": "fallout3.esm:06d922"
+    },
+    {
+      "name": "use the Protectron terminal (click)",
+      "do": "click",
+      "target": "fallout3.esm:06d922",
+      "wait": 300,
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "terminal: [Science] Hack",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "terminal: Run Maintenance Routine (the activation goes to the robot's mailbox)",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "screen": "dialog"
+        },
+        {
+          "gvar": "MF_AV_GENERICOFFICEPROTECTRON_06D921_ACTIVATION",
+          "to": 1
+        }
+      ]
+    },
+    {
+      "name": "terminal: Exit (the robot takes the activation and wakes)",
+      "do": "key",
+      "key": "Digit2",
+      "wait": 30,
+      "expect": [
+        {
+          "screen": "map"
+        },
+        {
+          "gvar": "MF_AV_GENERICOFFICEPROTECTRON_06D921_VARIABLE01",
+          "to": 1
+        },
+        {
+          "gvar": "MF_AV_GENERICOFFICEPROTECTRON_06D921_ACTIVATION",
+          "to": 0
+        }
+      ]
+    },
+    {
+      "name": "watch the Protectron: awake, it leaves the pod",
+      "do": "recentre",
+      "near": "fallout3.esm:06d921",
+      "wait": 300
+    },
+    {
+      "name": "watch the Protectron: it talks, then the ID check (its state steps on)",
+      "do": "wait",
+      "wait": 600,
+      "expect": [
+        {
+          "gvar": "MF_AV_GENERICOFFICEPROTECTRON_06D921_VARIABLE01"
+        }
+      ]
+    },
+    {
+      "name": "watch the Protectron: no ID shown, it turns on the player",
+      "do": "wait",
+      "wait": 900
+    }
+  ]
+}

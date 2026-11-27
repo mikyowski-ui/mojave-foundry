@@ -314,9 +314,9 @@ fn every_block_type() {
         .filter(|d| d.category == Category::UnsupportedBlock)
         .map(|d| d.at.unwrap().line)
         .collect();
-    // MenuMode, SayToDone, OnAdd, OnEquip, OnUnequip, the three effect
-    // blocks and the unknown one (spec 5.3).
-    assert_eq!(unsupported, [7, 27, 35, 37, 39, 41, 43, 45, 47]);
+    // MenuMode, OnAdd, OnEquip, OnUnequip, the three effect blocks and the
+    // unknown one (spec 5.3); SayToDone runs after a floated line.
+    assert_eq!(unsupported, [7, 35, 37, 39, 41, 43, 45, 47]);
     assert_eq!(problems(script).len(), unsupported.len());
 }
 

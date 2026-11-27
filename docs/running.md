@@ -782,6 +782,26 @@ table (or the repeatable `--backdrop KEY=VALUE`) sets:
 | `ambient_lift`, `shadow_floor`, `floor_calm` | 0, 0, 0 | Legibility lighting of the painted image (`foundry_render::Lighting`). |
 | `clean_descriptions` | true | Prototype names and descriptions are the source's display names, never a model path. |
 | `extended_art` | true | Accepted and keyed, not yet acted on: the Target B art lists are small (interactive objects only), so no list has had to spill past 4,096. |
+| `under_floor` | true | Real floor tiles under every faded pixel (and one square around), cut from the ground image and the slicer's floor-only plane, from what the layer's tile list has left: a wall the engine dissolves around the player shows the floor behind it, not black. `map-report.md`: `fade floor` and `under-floor tiles` lines. |
+| `local_floor_cut` | true | The ceiling cut is measured from the walkable surface under each fragment (a floor field of the elevation's navmesh triangles, 64-unit cells), not from one storey height: decks, stilts and undersides over a walkway go, a raised floor keeps its walls. |
+| `lower_level_ceiling`, `lower_level_contrast`, `lower_level_cool` | 1, 0, 0 | More tone for the lower-level context: a ceiling on its lightness (above 0 to 1, 1 off), contrast taken out (0 to 1), a cool shift (0 to 1). The Super-Duper Mart layer uses dim 0.55, desaturate 0.35, ceiling 0.5, contrast 0.1, cool 0.3. |
+
+`[routes]` (either target; `--routes KEY=VALUE`), off unless
+`coherent_routes = true` (the Megaton layer sets it):
+
+| Key | Default | What |
+|---|---|---|
+| `coherent_routes` | false | Plan one network of routes before slicing: the entrance joined to every named person, teleport door, terminal, primary container and quest object by the cheapest paths, reusing a few ramps (the canonical crossings); the other ramps between the same levels lose their exit grids, small dead-end pockets that hold nothing are closed, and everything reachable before stays reachable (the build checks it). |
+| `widen_hexes` | 1 | Rings of hexes around a route's centre line (0 to 3). |
+| `max_crossings`, `min_crossing_spacing_hexes` | 8, 12 | The most canonical ramps, and the fewest hexes between two of them. |
+| `prune_dead_ends`, `dead_end_max_hexes`, `dead_end_neck_hexes` | true, 24, 2 | Closing pockets: at most this many hexes behind a neck at most this wide. |
+| `route_floor_lift`, `off_route_calm` | 0.10, 0.05 | Target B: the worn-path lift of corridor floor and the calm of floor away from it (0 to 0.3), on the painted floor and the ground image alike. |
+| `clearance_cut_z` | 150 | Target B: a stricter ceiling cut over corridor hexes (`0` or `"off"`: none). |
+
+`map-report.md` lists, under each map, the plan (destinations and whether
+each is connected, every stair as canonical or collapsed and why, pockets)
+and what the build made of it (stairs dropped and kept, the builder's own
+reach from the start).
 
 What changes under the target: every floor square is the blank tile and no
 tile library is shipped; each painted wall hex gets one invisible wall
@@ -795,6 +815,35 @@ written bytes). The gallery's `map-<stem>.png` previews draw the backdrop
 as the engine does (floor, then per hex its objects and the upright pixels
 standing on it). With no Target B key set, every output byte and cache key
 is what it was.
+
+**Interaction.** On a painted map every door, container, terminal, item,
+scripted activator and person stays a map object; terminals and scripted
+activators get the use flag and people the talk flag, no wall blocker
+stands on an object's hex, wall hexes are opened so that each object has a
+walkable approach, and painted pixels that would wrongly cover an object
+in the engine's pick test (its own shelf or wall) are lowered
+(`docs/contracts.md` 12.4, "Interaction"). `map-report.md` lists what is
+left under `interaction check` and the stage warns with the count.
+
+**Clicking through it.** `scripts/tb/interact.py SCENARIO.json` replays a
+scripted session headless in the Wave 2A engine with real clicks and keys
+(pointer moves, button presses, the action menu, the Skilldex, dialogue
+digits) and prints PASS or FAIL per step; it exits 1 on a failure. The
+scenarios in `scripts/tb/scenarios/` (`megaton.json`: Lucas Simms, the
+bomb quest started from his menu; `moriarty.json`: the branch with Colin
+Moriarty's 30% Speech lie; `crater.json`: Moira Brown; `mart.json`: both
+Mart terminals, a locked door and a container; `protectron.json`: the
+Protectron woken from its terminal, its talk and ID check) name their
+build directory; `--layer DIR`
+points one at another build, `--out DIR` (default
+`out/tb-interact/<scenario>`) holds the log, the engine's stderr and a
+frame per step. It needs `F2_DIR` (gate.env) and
+`target/release/mojave-convert` (for `probe picks` and `probe walk`). The
+steps that are not clicks are marked so in the script and in its output:
+a debug teleport to put the camera where the harness knows it is
+(`recentre`), a debug pause while a walking person is aimed at, putting a
+map's hostiles down (`calm`, `"except": [REF]` leaves some standing) and
+setting a quest global (`set_global`).
 
 **Districts.** In a layer file, a `[[maps]]` entry of an exterior may split
 its source into two to eight maps:
@@ -828,9 +877,17 @@ and trigger of the source on its owning district only; each district's
 `MapEntry` carries `district = { split, index, of }`. A district needs a
 layer file: a slice file with districts on the one-map path is refused.
 
+**Creatures.** On a painted map every creature with a rendered sprite set
+is placed as a fighting critter (its own figures, the layer's peaceful AI
+packet and team until a script changes them). A creature whose set could
+not be rendered, or that is a carcass in the data (no health), is listed
+under "people and creatures left out" and the build goes on.
+
 **Sim.** A layer whose start map is spread to `units_per_hex` other than 70
-gets that value in `<out>/sim-options.toml` (`[sim_options]` wins when it
-sets it); the transpiler converts package radii and `GetDistance` at it
+gets that value in `<out>/sim-options.toml` (`[sim_options] units_per_hex`
+wins when it sets it: the Super-Duper Mart's car park is at 70 and the
+store at 56, and the store's Protectron patrol is what the spacing matters
+for); the transpiler converts package radii and `GetDistance` at it
 (`transpile::ir::SimConfig::units_per_hex`, default 70).
 
 **The comparison.** `scripts/target-b.sh` builds the variants of

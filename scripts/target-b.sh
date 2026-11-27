@@ -8,6 +8,8 @@
 #   scripts/target-b.sh [--only NAME]... [--skip-engine] [--skip-frame-time]
 #                       [--base DIR] [--force] [--dry-run] [--out-root DIR]
 #                       [--engine FILE] [--quick]
+#                       [--v2] [--conf FILE] [--before-root DIR]
+#                       [--skip-interact] [--skip-sheets]
 #
 #   --only NAME        build only this variant (repeatable); default: all
 #   --skip-engine      no engine check, no frames, no frame-time (build,
@@ -24,6 +26,16 @@
 #                      summary.md are written there too
 #   --engine FILE      the vault-platform to use (see below)
 #   --quick            frame-time: 2 cuts, 1 repetition, one render path
+#   --v2               the second pass (see "The v2 pass" below): the
+#                      definitions of scripts/tb/variants-v2.conf (the two
+#                      single-map layers only), out root out/target-b-v2,
+#                      before root out/target-b
+#   --conf FILE        the definitions file (default scripts/tb/variants.conf;
+#                      --v2 sets variants-v2.conf)
+#   --before-root DIR  --v2: where the previous pass's builds are (default
+#                      out/target-b); the "before" column of the sheets
+#   --skip-interact    --v2: no scripted interaction scenarios
+#   --skip-sheets      --v2: no before/after frames and sheets
 #
 # Per variant (never two at once):
 #   1. copy the warm base into <out-root>/<variant>: cache/ hard-linked
@@ -49,6 +61,26 @@
 # A variant that was not built, or has no frames, is skipped with a message:
 # the sheets and the summary say what is missing.
 #
+# The v2 pass (--v2), from the exact committed tree, builds only the variants
+# of variants-v2.conf (mart-target-b and megaton-target-b-single; single-map
+# Target B is the standard, the split layer is no longer built) into
+# <out-root>/<variant>, and after the engine checks and the frame-time check
+# runs every scenario of scripts/tb/scenarios/ through scripts/tb/interact.py
+# (PASS/FAIL per step, <variant>/tb-interact/, tb-interact.json). Then
+# scripts/tb/v2.py takes the before/after frames of the `shot` lines (the
+# interaction harness teleports the player behind the wall, counter or shelf
+# of the fade rows) and writes <out-root>/megaton-fade-and-gate.png and
+# <out-root>/mart-fade-kerb-protectron.png (columns: the previous pass's
+# build in <before-root>/<variant>, this run's), and summary.md carries the
+# commit (`git rev-parse`, tracked-file `git status`, converter binary age
+# against the commit time: tb-provenance.json), build timings, FID budget,
+# chunk statistics, routes, interaction report, engine results, scripted
+# interaction results, the frame-time table and the play commands.
+#
+#   scripts/target-b.sh --v2                    # the whole pass
+#   scripts/target-b.sh --v2 --only mart-target-b --skip-engine
+#   scripts/target-b.sh --v2 --dry-run          # print every command
+#
 # Install paths: the environment, else the git-ignored gate.env at the repo
 # root (one KEY=value per line, no quoting needed):
 #   FO3_DIR    a Fallout 3 install (required, except with --dry-run)
@@ -70,7 +102,13 @@ force=0
 dry=0
 quick=0
 out_root=out/target-b
+out_root_given=0
 engine_arg=
+conf_arg=
+before_root=out/target-b
+v2=0
+skip_interact=0
+skip_sheets=0
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -81,13 +119,22 @@ while [ "$#" -gt 0 ]; do
         --force) force=1; shift ;;
         --dry-run) dry=1; shift ;;
         --quick) quick=1; shift ;;
-        --out-root) [ "$#" -ge 2 ] || { echo "error: --out-root needs a directory" >&2; exit 2; }; out_root=$2; shift 2 ;;
+        --out-root) [ "$#" -ge 2 ] || { echo "error: --out-root needs a directory" >&2; exit 2; }; out_root=$2; out_root_given=1; shift 2 ;;
+        --v2) v2=1; shift ;;
+        --conf) [ "$#" -ge 2 ] || { echo "error: --conf needs a file" >&2; exit 2; }; conf_arg=$2; shift 2 ;;
+        --before-root) [ "$#" -ge 2 ] || { echo "error: --before-root needs a directory" >&2; exit 2; }; before_root=$2; shift 2 ;;
+        --skip-interact) skip_interact=1; shift ;;
+        --skip-sheets) skip_sheets=1; shift ;;
         --engine) [ "$#" -ge 2 ] || { echo "error: --engine needs a file" >&2; exit 2; }; engine_arg=$2; shift 2 ;;
-        -h | --help) sed -n '2,60p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,95p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "error: unknown option $1 (try --help)" >&2; exit 2 ;;
     esac
 done
 
+if [ "$v2" = 1 ]; then
+    [ -n "$conf_arg" ] || conf_arg=scripts/tb/variants-v2.conf
+    [ "$out_root_given" = 1 ] || out_root=out/target-b-v2
+fi
 # Local defaults from gate.env; a variable already set in the environment wins.
 if [ -f "$ROOT/gate.env" ]; then
     while IFS='=' read -r key value || [ -n "$key" ]; do
@@ -105,8 +152,14 @@ fi
 
 abs() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$ROOT" "$1" ;; esac; }
 
+conf_words=()
+if [ -n "$conf_arg" ]; then
+    conf_arg=$(abs "$conf_arg")
+    conf_words=(--conf "$conf_arg")
+fi
 AB_BIN=$(abs "${AB_BIN:-target/debug/mojave-convert}")
 out_root=$(abs "$out_root")
+before_root=$(abs "$before_root")
 ENGINE=$(abs "${engine_arg:-${TB_ENGINE:-target/engine-wave2a/target/release/vault-platform}}")
 
 if [ "$dry" = 0 ]; then
@@ -133,7 +186,7 @@ run() {
 }
 say() { printf '== %s\n' "$*"; }
 
-variants=$(python3 -I "$TB/tbconf.py" variants)
+variants=$(python3 -I "$TB/tbconf.py" variants ${conf_words[@]+"${conf_words[@]}"})
 
 selected() {
     [ "${#only[@]}" -eq 0 ] && return 0
@@ -142,7 +195,7 @@ selected() {
     return 1
 }
 for name in ${only[@]+"${only[@]}"}; do
-    printf '%s\n' "$variants" | cut -f1 | grep -qx -- "$name" || { echo "error: no variant named $name in scripts/tb/variants.conf" >&2; exit 2; }
+    printf '%s\n' "$variants" | cut -f1 | grep -qx -- "$name" || { echo "error: no variant named $name in ${conf_arg:-scripts/tb/variants.conf}" >&2; exit 2; }
 done
 
 if [ "$dry" = 0 ]; then
@@ -152,6 +205,11 @@ if [ "$dry" = 0 ]; then
 fi
 
 now() { date +%s.%N; }
+
+# v2: what this run is built from, taken before anything is built.
+if [ "$v2" = 1 ]; then
+    run python3 -I "$TB/v2.py" provenance --out "$out_root/tb-provenance.json" --converter "$AB_BIN"
+fi
 
 ft_flags=()
 if [ "$quick" = 1 ]; then ft_flags=(--cuts 2 --reps 1 --paths reference); fi
@@ -245,11 +303,18 @@ while IFS=$'\t' read -r name group layer base target args; do
     stages=build
     if [ "$skip_engine" = 0 ]; then
         run "$ROOT/scripts/layer-check.sh" "$ENGINE" "$F2_DIR" "$dir" 2000 "$AB_BIN" > /dev/null || true
-        run python3 -I "$TB/abwrap.py" take-shots.py --variant "$name" --dir "$dir" --converter "$AB_BIN" --engine "$ENGINE" --f2 "$F2_DIR" || failed+=("$name (frames)")
-        stages=build,engine,shots
+        stages=build,engine
+        if [ "$v2" = 0 ]; then
+            run python3 -I "$TB/abwrap.py" take-shots.py --variant "$name" --dir "$dir" --converter "$AB_BIN" --engine "$ENGINE" --f2 "$F2_DIR" || failed+=("$name (frames)")
+            stages=build,engine,shots
+        fi
         if [ "$skip_ft" = 0 ]; then
-            run python3 -I "$TB/frame-time.py" run --variant "$name" --dir "$dir" --converter "$AB_BIN" --engine "$ENGINE" --f2 "$F2_DIR" ${ft_flags[@]+"${ft_flags[@]}"} || failed+=("$name (frame-time)")
-            stages=build,engine,shots,frame-time
+            run python3 -I "$TB/frame-time.py" run ${conf_words[@]+"${conf_words[@]}"} --variant "$name" --dir "$dir" --converter "$AB_BIN" --engine "$ENGINE" --f2 "$F2_DIR" ${ft_flags[@]+"${ft_flags[@]}"} || failed+=("$name (frame-time)")
+            stages=$stages,frame-time
+        fi
+        if [ "$v2" = 1 ] && [ "$skip_interact" = 0 ]; then
+            run python3 -I "$TB/v2.py" scenarios --root "$out_root" --only "$name" --converter "$AB_BIN" --engine "$ENGINE" || failed+=("$name (scripted interaction)")
+            stages=$stages,interact
         fi
     fi
 
@@ -259,19 +324,34 @@ while IFS=$'\t' read -r name group layer base target args; do
     fi
 done <<< "$variants"
 
-# Sheets and summary, over every variant that has frames.
-for group in $(printf '%s\n' ${groups_touched[@]+"${groups_touched[@]}"} | sort -u); do
-    if [ "$dry" = 0 ] && ! compgen -G "$out_root/*/ab-shots" > /dev/null; then
-        echo "no frames under ${out_root#"$ROOT"/}: no sheet for $group"
-        continue
+# Sheets and summary.
+if [ "$v2" = 1 ]; then
+    if [ "$skip_engine" = 0 ] && [ "$skip_sheets" = 0 ]; then
+        only_words=()
+        for name in ${only[@]+"${only[@]}"}; do only_words+=(--only "$name"); done
+        run python3 -I "$TB/v2.py" shots --root "$out_root" --before-root "$before_root" --converter "$AB_BIN" --engine "$ENGINE" ${only_words[@]+"${only_words[@]}"} || failed+=("before/after frames")
+        run python3 -I "$TB/v2.py" sheets --root "$out_root" --converter "$AB_BIN" || failed+=("before/after sheets")
     fi
-    run python3 -I "$TB/abwrap.py" make-sheet.py --group "$group" --root "$out_root" --converter "$AB_BIN" \
-        --output "$out_root/target-b-$group.png" --title "Target B: $group (columns: variants, rows: the same spots; [fade check] rows put the player behind a tall wall or shelf)" || failed+=("sheet $group")
-done
-if [ "$dry" = 0 ]; then
-    python3 -I "$TB/summarise.py" --root "$out_root" --engine "$ENGINE" --f2 "$F2_DIR"
+    if [ "$dry" = 0 ]; then
+        python3 -I "$TB/summarise.py" --conf "$conf_arg" --v2 --before-root "$before_root" --root "$out_root" --engine "$ENGINE" --f2 "$F2_DIR"
+    else
+        printf '+ python3 -I %q --conf %q --v2 --before-root %q --root %q --engine %q --f2 %q\n' "$TB/summarise.py" "$conf_arg" "$before_root" "$out_root" "$ENGINE" "$F2_DIR"
+    fi
 else
-    printf '+ python3 -I %q --root %q --engine %q --f2 %q\n' "$TB/summarise.py" "$out_root" "$ENGINE" "$F2_DIR"
+    for group in $(printf '%s\n' ${groups_touched[@]+"${groups_touched[@]}"} | sort -u); do
+        if [ "$dry" = 0 ] && ! compgen -G "$out_root/*/ab-shots" > /dev/null; then
+            echo "no frames under ${out_root#"$ROOT"/}: no sheet for $group"
+            continue
+        fi
+        run python3 -I "$TB/abwrap.py" make-sheet.py --group "$group" --root "$out_root" --converter "$AB_BIN" \
+            --output "$out_root/target-b-$group.png" --title "Target B: $group (columns: variants, rows: the same spots; [fade check] rows put the player behind a tall wall or shelf)" || failed+=("sheet $group")
+    done
+    if [ "$dry" = 0 ]; then
+        python3 -I "$TB/summarise.py" --root "$out_root" --engine "$ENGINE" --f2 "$F2_DIR"
+    else
+        printf '+ python3 -I %q --root %q --engine %q --f2 %q\n' "$TB/summarise.py" "$out_root" "$ENGINE" "$F2_DIR"
+    fi
+
 fi
 
 if [ "${#failed[@]}" -gt 0 ]; then

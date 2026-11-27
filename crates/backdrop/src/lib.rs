@@ -34,6 +34,24 @@
 //! 255 map to themselves and are never a target, so the table never
 //! produces 0, a cycling colour or the red pulse from a static one.
 //!
+//! Three more dials ([`LowerTone`]) make dimmed context read as background
+//! on bright neutral interiors without crushing dark exteriors; at their
+//! defaults the table is exactly the one above. On the dimmed lightness
+//! `L1 = L · cbrt(lower_dim)`:
+//!
+//! - **Lightness ceiling** ([`Options::lower_ceiling`], `c`, default 1:
+//!   off): a soft knee, `L2 = L1 / (1 + (L1 / c)^4)^(1/4)`. Light well under
+//!   `c` barely moves (half of `c` loses 1.5 %), light above it is pressed
+//!   towards `c`: pale grey shelves come down, dark rust stays.
+//! - **Contrast** ([`Options::lower_contrast`], `k`, default 0): `L3 =
+//!   P + (L2 − P)(1 − k)` about the pivot `P` = [`LOWER_PIVOT`], a flatter
+//!   haze, as distance does.
+//! - **Cool shift** ([`Options::lower_cool`], `s`, default 0): the Oklab
+//!   `b` axis moved towards blue by `0.04 s L3` and `a` towards green by
+//!   `0.01 s L3`, after the chroma is scaled by `(1 − desaturate) L3 / L`.
+//!   A light, cool cast reads as "further away"; proportional to the
+//!   lightness, so near-black entries do not turn blue.
+//!
 //! # Placement: map screen space to the `.bkd` record
 //!
 //! The engine (`vault_render::map::backdrop`, `canvas_offset`) draws image
@@ -204,6 +222,101 @@ pub struct Options {
     pub lower_desaturate: f32,
     /// Which objects the engine stops drawing on each painted elevation.
     pub suppression: Suppression,
+    /// The lightness ceiling of lower-elevation context, an Oklab lightness
+    /// in (0, 1]; 1 is off (module notes).
+    pub lower_ceiling: f32,
+    /// The contrast taken from lower-elevation context, 0 to 1.
+    pub lower_contrast: f32,
+    /// The cool shift of lower-elevation context, 0 to 1.
+    pub lower_cool: f32,
+}
+
+/// The contrast pivot of [`Options::lower_contrast`]: an Oklab lightness
+/// of a dark middle grey.
+pub const LOWER_PIVOT: f64 = 0.35;
+
+/// The dials of the dim table (module notes): [`Options`]' `lower_*`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LowerTone {
+    pub dim: f32,
+    pub desaturate: f32,
+    pub ceiling: f32,
+    pub contrast: f32,
+    pub cool: f32,
+}
+
+impl LowerTone {
+    /// Today's table: `dim` and `desaturate` only.
+    pub fn new(dim: f32, desaturate: f32) -> Self {
+        LowerTone {
+            dim,
+            desaturate,
+            ceiling: 1.0,
+            contrast: 0.0,
+            cool: 0.0,
+        }
+    }
+
+    /// The dials of `options`.
+    pub fn of(options: &Options) -> Self {
+        LowerTone {
+            dim: options.lower_dim,
+            desaturate: options.lower_desaturate,
+            ceiling: options.lower_ceiling,
+            contrast: options.lower_contrast,
+            cool: options.lower_cool,
+        }
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        for (name, value) in [
+            ("lower_dim", self.dim),
+            ("lower_desaturate", self.desaturate),
+            ("lower_contrast", self.contrast),
+            ("lower_cool", self.cool),
+        ] {
+            if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                return Err(Error::Input(format!("{name} {value} is not in 0 to 1")));
+            }
+        }
+        if !(self.ceiling.is_finite() && self.ceiling > 0.0 && self.ceiling <= 1.0) {
+            return Err(Error::Input(format!(
+                "lower_ceiling {} is not in (0, 1]",
+                self.ceiling
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether only `dim` and `desaturate` act (today's table).
+    fn plain(&self) -> bool {
+        self.ceiling >= 1.0 && self.contrast == 0.0 && self.cool == 0.0
+    }
+
+    /// The Oklab colour an entry of Oklab colour `lab` is mapped towards.
+    pub fn target(&self, [l, a, b]: [f64; 3]) -> [f64; 3] {
+        let light = f64::from(self.dim).cbrt();
+        if self.plain() {
+            let chroma = light * (1.0 - f64::from(self.desaturate));
+            return [l * light, a * chroma, b * chroma];
+        }
+        let l1 = l * light;
+        let c = f64::from(self.ceiling);
+        let l2 = if c < 1.0 {
+            l1 / (1.0 + (l1 / c).powi(4)).sqrt().sqrt()
+        } else {
+            l1
+        };
+        let l3 = LOWER_PIVOT + (l2 - LOWER_PIVOT) * (1.0 - f64::from(self.contrast));
+        let l3 = l3.max(0.0);
+        let chroma = if l > 1.0e-9 {
+            (1.0 - f64::from(self.desaturate)) * l3 / l
+        } else {
+            light * (1.0 - f64::from(self.desaturate))
+        };
+        let cool = f64::from(self.cool) * l3;
+        [l3, a * chroma - 0.01 * cool, b * chroma - 0.04 * cool]
+    }
 }
 
 impl Default for Options {
@@ -214,6 +327,9 @@ impl Default for Options {
             lower_dim: 0.55,
             lower_desaturate: 0.25,
             suppression: Suppression::Walls,
+            lower_ceiling: 1.0,
+            lower_contrast: 0.0,
+            lower_cool: 0.0,
         }
     }
 }
@@ -344,20 +460,19 @@ impl Report {
 }
 
 fn check_options(options: &Options) -> Result<(), Error> {
-    for (name, value) in [
-        ("lower_dim", options.lower_dim),
-        ("lower_desaturate", options.lower_desaturate),
-    ] {
-        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
-            return Err(Error::Input(format!("{name} {value} is not in 0 to 1")));
-        }
-    }
-    Ok(())
+    LowerTone::of(options).check()
 }
 
 /// The 256-entry dim table of the module notes: index to index, 0 to 0,
 /// 229 to 255 to themselves, every other index to a mapped entry 1 to 228.
+/// Only `dim` and `desaturate` act; [`lower_table_with`] takes every dial.
 pub fn lower_table(palette: &Palette, dim: f32, desaturate: f32) -> Result<[u8; 256], Error> {
+    lower_table_with(palette, &LowerTone::new(dim, desaturate))
+}
+
+/// The dim table with every dial of [`LowerTone`] (module notes).
+pub fn lower_table_with(palette: &Palette, tone: &LowerTone) -> Result<[u8; 256], Error> {
+    tone.check()?;
     let display = palette.rgba8();
     let lab = |index: usize| {
         let [r, g, b, _] = display[index];
@@ -372,8 +487,6 @@ pub fn lower_table(palette: &Palette, dim: f32, desaturate: f32) -> Result<[u8; 
             "the palette maps none of entries 1 to 228".into(),
         ));
     }
-    let light = f64::from(dim).cbrt();
-    let chroma = light * (1.0 - f64::from(desaturate));
     let mut table: [u8; 256] = std::array::from_fn(|i| i as u8);
     for (source, slot) in table
         .iter_mut()
@@ -381,8 +494,7 @@ pub fn lower_table(palette: &Palette, dim: f32, desaturate: f32) -> Result<[u8; 
         .take(usize::from(LAST_STATIC_INDEX) + 1)
         .skip(1)
     {
-        let [l, a, b] = lab(source);
-        let want = [l * light, a * chroma, b * chroma];
+        let want = tone.target(lab(source));
         let mut best = (f64::INFINITY, targets[0].0);
         for (index, target) in &targets {
             let d = (0..3).map(|k| (want[k] - target[k]).powi(2)).sum::<f64>();
@@ -568,11 +680,7 @@ pub fn compose_and_write(
         )));
     }
     let table = if order.iter().any(|e| e.lower.is_some()) {
-        Some(lower_table(
-            &palette,
-            options.lower_dim,
-            options.lower_desaturate,
-        )?)
+        Some(lower_table_with(&palette, &LowerTone::of(options))?)
     } else {
         None
     };

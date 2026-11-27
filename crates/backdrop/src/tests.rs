@@ -458,3 +458,108 @@ fn bad_input_is_refused() {
             .contains("nothing painted (no backdrop): 1.")
     );
 }
+
+/// The display Oklab lightness of a palette entry.
+fn lightness(palette: &Palette, index: u8) -> f64 {
+    let [r, g, b, _] = palette.rgba8()[usize::from(index)];
+    quantize::oklab_from_rgb8([r, g, b])[0]
+}
+
+#[test]
+fn the_extra_dials_at_their_defaults_are_today_s_table() {
+    let palette = palette();
+    for (dim, desaturate) in [(0.55, 0.25), (0.3, 0.0), (1.0, 1.0)] {
+        let today = lower_table(&palette, dim, desaturate).unwrap();
+        let options = Options {
+            lower_dim: dim,
+            lower_desaturate: desaturate,
+            ..Options::default()
+        };
+        assert_eq!(
+            lower_table_with(&palette, &LowerTone::of(&options)).unwrap(),
+            today
+        );
+    }
+    assert_eq!(
+        LowerTone::of(&Options::default()),
+        LowerTone::new(0.55, 0.25)
+    );
+}
+
+#[test]
+fn a_lightness_ceiling_presses_bright_greys_down_and_keeps_dark_ones() {
+    let palette = palette();
+    let plain = lower_table(&palette, 0.55, 0.25).unwrap();
+    let tone = LowerTone {
+        ceiling: 0.5,
+        cool: 0.3,
+        contrast: 0.1,
+        ..LowerTone::new(0.55, 0.35)
+    };
+    let capped = lower_table_with(&palette, &tone).unwrap();
+    let greys: Vec<u8> = quantize::fixture::GREYS.collect();
+    let (brightest, darkest) = greys.iter().fold((greys[0], greys[0]), |(hi, lo), &g| {
+        (
+            if lightness(&palette, g) > lightness(&palette, hi) {
+                g
+            } else {
+                hi
+            },
+            if lightness(&palette, g) < lightness(&palette, lo) {
+                g
+            } else {
+                lo
+            },
+        )
+    });
+    let (b, d) = (usize::from(brightest), usize::from(darkest));
+    // The brightest grey comes down well under the ceiling's reach.
+    assert!(
+        lightness(&palette, capped[b]) < lightness(&palette, plain[b]) - 0.08,
+        "{} -> {} (plain {})",
+        lightness(&palette, brightest),
+        lightness(&palette, capped[b]),
+        lightness(&palette, plain[b])
+    );
+    assert!(lightness(&palette, capped[b]) <= 0.52);
+    // The darkest stays where it was, within a step of the palette.
+    assert!((lightness(&palette, capped[d]) - lightness(&palette, plain[d])).abs() < 0.08);
+    // The order of the greys survives (monotonic, never brighter).
+    let mut sorted = greys.clone();
+    sorted.sort_by(|a, b| lightness(&palette, *a).total_cmp(&lightness(&palette, *b)));
+    for pair in sorted.windows(2) {
+        let (lo, hi) = (capped[usize::from(pair[0])], capped[usize::from(pair[1])]);
+        assert!(lightness(&palette, lo) <= lightness(&palette, hi) + 0.03);
+    }
+    // Reserved entries still map to themselves; nothing maps to 0.
+    for (index, &target) in capped.iter().enumerate().skip(229) {
+        assert_eq!(usize::from(target), index);
+    }
+    assert!(capped[1..229].iter().all(|&t| (1..=228).contains(&t)));
+    // Out of range dials are refused, by the table and by compose.
+    for bad in [
+        LowerTone {
+            ceiling: 0.0,
+            ..tone
+        },
+        LowerTone { cool: 1.5, ..tone },
+        LowerTone {
+            contrast: f32::NAN,
+            ..tone
+        },
+    ] {
+        assert!(lower_table_with(&palette, &bad).is_err(), "{bad:?}");
+    }
+    let g = ground([0, 0], 2, 2, 3);
+    let input = ElevationInput {
+        elevation: 0,
+        ground: Some(&g),
+        statics: None,
+        lower: None,
+    };
+    let options = Options {
+        lower_ceiling: 1.2,
+        ..Options::default()
+    };
+    assert!(compose(&input, None, &options).is_err());
+}

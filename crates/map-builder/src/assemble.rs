@@ -198,6 +198,71 @@ fn critter_packet(
     }
 }
 
+/// A critter's creature ([`crate::BuildOptions::creatures`]): by its own
+/// reference, else (a presence copy) by its original's.
+fn creature_of<'o>(
+    options: &'o crate::BuildOptions,
+    critter: &crate::CritterPlacement,
+) -> Option<&'o crate::Creature> {
+    options.creatures.get(&critter.reference).or_else(|| {
+        critter
+            .presence_of
+            .as_ref()
+            .and_then(|original| options.creatures.get(original))
+    })
+}
+
+/// Whether a critter starts knocked out ([`crate::BuildOptions::knocked_out`]).
+fn starts_knocked_out(options: &crate::BuildOptions, critter: &crate::CritterPlacement) -> bool {
+    options.knocked_out.contains(&critter.reference)
+        || critter
+            .presence_of
+            .as_ref()
+            .is_some_and(|original| options.knocked_out.contains(original))
+}
+
+/// The prototype of a creature no catalogue entry names: its fighter, with
+/// the layer's packet and team unless it keeps its own (then checked as a
+/// catalogue's are).
+fn creature_proto(
+    creature: &crate::Creature,
+    critter: &crate::CritterPlacement,
+    layer: (i32, i32),
+    ai_txt: Option<&[u8]>,
+) -> Result<(String, crate::loot_build::CritterProto), BuildError> {
+    let mut spec = creature.fighter.clone();
+    if creature.keep_ai {
+        let owner = format!("critter {}", critter.reference);
+        let (ai, team) = (spec.critter.ai_packet, spec.critter.team);
+        if team <= 0 {
+            return Err(BuildError::Input(format!(
+                "{owner}: team {team} is not allowed: team 0 is the player's and teams are not \
+                 negative"
+            )));
+        }
+        if ai < 0 {
+            return Err(BuildError::Input(format!(
+                "{owner}: AI packet {ai} is negative"
+            )));
+        }
+        if let Some(table) = ai_txt
+            && !critters::has_ai_packet(table, ai)?
+        {
+            return Err(BuildError::Input(format!(
+                "{owner}: AI packet {ai} is not in the base {AI_TXT}; the engine would use the \
+                 table's first packet instead"
+            )));
+        }
+    } else {
+        spec.critter.ai_packet = layer.0;
+        spec.critter.team = layer.1;
+    }
+    Ok((
+        format!("creature {spec:?}"),
+        crate::loot_build::CritterProto::Fighter(Box::new(spec)),
+    ))
+}
+
 /// Prototype message text for a critter's description: printable ASCII as
 /// for names, or the name when it is blank.
 fn critter_description(description: &str, name: &str) -> String {
@@ -381,6 +446,7 @@ pub(crate) fn build(input: &BuildInput) -> Result<Built, BuildError> {
         loot: built.loot,
         furniture: map.furniture,
         backdrop: map.backdrop,
+        routes: map.routes,
     })
 }
 
@@ -553,7 +619,10 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         )?);
     }
     // Phase B.
-    crate::links::resolve(&mut plans, input, &index)?;
+    // The coherent-routes plans (crate::routes): pockets closed, stairs
+    // collapsed.
+    let collapsed = crate::routes::apply(&mut plans, input);
+    crate::links::resolve(&mut plans, input, &index, &collapsed)?;
     // Phase C: islands and entrances, then the sprite sets, then critters.
     for plan in &mut plans {
         plan::reconnect(plan).map_err(|e| match e {
@@ -584,6 +653,8 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     if options.close_unreached {
         crate::reach::close_unreached(&mut plans);
     }
+    // Each route destination against the builder's own reach.
+    crate::routes::check(&mut plans);
     // Nothing to pick up on a link's hexes (crate notes, "Link clearance").
     for plan in &mut plans {
         crate::clearance::move_off_links(plan);
@@ -733,6 +804,52 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             seen_tiles.extend(group);
         }
     }
+    // Target B's under-floor tiles (crate::UnderFloor), after every ground
+    // library, each distinct tile once across the layer.
+    let under_used: Vec<Vec<Option<Vec<bool>>>> = plans
+        .iter()
+        .map(|plan| {
+            plan.elevations
+                .iter()
+                .map(|elevation| {
+                    let under = elevation.input.backdrop.as_ref()?.under_floor.as_ref()?;
+                    let mut used = vec![false; under.tiles.len()];
+                    for (square, value) in under.squares.iter().enumerate() {
+                        if elevation.blank_squares.as_ref().is_some_and(|b| b[square]) {
+                            continue;
+                        }
+                        if let Some(tile) = under.tile_of(*value) {
+                            used[tile] = true;
+                        }
+                    }
+                    Some(used)
+                })
+                .collect()
+        })
+        .collect();
+    for (m, plan) in plans.iter().enumerate() {
+        for (e, elevation) in plan.elevations.iter().enumerate() {
+            let (Some(used), Some(under)) = (
+                &under_used[m][e],
+                elevation
+                    .input
+                    .backdrop
+                    .as_ref()
+                    .and_then(|b| b.under_floor.as_ref()),
+            ) else {
+                continue;
+            };
+            for (tile, used) in under.tiles.iter().zip(used) {
+                if *used && seen_tiles.insert(tile.as_slice()) {
+                    tile_labels.push(if several_maps {
+                        format!("{} under-floor tiles", plan.stem)
+                    } else {
+                        "under-floor tiles".to_owned()
+                    });
+                }
+            }
+        }
+    }
     tile_labels.extend(std::iter::repeat_n("ground tiles".to_owned(), tile_pad));
     new_labels.entry(ART_TILES).or_default().extend(tile_labels);
     new_labels
@@ -787,6 +904,25 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             per.push(builder.add_tiles(elevation.input.ground.tiles, &blank_tiles[m][e])?);
         }
         tile_index.push(per);
+    }
+    // Per map and elevation: each under-floor tile's floor index, and the
+    // entries it wrote first.
+    type UnderIndex = Option<(Vec<u16>, usize)>;
+    let mut under_index: Vec<Vec<UnderIndex>> = Vec::new();
+    for (m, plan) in plans.iter().enumerate() {
+        let mut per = Vec::new();
+        for (e, elevation) in plan.elevations.iter().enumerate() {
+            let under = elevation
+                .input
+                .backdrop
+                .as_ref()
+                .and_then(|b| b.under_floor.as_ref());
+            per.push(match (under, &under_used[m][e]) {
+                (Some(under), Some(used)) => Some(builder.add_under_tiles(&under.tiles, used)?),
+                _ => None,
+            });
+        }
+        under_index.push(per);
     }
     // Sprites, one FRM per distinct image of the layer.
     let mut art_fid: Vec<Vec<Vec<Fid>>> = Vec::new();
@@ -920,7 +1056,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     // blocking), and with a catalogue per distinct extra (a reference's
     // name, a container's capacity, a door's key); catalogue items lying
     // on the map take their definition's prototype instead.
-    type ProtoKey = (usize, usize, Role, bool, Option<String>);
+    type ProtoKey = (usize, usize, Role, bool, Option<String>, bool);
     let mut prototypes: Vec<BTreeMap<ProtoKey, (u32, BasicFlags)>> = Vec::new();
     for (m, plan) in plans.iter().enumerate() {
         let mut map_protos = BTreeMap::new();
@@ -941,12 +1077,21 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 let extra = loot
                     .as_ref()
                     .and_then(|l| l.extra(&placement.reference, placement.role));
+                // Target B: a terminal or scripted activator is usable.
+                let usable = placement.role == Role::Scenery
+                    && plan
+                        .input
+                        .options
+                        .interaction
+                        .as_ref()
+                        .is_some_and(|i| i.usable.contains(&placement.reference));
                 let key = (
                     e,
                     placement.art,
                     placement.role,
                     blocking,
                     proto_extra(&plan.input.options, placement, extra.as_ref()),
+                    usable,
                 );
                 if map_protos.contains_key(&key) {
                     continue;
@@ -980,6 +1125,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 };
                 let make = |common| match role {
                     Role::WallStrip => proto::wall(common),
+                    Role::Scenery if usable => proto::scenery(common).map(proto::with_use),
                     Role::Scenery | Role::FloorPiece => proto::scenery(common),
                     Role::Door => proto::door(common, door),
                     Role::Container => {
@@ -1087,7 +1233,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     // Critter prototypes: one per distinct character, in placement order
     // (maps, elevations, spots); with a catalogue, per distinct fighter
     // spec, AI packet and team too.
-    type CritterKey = (usize, String, String, i32, bool, Option<String>);
+    type CritterKey = (usize, String, String, i32, bool, Option<String>, bool);
     let mut critter_protos: BTreeMap<CritterKey, Prototype> = BTreeMap::new();
     let mut critter_prototypes = Vec::new();
     let mut spot_keys: Vec<Vec<Vec<CritterKey>>> = Vec::new();
@@ -1100,19 +1246,38 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 let critter = &plan.input.critters[spot.index];
                 let name = message_text(&critter.name, 128);
                 let description = critter_description(&critter.description, &name);
+                let creature = creature_of(&plan.input.options, critter);
                 let kit = match &loot {
                     Some(loot) if !critter.hidden => {
-                        loot.critter_proto(critter, critter_ai, ai_table)?
+                        loot.critter_proto(critter, creature, critter_ai, ai_table)?
                     }
                     _ => None,
                 };
+                // A creature the catalogue does not name (crate notes,
+                // "Creatures").
+                let own = match (&kit, creature) {
+                    (None, Some(creature)) => {
+                        Some(creature_proto(creature, critter, critter_ai, ai_table)?)
+                    }
+                    _ => None,
+                };
+                // Target B: a person the player can talk to.
+                let talk = plan
+                    .input
+                    .options
+                    .interaction
+                    .as_ref()
+                    .is_some_and(|i| i.talk.contains(&critter.reference));
                 let key = (
                     critter.art,
                     name.clone(),
                     description.clone(),
                     critter.hit_points,
                     critter.female,
-                    kit.as_ref().map(|(label, _)| label.clone()),
+                    kit.as_ref()
+                        .or(own.as_ref())
+                        .map(|(label, _)| label.clone()),
+                    talk,
                 );
                 keys.push(key.clone());
                 if critter_protos.contains_key(&key) {
@@ -1131,9 +1296,16 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                         flags: ObjectFlags::SOLID,
                         material: Material::default(),
                     },
-                    |common| match &kit {
-                        Some((_, kit)) => kit.make(common),
-                        None => critter_prototype(common, &spec),
+                    |common| {
+                        let made = match kit.as_ref().or(own.as_ref()) {
+                            Some((_, kit)) => kit.make(common),
+                            None => critter_prototype(common, &spec),
+                        };
+                        if talk {
+                            made.map(proto::with_talk)
+                        } else {
+                            made
+                        }
                     },
                     &name,
                     &description,
@@ -1146,8 +1318,12 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     description,
                     hit_points: kit
                         .as_ref()
+                        .or(own.as_ref())
                         .map_or(critter.hit_points, |(_, kit)| kit.hit_points()),
-                    female: kit.as_ref().map_or(critter.female, |(_, kit)| kit.female()),
+                    female: kit
+                        .as_ref()
+                        .or(own.as_ref())
+                        .map_or(critter.female, |(_, kit)| kit.female()),
                 });
                 if let Some(loot) = loot.as_mut() {
                     loot.report.critter_prototypes += usize::from(kit.is_some());
@@ -1287,12 +1463,20 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 let extra = loot
                     .as_ref()
                     .and_then(|l| l.extra(&placement.reference, placement.role));
+                let usable = placement.role == Role::Scenery
+                    && plan
+                        .input
+                        .options
+                        .interaction
+                        .as_ref()
+                        .is_some_and(|i| i.usable.contains(&placement.reference));
                 let (pid, flags) = prototypes[m][&(
                     e,
                     placement.art,
                     placement.role,
                     blocking,
                     proto_extra(&plan.input.options, placement, extra.as_ref()),
+                    usable,
                 )];
                 if let Some(loot) = loot.as_mut() {
                     counts.named_placements +=
@@ -1445,6 +1629,11 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 };
                 if critter.hidden {
                     object.flags = BasicFlags(object.flags.0 | BasicFlags::HIDDEN.0);
+                }
+                if starts_knocked_out(&plan.input.options, critter)
+                    && let ObjectState::Critter(state) = &mut object.state
+                {
+                    state.results.0 |= crate::KNOCKED_OUT;
                 }
                 object_refs.push(ObjectRef {
                     reference: critter.reference.clone(),
@@ -1671,8 +1860,15 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         let mut map = empty_map(&header_name(&plan.stem)?, plan.number as i32, entry)
             .map_err(|e| BuildError::emit(map_file.clone(), e))?;
         map.header.entry_elevation = plan.entrance_elevation as u8;
+        let mut under_squares = 0;
         for (e, elevation) in plan.elevations.iter().enumerate() {
             let blank = elevation.blank_squares.as_deref();
+            let under = elevation
+                .input
+                .backdrop
+                .as_ref()
+                .and_then(|b| b.under_floor.as_ref())
+                .zip(under_index[m][e].as_ref());
             map.tiles[e] = Some(
                 elevation
                     .input
@@ -1682,10 +1878,20 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     .enumerate()
                     .map(|(square, library)| {
                         if blank.is_some_and(|b| b[square]) {
-                            tile_word(BLANK_TILE)
-                        } else {
-                            tile_word(floor_of(&tile_index[m][e], *library))
+                            return tile_word(BLANK_TILE);
                         }
+                        if let Some((under, (index, _))) = under {
+                            // A painted elevation's floor: its under-floor
+                            // tile, else blank.
+                            return match under.tile_of(under.squares[square]) {
+                                Some(tile) => {
+                                    under_squares += 1;
+                                    tile_word(index[tile])
+                                }
+                                None => tile_word(BLANK_TILE),
+                            };
+                        }
+                        tile_word(floor_of(&tile_index[m][e], *library))
                     })
                     .collect(),
             );
@@ -1714,6 +1920,9 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 art_entry: usize::from(fid.base()),
                 blockers: plan.elevations.iter().map(|e| e.wall_hexes.len()).collect(),
                 skipped_on_doors: plan.elevations.iter().map(|e| e.walls_on_doors).sum(),
+                skipped_on_objects: plan.elevations.iter().map(|e| e.walls_on_objects).sum(),
+                opened_for_approach: plan.elevations.iter().map(|e| e.opened_for_approach).sum(),
+                unreachable: unreachable_after_links(plan, reach.as_ref().map(|r| &r[m][..])),
                 elevations: plan
                     .elevations
                     .iter()
@@ -1727,6 +1936,15 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     .filter(|e| e.input.backdrop.is_some())
                     .map(|e| e.input.ground.tiles.len())
                     .sum(),
+                under_floor_tiles: under_index[m]
+                    .iter()
+                    .flatten()
+                    .flat_map(|(index, _)| index.iter().copied())
+                    .filter(|entry| *entry != BLANK_TILE)
+                    .collect::<BTreeSet<u16>>()
+                    .len(),
+                under_floor_new: under_index[m].iter().flatten().map(|(_, new)| new).sum(),
+                under_floor_squares: under_squares,
             });
         }
         let district = plan
@@ -1746,6 +1964,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             furniture,
             district,
             backdrop,
+            routes: plan.routes.clone(),
         });
     }
 
@@ -2011,4 +2230,36 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         links,
         loot: loot.map(|l| l.report),
     })
+}
+
+/// Target B: the interactive references the approach pass left without a
+/// walkable neighbour in their elevation's largest walkable component
+/// ([`plan::open_approaches`]), less those with a neighbour the layer's
+/// start reaches through its links (`reach`, by elevation and hex: a deck
+/// joined by stairs, not by ground) and those reached so on another
+/// elevation: `<reference> on elevation <e> hex <h>`.
+fn unreachable_after_links(plan: &plan::MapPlan, reach: Option<&[Vec<bool>]>) -> Vec<String> {
+    let reached = |e: usize, hex: i32| {
+        reach.is_some_and(|r| {
+            r.get(e)
+                .is_some_and(|r| crate::walk::neighbours(hex).any(|n| r[n as usize]))
+        })
+    };
+    let mut fine: BTreeSet<&str> = BTreeSet::new();
+    for (e, elevation) in plan.elevations.iter().enumerate() {
+        for (reference, hex) in &elevation.unreachable {
+            if reached(e, *hex) {
+                fine.insert(reference);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (e, elevation) in plan.elevations.iter().enumerate() {
+        for (reference, hex) in &elevation.unreachable {
+            if !fine.contains(reference.as_str()) {
+                out.push(format!("{reference} on elevation {e} hex {hex}"));
+            }
+        }
+    }
+    out
 }

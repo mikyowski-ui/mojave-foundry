@@ -1,0 +1,8 @@
+[
+  {"name": "no fight, the Protectron left standing (setup)", "do": "calm", "all": true, "except": ["fallout3.esm:06d921"], "wait": 30},
+  {"name": "go to the Protectron terminal", "do": "recentre", "near": "fallout3.esm:06d922"},
+  {"name": "use the Protectron terminal (click)", "do": "click", "target": "fallout3.esm:06d922", "wait": 300},
+  {"name": "terminal: [Science] Hack", "do": "key", "key": "Digit1"},
+  {"name": "terminal: Run Maintenance Routine (the Protectron activation item)", "do": "key", "key": "Digit1"},
+  {"name": "terminal: Exit", "do": "key", "key": "Digit2", "wait": 300}
+]

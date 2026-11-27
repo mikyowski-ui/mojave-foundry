@@ -321,6 +321,43 @@ pub struct BackdropConfig {
     /// Ordered dither strength (Oklab lightness) of the painted image, at
     /// absolute map screen coordinates; 0 is none.
     pub dither_strength: f32,
+    /// Also paint the floor-only plane [`crate::BackdropStatics::under_floor`]:
+    /// every floor-scene pixel the image classifies as floor, coloured as
+    /// the visible floor is (same tones, lighting, route tone, palette and
+    /// dither), whether or not upright geometry hides it. The floor tiles
+    /// under fade pixels are made from it (`map_terrain::build_fade_floor`).
+    /// Off (the default): `under_floor` is `None` and nothing else changes.
+    pub under_floor: bool,
+    /// The local floor the ceiling cut is measured from, at every
+    /// fragment's own `(x, y)` ([`crate::FloorField`]): with it, every
+    /// painted reference the cut reaches (sliced objects, landmarks and
+    /// scenery sprites; indoors everything) is clipped against
+    /// `floor_field(x, y) + ceiling_cut_z` per triangle, its triangles
+    /// first split until no edge is longer than two field cells where they
+    /// cross the cut. Where the field has no height (no fallback) the cut
+    /// is measured as without it. `None` (the default): as before.
+    pub floor_field: Option<crate::FloorField>,
+    /// The coherent routes' corridor tone and clearance
+    /// ([`crate::RouteTone`]). `None` (the default): as before.
+    pub routes: Option<crate::RouteTone>,
+    /// Leave out *bare* shapes ([`is_bare_shape`]): no texture in any slot,
+    /// no shader property, no alpha property, vertex colours. The engine
+    /// never shows them (filler slabs inside a closed building shell, such
+    /// as the apron under a shop front's windows); this renderer would draw
+    /// them with its white texel, lit, as a near-white band once the cut
+    /// opens the shell. On by default (a Target B fix: the white kerb strip
+    /// along a shop front); Target A never reads it.
+    pub drop_bare_shapes: bool,
+}
+
+/// A shape [`BackdropConfig::drop_bare_shapes`] leaves out: every texture
+/// slot empty, no shader property, no alpha property, and vertex colours.
+pub fn is_bare_shape(primitive: &nif::Primitive) -> bool {
+    let m = &primitive.material;
+    m.textures.iter().all(String::is_empty)
+        && m.shader.is_none()
+        && m.alpha_flags.is_none()
+        && primitive.colors.is_some()
 }
 
 impl Default for BackdropConfig {
@@ -334,6 +371,10 @@ impl Default for BackdropConfig {
             interactive_kinds: strings(&["TERM"]),
             floor_z: None,
             dither_strength: quantize::Dither::DEFAULT_STRENGTH,
+            under_floor: false,
+            floor_field: None,
+            routes: None,
+            drop_bare_shapes: true,
         }
     }
 }
@@ -354,6 +395,12 @@ impl BackdropConfig {
         }
         if !(self.dither_strength.is_finite() && self.dither_strength >= 0.0) {
             return Err("backdrop dither_strength must be finite and not negative".into());
+        }
+        if let Some(field) = &self.floor_field {
+            field.validate()?;
+        }
+        if let Some(routes) = &self.routes {
+            routes.validate()?;
         }
         self.lighting.validate().map_err(|e| e.to_string())
     }

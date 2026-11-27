@@ -63,8 +63,8 @@ use fnv_esm::{BipedData, Record};
 
 use crate::index::{Index, Key, content_hash};
 use crate::model::{
-    ActorDoc, ActorKind, ActorPart, ActorTint, ActorWeapon, PartRole, RefKind, Reference,
-    SCHEMA_VERSION,
+    ActorDoc, ActorKind, ActorPart, ActorTint, ActorWeapon, CreatureFacts, PartRole, RefKind,
+    Reference, SCHEMA_VERSION,
 };
 use crate::paths::{FormKey, creature_model_path, normalize_mesh_path, normalize_texture_path};
 use crate::source::DataSource;
@@ -277,6 +277,278 @@ pub fn human_animation_slots(female: bool, families: &[&str]) -> Vec<(String, Ve
         }
     }
     slots
+}
+
+/// Whether `text` matches `pattern`, where `*` stands for any run of
+/// characters (separators included) and everything else for itself.
+fn glob(pattern: &str, text: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == text;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !text.starts_with(first) || text.len() < first.len() + last.len() || !text.ends_with(last) {
+        return false;
+    }
+    let mut rest = &text[first.len()..text.len() - last.len()];
+    for middle in &parts[1..parts.len() - 1] {
+        match rest.find(middle) {
+            Some(at) => rest = &rest[at + middle.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// One creature animation slot: the patterns tried in order (relative to
+/// the skeleton's folder, `*` any run of characters), and patterns no
+/// pick may match.
+struct CreatureSlot {
+    slot: String,
+    patterns: Vec<String>,
+    exclude: Vec<String>,
+}
+
+fn creature_slot(slot: &str, patterns: &[&str], exclude: &[&str]) -> CreatureSlot {
+    CreatureSlot {
+        slot: slot.to_owned(),
+        patterns: patterns.iter().map(|p| (*p).to_owned()).collect(),
+        exclude: exclude.iter().map(|p| (*p).to_owned()).collect(),
+    }
+}
+
+/// The animations of a creature, by slot, chosen among `files` (every
+/// normalised path under the skeleton's folder, as
+/// [`DataSource::list`] gives them) for the armed `families` it carries.
+///
+/// A creature keeps its `.kf` files beside its skeleton, named by kind
+/// rather than by a fixed table, so each slot is a list of patterns tried
+/// in order; the first pattern any file matches gives the slot its file
+/// (the first such file in sorted order), and a file is used for one slot
+/// only. The names below were surveyed on the Fallout 3 Protectron (a
+/// robot with a `Bip01` biped skeleton) and follow the source's own
+/// prefixes (`mt` movement, `h2h` unarmed, `<family>` weapon, `idleanims`
+/// special idles):
+///
+/// | Slot | Tried first | Then |
+/// |---|---|---|
+/// | `stand`, `walk` | `mtidle.kf`, `locomotion\mtforward.kf` | `idle.kf`, `mtforward.kf`, any `*forward.kf` but fast or hurt ones |
+/// | `run` | `locomotion\mtfastforward.kf` | `mtfastforward.kf`, `*run*.kf` |
+/// | `hit_front` | `h2hrecoil.kf` | any recoil, `idleanims\*hittorso.kf`, any stagger |
+/// | `dodge` | any dodge | any block hit |
+/// | `punch`, `kick` | `h2hattackright*.kf`, `h2hattackpower*.kf` | any other unarmed attack, then any attack outside `specialanims` |
+/// | `fall_back`, `fall_front` | `idleanims\*knockdownfaceup*.kf`, `...facedown*` | any knock-down |
+/// | `death` | `death.kf` | any death but a pose |
+/// | `inactive`, `activate` | `idleanims\*deactivateloop*.kf`, `idleanims\*_activate.kf` | a shutdown idle, a power-up |
+/// | `<f>.stand`, `.attack`, `.equip`, `.unequip`, `.walk`, `.loop`, `.block` | `specialanims\<f>aim.kf`, `<f>attackright.kf`, ... | the same at the folder's top |
+///
+/// `stand` and `walk` are returned like the others; the document takes
+/// them out for its own fields.
+pub fn creature_animation_slots(
+    folder: &str,
+    files: &[String],
+    families: &[&str],
+) -> BTreeMap<String, String> {
+    let folder = format!("{}\\", folder.trim_end_matches('\\'));
+    let relative: Vec<&str> = files
+        .iter()
+        .filter_map(|f| f.strip_prefix(folder.as_str()))
+        .filter(|f| f.ends_with(".kf"))
+        .collect();
+    let mut table = vec![
+        creature_slot(
+            "stand",
+            &[
+                "mtidle.kf",
+                "locomotion\\mtidle.kf",
+                "idle.kf",
+                "h2hidle.kf",
+                "*mtidle.kf",
+            ],
+            &["idleanims\\*", "specialanims\\*"],
+        ),
+        creature_slot(
+            "walk",
+            &[
+                "locomotion\\mtforward.kf",
+                "mtforward.kf",
+                "locomotion\\forward.kf",
+                "forward.kf",
+                "*mtwalk*.kf",
+                "*forward.kf",
+            ],
+            &["*fast*", "*hurt*", "specialanims\\*", "idleanims\\*"],
+        ),
+        creature_slot(
+            "run",
+            &[
+                "locomotion\\mtfastforward.kf",
+                "mtfastforward.kf",
+                "*fastforward.kf",
+                "*mtrun*.kf",
+            ],
+            &["*hurt*", "specialanims\\*"],
+        ),
+        creature_slot(
+            "hit_front",
+            &[
+                "h2hrecoil.kf",
+                "mtrecoil.kf",
+                "*recoil*.kf",
+                "idleanims\\*hittorso.kf",
+                "*stagger*.kf",
+            ],
+            &["specialanims\\*"],
+        ),
+        creature_slot(
+            "dodge",
+            &["*dodge*.kf", "*blockhit*.kf"],
+            &["specialanims\\*"],
+        ),
+        creature_slot(
+            "punch",
+            &[
+                "h2hattackright_a.kf",
+                "h2hattackright*.kf",
+                "h2hattack*.kf",
+                "*attack*.kf",
+            ],
+            &["specialanims\\*", "*power*", "*loop*"],
+        ),
+        creature_slot(
+            "kick",
+            &[
+                "h2hattackpower*.kf",
+                "h2hattackleft*.kf",
+                "h2hattack*.kf",
+                "*attack*.kf",
+            ],
+            &["specialanims\\*", "*loop*"],
+        ),
+        creature_slot(
+            "fall_back",
+            &[
+                "idleanims\\*knockdownfaceup*.kf",
+                "*knockdownfaceup*.kf",
+                "*knockdown*back*.kf",
+            ],
+            &[],
+        ),
+        creature_slot(
+            "fall_front",
+            &[
+                "idleanims\\*knockdownfacedown*.kf",
+                "*knockdownfacedown*.kf",
+                "*knockdown*.kf",
+            ],
+            &[],
+        ),
+        creature_slot("death", &["death.kf", "*death*.kf"], &["*pose*"]),
+        creature_slot(
+            "inactive",
+            &[
+                "idleanims\\*deactivateloop*.kf",
+                "idleanims\\*deactivate*.kf",
+                "*powerdown*.kf",
+            ],
+            &[],
+        ),
+        creature_slot(
+            "activate",
+            &["idleanims\\*_activate.kf", "*powerup*.kf"],
+            &["*deactivate*"],
+        ),
+    ];
+    let mut seen = BTreeSet::new();
+    for family in families {
+        if !ARMED_FAMILIES.contains(family) || !seen.insert(*family) {
+            continue;
+        }
+        let at = |name: &str| {
+            [
+                format!("specialanims\\{family}{name}"),
+                format!("{family}{name}"),
+            ]
+        };
+        let slot = |name: &str, files: &[&str], exclude: &[&str]| CreatureSlot {
+            slot: format!("{family}.{name}"),
+            patterns: files.iter().flat_map(|f| at(f)).collect(),
+            exclude: exclude.iter().map(|p| (*p).to_owned()).collect(),
+        };
+        table.extend([
+            slot("stand", &["aim.kf", "idle.kf"], &[]),
+            slot("walk", &["forward.kf"], &[]),
+            slot("equip", &["equip.kf"], &[]),
+            slot("unequip", &["unequip.kf"], &[]),
+            slot(
+                "attack",
+                &["attackright.kf", "attackleft.kf", "attack*.kf"],
+                &["*loop*", "*down*", "*up*"],
+            ),
+            slot("loop", &["attackloop*.kf"], &[]),
+            slot("block", &["blockhit*.kf"], &[]),
+        ]);
+        // A family's walk may sit in the locomotion folder.
+        if let Some(walk) = table
+            .iter_mut()
+            .find(|s| s.slot == format!("{family}.walk"))
+        {
+            walk.patterns
+                .insert(0, format!("locomotion\\{family}forward.kf"));
+        }
+    }
+    let mut used: BTreeSet<&str> = BTreeSet::new();
+    let mut out = BTreeMap::new();
+    for entry in &table {
+        let pick = entry.patterns.iter().find_map(|pattern| {
+            relative.iter().copied().find(|file| {
+                glob(pattern, file)
+                    && !used.contains(file)
+                    && !entry.exclude.iter().any(|e| glob(e, file))
+            })
+        });
+        if let Some(file) = pick {
+            used.insert(file);
+            out.insert(entry.slot.clone(), format!("{folder}{file}"));
+        }
+    }
+    out
+}
+
+/// A creature document's animations: the files beside its skeleton, by
+/// [`creature_animation_slots`] (the stand and the walk into their own
+/// fields), each slot the data lacks noted.
+fn creature_animations(doc: &mut ActorDoc, source: &DataSource, notes: &mut Notes) {
+    let Some(folder) = doc
+        .skeleton_path
+        .as_deref()
+        .and_then(|s| s.rsplit_once('\\'))
+        .map(|(folder, _)| folder.to_owned())
+    else {
+        return;
+    };
+    let files = source.list(&folder);
+    let families: Vec<&str> = doc
+        .weapons
+        .iter()
+        .filter(|w| w.carried)
+        .map(|w| w.family.as_str())
+        .collect();
+    let mut slots = creature_animation_slots(&folder, &files, &families);
+    // A folder without any animation says nothing more than the missing
+    // animations do; one with some names what it lacks.
+    let some = files.iter().any(|f| f.ends_with(".kf"));
+    match slots.remove("stand") {
+        Some(path) => doc.stand_path = Some(path),
+        None if some => notes.add(format!("no standing idle among the animations in {folder}")),
+        None => {}
+    }
+    match slots.remove("walk") {
+        Some(path) => doc.walk_path = Some(path),
+        None if some => notes.add(format!("no forward walk among the animations in {folder}")),
+        None => {}
+    }
+    doc.animation_paths = slots;
 }
 
 /// Race body part indexes and the biped slot each one fills.
@@ -723,6 +995,49 @@ impl<'i, 'a> Resolver<'i, 'a> {
         None
     }
 
+    /// The first weapon of a creature's inventory, as
+    /// [`Resolver::carried_weapon`] finds an NPC's, except that a weapon
+    /// without a model is kept (path empty, no mesh): a creature's weapon
+    /// is usually part of its body (a robot's laser, a claw).
+    fn creature_weapon(&mut self, supplier: Key, notes: &mut Notes) -> Option<ActorWeapon> {
+        let (plugin, record) = self.get(supplier).ok()?;
+        let Record::Creature(c) = &record else {
+            return None;
+        };
+        let inventory = c.inventory.clone();
+        let owner = self.label(supplier);
+        for item in inventory {
+            let what = format!("an inventory item of {owner}");
+            let Some(key) = self.resolve(plugin, item.item, &what, notes) else {
+                continue;
+            };
+            let mut found = Vec::new();
+            self.weapon_items(key, &mut BTreeSet::new(), 0, &mut found, notes);
+            for weapon_key in found {
+                let Ok((_, Record::Weapon(weapon))) = self.get(weapon_key) else {
+                    continue;
+                };
+                let path = weapon
+                    .common
+                    .model
+                    .as_deref()
+                    .map(normalize_mesh_path)
+                    .unwrap_or_default();
+                let animation_type = weapon.combat().map_or(0, |c| c.animation_type);
+                return Some(ActorWeapon {
+                    form: Some(self.index.form_key(weapon_key)),
+                    editor_id: weapon.common.editor_id.clone(),
+                    path,
+                    mesh: None,
+                    animation_type,
+                    family: weapon_family(animation_type).unwrap_or("").to_owned(),
+                    carried: true,
+                });
+            }
+        }
+        None
+    }
+
     /// The worn pieces of an inventory, armour addons included, with the
     /// slots they cover. The first piece in inventory order wins a slot.
     fn outfit(&mut self, supplier: Key, female: bool, notes: &mut Notes) -> (Vec<Worn>, u32) {
@@ -1023,9 +1338,19 @@ impl<'i, 'a> Resolver<'i, 'a> {
         if let Some(c) = creature_of(self, traits) {
             doc.female = c.base.is_some_and(|b| b.flags & FLAG_FEMALE != 0);
         }
+        let mut facts = None;
         if let Some(c) = creature_of(self, stats) {
             doc.health = c.data.map_or(0, |d| i32::from(d.health));
             doc.level = level(c.base);
+            facts = c.data.map(|d| CreatureFacts {
+                creature_type: d.creature_type,
+                scale: 1.0,
+                combat_skill: d.combat_skill,
+                magic_skill: d.magic_skill,
+                stealth_skill: d.stealth_skill,
+                damage: d.damage,
+                attributes: d.attributes,
+            });
         }
         if let Some(c) = creature_of(self, base_data) {
             doc.name = c.common.full_name.clone();
@@ -1033,6 +1358,24 @@ impl<'i, 'a> Resolver<'i, 'a> {
         let Some(c) = creature_of(self, model) else {
             return;
         };
+        if let Some(facts) = &mut facts {
+            facts.scale = c
+                .base_scale
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .unwrap_or(1.0);
+        }
+        doc.creature = facts;
+        let inventory = {
+            let (supplier, chain) = self.supplier(actor, USE_INVENTORY, "inventory", notes);
+            if !chain.is_empty() {
+                doc.template_chains.insert(
+                    "inventory".to_owned(),
+                    chain.iter().map(|&k| index.form_key(k)).collect(),
+                );
+            }
+            supplier
+        };
+        doc.weapons.extend(self.creature_weapon(inventory, notes));
         let skeleton = c
             .common
             .model
@@ -1092,6 +1435,7 @@ impl<'i, 'a> Resolver<'i, 'a> {
             level: 0,
             template_chains: BTreeMap::new(),
             notes: Vec::new(),
+            creature: None,
         };
         let resolved = self.through_lists(base, &mut BTreeSet::new(), &mut notes);
         if let Some((actor, via)) = resolved {
@@ -1173,6 +1517,9 @@ impl<'i, 'a> Resolver<'i, 'a> {
                     });
                 }
             }
+        }
+        if doc.kind == ActorKind::Creature {
+            creature_animations(&mut doc, source, &mut notes);
         }
         doc.parts
             .sort_by(|a, b| (a.role, &a.path).cmp(&(b.role, &b.path)));
@@ -1258,7 +1605,10 @@ pub(crate) fn build<'r>(
             out.textures.extend(part.texture.clone());
         }
         for weapon in &doc.weapons {
-            out.meshes.insert(weapon.path.clone());
+            // A creature's weapon may have no model of its own.
+            if !weapon.path.is_empty() {
+                out.meshes.insert(weapon.path.clone());
+            }
         }
         out.docs.push(doc);
     }
@@ -1676,5 +2026,73 @@ mod tests {
         let mut c = a.clone();
         c.tint.hair = Some([1, 2, 3]);
         assert_ne!(appearance(&c, &none), base);
+    }
+
+    #[test]
+    fn creature_animations_are_found_by_pattern_beside_the_skeleton() {
+        let folder = "meshes\\beasts\\tinbot";
+        let files: Vec<String> = [
+            "skeleton.nif",
+            "mtidle.kf",
+            "locomotion\\mtforward.kf",
+            "locomotion\\hurt\\mtforward_hurt.kf",
+            "mtfastforward.kf",
+            "h2hattackright_slam.kf",
+            "h2hattackleft_slam.kf",
+            "h2hrecoil.kf",
+            "specialanims\\1hpaim.kf",
+            "specialanims\\1hpattackright.kf",
+            "specialanims\\1hpattackrightdown.kf",
+            "idleanims\\mtspecialidle_knockdownfaceup.kf",
+            "idleanims\\mtspecialidle_deactivateloop.kf",
+            "death.kf",
+        ]
+        .iter()
+        .map(|f| format!("{folder}\\{f}"))
+        .chain(["meshes\\beasts\\other\\mtidle.kf".to_owned()])
+        .collect();
+        let slots = creature_animation_slots(folder, &files, &["1hp", "h2h"]);
+        let at = |slot: &str| {
+            slots
+                .get(slot)
+                .map(|p| p.strip_prefix(&format!("{folder}\\")).unwrap().to_owned())
+        };
+        assert_eq!(at("stand").as_deref(), Some("mtidle.kf"));
+        assert_eq!(at("walk").as_deref(), Some("locomotion\\mtforward.kf"));
+        assert_eq!(at("run").as_deref(), Some("mtfastforward.kf"));
+        assert_eq!(at("hit_front").as_deref(), Some("h2hrecoil.kf"));
+        // Two unarmed attacks: one each.
+        assert_eq!(at("punch").as_deref(), Some("h2hattackright_slam.kf"));
+        assert_eq!(at("kick").as_deref(), Some("h2hattackleft_slam.kf"));
+        assert_eq!(at("dodge"), None);
+        assert_eq!(
+            at("fall_back").as_deref(),
+            Some("idleanims\\mtspecialidle_knockdownfaceup.kf")
+        );
+        assert_eq!(at("fall_front"), None);
+        assert_eq!(at("death").as_deref(), Some("death.kf"));
+        assert_eq!(
+            at("inactive").as_deref(),
+            Some("idleanims\\mtspecialidle_deactivateloop.kf")
+        );
+        assert_eq!(at("1hp.stand").as_deref(), Some("specialanims\\1hpaim.kf"));
+        assert_eq!(
+            at("1hp.attack").as_deref(),
+            Some("specialanims\\1hpattackright.kf")
+        );
+        assert_eq!(at("1hp.equip"), None);
+        assert!(
+            !slots.keys().any(|k| k.starts_with("h2h.")),
+            "h2h is not armed"
+        );
+    }
+
+    #[test]
+    fn globs_match_any_run() {
+        assert!(glob("*attack*.kf", "h2hattackright.kf"));
+        assert!(glob("idleanims\\*hit*.kf", "idleanims\\mt_hittorso.kf"));
+        assert!(!glob("*attack*.kf", "h2hattack.nif"));
+        assert!(glob("exact.kf", "exact.kf") && !glob("exact.kf", "exact.kf2"));
+        assert!(!glob("a*a", "a"));
     }
 }

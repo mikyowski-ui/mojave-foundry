@@ -3,7 +3,10 @@
 //! `critter_p_proc`, selects a slot every 300 ticks or when `L_EVP` is set,
 //! runs the old slot's end and change events and the new one's begin
 //! event on a change, then the selected slot's behaviour on the current
-//! map; a hostile actor attacks the player on sight (`hostile_tick`).
+//! map; a hostile actor attacks the player on sight (`hostile_tick`). A
+//! patrol walks its place's chain of points (`L_PHASE` the point, the
+//! next within one hex of it); a travel near the player walks toward the
+//! player while farther than the place's radius.
 
 use super::asm::Proc;
 use super::generator::{Gen, Section, locals};
@@ -223,6 +226,10 @@ impl Gen<'_, '_> {
                 p.host(hw::LOCAL_VAR);
             }
             Anchor::Current => p.push_i(-1),
+            Anchor::Player => {
+                p.host(hw::DUDE_OBJ);
+                p.host(hw::TILE_NUM);
+            }
             Anchor::Ref(r) => {
                 let static_hex = self
                     .ctx
@@ -253,9 +260,102 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// A patrol (spec 7.3): walks to point `L_PHASE` of the place's chain;
+    /// within one hex of it, goes on to the next, after the last to the
+    /// point the chain loops back to.
+    fn patrol_behaviour(p: &mut Proc, place: &Place, run: i32) {
+        let points: Vec<i32> = place.patrol.iter().map(|at| at.hex as i32).collect();
+        let count = points.len();
+        let next_of = |i: usize| {
+            if i + 1 < count {
+                i + 1
+            } else {
+                (place.patrol_loop as usize).min(count - 1)
+            }
+        };
+        let goal = p.temp();
+        p.push_i(points[0]);
+        p.store_local(goal);
+        // goal = points[L_PHASE]; out of range: the first point.
+        let picked = p.label();
+        for (i, &hex) in points.iter().enumerate().skip(1) {
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.push_i(locals::PHASE as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(i as i32);
+                p.binary("eq");
+            });
+            p.push_i(hex);
+            p.store_local(goal);
+            p.jump(&picked);
+            p.place(&next);
+        }
+        p.push_i(locals::PHASE as i32);
+        p.push_i(0);
+        p.host(hw::SET_LOCAL_VAR);
+        p.place(&picked);
+        // Arrived: the next point.
+        let walk = p.label();
+        p.branch_false(&walk, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::TILE_NUM);
+            p.fetch_local(goal);
+            p.host(hw::TILE_DISTANCE);
+            p.push_i(1);
+            p.binary("le");
+        });
+        let advanced = p.label();
+        for (i, _) in points.iter().enumerate() {
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.push_i(locals::PHASE as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(i as i32);
+                p.binary("eq");
+            });
+            let to = next_of(i);
+            p.push_i(locals::PHASE as i32);
+            p.push_i(to as i32);
+            p.host(hw::SET_LOCAL_VAR);
+            p.push_i(points[to]);
+            p.store_local(goal);
+            p.jump(&advanced);
+            p.place(&next);
+        }
+        p.place(&advanced);
+        p.place(&walk);
+        Self::walk_to(p, goal, run);
+    }
+
+    /// Travel to the player: walks toward the player's tile while farther
+    /// than the place's radius (at least one hex).
+    fn to_player(p: &mut Proc, place: &Place, run: i32) {
+        let goal = p.temp();
+        let skip = p.label();
+        p.branch_false(&skip, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::DUDE_OBJ);
+            p.host(hw::TILE_DISTANCE_OBJS);
+            p.push_i(place.radius.max(1) as i32);
+            p.binary("gt");
+        });
+        p.host(hw::DUDE_OBJ);
+        p.host(hw::TILE_NUM);
+        p.store_local(goal);
+        Self::walk_to(p, goal, run);
+        p.place(&skip);
+    }
+
     fn place_behaviour(&mut self, p: &mut Proc, slot: &RunSlot, place: &Place) {
         let run = i32::from(slot.run);
         match slot.runner {
+            Runner::Travel | Runner::Guard if place.patrol.len() >= 2 => {
+                Self::patrol_behaviour(p, place, run);
+            }
+            Runner::Travel | Runner::Guard if place.anchor == Anchor::Player => {
+                Self::to_player(p, place, run);
+            }
             Runner::Travel | Runner::Guard => {
                 let goal = p.temp();
                 self.anchor_hex(p, &place.anchor);

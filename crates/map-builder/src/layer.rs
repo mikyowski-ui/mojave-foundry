@@ -527,6 +527,38 @@ impl LayerBuilder {
         Ok(index)
     }
 
+    /// Write the tiles of one under-floor ([`crate::UnderFloor`]) that
+    /// `used` marks, sharing an entry with any equal tile written before
+    /// (ground or under-floor, this group included); returns each tile's
+    /// floor art index ([`BLANK_TILE`] for an unused one) and how many
+    /// entries were new.
+    pub(crate) fn add_under_tiles(
+        &mut self,
+        tiles: &[Vec<u8>],
+        used: &[bool],
+    ) -> Result<(Vec<u16>, usize), BuildError> {
+        let mut index = Vec::with_capacity(tiles.len());
+        let mut new = 0;
+        for (tile, used) in tiles.iter().zip(used) {
+            if !*used {
+                index.push(BLANK_TILE);
+                continue;
+            }
+            if let Some(shared) = self.tiles.get(tile) {
+                index.push(*shared);
+                continue;
+            }
+            let bytes = frm(TILE_WIDTH, TILE_HEIGHT, tile.clone(), [0, 0])?;
+            let fid =
+                self.lists
+                    .add_art(&mut self.layer, ART_TILES, &mut self.tile_names, bytes)?;
+            index.push(fid.base());
+            self.tiles.insert(tile.clone(), fid.base());
+            new += 1;
+        }
+        Ok((index, new))
+    }
+
     /// One FRM per distinct image across the layer.
     pub(crate) fn add_sprite(&mut self, image: &ArtImage) -> Result<Fid, BuildError> {
         let key = art_key(image);

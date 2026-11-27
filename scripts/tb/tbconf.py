@@ -32,6 +32,8 @@ class TbConf(abconf.Conf):
     def __init__(self):
         super().__init__()
         self.walks = []  # dicts: group, map, elev, targets (list), label
+        self.sheets = []  # dicts: name, file, title (the v2 before/after sheets)
+        self.shots = []  # dicts: sheet, id, variant, map, elev, ... (see `shot`)
 
     def walks_of(self, group):
         return [w for w in self.walks if w["group"] == group]
@@ -138,8 +140,56 @@ def parse_text(text, path="<conf>"):
                     "label": fields.get("label", rest[0]),
                 }
             )
+        elif keyword == "sheet":
+            if not rest:
+                fail("sheet NAME file=NAME.png title=...")
+            fields = fields_of(rest[1:], fail)
+            if "file" not in fields:
+                fail("sheet %s needs file=" % rest[0])
+            if any(x["name"] == rest[0] for x in conf.sheets):
+                fail("sheet %s is defined twice" % rest[0])
+            conf.sheets.append(
+                {"name": rest[0], "file": fields["file"], "title": fields.get("title", rest[0])}
+            )
+        elif keyword == "shot":
+            if len(rest) < 2:
+                fail("shot SHEET ID variant=.. map=.. elev=.. near=REF|hex=N label=..")
+            fields = fields_of(rest[2:], fail)
+            for key in ("variant", "map", "elev"):
+                if key not in fields:
+                    fail("shot %s needs %s=" % (rest[1], key))
+            if ("near" in fields) == ("hex" in fields):
+                fail("shot %s needs exactly one of near= and hex=" % rest[1])
+            if fields.get("prefer", "first") not in ("first", "up"):
+                fail("shot %s: prefer= is first or up" % rest[1])
+            fade = fields.get("fade", "no") == "yes"
+            label = fields.get("label", rest[1])
+            conf.shots.append(
+                {
+                    "sheet": rest[0],
+                    "id": rest[1],
+                    "variant": fields["variant"],
+                    "map": fields["map"],
+                    "elev": int(fields["elev"]),
+                    "near": fields.get("near"),
+                    "hex": int(fields["hex"]) if "hex" in fields else None,
+                    "prefer": fields.get("prefer", "first"),
+                    # REF[|REF]: the frame exists only where one of them is
+                    # placed on the map (else a labelled empty cell)
+                    "needs": fields.get("needs"),
+                    # JSON file of scenario steps run first (repo-relative)
+                    "prelude": fields.get("prelude"),
+                    "label": label + (" [fade check]" if fade else ""),
+                    "fade": fade,
+                }
+            )
         else:
             fail("unknown definition %r" % keyword)
+    for sheet_shot in conf.shots:
+        if not any(x["name"] == sheet_shot["sheet"] for x in conf.sheets):
+            raise ConfError("%s: shot %s: unknown sheet %s" % (path, sheet_shot["id"], sheet_shot["sheet"]))
+        if not any(v["name"] == sheet_shot["variant"] for v in conf.variants):
+            raise ConfError("%s: shot %s: unknown variant %s" % (path, sheet_shot["id"], sheet_shot["variant"]))
     for view in conf.viewpoints:
         if view["group"] not in conf.groups:
             raise ConfError("%s: viewpoint %s: unknown group %s" % (path, view["id"], view["group"]))
@@ -213,13 +263,19 @@ def resolve_walk(conf, walk, placements):
 
 
 def main(argv):
-    """`variants`: one tab-separated line per variant for the shell script:
-    name, group, layer, base, target, args (or -; words joined by a space)."""
-    if len(argv) != 2 or argv[1] != "variants":
-        print("usage: tbconf.py variants", file=sys.stderr)
+    """`variants [--conf FILE]`: one tab-separated line per variant for the
+    shell script: name, group, layer, base, target, args (or -; words joined
+    by a space)."""
+    rest = argv[1:]
+    path = DEFAULT_CONF
+    if len(rest) == 3 and rest[1] == "--conf":
+        path = rest[2] if os.path.isabs(rest[2]) else os.path.join(ROOT, rest[2])
+        rest = rest[:1]
+    if rest != ["variants"]:
+        print("usage: tbconf.py variants [--conf FILE]", file=sys.stderr)
         return 2
     try:
-        conf = parse()
+        conf = parse(path)
     except (ConfError, OSError) as error:
         print("variants.conf: %s" % error, file=sys.stderr)
         return 1

@@ -803,6 +803,7 @@ impl<'c> Loot<'c> {
     pub(crate) fn critter_proto(
         &self,
         critter: &CritterPlacement,
+        creature: Option<&crate::Creature>,
         layer: (i32, i32),
         ai_txt: Option<&[u8]>,
     ) -> Result<Option<(String, CritterProto)>, BuildError> {
@@ -810,9 +811,13 @@ impl<'c> Loot<'c> {
             return Ok(None);
         };
         let owner = format!("critter {}", critter.reference);
-        let (fighter_ai, fighter_team) = loot.fighter.as_ref().map_or((None, None), |f| {
-            (Some(f.critter.ai_packet), Some(f.critter.team))
-        });
+        let own = loot
+            .fighter
+            .as_ref()
+            .map(|f| &f.critter)
+            .or(creature.filter(|c| c.keep_ai).map(|c| &c.fighter.critter));
+        let (fighter_ai, fighter_team) =
+            own.map_or((None, None), |c| (Some(c.ai_packet), Some(c.team)));
         let ai = loot.ai_packet.or(fighter_ai).unwrap_or(layer.0);
         let team = loot.team.or(fighter_team).unwrap_or(layer.1);
         if team <= 0 {
@@ -840,11 +845,21 @@ impl<'c> Loot<'c> {
                 spec.critter.team = team;
                 CritterProto::Fighter(Box::new(spec))
             }
-            None => {
-                let mut spec = CritterSpec::human(critter.hit_points, ai, team);
-                spec.female = critter.female;
-                CritterProto::Bare(spec)
-            }
+            // A creature without a catalogue fighter keeps its own figures
+            // (body, kill category), with the catalogue's packet and team.
+            None => match creature {
+                Some(creature) => {
+                    let mut spec = creature.fighter.clone();
+                    spec.critter.ai_packet = ai;
+                    spec.critter.team = team;
+                    CritterProto::Fighter(Box::new(spec))
+                }
+                None => {
+                    let mut spec = CritterSpec::human(critter.hit_points, ai, team);
+                    spec.female = critter.female;
+                    CritterProto::Bare(spec)
+                }
+            },
         };
         let label = match &spec {
             CritterProto::Fighter(spec) => format!("fighter {spec:?}"),

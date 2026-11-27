@@ -292,6 +292,14 @@
 //! drawn. Reach, islands, links, exits, the entrance and the view border
 //! are as in Target A. Without a backdrop nothing of this runs.
 //!
+//! With [`BackdropBuild::under_floor`] the painted elevation's squares are
+//! drawn with the given floor tiles instead of the blank one, so that a
+//! wall the engine fades around the player shows a floor beneath it
+//! ([`UnderFloor`]: the tile list's numbering, entries 0 and 1 blank). The
+//! tiles some square names are written once across the layer (shared with
+//! equal ground tiles), after every ground library, within the tile list's
+//! cap; [`BackdropReport::under_floor_tiles`] counts them.
+//!
 //! # Examine text
 //!
 //! A prototype the builder names from its art is today `"<Role>
@@ -305,6 +313,37 @@
 //! [`BuildOptions::district`] makes a map one district of a source split
 //! into several linked maps; the [`districts`] notes give the API and the
 //! rules (ownership, context margin, seams).
+//!
+//! # Coherent routes
+//!
+//! [`routes::plan_routes`] plans a map's circulation before slicing: a
+//! clearance-weighted backbone from the entrances to every listed
+//! destination, its stairs consolidated to a few well-spaced canonical
+//! crossings, dead-end pockets closed, and widened corridor hexes per
+//! elevation for the render side. [`BuildOptions::routes`] applies the plan
+//! in the build: collapsed stairs get no grid, pockets are not walkable,
+//! and every destination reached before stays reached on the builder's own
+//! grids (a collapsed stair is kept, or the pockets reopen, when it would
+//! not); [`BuiltMap::routes`] checks each destination against the reach
+//! from the layer's start. The [`routes`] notes give the rules. Without a
+//! plan nothing of this runs.
+//!
+//! # Creatures
+//!
+//! A critter is a peaceful human (biped, man or woman kill type, all
+//! primary stats 5) unless [`BuildOptions::creatures`] names it: then its
+//! prototype is the [`Creature::fighter`] spec (body type, kill category,
+//! critter flags, SPECIAL, skills; `emit::critter::creature_fighter` makes
+//! one from a source creature), with the layer's AI packet and team unless
+//! [`Creature::keep_ai`]. A catalogue entry with a fighter of its own still
+//! wins; one without keeps its kit and takes the creature's figures. A
+//! presence copy takes its original's creature. Nothing else of the critter
+//! path is human: the sprite set needs only `aa` and `ab` (every suffix it
+//! has is shipped), the map record takes its art, hit points, packet and
+//! team from the prototype, and no script is attached here.
+//! [`BuildOptions::knocked_out`] starts a critter knocked out (the
+//! engine's [`KNOCKED_OUT`] result bit in its map record), such as a
+//! switched-off robot; it is still drawn with its stand frame.
 
 mod assemble;
 mod budget;
@@ -313,6 +352,7 @@ pub mod context;
 pub mod cover;
 pub mod critters;
 pub mod districts;
+pub mod drawn;
 mod error;
 pub mod exits;
 pub mod furniture;
@@ -328,6 +368,7 @@ mod passages;
 mod plan;
 pub mod reach;
 mod readability;
+pub mod routes;
 pub mod storeys;
 mod verify;
 pub mod walk;
@@ -663,6 +704,68 @@ pub struct BuildOptions {
     /// ([`districts`] notes, contracts 12.3). Default `None`: the map owns
     /// every hex, as before.
     pub district: Option<districts::DistrictBuild>,
+    /// Target B's interaction guarantee (contracts 12.4, "Interaction"):
+    /// which scenery prototypes carry the use flag and which critter
+    /// prototypes the talk flag, so that the engine's click acts on them.
+    /// Default `None`: every prototype as before.
+    pub interaction: Option<Interaction>,
+    /// Non-human critters (crate notes, "Creatures"), by critter reference
+    /// ([`CritterPlacement::reference`]; a presence copy is found by its
+    /// own reference, else by [`CritterPlacement::presence_of`]): such a
+    /// critter's prototype is its [`Creature::fighter`] instead of the
+    /// peaceful human every other bare critter is. Default empty: nothing
+    /// changes.
+    pub creatures: BTreeMap<String, Creature>,
+    /// Critter references (or a presence copy's original) whose map object
+    /// starts knocked out: its combat result word carries the engine's
+    /// knocked-out bit ([`KNOCKED_OUT`]), so it lies inactive until it
+    /// comes to in a fight (a switched-off robot, a sleeper). Its art is
+    /// still the stand animation's first frame. Default empty.
+    pub knocked_out: BTreeSet<String>,
+    /// The coherent-routes pass ([`routes`]): the plan
+    /// [`routes::plan_routes`] made for this map before slicing. With it the
+    /// build drops the plan's collapsed stairs, closes its pocket hexes,
+    /// keeps a collapsed stair any listed destination needs on the
+    /// written grids, and checks every destination against its own reach
+    /// ([`BuiltMap::routes`]). Default `None`: nothing changes.
+    pub routes: Option<std::sync::Arc<routes::RoutePlan>>,
+}
+
+/// The engine's knocked-out bit of a critter's combat result word
+/// ([`BuildOptions::knocked_out`]).
+pub const KNOCKED_OUT: u32 = 0x1;
+
+/// A non-human critter ([`BuildOptions::creatures`]): what its prototype
+/// is made from. `emit::critter::creature_fighter` builds the spec from a
+/// source creature record (body type, kill category, flags, SPECIAL,
+/// skills).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Creature {
+    /// The prototype, written with `emit::fighter_prototype`. A catalogue
+    /// entry of the same reference that has a fighter of its own wins (as
+    /// for people); one without keeps its kit and takes this spec.
+    pub fighter: emit::FighterSpec,
+    /// Keep the spec's own AI packet and team (checked against the base
+    /// `data/ai.txt` as a catalogue's are). Default `false`: the layer's
+    /// packet and team replace them, as for townsfolk (contract 10.4,
+    /// peaceful by construction).
+    pub keep_ai: bool,
+}
+
+/// Target B's prototype flags ([`BuildOptions::interaction`]). The engine
+/// offers Use on a scenery object only when its prototype has the use flag
+/// (`0x800`), and Talk on a critter only when its prototype has the talk
+/// flag (`0x4000`); without them a click looks at a terminal or opens the
+/// steal screen on a person.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Interaction {
+    /// Reference form keys ([`Placement::reference`]) whose scenery
+    /// placement gets a prototype with the use flag (terminals, scripted
+    /// activators). Doors have it already.
+    pub usable: BTreeSet<String>,
+    /// Critter references ([`CritterPlacement::reference`]) whose
+    /// prototype gets the talk flag (people).
+    pub talk: BTreeSet<String>,
 }
 
 /// Target B for one elevation (contracts 12.2): the floor, static
@@ -675,7 +778,66 @@ pub struct BackdropBuild {
     /// Hexes where painted upright geometry blocks movement and sight
     /// (`BackdropStatics::wall_hexes`); any order, duplicates ignored.
     pub wall_hexes: Vec<i32>,
+    /// Floor tiles drawn under the painted image ([`UnderFloor`]), so that
+    /// a wall the engine fades around the player shows a floor, not black.
+    /// Default `None`: every floor square is the blank tile, as before.
+    pub under_floor: Option<UnderFloor>,
 }
+
+/// Floor tiles under a painted elevation ([`BackdropBuild::under_floor`]),
+/// numbered as a tile list is: entries 0 and 1 are the reserved blank
+/// ones (`emit::RESERVED_TILE_ENTRIES`), and entry `k` from 2 on is
+/// `tiles[k - 2]`, which is where a [`GroundTiles`] library's tile `k - 2`
+/// lands in a list that starts empty ([`UnderFloor::from_ground`] turns a
+/// ground's library numbering into this one).
+///
+/// The build writes every tile some square names (and only those) into
+/// `art/tiles/tiles.lst`, sharing one entry between equal tiles across
+/// every elevation and map of the layer (and with Target A ground tiles),
+/// and draws each square with its tile; squares 0 and 1 (and
+/// [`BLANK_SQUARE`]) keep the blank tile, as do a district's squares
+/// beyond its context. The tiles count against the layer's tile list cap
+/// like any ground tile ([`BuildError::FidBudget`] names them
+/// `under-floor tiles`). [`BackdropReport::under_floor_tiles`] counts them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnderFloor {
+    /// 80 × 36 indexed images, index 0 outside the square's parallelogram
+    /// (as a [`GroundTiles`] library's).
+    pub tiles: Vec<Vec<u8>>,
+    /// 10,000 entries by square, numbered as `HexGrid` numbers squares: 0
+    /// or 1 (or [`BLANK_SQUARE`]) the blank tile, else `2 + ` an index into
+    /// `tiles`.
+    pub squares: Vec<u16>,
+}
+
+impl UnderFloor {
+    /// From a ground's library and squares ([`GroundTiles`]: library
+    /// indices, [`BLANK_SQUARE`] for blank) to this numbering.
+    pub fn from_ground(tiles: Vec<Vec<u8>>, library_squares: &[u16]) -> Self {
+        let offset = emit::RESERVED_TILE_ENTRIES as u16;
+        let squares = library_squares
+            .iter()
+            .map(|s| {
+                if *s == BLANK_SQUARE {
+                    BLANK_TILE_ENTRY
+                } else {
+                    s.saturating_add(offset)
+                }
+            })
+            .collect();
+        Self { tiles, squares }
+    }
+
+    /// The index into [`UnderFloor::tiles`] a square value names; `None`
+    /// for the blank tile.
+    pub fn tile_of(&self, value: u16) -> Option<usize> {
+        let offset = emit::RESERVED_TILE_ENTRIES as u16;
+        (value != BLANK_SQUARE && value >= offset).then(|| usize::from(value - offset))
+    }
+}
+
+/// The blank tile's entry in a tile list (floor index 1).
+const BLANK_TILE_ENTRY: u16 = 1;
 
 /// What Target B added to the layer ([`BuiltMap::backdrop`]): one
 /// placeholder wall art entry and one wall prototype shared by every
@@ -695,10 +857,27 @@ pub struct BackdropReport {
     /// stands there.
     pub blockers: Vec<usize>,
     pub skipped_on_doors: usize,
+    /// Wall hexes left without a blocker because an interactive object
+    /// (container, item, terminal or other interactive scenery) stands
+    /// there, and wall hexes opened so that such an object (or a door) has
+    /// a walkable neighbour joined to its elevation's main walkable
+    /// component (crate notes, "Target B").
+    pub skipped_on_objects: usize,
+    pub opened_for_approach: usize,
+    /// Interactive references still without such a neighbour after the
+    /// opening: `<reference> on elevation <e> hex <h>`.
+    pub unreachable: Vec<String>,
     /// Elevations of this map with a backdrop.
     pub elevations: Vec<u8>,
     /// Library tiles not written because their elevation is painted.
     pub tiles_not_written: usize,
+    /// Under-floor tiles ([`UnderFloor`]): distinct tile list entries this
+    /// map's painted elevations draw, of which this map wrote
+    /// `under_floor_new` (the rest an earlier map, elevation or ground
+    /// tile wrote first), and the squares they draw.
+    pub under_floor_tiles: usize,
+    pub under_floor_new: usize,
+    pub under_floor_squares: usize,
 }
 
 /// One level of a multi-level exterior map ([`levels::LevelSplit::exterior_level`]):
@@ -836,6 +1015,10 @@ impl Default for BuildOptions {
             clean_descriptions: false,
             display_names: BTreeMap::new(),
             district: None,
+            interaction: None,
+            creatures: BTreeMap::new(),
+            knocked_out: BTreeSet::new(),
+            routes: None,
         }
     }
 }
@@ -937,6 +1120,8 @@ pub struct Built {
     pub furniture: FurnitureReport,
     /// What Target B added ([`BuildOptions::backdrop`]); `None` without it.
     pub backdrop: Option<BackdropReport>,
+    /// What the build made of [`BuildOptions::routes`] ([`BuiltMap::routes`]).
+    pub routes: Option<routes::RouteBuildReport>,
 }
 
 /// One door that became an exit.
@@ -1861,6 +2046,10 @@ pub struct BuiltMap {
     /// prototype and art entry, and the blockers per elevation; `None` when
     /// no elevation of the map has a backdrop.
     pub backdrop: Option<BackdropReport>,
+    /// What the build made of [`BuildOptions::routes`]: stairs dropped and
+    /// kept, pockets closed, and each destination against the builder's
+    /// own reach; `None` without a plan.
+    pub routes: Option<routes::RouteBuildReport>,
 }
 
 impl BuiltMap {

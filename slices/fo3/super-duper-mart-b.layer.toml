@@ -25,8 +25,14 @@ fit_view_border = true
 fade = true
 ceiling_cut_z = 180
 fade_kerb_z = 60
+# The upper storey's view of the sales floor below: dimmed, greyed, a
+# ceiling on its brightest tones, a little contrast taken out and a cool
+# shift, so the storey the player stands on reads first.
 lower_level_dim = 0.55
-lower_level_desaturate = 0.25
+lower_level_desaturate = 0.35
+lower_level_ceiling = 0.50
+lower_level_contrast = 0.10
+lower_level_cool = 0.3
 # Lighting, tuned by eye on the real Megaton and Super-Duper Mart: the
 # shadows of rust and sheet metal lifted (ambient lift, a floor under the
 # darkest luma) and the floor calmed a little against what stands on it,
@@ -55,6 +61,14 @@ map = "sdmart"
 # In the car park in front of the doors (the window centre is inside the
 # store, whose footprint the car park's navmesh reaches under).
 entrance = [19800.0, -16800.0]
+# The car park keeps today's window: at 56 units per hex the 200-hex window
+# is 11,200 units square and leaves 275 references off (the checkpoint
+# soldier and his group among them), and its walkable ground cannot fit the
+# camera box at any spacing below 224. At 70 units per hex, not moved for
+# the border, every reference of today's window is placed.
+[maps.readability]
+units_per_hex = 70
+fit_view_border = false
 
 [[maps]]
 slice = "super-duper-mart.toml"
@@ -62,3 +76,9 @@ map = "sdmartin"
 storeys = "auto"
 footprints = true
 navmesh_coverage = "share:0.5"
+
+[sim_options]
+# The start map (the car park) is at 70 units per hex, the store at 56: the
+# Protectron's patrol and its intruder distance run in the store, so the
+# simulation converts package radii and distances at the store's spacing.
+units_per_hex = 56.0

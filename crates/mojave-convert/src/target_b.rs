@@ -60,6 +60,18 @@ pub const DEFAULT_CEILING_CUT_Z: f64 = 180.0;
 pub const DEFAULT_FADE_KERB_Z: f64 = 60.0;
 pub const DEFAULT_LOWER_LEVEL_DIM: f64 = 0.55;
 pub const DEFAULT_LOWER_LEVEL_DESATURATE: f64 = 0.25;
+pub const DEFAULT_LOWER_LEVEL_CONTRAST: f64 = 0.0;
+pub const DEFAULT_LOWER_LEVEL_CEILING: f64 = 1.0;
+pub const DEFAULT_LOWER_LEVEL_COOL: f64 = 0.0;
+/// Defaults of the `[routes]` table.
+pub const DEFAULT_WIDEN_HEXES: u32 = 1;
+pub const DEFAULT_MAX_CROSSINGS: u32 = 8;
+pub const DEFAULT_MIN_CROSSING_SPACING_HEXES: u32 = 12;
+pub const DEFAULT_DEAD_END_MAX_HEXES: u32 = 24;
+pub const DEFAULT_DEAD_END_NECK_HEXES: u32 = 2;
+pub const DEFAULT_ROUTE_FLOOR_LIFT: f64 = 0.10;
+pub const DEFAULT_OFF_ROUTE_CALM: f64 = 0.05;
+pub const DEFAULT_CLEARANCE_CUT_Z: f64 = 150.0;
 /// Default of `district_margin_hexes`.
 pub const DEFAULT_DISTRICT_MARGIN_HEXES: u32 = 8;
 /// Most districts one map may be split into.
@@ -175,39 +187,48 @@ impl Serialize for CeilingCut {
     }
 }
 
+/// Reads a height, `0` or `"off"`, naming `key` in its error.
+struct CutVisitor(&'static str);
+
+impl Visitor<'_> for CutVisitor {
+    type Value = CeilingCut;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a height in source units, 0, or \"off\"")
+    }
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<CeilingCut, E> {
+        Ok(if v == 0.0 {
+            CeilingCut::Off
+        } else {
+            CeilingCut::Z(v)
+        })
+    }
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<CeilingCut, E> {
+        self.visit_f64(v as f64)
+    }
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<CeilingCut, E> {
+        self.visit_f64(v as f64)
+    }
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<CeilingCut, E> {
+        if v.trim().eq_ignore_ascii_case("off") {
+            Ok(CeilingCut::Off)
+        } else {
+            Err(E::custom(format!(
+                "{} = {v:?}: expected a height, 0, or \"off\"",
+                self.0
+            )))
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for CeilingCut {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct CutVisitor;
-        impl Visitor<'_> for CutVisitor {
-            type Value = CeilingCut;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a height in source units, 0, or \"off\"")
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<CeilingCut, E> {
-                Ok(if v == 0.0 {
-                    CeilingCut::Off
-                } else {
-                    CeilingCut::Z(v)
-                })
-            }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<CeilingCut, E> {
-                self.visit_f64(v as f64)
-            }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<CeilingCut, E> {
-                self.visit_f64(v as f64)
-            }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<CeilingCut, E> {
-                if v.trim().eq_ignore_ascii_case("off") {
-                    Ok(CeilingCut::Off)
-                } else {
-                    Err(E::custom(format!(
-                        "ceiling_cut_z = {v:?}: expected a height, 0, or \"off\""
-                    )))
-                }
-            }
-        }
-        d.deserialize_any(CutVisitor)
+        d.deserialize_any(CutVisitor("ceiling_cut_z"))
     }
+}
+
+/// `clearance_cut_z` of `[routes]`: the same forms as `ceiling_cut_z`.
+fn clearance<'de, D: Deserializer<'de>>(d: D) -> Result<Option<CeilingCut>, D::Error> {
+    d.deserialize_any(CutVisitor("clearance_cut_z")).map(Some)
 }
 
 /// The `[backdrop]` table as written: every key optional, so tables laid
@@ -261,6 +282,28 @@ pub struct BackdropSpec {
     pub clean_descriptions: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extended_art: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under_floor: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_floor_cut: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lower_level_contrast: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lower_level_ceiling: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lower_level_cool: Option<f64>,
 }
 
 impl BackdropSpec {
@@ -278,6 +321,11 @@ impl BackdropSpec {
             floor_calm: over.floor_calm.or(self.floor_calm),
             clean_descriptions: over.clean_descriptions.or(self.clean_descriptions),
             extended_art: over.extended_art.or(self.extended_art),
+            under_floor: over.under_floor.or(self.under_floor),
+            local_floor_cut: over.local_floor_cut.or(self.local_floor_cut),
+            lower_level_contrast: over.lower_level_contrast.or(self.lower_level_contrast),
+            lower_level_ceiling: over.lower_level_ceiling.or(self.lower_level_ceiling),
+            lower_level_cool: over.lower_level_cool.or(self.lower_level_cool),
         }
     }
 
@@ -314,7 +362,7 @@ impl BackdropSpec {
 
 /// The effective `[backdrop]` settings of one map. Field names are the
 /// table's keys.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct Backdrop {
     /// Side of one `.bkc` chunk in pixels: 64, 128, 256 or 512.
     pub chunk_size: u32,
@@ -337,6 +385,56 @@ pub struct Backdrop {
     /// names) and the extended art identifiers are on by default.
     pub clean_descriptions: bool,
     pub extended_art: bool,
+    /// Floor tiles are painted under faded paint, so a fading wall shows
+    /// ground and not the void.
+    pub under_floor: bool,
+    /// The ceiling cut is measured from the local walkable surface, not
+    /// the storey's floor.
+    pub local_floor_cut: bool,
+    /// The dimmed lower-level context on a bright interior: contrast
+    /// (0 to 1, 0 = none) and a ceiling on its brightness (0 to 1, 1 =
+    /// off). Plain numbers, read by the renderer.
+    pub lower_level_contrast: f64,
+    pub lower_level_ceiling: f64,
+    /// A cool (blue) shift of the lower-level context, 0 to 1 (0 = none).
+    pub lower_level_cool: f64,
+}
+
+/// What the map stage's key hashes: the fields of the first pass in their
+/// own format, then each later key only when it is not at its default, so
+/// that a table that leaves them alone hashes as it did.
+impl fmt::Debug for Backdrop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let d = Backdrop::default();
+        let mut s = f.debug_struct("Backdrop");
+        s.field("chunk_size", &self.chunk_size)
+            .field("ceiling_cut_z", &self.ceiling_cut_z)
+            .field("fade", &self.fade)
+            .field("fade_kerb_z", &self.fade_kerb_z)
+            .field("lower_level_dim", &self.lower_level_dim)
+            .field("lower_level_desaturate", &self.lower_level_desaturate)
+            .field("ambient_lift", &self.ambient_lift)
+            .field("shadow_floor", &self.shadow_floor)
+            .field("floor_calm", &self.floor_calm)
+            .field("clean_descriptions", &self.clean_descriptions)
+            .field("extended_art", &self.extended_art);
+        if self.under_floor != d.under_floor {
+            s.field("under_floor", &self.under_floor);
+        }
+        if self.local_floor_cut != d.local_floor_cut {
+            s.field("local_floor_cut", &self.local_floor_cut);
+        }
+        if self.lower_level_contrast != d.lower_level_contrast {
+            s.field("lower_level_contrast", &self.lower_level_contrast);
+        }
+        if self.lower_level_ceiling != d.lower_level_ceiling {
+            s.field("lower_level_ceiling", &self.lower_level_ceiling);
+        }
+        if self.lower_level_cool != d.lower_level_cool {
+            s.field("lower_level_cool", &self.lower_level_cool);
+        }
+        s.finish()
+    }
 }
 
 impl Default for Backdrop {
@@ -353,6 +451,11 @@ impl Default for Backdrop {
             floor_calm: 0.0,
             clean_descriptions: true,
             extended_art: true,
+            under_floor: true,
+            local_floor_cut: true,
+            lower_level_contrast: DEFAULT_LOWER_LEVEL_CONTRAST,
+            lower_level_ceiling: DEFAULT_LOWER_LEVEL_CEILING,
+            lower_level_cool: DEFAULT_LOWER_LEVEL_COOL,
         }
     }
 }
@@ -379,6 +482,11 @@ impl Backdrop {
             floor_calm: spec.floor_calm.unwrap_or(d.floor_calm),
             clean_descriptions: spec.clean_descriptions.unwrap_or(d.clean_descriptions),
             extended_art: spec.extended_art.unwrap_or(d.extended_art),
+            under_floor: spec.under_floor.unwrap_or(d.under_floor),
+            local_floor_cut: spec.local_floor_cut.unwrap_or(d.local_floor_cut),
+            lower_level_contrast: spec.lower_level_contrast.unwrap_or(d.lower_level_contrast),
+            lower_level_ceiling: spec.lower_level_ceiling.unwrap_or(d.lower_level_ceiling),
+            lower_level_cool: spec.lower_level_cool.unwrap_or(d.lower_level_cool),
         };
         b.validate()?;
         Ok(b)
@@ -413,10 +521,20 @@ impl Backdrop {
             ("ambient_lift", self.ambient_lift),
             ("shadow_floor", self.shadow_floor),
             ("floor_calm", self.floor_calm),
+            ("lower_level_contrast", self.lower_level_contrast),
+            ("lower_level_ceiling", self.lower_level_ceiling),
+            ("lower_level_cool", self.lower_level_cool),
         ] {
             if !(value.is_finite() && (0.0..=1.0).contains(&value)) {
                 return bad(key, value, "0 to 1");
             }
+        }
+        if self.lower_level_ceiling <= 0.0 {
+            return bad(
+                "lower_level_ceiling",
+                self.lower_level_ceiling,
+                "above 0 and at most 1 (1 = off)",
+            );
         }
         Ok(())
     }
@@ -448,7 +566,253 @@ impl Backdrop {
                 self.clean_descriptions,
                 self.extended_art
             ),
+            format!(
+                "backdrop: under_floor {}, local_floor_cut {}, lower_level_contrast {}, lower_level_ceiling {}, lower_level_cool {}",
+                self.under_floor,
+                self.local_floor_cut,
+                self.lower_level_contrast,
+                self.lower_level_ceiling,
+                self.lower_level_cool
+            ),
         ]
+    }
+}
+
+// --- [routes] --------------------------------------------------------------------
+
+/// The `[routes]` table as written: every key optional, so tables laid over
+/// one another merge key by key ([`RoutesSpec::over`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoutesSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coherent_routes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widen_hexes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_crossings: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_crossing_spacing_hexes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prune_dead_ends: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_end_max_hexes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_end_neck_hexes: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub route_floor_lift: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub off_route_calm: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "clearance",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub clearance_cut_z: Option<CeilingCut>,
+}
+
+impl RoutesSpec {
+    /// `self` with every key `over` sets replaced by `over`'s.
+    pub fn over(&self, over: &RoutesSpec) -> RoutesSpec {
+        RoutesSpec {
+            coherent_routes: over.coherent_routes.or(self.coherent_routes),
+            widen_hexes: over.widen_hexes.or(self.widen_hexes),
+            max_crossings: over.max_crossings.or(self.max_crossings),
+            min_crossing_spacing_hexes: over
+                .min_crossing_spacing_hexes
+                .or(self.min_crossing_spacing_hexes),
+            prune_dead_ends: over.prune_dead_ends.or(self.prune_dead_ends),
+            dead_end_max_hexes: over.dead_end_max_hexes.or(self.dead_end_max_hexes),
+            dead_end_neck_hexes: over.dead_end_neck_hexes.or(self.dead_end_neck_hexes),
+            route_floor_lift: over.route_floor_lift.or(self.route_floor_lift),
+            off_route_calm: over.off_route_calm.or(self.off_route_calm),
+            clearance_cut_z: over.clearance_cut_z.or(self.clearance_cut_z),
+        }
+    }
+
+    /// Whether no key is set.
+    pub fn is_empty(&self) -> bool {
+        *self == RoutesSpec::default()
+    }
+
+    /// One `--routes KEY=VALUE` argument, read as `--backdrop` is (TOML,
+    /// else a bare word as a string). The command line does not take it yet
+    /// (no `Inputs` field); the wiring may.
+    pub fn parse_assignment(text: &str) -> Result<RoutesSpec, String> {
+        let Some((key, value)) = text.split_once('=') else {
+            return Err(format!("--routes {text}: expected KEY=VALUE"));
+        };
+        let key = key.trim();
+        let value = value.trim();
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            return Err(format!("--routes {text}: {key:?} is not a key"));
+        }
+        if value.is_empty() {
+            return Err(format!("--routes {text}: expected KEY=VALUE"));
+        }
+        match toml::from_str::<RoutesSpec>(&format!("{key} = {value}")) {
+            Ok(spec) => Ok(spec),
+            Err(first) => {
+                let quoted = format!("{key} = \"{}\"", value.replace('"', ""));
+                toml::from_str::<RoutesSpec>(&quoted)
+                    .map_err(|_| format!("--routes {text}: {}", first.message()))
+            }
+        }
+    }
+}
+
+/// The effective `[routes]` settings of one map: a coherent network of
+/// routes (destinations joined by widened, dead-end-pruned, crossing-capped
+/// paths), tinted on the backdrop. Field names are the table's keys. With
+/// `coherent_routes` false every other key is inert.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Routes {
+    pub coherent_routes: bool,
+    /// Hexes added each side of a route (0 to 3).
+    pub widen_hexes: u32,
+    /// Most places a route may cross another (1 to 64).
+    pub max_crossings: u32,
+    /// Fewest hexes between two crossings (0 to 200).
+    pub min_crossing_spacing_hexes: u32,
+    /// Closed-off dead ends are filled in.
+    pub prune_dead_ends: bool,
+    /// A dead end of at most this many hexes (0 to 1000) is pruned...
+    pub dead_end_max_hexes: u32,
+    /// ... when its neck is at most this many hexes wide (0 to 16).
+    pub dead_end_neck_hexes: u32,
+    /// Backdrop tint: a lift on route floor, a calm off it (0 to 0.3).
+    pub route_floor_lift: f64,
+    pub off_route_calm: f64,
+    /// Geometry more than this many source units above the route's
+    /// surface is cut where it would stand over a route. `None`: off.
+    pub clearance_cut_z: Option<f64>,
+}
+
+impl Default for Routes {
+    fn default() -> Self {
+        Routes {
+            coherent_routes: false,
+            widen_hexes: DEFAULT_WIDEN_HEXES,
+            max_crossings: DEFAULT_MAX_CROSSINGS,
+            min_crossing_spacing_hexes: DEFAULT_MIN_CROSSING_SPACING_HEXES,
+            prune_dead_ends: true,
+            dead_end_max_hexes: DEFAULT_DEAD_END_MAX_HEXES,
+            dead_end_neck_hexes: DEFAULT_DEAD_END_NECK_HEXES,
+            route_floor_lift: DEFAULT_ROUTE_FLOOR_LIFT,
+            off_route_calm: DEFAULT_OFF_ROUTE_CALM,
+            clearance_cut_z: Some(DEFAULT_CLEARANCE_CUT_Z),
+        }
+    }
+}
+
+impl Routes {
+    /// The defaults with the table's keys laid over them, validated.
+    pub fn from_spec(spec: &RoutesSpec) -> Result<Self, String> {
+        let d = Routes::default();
+        let r = Routes {
+            coherent_routes: spec.coherent_routes.unwrap_or(d.coherent_routes),
+            widen_hexes: spec.widen_hexes.unwrap_or(d.widen_hexes),
+            max_crossings: spec.max_crossings.unwrap_or(d.max_crossings),
+            min_crossing_spacing_hexes: spec
+                .min_crossing_spacing_hexes
+                .unwrap_or(d.min_crossing_spacing_hexes),
+            prune_dead_ends: spec.prune_dead_ends.unwrap_or(d.prune_dead_ends),
+            dead_end_max_hexes: spec.dead_end_max_hexes.unwrap_or(d.dead_end_max_hexes),
+            dead_end_neck_hexes: spec.dead_end_neck_hexes.unwrap_or(d.dead_end_neck_hexes),
+            route_floor_lift: spec.route_floor_lift.unwrap_or(d.route_floor_lift),
+            off_route_calm: spec.off_route_calm.unwrap_or(d.off_route_calm),
+            clearance_cut_z: match spec.clearance_cut_z {
+                None => d.clearance_cut_z,
+                Some(CeilingCut::Off) => None,
+                Some(CeilingCut::Z(z)) => Some(z),
+            },
+        };
+        r.validate()?;
+        Ok(r)
+    }
+
+    /// Checks every value against its range (whether or not the routes are
+    /// on: a bad key is refused either way).
+    pub fn validate(&self) -> Result<(), String> {
+        let int = |key: &str, value: u32, lo: u32, hi: u32| {
+            if (lo..=hi).contains(&value) {
+                Ok(())
+            } else {
+                Err(format!("[routes] {key} = {value}: expected {lo} to {hi}"))
+            }
+        };
+        int("widen_hexes", self.widen_hexes, 0, 3)?;
+        int("max_crossings", self.max_crossings, 1, 64)?;
+        int(
+            "min_crossing_spacing_hexes",
+            self.min_crossing_spacing_hexes,
+            0,
+            200,
+        )?;
+        int("dead_end_max_hexes", self.dead_end_max_hexes, 0, 1_000)?;
+        int("dead_end_neck_hexes", self.dead_end_neck_hexes, 0, 16)?;
+        for (key, value) in [
+            ("route_floor_lift", self.route_floor_lift),
+            ("off_route_calm", self.off_route_calm),
+        ] {
+            if !(value.is_finite() && (0.0..=0.3).contains(&value)) {
+                return Err(format!("[routes] {key} = {value}: expected 0 to 0.3"));
+            }
+        }
+        if let Some(z) = self.clearance_cut_z
+            && !(z.is_finite() && z > 0.0 && z <= 5_000.0)
+        {
+            return Err(format!(
+                "[routes] clearance_cut_z = {z}: expected a height above 0 and at most 5000 source units, or 0 or \"off\" for no cut"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether every field is at its default (routes off).
+    pub fn is_default(&self) -> bool {
+        *self == Routes::default()
+    }
+
+    /// What the map stage's key hashes for the routes: nothing while
+    /// `coherent_routes` is false (every other key is inert), else every
+    /// effective value.
+    pub fn key_text(&self) -> String {
+        if self.coherent_routes {
+            format!("{self:?}")
+        } else {
+            String::new()
+        }
+    }
+
+    /// The report's line, for the pipeline stage that reports it.
+    pub fn lines(&self) -> Vec<String> {
+        if !self.coherent_routes {
+            return vec!["routes: off (coherent_routes false)".to_owned()];
+        }
+        vec![format!(
+            "routes: coherent, widen_hexes {}, max_crossings {}, min_crossing_spacing_hexes {}, \
+             prune_dead_ends {}, dead_end_max_hexes {}, dead_end_neck_hexes {}, route_floor_lift {}, \
+             off_route_calm {}, clearance_cut_z {}",
+            self.widen_hexes,
+            self.max_crossings,
+            self.min_crossing_spacing_hexes,
+            self.prune_dead_ends,
+            self.dead_end_max_hexes,
+            self.dead_end_neck_hexes,
+            self.route_floor_lift,
+            self.off_route_calm,
+            self.clearance_cut_z
+                .map_or_else(|| "off".to_owned(), |z| z.to_string())
+        )]
     }
 }
 
@@ -627,6 +991,9 @@ pub(crate) fn validate_slice(slice: &SliceSpec) -> Result<(), String> {
     if let Some(spec) = &slice.backdrop {
         Backdrop::from_spec(spec)?;
     }
+    if let Some(spec) = &slice.routes {
+        Routes::from_spec(spec)?;
+    }
     Districts::from_slice(slice)?;
     Ok(())
 }
@@ -638,6 +1005,7 @@ pub(crate) fn cleared(slice: &SliceSpec) -> SliceSpec {
     SliceSpec {
         render_target: None,
         backdrop: None,
+        routes: None,
         districts: None,
         split: None,
         district_margin_hexes: None,
@@ -646,12 +1014,29 @@ pub(crate) fn cleared(slice: &SliceSpec) -> SliceSpec {
 }
 
 /// Everything effective about Target B for one map.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Resolved {
     pub render_target: RenderTarget,
     /// `Some` exactly when the target is `backdrop`.
     pub backdrop: Option<Backdrop>,
     pub districts: Option<Districts>,
+    /// The `[routes]` table (allowed under both targets; the defaults when
+    /// there is none).
+    pub routes: Routes,
+}
+
+/// The text of the key: the routes only when they are on.
+impl fmt::Debug for Resolved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut s = f.debug_struct("Resolved");
+        s.field("render_target", &self.render_target)
+            .field("backdrop", &self.backdrop)
+            .field("districts", &self.districts);
+        if self.routes.coherent_routes {
+            s.field("routes", &self.routes);
+        }
+        s.finish()
+    }
 }
 
 impl Resolved {
@@ -683,13 +1068,16 @@ impl Resolved {
             render_target,
             backdrop,
             districts: Districts::from_slice(&inputs.slice)?,
+            routes: Routes::from_spec(&inputs.slice.routes.clone().unwrap_or_default())?,
         })
     }
 
-    /// Whether everything is at today's behaviour: the tile target and no
-    /// districts.
+    /// Whether everything is at today's behaviour: the tile target, no
+    /// districts and no coherent routes.
     pub fn is_default(&self) -> bool {
-        self.render_target == RenderTarget::Tiles && self.districts.is_none()
+        self.render_target == RenderTarget::Tiles
+            && self.districts.is_none()
+            && !self.routes.coherent_routes
     }
 }
 
@@ -697,7 +1085,7 @@ impl Resolved {
 /// while the target is `tiles` and the map has no districts, else every
 /// effective value in a fixed order.
 pub fn key_text(resolved: &Resolved) -> Option<String> {
-    (!resolved.is_default()).then(|| format!("target-b-1 {resolved:?}"))
+    (!resolved.is_default()).then(|| format!("target-b-3 {resolved:?}"))
 }
 
 /// Resolves and validates this run's slice's Target B settings (every
@@ -763,6 +1151,16 @@ mod tests {
             (0.0, 0.0, 0.0)
         );
         assert!(b.clean_descriptions && b.extended_art);
+        assert!(b.under_floor && b.local_floor_cut);
+        // The default's key text is the first pass's.
+        assert_eq!(
+            format!("{b:?}"),
+            "Backdrop { chunk_size: 256, ceiling_cut_z: Some(180.0), fade: true, \
+             fade_kerb_z: 60.0, lower_level_dim: 0.55, lower_level_desaturate: 0.25, \
+             ambient_lift: 0.0, shadow_floor: 0.0, floor_calm: 0.0, \
+             clean_descriptions: true, extended_art: true }"
+        );
+        assert_eq!((b.lower_level_contrast, b.lower_level_ceiling), (0.0, 1.0));
         let plain = inputs(slice("").unwrap());
         let resolved = plain.target_b().unwrap();
         assert!(resolved.is_default());
@@ -868,6 +1266,13 @@ mod tests {
             "ambient_lift=0.3",
             "shadow_floor=0.2",
             "floor_calm=1",
+            "under_floor=false",
+            "local_floor_cut=false",
+            "lower_level_contrast=0",
+            "lower_level_contrast=1",
+            "lower_level_ceiling=0.4",
+            "lower_level_cool=0.3",
+            "lower_level_cool=0",
         ] {
             assert!(on(good).is_ok(), "{good}");
         }
@@ -883,6 +1288,11 @@ mod tests {
             "ambient_lift=2",
             "shadow_floor=-1",
             "floor_calm=1.01",
+            "lower_level_contrast=-0.1",
+            "lower_level_contrast=1.5",
+            "lower_level_ceiling=2",
+            "lower_level_ceiling=0",
+            "lower_level_cool=1.2",
         ] {
             let error = on(bad).expect_err(bad);
             assert!(
@@ -970,9 +1380,17 @@ mod tests {
             "floor_calm = 0.2",
             "clean_descriptions = false",
             "extended_art = false",
+            "under_floor = false",
+            "local_floor_cut = false",
+            "lower_level_contrast = 0.3",
+            "lower_level_ceiling = 0.8",
         ] {
             assert_ne!(base, on(&format!("[backdrop]\n{changed}\n")), "{changed}");
         }
+        // The first pass's keys are hashed as before: the defaults of the
+        // later keys add nothing to the text.
+        assert!(!base.contains("under_floor") && !base.contains("lower_level_ceiling"));
+        assert!(base.contains("extended_art: true }"), "{base}");
         // Districts hash too, with the tile target.
         let split = |extra: &str| {
             let s = slice(&format!(
@@ -983,6 +1401,145 @@ mod tests {
         };
         assert_ne!(split(""), split("district_margin_hexes = 4\n"));
         assert_eq!(split(""), split("district_margin_hexes = 8\n"));
+    }
+
+    #[test]
+    fn routes_defaults_merge_ranges_and_cli_form() {
+        let r = Routes::from_spec(&RoutesSpec::default()).unwrap();
+        assert!(r.is_default() && !r.coherent_routes);
+        assert_eq!(
+            (r.widen_hexes, r.max_crossings, r.min_crossing_spacing_hexes),
+            (1, 8, 12)
+        );
+        assert!(r.prune_dead_ends);
+        assert_eq!((r.dead_end_max_hexes, r.dead_end_neck_hexes), (24, 2));
+        assert_eq!((r.route_floor_lift, r.off_route_calm), (0.10, 0.05));
+        assert_eq!(r.clearance_cut_z, Some(150.0));
+        // Merging key by key; unknown keys refused.
+        let file: RoutesSpec = toml::from_str("coherent_routes = true\nwiden_hexes = 2").unwrap();
+        let over = RoutesSpec::parse_assignment("widen_hexes=0").unwrap();
+        let both = file.over(&over);
+        assert_eq!(
+            (both.coherent_routes, both.widen_hexes),
+            (Some(true), Some(0))
+        );
+        assert!(toml::from_str::<RoutesSpec>("widen = 1").is_err());
+        assert!(RoutesSpec::parse_assignment("widen_hexes").is_err());
+        assert!(RoutesSpec::parse_assignment("Widen=1").is_err());
+        assert!(RoutesSpec::parse_assignment("widen_hexes=wide").is_err());
+        for (text, want) in [
+            ("clearance_cut_z=off", Some(CeilingCut::Off)),
+            ("clearance_cut_z=\"off\"", Some(CeilingCut::Off)),
+            ("clearance_cut_z=0", Some(CeilingCut::Off)),
+            ("clearance_cut_z=120", Some(CeilingCut::Z(120.0))),
+        ] {
+            assert_eq!(
+                RoutesSpec::parse_assignment(text).unwrap().clearance_cut_z,
+                want,
+                "{text}"
+            );
+        }
+        let error = RoutesSpec::parse_assignment("clearance_cut_z=soon").unwrap_err();
+        assert!(error.contains("--routes"), "{error}");
+        let off = Routes::from_spec(&RoutesSpec::parse_assignment("clearance_cut_z=off").unwrap())
+            .unwrap();
+        assert_eq!(off.clearance_cut_z, None);
+        let on = |text: &str| Routes::from_spec(&RoutesSpec::parse_assignment(text).unwrap());
+        for good in [
+            "widen_hexes=0",
+            "widen_hexes=3",
+            "max_crossings=1",
+            "max_crossings=64",
+            "min_crossing_spacing_hexes=0",
+            "dead_end_max_hexes=1000",
+            "dead_end_neck_hexes=16",
+            "route_floor_lift=0",
+            "route_floor_lift=0.3",
+            "off_route_calm=0.3",
+            "clearance_cut_z=5000",
+            "prune_dead_ends=false",
+        ] {
+            assert!(on(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "widen_hexes=4",
+            "max_crossings=0",
+            "max_crossings=65",
+            "min_crossing_spacing_hexes=201",
+            "dead_end_max_hexes=1001",
+            "dead_end_neck_hexes=17",
+            "route_floor_lift=0.31",
+            "route_floor_lift=-0.01",
+            "off_route_calm=1",
+            "clearance_cut_z=-1",
+            "clearance_cut_z=6000",
+        ] {
+            let error = on(bad).expect_err(bad);
+            assert!(error.starts_with("[routes] "), "{bad}: {error}");
+            assert!(error.contains("expected"), "{bad}: {error}");
+            assert!(
+                error.contains(bad.split('=').next().unwrap()),
+                "{bad}: {error}"
+            );
+        }
+        // A slice file with a bad value is refused when it is read.
+        assert!(
+            slice("[routes]\nwiden_hexes = 9\n")
+                .unwrap_err()
+                .contains("widen_hexes")
+        );
+    }
+
+    #[test]
+    fn routes_are_allowed_under_both_targets_and_hash_only_when_on() {
+        let on = |extra: &str| {
+            let r = inputs(slice(&format!("render_target = \"backdrop\"\n{extra}")).unwrap())
+                .target_b()
+                .unwrap();
+            key_text(&r).expect("backdrop is hashed")
+        };
+        let base = on("");
+        // Off: every other key is inert and the key text is empty.
+        let inert = "[routes]\nwiden_hexes = 3\nmax_crossings = 2\nclearance_cut_z = \"off\"\n\
+                     prune_dead_ends = false\nroute_floor_lift = 0.2\n";
+        assert_eq!(base, on(inert));
+        assert_eq!(base, on("[routes]\ncoherent_routes = false\n"));
+        let r = inputs(slice(inert).unwrap()).target_b().unwrap().routes;
+        assert_eq!(r.key_text(), "");
+        // On: it hashes, and each key changes the text.
+        let routed = on("[routes]\ncoherent_routes = true\n");
+        assert_ne!(base, routed);
+        assert!(routed.contains("coherent_routes: true"), "{routed}");
+        for changed in [
+            "widen_hexes = 2",
+            "max_crossings = 4",
+            "min_crossing_spacing_hexes = 20",
+            "prune_dead_ends = false",
+            "dead_end_max_hexes = 10",
+            "dead_end_neck_hexes = 1",
+            "route_floor_lift = 0.2",
+            "off_route_calm = 0.0",
+            "clearance_cut_z = \"off\"",
+        ] {
+            assert_ne!(
+                routed,
+                on(&format!("[routes]\ncoherent_routes = true\n{changed}\n")),
+                "{changed}"
+            );
+        }
+        // Allowed with the tile target too: no error, and nothing hashed
+        // until the routes are on.
+        let tiles = inputs(slice("[routes]\nwiden_hexes = 2\n").unwrap());
+        let resolved = tiles.target_b().unwrap();
+        assert!(resolved.is_default() && key_text(&resolved).is_none());
+        assert!(check(&tiles).is_ok());
+        let coherent = inputs(slice("[routes]\ncoherent_routes = true\n").unwrap());
+        assert!(key_text(&coherent.target_b().unwrap()).is_some());
+        // The slice's own key text leaves the table out.
+        let with = slice("[routes]\ncoherent_routes = true\n").unwrap();
+        assert_eq!(cleared(&with), slice("").unwrap());
+        assert_eq!(SliceSpec::from_toml(&with.to_toml()), Ok(with));
+        assert!(!slice("").unwrap().to_toml().contains("routes"));
     }
 
     #[test]

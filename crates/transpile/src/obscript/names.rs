@@ -101,6 +101,15 @@ impl NameTable {
         self.plugins = plugins;
     }
 
+    /// Whether a form is the player: the player's reference (`PlayerRef`,
+    /// local id `0x14`) or base (`Player`, `0x07`) of the first plugin,
+    /// the game's master.
+    pub fn is_player(&self, form: &FormKey) -> bool {
+        self.plugins.first().is_some_and(|first| {
+            *form == FormKey::new(first, 0x14) || *form == FormKey::new(first, 0x07)
+        })
+    }
+
     /// The form a raw form id written in a script names: eight hex digits,
     /// the high byte a load index.
     pub fn raw_form(&self, text: &str) -> Option<NamedForm> {

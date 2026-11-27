@@ -50,8 +50,282 @@ pub(crate) fn slicer_config(
         },
         interactive,
         floor_z,
+        under_floor: settings.under_floor,
         ..map_slicer::BackdropConfig::default()
     }
+}
+
+/// Cell side (source units) of the local floor field ([`floor_field`]).
+pub(crate) const FLOOR_FIELD_CELL: f32 = 64.0;
+
+/// The walkable navmesh triangles of `cells` (their corners, in the space
+/// the cells are in: the scene's, turned by `world_yaw_deg`) that `keep`
+/// accepts by navmesh form key, triangle index and corners.
+pub(crate) fn walkable_triangles(
+    cells: &[mir::CellDoc],
+    keep: impl Fn(&str, u32, &[[f32; 3]; 3]) -> bool,
+) -> Vec<[[f32; 3]; 3]> {
+    let mut out = Vec::new();
+    for cell in cells {
+        for navmesh in &cell.navmeshes {
+            let form = navmesh.form.to_string();
+            for (i, t) in navmesh.triangles.iter().enumerate() {
+                let corners = t
+                    .vertices
+                    .map(|v| navmesh.vertices.get(v as usize).copied());
+                let [Some(a), Some(b), Some(c)] = corners else {
+                    continue;
+                };
+                let tri = [a, b, c];
+                if keep(&form, i as u32, &tri) {
+                    out.push(tri);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The local floor the ceiling cut is measured from on one painted
+/// elevation (`[backdrop] local_floor_cut`, contracts 12.4): the field of
+/// its walkable triangles, the band's floor (`fallback`) beyond their
+/// reach; `None` when the option is off.
+pub(crate) fn floor_field(
+    settings: &Backdrop,
+    triangles: &[[[f32; 3]; 3]],
+    fallback: Option<f32>,
+) -> Option<map_slicer::FloorField> {
+    settings.local_floor_cut.then(|| {
+        map_slicer::FloorField::from_triangles(triangles, FLOOR_FIELD_CELL).with_fallback(fallback)
+    })
+}
+
+/// How far (source units) from a walkable triangle the ground level's
+/// field keeps the navmesh's height ([`ground_field`]): about one field
+/// cell, enough to close the holes stilts and posts punch in it.
+pub(crate) const GROUND_FIELD_REACH: f32 = 64.0;
+
+/// The local floor of an exterior's ground level (`[backdrop]
+/// local_floor_cut`): the walkable triangles' height within
+/// [`GROUND_FIELD_REACH`] of them, the terrain everywhere else, over the
+/// whole window and a margin, in 64-unit cells. Under a deck the town
+/// stands its stilts on, the navmesh has a hole and the terrain holds: the
+/// stilts are cut [`Backdrop::ceiling_cut_z`] above the ground they stand
+/// on, not above a deck or a rim the navmesh's reach would carry in (nor
+/// above the far ground under the reference's origin, as without a field).
+pub(crate) fn ground_field(
+    triangles: &[[[f32; 3]; 3]],
+    sampler: &mir::GroundSampler,
+    window: &mir::MapWindow,
+) -> map_slicer::FloorField {
+    let near = map_slicer::FloorField::from_triangles_with_reach(
+        triangles,
+        FLOOR_FIELD_CELL,
+        GROUND_FIELD_REACH,
+    );
+    let cell = FLOOR_FIELD_CELL;
+    let margin = 8.0 * cell;
+    let origin = [
+        window.x_west - margin,
+        window.y_north - window.size - margin,
+    ];
+    let side = ((window.size + 2.0 * margin) / cell).ceil().max(1.0) as u32;
+    let mut heights = Vec::with_capacity(side as usize * side as usize);
+    for row in 0..side {
+        for column in 0..side {
+            let x = origin[0] + (column as f32 + 0.5) * cell;
+            let y = origin[1] + (row as f32 + 0.5) * cell;
+            let h = near
+                .height(x, y)
+                .or_else(|| sampler.height(x, y))
+                .unwrap_or(f32::NAN);
+            heights.push(h);
+        }
+    }
+    map_slicer::FloorField {
+        origin,
+        cell_size: cell,
+        columns: side,
+        rows: side,
+        heights,
+        reach: GROUND_FIELD_REACH,
+        fallback: None,
+    }
+}
+
+/// The floor tiles under one painted elevation's fade pixels
+/// (`[backdrop] under_floor`, contracts 12.4): the ground image with the
+/// statics' floor-only plane over it, cut into tiles for the squares under
+/// the statics' fade plane (`map_terrain::build_fade_floor`), at most
+/// `library_cap` drawn tiles; numbered as the builder takes them
+/// (`map_builder::UnderFloor`). `None` when the slicer painted no
+/// floor-only plane or nothing fades. `keep` is a district's context mask:
+/// fade pixels outside it are not counted.
+pub(crate) fn fade_floor(
+    ground: Option<&map_terrain::GroundImage>,
+    statics: &map_slicer::BackdropStatics,
+    map: &quantize::PaletteMap,
+    library_cap: usize,
+    jobs: usize,
+    keep: Option<&[bool]>,
+) -> Result<Option<(map_builder::UnderFloor, map_terrain::FadeFloorReport)>, ConvertError> {
+    let Some(under) = statics.under_floor.as_ref() else {
+        return Ok(None);
+    };
+    if statics.width == 0 || statics.height == 0 || !statics.fade.iter().any(|f| *f != 0) {
+        return Ok(None);
+    }
+    let mut fade = statics.fade.clone();
+    if let Some(keep) = keep {
+        let planes = backdrop::Planes {
+            origin: statics.origin,
+            width: statics.width,
+            height: statics.height,
+            colour: statics.colour.clone(),
+            depth: statics.depth.clone(),
+            fade: statics.fade.clone(),
+        };
+        let grid = HexGrid::default();
+        for (at, f) in fade.iter_mut().enumerate() {
+            let kept = pixel_hex(grid, &planes, at)
+                .and_then(|h| usize::try_from(h).ok())
+                .and_then(|h| keep.get(h).copied())
+                .unwrap_or(false);
+            if !kept {
+                *f = 0;
+            }
+        }
+    }
+    let mut layers = Vec::new();
+    if let Some(g) = ground {
+        layers.push(map_terrain::IndexedPlane {
+            origin: g.origin,
+            width: g.width,
+            height: g.height,
+            pixels: &g.indexed,
+        });
+    }
+    layers.push(map_terrain::IndexedPlane {
+        origin: under.origin,
+        width: under.width,
+        height: under.height,
+        pixels: &under.colour,
+    });
+    let fade_plane = map_terrain::IndexedPlane {
+        origin: statics.origin,
+        width: statics.width,
+        height: statics.height,
+        pixels: &fade,
+    };
+    let options = map_terrain::FadeFloorOptions {
+        library_cap: library_cap.max(1),
+        jobs: jobs.max(1),
+        ..map_terrain::FadeFloorOptions::default()
+    };
+    let built =
+        map_terrain::build_fade_floor(&layers, &fade_plane, None, map, &options).map_err(stage)?;
+    if built.report.tiles_used == 0 {
+        return Ok(None);
+    }
+    let (tiles, squares) = built.library_with_blank(map_builder::BLANK_SQUARE);
+    Ok(Some((
+        map_builder::UnderFloor::from_ground(tiles, &squares),
+        built.report,
+    )))
+}
+
+/// The coherent routes' walkway tone of one painted elevation (contracts
+/// 12.4, "Routes"): the plan's corridor there, the thresholds (door hexes
+/// and the landings of the crossings kept), and the `[routes]` numbers.
+pub(crate) fn route_tone(
+    settings: &crate::target_b::Routes,
+    plan: &map_builder::routes::RoutePlan,
+    elevation: u8,
+    thresholds: Vec<i32>,
+) -> map_slicer::RouteTone {
+    map_slicer::RouteTone {
+        corridor_hexes: plan.corridor(elevation).to_vec(),
+        floor_lift: settings.route_floor_lift as f32,
+        off_route_calm: settings.off_route_calm as f32,
+        clearance_cut_z: settings.clearance_cut_z.map(|z| z as f32),
+        threshold_hexes: thresholds,
+    }
+}
+
+/// Base kinds that are always interactive under Target B (contracts 12.4,
+/// "Interaction"): doors, containers, terminals, people and creatures,
+/// and every item kind of the placement index (contracts 11.2).
+pub(crate) const INTERACTIVE_KINDS: [&str; 21] = [
+    "DOOR", "CONT", "TERM", "NPC_", "CREA", "WEAP", "ARMO", "AMMO", "MISC", "ALCH", "BOOK", "KEYM",
+    "NOTE", "CLOT", "INGR", "CHIP", "CMNY", "CCRD", "CDCK", "IMOD", "RCPE",
+];
+
+/// Base kinds that are interactive under Target B when the base has a
+/// script or a quest or script names the reference: activators, talking
+/// activators and furniture.
+pub(crate) const SCRIPTED_KINDS: [&str; 3] = ["ACTI", "TACT", "FURN"];
+
+/// Target B's interactive set of one map and its usable scenery (contracts
+/// 12.4, "Interaction"). `interactive` is the builder's set so far (the
+/// declutter pass's protected references, `BuildOptions::interactive`);
+/// the result adds every reference of `references` whose base kind is in
+/// [`INTERACTIVE_KINDS`], or in [`SCRIPTED_KINDS`] with a base script or
+/// already in `interactive`. `usable` is the references of the result that
+/// are placed as scenery and can be used: terminals, and the scripted or
+/// named activators, talking activators and furniture.
+pub(crate) fn interaction(
+    mir: &mir::Mir,
+    references: &[mir::Reference],
+    interactive: &BTreeSet<String>,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), ConvertError> {
+    let records = mir.records().map_err(stage)?;
+    let mut all = interactive.clone();
+    let mut usable = BTreeSet::new();
+    for r in references {
+        let key = r.form.to_string();
+        let kind = r.base_kind.as_deref().unwrap_or("");
+        let named = interactive.contains(&key);
+        let scripted = || {
+            records
+                .base_object(&r.base)
+                .ok()
+                .flatten()
+                .is_some_and(|b| b.script.is_some())
+        };
+        let keep = INTERACTIVE_KINDS.contains(&kind)
+            || (SCRIPTED_KINDS.contains(&kind) && (named || scripted()));
+        if keep {
+            all.insert(key.clone());
+        }
+        if kind == "TERM" || (SCRIPTED_KINDS.contains(&kind) && (named || scripted())) {
+            usable.insert(key);
+        }
+    }
+    Ok((all, usable))
+}
+
+/// The critters of a Target B map the player can talk to: every placed
+/// person (a reference to an `NPC_`), not creatures (contracts 12.4,
+/// "Interaction"). A reference the MIR does not know counts as a person.
+pub(crate) fn talkers(
+    mir: &mir::Mir,
+    critters: &[map_builder::CritterPlacement],
+) -> Result<BTreeSet<String>, ConvertError> {
+    let records = mir.records().map_err(stage)?;
+    let mut out = BTreeSet::new();
+    for c in critters {
+        let creature = c
+            .reference
+            .split('@')
+            .next()
+            .and_then(|k| k.parse::<mir::FormKey>().ok())
+            .and_then(|k| records.placed_ref(&k).ok().flatten())
+            .is_some_and(|row| row.kind == "creature" || row.base_sig.as_deref() == Some("CREA"));
+        if !creature {
+            out.insert(c.reference.clone());
+        }
+    }
+    Ok(out)
 }
 
 /// Target B's clean examine text: the display name of every placed
@@ -87,6 +361,9 @@ pub(crate) fn options(settings: &Backdrop) -> backdrop::Options {
         fade: settings.fade,
         lower_dim: settings.lower_level_dim as f32,
         lower_desaturate: settings.lower_level_desaturate as f32,
+        lower_ceiling: settings.lower_level_ceiling as f32,
+        lower_contrast: settings.lower_level_contrast as f32,
+        lower_cool: settings.lower_level_cool as f32,
         ..backdrop::Options::default()
     }
 }
@@ -162,6 +439,269 @@ pub(crate) fn keep_context(planes: &mut backdrop::Planes, keep: &[bool]) -> u64 
     cleared
 }
 
+/// A painted group pixel whose hex centre lies at most this many map
+/// screen pixels below (nearer the camera than) an object's hex centre
+/// stands level with it or behind it: it cannot hide the object, so a
+/// cover by it is wrong (contracts 12.4, "Interaction").
+pub(crate) const LEVEL_PIXELS: i64 = 6;
+
+/// Whether the engine's pick test counts the painted pixel `(colour,
+/// depth)` as covering a drawn pixel of an object on `hex` (flat or not):
+/// a group pixel (colour not 0, depth at least 1) of a group at or past
+/// the object's hex, or any group over a flat object.
+pub(crate) fn covers(colour: u8, depth: u16, hex: i32, flat: bool) -> bool {
+    colour != 0 && depth >= 1 && (flat || i32::from(depth) > hex)
+}
+
+/// Whether group hex `group` stands level with or behind `hex` on screen
+/// ([`LEVEL_PIXELS`]).
+fn level_or_behind(grid: HexGrid, group: i32, hex: i32) -> bool {
+    match (grid.hex_center(group), grid.hex_center(hex)) {
+        (Ok(g), Ok(h)) => g[1] <= h[1] + LEVEL_PIXELS,
+        _ => false,
+    }
+}
+
+/// What [`clear_picks`] did on one elevation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Clearance {
+    /// Objects looked at (shown, with art).
+    pub(crate) objects: usize,
+    /// Objects with at least one wrongly covered pixel, and the pixels
+    /// lowered.
+    pub(crate) wrongly_covered: usize,
+    pub(crate) lowered: u64,
+}
+
+/// Target B's pick clearance (contracts 12.4, "Interaction"): over every
+/// drawn pixel of each shown object of `objects` (its elevation's, from
+/// [`map_builder::drawn::drawn_objects`]), a painted upright pixel that the
+/// engine's pick test counts as covering it ([`covers`]) while its group
+/// stands level with or behind the object ([`LEVEL_PIXELS`]: the shelf a
+/// box stands on, the wall a terminal is set in, the wall-face hex beside
+/// a person) is lowered to group `hex - 1`, drawn before the object (to
+/// the floor, depth 0, under a flat object or one on hex 0). Pixels of a
+/// group in front of the object (a counter before a person) keep their
+/// depth: they hide it as drawn. Depths only ever go down, so the order of
+/// the objects does not matter.
+pub(crate) fn clear_picks(
+    planes: &mut backdrop::Planes,
+    objects: &[&map_builder::drawn::DrawnObject],
+) -> Clearance {
+    let grid = HexGrid::default();
+    let mut out = Clearance::default();
+    if planes.depth.is_empty() {
+        return out;
+    }
+    let width = i64::from(planes.width);
+    let height = i64::from(planes.height);
+    for o in objects {
+        let Some(sprite) = o.sprite.as_ref().filter(|_| !o.hidden()) else {
+            continue;
+        };
+        out.objects += 1;
+        let flat = o.flat();
+        let target: u16 = if flat || o.hex <= 0 { 0 } else { o.hex as u16 };
+        let mut touched = false;
+        for [x, y] in sprite.points() {
+            let (px, py) = (
+                x - i64::from(planes.origin[0]),
+                y - i64::from(planes.origin[1]),
+            );
+            if px < 0 || py < 0 || px >= width || py >= height {
+                continue;
+            }
+            let at = (py * width + px) as usize;
+            let depth = planes.depth[at];
+            if !covers(planes.colour[at], depth, o.hex, flat)
+                || !(flat || level_or_behind(grid, i32::from(depth) - 1, o.hex))
+                || depth <= target
+            {
+                continue;
+            }
+            planes.depth[at] = target;
+            if target == 0
+                && let Some(f) = planes.fade.get_mut(at)
+            {
+                *f = 0;
+            }
+            out.lowered += 1;
+            touched = true;
+        }
+        out.wrongly_covered += usize::from(touched);
+    }
+    out
+}
+
+/// One interactive object's verdict in the interaction check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Checked {
+    pub(crate) reference: String,
+    pub(crate) elevation: u8,
+    pub(crate) hex: i32,
+    /// Drawn pixels, and those the finished backdrop still covers in the
+    /// pick test.
+    pub(crate) opaque: usize,
+    pub(crate) covered: usize,
+    /// Covered pixels whose covering pixel carries the fade bit: shown
+    /// inside the fade circle around the player, still no pick hit.
+    pub(crate) faded: usize,
+}
+
+/// The engine's pick cover of every interactive object of a painted map
+/// over its finished planes: `objects` the map's drawn objects, `refs` the
+/// builder's object list (placements and critters, not blockers or grids),
+/// `finished` the planes by elevation. Hidden objects are skipped.
+pub(crate) fn check_picks(
+    objects: &[map_builder::drawn::DrawnObject],
+    refs: &[map_builder::ObjectRef],
+    finished: &[(u8, Option<backdrop::Planes>)],
+) -> Vec<Checked> {
+    let by_id: std::collections::BTreeMap<(u8, u32), &map_builder::drawn::DrawnObject> =
+        objects.iter().map(|o| ((o.elevation, o.id), o)).collect();
+    let mut out = Vec::new();
+    for r in refs.iter().filter(|r| !r.hidden) {
+        let Some(o) = by_id.get(&(r.elevation, r.id)) else {
+            continue;
+        };
+        let planes = finished
+            .iter()
+            .find(|(e, _)| *e == r.elevation)
+            .and_then(|(_, p)| p.as_ref());
+        let (opaque, covered, faded) = match (&o.sprite, planes) {
+            (Some(sprite), Some(p)) => {
+                let mut covered = 0;
+                let mut faded = 0;
+                for [x, y] in sprite.points() {
+                    let (px, py) = (x - i64::from(p.origin[0]), y - i64::from(p.origin[1]));
+                    if px < 0 || py < 0 || px >= i64::from(p.width) || py >= i64::from(p.height) {
+                        continue;
+                    }
+                    let at = (py * i64::from(p.width) + px) as usize;
+                    let depth = p.depth.get(at).copied().unwrap_or(0);
+                    if covers(p.colour[at], depth, o.hex, o.flat()) {
+                        covered += 1;
+                        faded += usize::from(p.fade.get(at).is_some_and(|f| *f != 0));
+                    }
+                }
+                (sprite.opaque(), covered, faded)
+            }
+            (Some(sprite), None) => (sprite.opaque(), 0, 0),
+            (None, _) => (0, 0, 0),
+        };
+        out.push(Checked {
+            reference: r.reference.clone(),
+            elevation: r.elevation,
+            hex: o.hex,
+            opaque,
+            covered,
+            faded,
+        });
+    }
+    out
+}
+
+/// The interaction guarantee's account of one painted map (contracts
+/// 12.4, "Interaction"), for `map-report.md`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct InteractionReport {
+    /// The pick clearance per painted elevation.
+    pub(crate) clearance: Vec<(u8, Clearance)>,
+    /// Every shown interactive object over the finished planes.
+    pub(crate) checked: Vec<Checked>,
+    /// References the slicer handed over as objects (placements) that the
+    /// written map does not hold: `<reference> (elevation <e>)`.
+    pub(crate) dropped: Vec<String>,
+}
+
+/// Share of an object's drawn pixels the finished backdrop may still
+/// cover (in front of it) before the check lists it.
+pub(crate) const MOSTLY_HIDDEN: f64 = 0.5;
+
+impl InteractionReport {
+    /// The report lines (markdown list items), and the problems: objects
+    /// without art, objects mostly hidden, unreachable ones (from the
+    /// builder's `report`) and dropped references. A problem line starts
+    /// `- **interaction check**`.
+    pub(crate) fn lines(&self, built: Option<&map_builder::BackdropReport>) -> Vec<String> {
+        let mut lines = Vec::new();
+        let objects = self.checked.len();
+        let covered: Vec<&Checked> = self.checked.iter().filter(|c| c.covered > 0).collect();
+        let lowered: u64 = self.clearance.iter().map(|(_, c)| c.lowered).sum();
+        let wrong: usize = self.clearance.iter().map(|(_, c)| c.wrongly_covered).sum();
+        lines.push(format!(
+            "- interaction: {objects} shown interactive objects; the pick clearance lowered {lowered} \
+             painted pixels over {wrong} of them (group level with or behind the object); {} still \
+             partly covered by painted geometry in front of them",
+            covered.len()
+        ));
+        if let Some(b) = built {
+            lines.push(format!(
+                "- interaction: wall hexes left to interactive objects {}, opened for an approach {}",
+                b.skipped_on_objects, b.opened_for_approach
+            ));
+        }
+        let mut problems = Vec::new();
+        let mut hidden = Vec::new();
+        for c in &self.checked {
+            if c.opaque == 0 {
+                problems.push(format!(
+                    "{} (elevation {} hex {}): no drawn pixel (art missing or empty)",
+                    c.reference, c.elevation, c.hex
+                ));
+            } else if c.covered as f64 >= MOSTLY_HIDDEN * c.opaque as f64 {
+                hidden.push(format!(
+                    "{} (elevation {} hex {}): {} of {} drawn pixels ({} of them under faded pixels)",
+                    c.reference, c.elevation, c.hex, c.covered, c.opaque, c.faded
+                ));
+            }
+        }
+        if !hidden.is_empty() {
+            lines.push(format!(
+                "- interaction: {} objects at least half hidden by painted geometry in front of \
+                 them; inside the fade circle the engine shows them but its pick test does not \
+                 take them there (`docs/vault-engine-briefs/backdrop-click-picking.md`):",
+                hidden.len()
+            ));
+            for h in hidden {
+                lines.push(format!("    - {h}"));
+            }
+        }
+        if let Some(b) = built {
+            for u in &b.unreachable {
+                problems.push(format!(
+                    "{u}: no walkable neighbour joined to the main walkable area"
+                ));
+            }
+        }
+        for d in &self.dropped {
+            problems.push(format!(
+                "{d}: an object of Target A's set that the map does not hold"
+            ));
+        }
+        if problems.is_empty() {
+            lines.push("- interaction check: no problem".to_owned());
+        } else {
+            lines.push(format!(
+                "- **interaction check: {} problems**",
+                problems.len()
+            ));
+            for p in problems {
+                lines.push(format!("  - {p}"));
+            }
+        }
+        lines
+    }
+
+    /// The number of problems [`Self::lines`] lists.
+    pub(crate) fn problems(&self, built: Option<&map_builder::BackdropReport>) -> usize {
+        self.lines(built)
+            .iter()
+            .filter(|l| l.starts_with("  - "))
+            .count()
+    }
+}
+
 /// One painted elevation of a map, ready to compose.
 pub(crate) struct Painted {
     pub(crate) elevation: u8,
@@ -190,7 +730,7 @@ pub(crate) fn compose(
     let table = if with_context {
         let palette = vault_formats::Palette::parse(palette_file).map_err(stage)?;
         Some(
-            backdrop::lower_table(&palette, options.lower_dim, options.lower_desaturate)
+            backdrop::lower_table_with(&palette, &backdrop::LowerTone::of(&options))
                 .map_err(|e| stage(format!("{stem}: {e}")))?,
         )
     } else {
@@ -350,6 +890,258 @@ mod tests {
         assert_eq!(p.colour[at(a)], 5);
         assert_eq!(p.colour[at(b)], 0);
         assert_eq!((p.colour[up], p.depth[up], p.fade[up]), (0, 0, 0));
+    }
+
+    /// An object on `hex` drawn as a 1 by 3 column ending at its hex
+    /// centre.
+    fn drawn(id: u32, hex: i32, flags: u32) -> map_builder::drawn::DrawnObject {
+        let c = HexGrid::default().hex_center(hex).unwrap();
+        map_builder::drawn::DrawnObject {
+            id,
+            pid: 0x0000_0001,
+            elevation: 0,
+            hex,
+            flags,
+            art_id: 0,
+            sprite: Some(map_builder::drawn::DrawnSprite {
+                left: c[0],
+                top: c[1] - 2,
+                width: 1,
+                height: 3,
+                mask: vec![true; 3],
+            }),
+        }
+    }
+
+    #[test]
+    fn the_pick_clearance_lowers_covers_level_with_or_behind_and_keeps_those_in_front() {
+        let grid = HexGrid::default();
+        let hex = 20_100;
+        let c = grid.hex_center(hex).unwrap();
+        let mut p = planes([c[0] as i32, c[1] as i32 - 2], 1, 3);
+        p.colour = vec![3, 4, 5];
+        // Top: the object's own hex (its shelf); middle: a hex two rows
+        // in front of it (a counter); bottom: the next hex of its row (to
+        // the west, level with it on screen), faded.
+        p.depth = vec![hex as u16 + 1, hex as u16 + 401, hex as u16 + 2];
+        p.fade = vec![0, 1, 1];
+        let box_ = drawn(7, hex, 0);
+        let before = check_picks(
+            std::slice::from_ref(&box_),
+            &[map_builder::ObjectRef {
+                reference: "r".into(),
+                elevation: 0,
+                id: 7,
+                hex,
+                pid: 1,
+                hidden: false,
+            }],
+            &[(0, Some(p.clone()))],
+        );
+        assert_eq!(
+            (before[0].opaque, before[0].covered, before[0].faded),
+            (3, 3, 2)
+        );
+        let done = clear_picks(&mut p, &[&box_]);
+        assert_eq!(
+            done,
+            Clearance {
+                objects: 1,
+                wrongly_covered: 1,
+                lowered: 2
+            }
+        );
+        // Lowered to the hex before the object's, drawn before it.
+        assert_eq!(p.depth, vec![hex as u16, hex as u16 + 401, hex as u16]);
+        // The counter in front still hides the middle pixel in the pick
+        // test, as it does on screen.
+        let refs = [map_builder::ObjectRef {
+            reference: "r".into(),
+            elevation: 0,
+            id: 7,
+            hex,
+            pid: 1,
+            hidden: false,
+        }];
+        let after = check_picks(std::slice::from_ref(&box_), &refs, &[(0, Some(p.clone()))]);
+        assert_eq!((after[0].covered, after[0].faded), (1, 1));
+        // Idempotent.
+        assert_eq!(clear_picks(&mut p, &[&box_]).lowered, 0);
+        // A flat object is uncovered to the floor, its fade bit cleared.
+        let mut q = planes([c[0] as i32, c[1] as i32 - 2], 1, 3);
+        q.colour = vec![3, 4, 5];
+        q.depth = vec![hex as u16 - 50, hex as u16 + 1, 0];
+        q.fade = vec![1, 1, 0];
+        let flat = drawn(8, hex, 0x8);
+        assert_eq!(clear_picks(&mut q, &[&flat]).lowered, 2);
+        assert_eq!((q.depth, q.fade), (vec![0, 0, 0], vec![0, 0, 0]));
+        // A hidden object is left alone.
+        let mut r = planes([c[0] as i32, c[1] as i32 - 2], 1, 3);
+        r.colour = vec![3, 4, 5];
+        r.depth = vec![hex as u16 + 1; 3];
+        assert_eq!(clear_picks(&mut r, &[&drawn(9, hex, 0x1)]).objects, 0);
+    }
+
+    fn statics_with_fade(hex: i32) -> map_slicer::BackdropStatics {
+        // A 12 by 12 patch around the hex centre: upright and faded in its
+        // middle, with a floor-only plane under all of it.
+        let c = HexGrid::default().hex_center(hex).unwrap();
+        let origin = [c[0] as i32 - 6, c[1] as i32 - 6];
+        let n = 144;
+        let mut colour = vec![40u8; n];
+        let mut depth = vec![0u16; n];
+        let mut fade = vec![0u8; n];
+        for at in 0..n {
+            let (x, y) = (at % 12, at / 12);
+            if (3..9).contains(&x) && (3..9).contains(&y) {
+                colour[at] = 90;
+                depth[at] = hex as u16 + 1;
+                fade[at] = 1;
+            }
+        }
+        map_slicer::BackdropStatics {
+            origin,
+            width: 12,
+            height: 12,
+            colour,
+            depth,
+            fade,
+            wall_hexes: Vec::new(),
+            under_floor: Some(map_slicer::UnderFloor {
+                origin,
+                width: 12,
+                height: 12,
+                colour: vec![40u8; n],
+            }),
+            stats: map_slicer::BackdropStats::default(),
+        }
+    }
+
+    #[test]
+    fn faded_paint_gets_floor_tiles_within_the_cap_and_only_with_a_floor_plane() {
+        let palette = vault_formats::Palette::parse(&quantize::fixture::synthetic_palette())
+            .expect("palette");
+        let map = quantize::PaletteMap::new(&palette);
+        let hex = 20_100;
+        let statics = statics_with_fade(hex);
+        let (under, report) = fade_floor(None, &statics, &map, 4, 1, None)
+            .unwrap()
+            .expect("floor tiles under the fade");
+        assert!(
+            report.fade_pixels == 36 && report.fade_squares >= 1,
+            "{report:?}"
+        );
+        assert!(
+            report.tiles_used >= 1 && report.tiles_used <= 4,
+            "{report:?}"
+        );
+        assert_eq!(under.squares.len(), 10_000);
+        // Every square the tiles cover names a tile; the rest are blank.
+        let drawn: Vec<usize> = under
+            .squares
+            .iter()
+            .filter_map(|s| under.tile_of(*s))
+            .collect();
+        assert_eq!(drawn.len(), report.covered_squares);
+        assert!(drawn.iter().all(|k| *k < under.tiles.len()));
+        // The cap holds.
+        if let Some((_, two)) = fade_floor(None, &statics, &map, 2, 1, None).unwrap() {
+            assert!(two.tiles_used <= 2, "{two:?}");
+        }
+        // A district whose context leaves the hex out has nothing to cover.
+        let keep = vec![false; 40_000];
+        assert!(
+            fade_floor(None, &statics, &map, 4, 1, Some(&keep))
+                .unwrap()
+                .is_none()
+        );
+        // Without the floor-only plane (under_floor off) nothing is made.
+        let mut plain = statics.clone();
+        plain.under_floor = None;
+        assert!(
+            fade_floor(None, &plain, &map, 4, 1, None)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_ground_field_keeps_the_navmesh_near_it_and_the_terrain_elsewhere() {
+        // A raised walkway (z 300) over flat terrain (z 0): its own height
+        // on and next to it, the terrain under a deck or stilt far from it.
+        let window = mir::MapWindow {
+            x_west: 0.0,
+            y_north: 2_000.0,
+            size: 2_000.0,
+        };
+        let walk = [
+            [
+                [400.0, 400.0, 300.0],
+                [800.0, 400.0, 300.0],
+                [400.0, 800.0, 300.0],
+            ],
+            [
+                [800.0, 400.0, 300.0],
+                [800.0, 800.0, 300.0],
+                [400.0, 800.0, 300.0],
+            ],
+        ];
+        let field = ground_field(&walk, &mir::GroundSampler::flat(0.0), &window);
+        assert!(field.columns > 30 && field.rows == field.columns);
+        assert!((field.height(600.0, 600.0).unwrap() - 300.0).abs() < 1.0);
+        // Just past its edge (inside the reach): still the walkway.
+        assert!((field.height(830.0, 600.0).unwrap() - 300.0).abs() < 60.0);
+        // Far from it: the terrain, not the walkway carried out.
+        assert!(field.height(1_600.0, 1_600.0).unwrap().abs() < 1.0);
+        assert!(field.height(100.0, 1_800.0).unwrap().abs() < 1.0);
+        assert_eq!(field.fallback, None);
+    }
+
+    #[test]
+    fn the_floor_field_and_the_route_tone_follow_the_settings() {
+        let tri = [[0.0, 0.0, 10.0], [128.0, 0.0, 10.0], [0.0, 128.0, 10.0]];
+        let on = Backdrop::default();
+        let field = floor_field(&on, &[tri], Some(5.0)).expect("on by default");
+        assert_eq!(field.fallback, Some(5.0));
+        assert!(field.columns > 0 && field.rows > 0);
+        let off = Backdrop {
+            local_floor_cut: false,
+            ..Backdrop::default()
+        };
+        assert!(floor_field(&off, &[tri], None).is_none());
+        let settings = crate::target_b::Routes {
+            coherent_routes: true,
+            ..crate::target_b::Routes::default()
+        };
+        let plan = map_builder::routes::RoutePlan {
+            map: 0,
+            options: map_builder::routes::RouteOptions::default(),
+            entrances: Vec::new(),
+            elevations: vec![
+                map_builder::routes::ElevationRoutes::default(),
+                map_builder::routes::ElevationRoutes {
+                    elevation: 1,
+                    path: vec![5],
+                    corridor: vec![4, 5, 6],
+                    closed: Vec::new(),
+                },
+            ],
+            contacts: Vec::new(),
+            destinations: Vec::new(),
+            occupied: Vec::new(),
+            pockets: Vec::new(),
+            report: map_builder::routes::RouteReport::default(),
+        };
+        let tone = route_tone(&settings, &plan, 1, vec![9]);
+        assert_eq!(tone.corridor_hexes, vec![4, 5, 6]);
+        assert_eq!(tone.threshold_hexes, vec![9]);
+        assert_eq!(tone.clearance_cut_z, Some(150.0));
+        assert!((tone.floor_lift - 0.10).abs() < 1e-6);
+        assert!(
+            route_tone(&settings, &plan, 0, Vec::new())
+                .corridor_hexes
+                .is_empty()
+        );
     }
 
     #[test]

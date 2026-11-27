@@ -167,8 +167,14 @@
 //! plus one (a wall face the wall's own hex), with an optional per-triangle
 //! ceiling cut and legibility lighting. Only doors, containers, items and
 //! the interactive set stay [`Sliced::art`] and [`Sliced::placements`], with
-//! no budget ladder; flat ground meshes stay [`Sliced::overlays`]. The
-//! `backdrop` module has the rules. Off (the default), nothing changes.
+//! no budget ladder; flat ground meshes stay [`Sliced::overlays`]. Opt-in
+//! extras: the floor-only plane ([`BackdropConfig::under_floor`],
+//! [`UnderFloor`]), the cut measured from the local floor
+//! ([`BackdropConfig::floor_field`], [`FloorField`]) and the coherent
+//! routes' tone, clearance and fade ([`BackdropConfig::routes`],
+//! [`RouteTone`]); bare shapes are left out by default
+//! ([`BackdropConfig::drop_bare_shapes`]). The `backdrop` module has the
+//! rules. Off (the default), nothing changes.
 //!
 //! # Budget
 //!
@@ -210,6 +216,7 @@ mod cutaway;
 mod declutter;
 pub mod engine_view;
 mod error;
+mod field;
 mod floor;
 mod furniture;
 mod hex;
@@ -228,13 +235,14 @@ mod tests;
 pub use classify::{Class, ClassKind, Footprint, MeshFacts, SkipReason, classify, masked_share};
 pub use config::{
     BackdropConfig, Budget, BudgetLadder, FLAT_FILL_SPAN, SlicerConfig, WireRule, adds,
-    blends_onto_scene, fills_flat, multiplies,
+    blends_onto_scene, fills_flat, is_bare_shape, multiplies,
 };
 pub use declutter::{
     ClutterRules, Cutaway, DecalMode, DeclutterProfile, DensityRule, DoorStub, OverhangRule,
     Protection, RoofCut, ShellCut, WalkerCover, floor_stats, walker_cover,
 };
 pub use error::SliceError;
+pub use field::{FloorField, MAX_FIELD_CELLS, RouteTone};
 pub use furniture::{FurnitureChoice, FurnitureRule, FurnitureStats};
 pub use interior::InteriorSlice;
 pub use render::{Assets, MirAssets};
@@ -401,7 +409,27 @@ pub struct BackdropStatics {
     /// in [`Sliced::blocked_hexes`], which keeps only the interactive
     /// objects' own.
     pub wall_hexes: Vec<i32>,
+    /// With [`BackdropConfig::under_floor`]: the floor-only plane of the
+    /// elevation ([`UnderFloor`]). `None` otherwise.
+    pub under_floor: Option<UnderFloor>,
     pub stats: BackdropStats,
+}
+
+/// The floor-only plane of one painted elevation
+/// ([`BackdropConfig::under_floor`]): every floor-scene pixel the image
+/// classifies as floor, coloured exactly as the visible floor (where the
+/// floor is the visible surface the two hold the same index), including
+/// under walls, counters and shelves. Index 0 where the floor scene has
+/// nothing (outdoors the ground image is the floor there). In map screen
+/// space, row-major, over the rectangle of the statics' painting canvas
+/// cropped to its own painted pixels (0 by 0 when empty).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UnderFloor {
+    pub origin: [i32; 2],
+    pub width: u32,
+    pub height: u32,
+    /// Palette index, 0 where nothing is painted; never 229 to 255.
+    pub colour: Vec<u8>,
 }
 
 /// What painting one elevation did.
@@ -432,4 +460,15 @@ pub struct BackdropStats {
     pub ceiling_triangles: usize,
     /// Render windows (each renders the floor and the upright scene).
     pub windows: usize,
+    /// Bare shapes left out ([`BackdropConfig::drop_bare_shapes`]), once
+    /// per painted reference that held one.
+    pub bare_shapes: usize,
+    /// Triangles split for the local floor's cut
+    /// ([`BackdropConfig::floor_field`], the corridor clearance).
+    pub field_splits: usize,
+    /// Upright pixels given the fade bit because they stand in front of a
+    /// corridor hex ([`BackdropConfig::routes`]).
+    pub corridor_faded_pixels: u64,
+    /// Floor pixels the route tone touched (lifted or calmed).
+    pub route_toned_pixels: u64,
 }

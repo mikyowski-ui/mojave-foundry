@@ -535,3 +535,30 @@ fn a_lowering_error_fails_the_command_and_still_writes_the_report() {
         std::fs::remove_file(out.join(sim::REPORT_FILE)).expect("remove the report");
     }
 }
+
+/// The same check over real layers on disk: every `.int` under each
+/// directory of `MF_STACK_LAYERS` (colon separated `mods/mojave` folders).
+/// Ignored: it needs a converted layer (`cargo test -p mojave-convert
+/// --test sim -- --ignored real_layers`).
+#[test]
+#[ignore]
+fn real_layers_pass_the_stack_model() {
+    let Ok(dirs) = std::env::var("MF_STACK_LAYERS") else {
+        return;
+    };
+    for dir in dirs.split(':').filter(|d| !d.is_empty()) {
+        let scripts = Path::new(dir).join("scripts");
+        let mut layer = BTreeMap::new();
+        for entry in std::fs::read_dir(&scripts).expect("a scripts folder") {
+            let path = entry.expect("an entry").path();
+            if path.extension().is_some_and(|e| e == "int") {
+                let name = format!("scripts/{}", path.file_name().unwrap().to_string_lossy());
+                layer.insert(name, std::fs::read(&path).expect("readable"));
+            }
+        }
+        let (count, failures) = check_programs(&layer);
+        println!("{dir}: {count} programs, {} failures", failures.len());
+        assert!(count > 0, "{dir}: no programs");
+        assert!(failures.is_empty(), "{dir}: {failures:#?}");
+    }
+}

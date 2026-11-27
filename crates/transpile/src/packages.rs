@@ -17,13 +17,19 @@
 //!   map that reference is placed on; in a cell, on each map holding the
 //!   cell's placed references (a cell of a source split into districts is
 //!   on several), anchored at the actor's own hex when it stands there; near the editor location, the actor's own hex; near the
-//!   current location, where it stands; the linked reference's hex. The
+//!   current location, where it stands; the linked reference's hex; near
+//!   the player's reference, wherever the player stands. The
 //!   radius is `ceil(radius / 70)` hexes (at least 10 for a whole cell).
 //!   Sandbox candidates: up to 16 walkable hexes within the radius in the
 //!   anchor's component, sorted by distance then hex, every k-th
 //!   ([`sample`]), from the map stage's walkable masks
 //!   (`SimSlice::walkable`); without them the anchor is the only candidate
 //!   ([`Category::NoWalkable`]).
+//! - **Patrols** (spec 7.3): a patrol follows the chain of linked
+//!   references from its start (its location's reference, else the
+//!   actor's own linked reference), each once, looping where the chain
+//!   loops back (to its first point when it ends); the points on each map
+//!   are the place's `patrol`.
 //! - **Combat** (spec 7.5, owner decision 11): hostile to the player when
 //!   aggression is at least 1 and a faction is an enemy of `PlayerFaction`
 //!   (either side's relation), or aggression is at least 2 and no faction
@@ -397,6 +403,15 @@ fn slot(
         });
     let resolved: Option<(Vec<Spot>, i32)> = match &package.location {
         None => None,
+        // Near the player: wherever the player stands, on each of the
+        // actor's maps.
+        Some(Location::NearRef { r, radius }) if is_player(pass, r) => Some((
+            actor_maps
+                .iter()
+                .map(|m| (m.clone(), Anchor::Player, None))
+                .collect(),
+            *radius,
+        )),
         Some(Location::NearRef { r, radius }) => Some((
             near_ref(pass, r)
                 .into_iter()
@@ -511,11 +526,22 @@ fn slot(
                 anchor: anchor.clone(),
                 radius: hexes,
                 candidates,
+                patrol: Vec::new(),
+                patrol_loop: 0,
             });
         }
     }
     places.sort_by(|a, b| a.map.cmp(&b.map));
     places.dedup_by(|a, b| a.map == b.map);
+    if package.kind == PackageKind::Patrol {
+        let start = match &package.location {
+            Some(Location::NearRef { r, .. }) if !is_player(pass, r) => Some(r.clone()),
+            _ => linked.clone(),
+        };
+        if let Some(start) = start {
+            patrol(pass, &start, &mut places, &package.id);
+        }
+    }
     if needs_place(runner) && places.is_empty() && fallback.is_none() {
         fallback = Some(match &package.location {
             None => "no location".to_owned(),
@@ -570,6 +596,98 @@ fn slot(
         places,
         target,
         fallback,
+    }
+}
+
+/// The most points a patrol chain is followed for.
+pub const MAX_PATROL: usize = 64;
+
+/// A reference's linked reference: the placement index's, else the MIR's.
+fn linked_of(pass: &Pass<'_>, reference: &FormKey) -> Option<FormKey> {
+    pass.placement(reference)
+        .and_then(|o| o.linked_ref.clone())
+        .or_else(|| {
+            pass.source
+                .refs
+                .get(reference)
+                .and_then(|r| r.linked_ref.clone())
+        })
+}
+
+/// The chain of linked references from `start`, each once, and the index
+/// it loops back to (0 when it ends instead).
+pub fn patrol_chain(
+    start: &FormKey,
+    linked: impl Fn(&FormKey) -> Option<FormKey>,
+) -> (Vec<FormKey>, u32) {
+    let mut chain: Vec<FormKey> = Vec::new();
+    let mut at = Some(start.clone());
+    while let Some(reference) = at {
+        if let Some(i) = chain.iter().position(|r| *r == reference) {
+            return (chain, i as u32);
+        }
+        if chain.len() >= MAX_PATROL {
+            break;
+        }
+        at = linked(&reference);
+        chain.push(reference);
+    }
+    (chain, 0)
+}
+
+/// A patrol's points (spec 7.3): the chain of linked references from the
+/// package's start, on each place's map and on the elevation of its first
+/// point there; a map with fewer than two points keeps the plain travel to
+/// its anchor.
+fn patrol(pass: &mut Pass<'_>, start: &FormKey, places: &mut [Place], package: &SimId) {
+    let (chain, loop_at) = patrol_chain(start, |r| linked_of(pass, r));
+    let mut short = Vec::new();
+    for place in places.iter_mut() {
+        let mut points: Vec<HexAt> = Vec::new();
+        let mut loop_to = 0;
+        for (i, reference) in chain.iter().enumerate() {
+            let Some(object) = pass
+                .placed
+                .get(reference)
+                .and_then(|list| list.iter().find(|o| o.map == place.map))
+            else {
+                continue;
+            };
+            // The runner walks on one elevation: the first point's.
+            if points
+                .first()
+                .is_some_and(|p| p.elevation != object.elevation)
+            {
+                continue;
+            }
+            if i as u32 == loop_at {
+                loop_to = points.len() as u32;
+            }
+            points.push(HexAt {
+                elevation: object.elevation,
+                hex: object.hex,
+            });
+        }
+        if points.len() >= 2 {
+            place.patrol = points;
+            place.patrol_loop = loop_to;
+        } else if chain.len() >= 2 {
+            short.push(place.map.clone());
+        }
+    }
+    for map in short {
+        pass.diag(
+            Diag::note(
+                Category::PackageFallback,
+                format!(
+                    "patrol chain of {} reference(s) has fewer than two points on map {map}: \
+                     it travels to its start and stands",
+                    chain.len()
+                ),
+            )
+            .owned_by(package)
+            .about("Patrol"),
+        );
     }
 }
 
@@ -718,6 +836,30 @@ mod tests {
         assert_eq!(radius_hexes_at(56, 56.0), 1);
         assert_eq!(radius_hexes_at(512, 70.0), radius_hexes(512));
         assert_eq!(radius_hexes_at(-5, 56.0), 0);
+    }
+
+    #[test]
+    fn a_patrol_chain_stops_where_it_loops_or_ends() {
+        let k = |i: u32| FormKey::new("t.esm", i);
+        // 1 -> 2 -> 3 -> 4 -> 2: four points, back to the second.
+        let next = |r: &FormKey| match r.as_str() {
+            "t.esm:000001" => Some(k(2)),
+            "t.esm:000002" => Some(k(3)),
+            "t.esm:000003" => Some(k(4)),
+            "t.esm:000004" => Some(k(2)),
+            _ => None,
+        };
+        assert_eq!(patrol_chain(&k(1), next), (vec![k(1), k(2), k(3), k(4)], 1));
+        // A chain that ends restarts from its first point.
+        let ends = |r: &FormKey| (r == &k(1)).then(|| k(2));
+        assert_eq!(patrol_chain(&k(1), ends), (vec![k(1), k(2)], 0));
+        // A loop onto itself is one point; a long chain is cut.
+        assert_eq!(patrol_chain(&k(5), |_| Some(k(5))), (vec![k(5)], 0));
+        let long = |r: &FormKey| {
+            let n = u32::from_str_radix(r.as_str().rsplit_once(':').unwrap().1, 16).unwrap();
+            Some(k(n + 1))
+        };
+        assert_eq!(patrol_chain(&k(1), long).0.len(), MAX_PATROL);
     }
 
     #[test]

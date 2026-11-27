@@ -178,7 +178,7 @@ fn the_defaults_change_no_key_and_no_byte_and_the_backdrop_builds() {
 fn the_target_b_layer_files_carry_the_comparison_settings() {
     use mojave_convert::layer::LayerSpec;
     use mojave_convert::readability::Readability;
-    use mojave_convert::target_b::{Backdrop, Cuts, Districts};
+    use mojave_convert::target_b::{Backdrop, Cuts, Districts, Routes};
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../slices/fo3");
     let load = |name: &str| LayerSpec::load(&dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
@@ -207,12 +207,40 @@ fn the_target_b_layer_files_carry_the_comparison_settings() {
             );
             assert_eq!(backdrop.lower_level_dim, 0.55, "{file}");
             assert!(backdrop.ambient_lift > 0.0, "{file}");
+            // Coherent routes: Megaton's single map only; every other key
+            // of [routes] stays at its default.
+            let routes =
+                Routes::from_spec(&slice.routes.clone().unwrap_or_default()).expect("routes");
+            assert_eq!(
+                routes.coherent_routes,
+                file == "megaton-b.layer.toml",
+                "{file}"
+            );
+            assert_eq!(
+                Routes {
+                    coherent_routes: false,
+                    ..routes
+                },
+                Routes::default(),
+                "{file}"
+            );
             let dials = Readability::from_spec(slice.readability.as_ref().unwrap()).unwrap();
+            // The Mart's car park keeps today's window (70 units per hex,
+            // not moved for the view border: its references all placed);
+            // the store is spread as the layer says.
+            let units = if slice.map_stem() == "sdmart" {
+                70.0
+            } else {
+                units
+            };
             assert_eq!(
                 (dials.units_per_hex, dials.world_yaw_deg),
                 (units, yaw),
                 "{file}"
             );
+            if slice.map_stem() == "sdmart" {
+                assert!(!dials.fit_view_border, "{file}");
+            }
         }
         let split = Districts::from_slice(&layer.maps[0].slice).unwrap();
         match (districts.is_empty(), split) {

@@ -163,6 +163,38 @@ impl DataSource {
         })
     }
 
+    /// Every normalised path under the folder `prefix` (lowercase, `\`
+    /// separators, no trailing separator), from loose files and every
+    /// archive that opens, sorted, no repeats. Used to find a creature's
+    /// animations, which lie beside its skeleton under names that differ
+    /// from creature to creature.
+    pub fn list(&self, prefix: &str) -> Vec<String> {
+        let folder = format!("{}\\", prefix.trim_end_matches('\\'));
+        let mut out: std::collections::BTreeSet<String> = self
+            .loose
+            .range(folder.clone()..)
+            .take_while(|(path, _)| path.starts_with(&folder))
+            .map(|(path, _)| path.clone())
+            .collect();
+        for slot in &self.archives {
+            let opened = slot
+                .archive
+                .get_or_init(|| BsaArchive::open(&slot.path).map_err(|e| e.to_string()));
+            let Ok(archive) = opened else {
+                continue;
+            };
+            let entries = archive.entries();
+            let first = entries.partition_point(|e| e.path.as_str() < folder.as_str());
+            out.extend(
+                entries[first..]
+                    .iter()
+                    .take_while(|e| e.path.starts_with(&folder))
+                    .map(|e| e.path.clone()),
+            );
+        }
+        out.into_iter().collect()
+    }
+
     /// Reads the file at a normalised path (lowercase, `\` separators).
     /// `Ok(None)` means no loose file and no archive has it.
     ///
@@ -299,6 +331,32 @@ mod tests {
         assert!(source.contains("meshes\\b.nif") && source.contains("textures\\c.dds"));
         assert!(!source.contains("meshes\\none.nif"));
         assert!(source.archive_errors().is_empty());
+    }
+
+    #[test]
+    fn a_folder_lists_loose_and_archived_files_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        write(
+            &data.join("Town - Main.bsa"),
+            &archive(&[
+                ("meshes\\beast\\idle.kf", b"a"),
+                ("meshes\\beast\\walk\\forward.kf", b"b"),
+                ("meshes\\beastly\\idle.kf", b"c"),
+            ]),
+        );
+        write(&data.join("Meshes").join("Beast").join("IDLE.KF"), b"loose");
+        write(&data.join("Meshes").join("Beast").join("Hit.kf"), b"loose");
+        let source = DataSource::new(data, &["town.esm".to_owned()]).unwrap();
+        assert_eq!(
+            source.list("meshes\\beast"),
+            [
+                "meshes\\beast\\hit.kf",
+                "meshes\\beast\\idle.kf",
+                "meshes\\beast\\walk\\forward.kf"
+            ]
+        );
+        assert!(source.list("meshes\\none").is_empty());
     }
 
     #[test]

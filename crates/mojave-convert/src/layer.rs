@@ -69,8 +69,12 @@ pub const SIM_OPTIONS_FILE: &str = "sim-options.toml";
 /// Checks a `[sim_options]` table: every key is a `SimConfig` field and
 /// the table reads as one.
 fn check_sim_options(table: &toml::Table) -> Result<(), String> {
-    let known = toml::Table::try_from(transpile::ir::SimConfig::default())
-        .map_err(|e| format!("sim_options: {e}"))?;
+    // The defaults' table, and the optional fields it leaves out.
+    let probe = transpile::ir::SimConfig {
+        units_per_hex: Some(70.0),
+        ..transpile::ir::SimConfig::default()
+    };
+    let known = toml::Table::try_from(probe).map_err(|e| format!("sim_options: {e}"))?;
     if let Some(unknown) = table.keys().find(|k| !known.contains_key(*k)) {
         let mut keys: Vec<&String> = known.keys().collect();
         keys.sort();
@@ -118,6 +122,9 @@ fn without_sim_options(text: &str) -> String {
                 "[backdrop]",
                 "[all_maps.backdrop]",
                 "[maps.backdrop]",
+                "[routes]",
+                "[all_maps.routes]",
+                "[maps.routes]",
             ]
             .iter()
             .any(|t| head.starts_with(t));
@@ -221,6 +228,9 @@ struct LayerFile {
     render_target: Option<toml::Value>,
     #[serde(default)]
     backdrop: Option<toml::Table>,
+    /// `[routes]` at the top level, laid under every map's own keys.
+    #[serde(default)]
+    routes: Option<toml::Table>,
 }
 
 /// Keys of an exterior slice an interior made from it does not take.
@@ -367,6 +377,7 @@ impl LayerSpec {
             for (key, value) in [
                 ("render_target", file.render_target.clone()),
                 ("backdrop", file.backdrop.clone().map(toml::Value::Table)),
+                ("routes", file.routes.clone().map(toml::Value::Table)),
             ] {
                 if let Some(value) = value {
                     let mut under = toml::Table::new();
@@ -752,6 +763,13 @@ struct Run {
     /// finished elevation as composed and written (for the preview).
     ground_image: Option<map_terrain::GroundImage>,
     painted: Option<backdrop::Planes>,
+    /// Target B with `under_floor`: the floor tiles under the fade pixels
+    /// (`backdrop_stage::fade_floor`) and what building them did.
+    under_floor: Option<map_builder::UnderFloor>,
+    fade_floor: Option<map_terrain::FadeFloorReport>,
+    /// Coherent routes: this elevation's threshold hexes (doors, the
+    /// landings of the crossings kept).
+    thresholds: Vec<i32>,
 }
 
 /// One elevation's lower-level context (`map_builder::context`), planned.
@@ -818,6 +836,9 @@ struct MapRun {
     backdrop: Option<crate::target_b::Backdrop>,
     /// One district of a split source (`[[maps.districts]]`).
     district: Option<DistrictOf>,
+    /// The map's `[routes]` settings when `coherent_routes` is on (the
+    /// plan itself is `build_options.routes`).
+    routes: Option<crate::target_b::Routes>,
 }
 
 /// What makes a map of the plan one district of a split source.
@@ -926,6 +947,9 @@ fn empty_run(label: String, what: String, elevation: u8) -> Run {
         context: None,
         ground_image: None,
         painted: None,
+        under_floor: None,
+        fade_floor: None,
+        thresholds: Vec::new(),
     }
 }
 
@@ -1385,6 +1409,7 @@ fn plan_exterior_with(
             view_fit: scene.view_fit,
             backdrop: None,
             district: None,
+            routes: None,
         },
         split,
     ))
@@ -1451,6 +1476,7 @@ fn plan_interior(
         view_fit: None,
         backdrop: None,
         district: None,
+        routes: None,
     };
 
     let auto = slice.storeys.as_deref() == Some("auto");
@@ -1829,7 +1855,8 @@ fn plan(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<Plan, ConvertEr
             plan.maps.push(run);
         }
     }
-    apply_backdrop(&mut plan)?;
+    apply_backdrop(&mut plan, mir)?;
+    apply_routes(&mut plan, mir)?;
     Ok(plan)
 }
 
@@ -1838,12 +1865,24 @@ fn plan(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<Plan, ConvertEr
 /// interactive and hidden references staying objects; the lower-level
 /// context comes from the composer (the finished elevation below), not
 /// from floor tiles. Nothing changes on a map of the tile target.
-fn apply_backdrop(plan: &mut Plan) -> Result<(), ConvertError> {
+fn apply_backdrop(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
     for map in &mut plan.maps {
         map.backdrop = map.inputs.backdrop()?;
         let Some(settings) = &map.backdrop else {
             continue;
         };
+        // Every interactive reference stays an object (contracts 12.4,
+        // "Interaction"); terminals and scripted activators are usable.
+        let (all, usable) = crate::backdrop_stage::interaction(
+            mir,
+            &map.references,
+            &map.build_options.interactive,
+        )?;
+        map.build_options.interactive = all;
+        map.build_options.interaction = Some(map_builder::Interaction {
+            usable,
+            talk: BTreeSet::new(),
+        });
         let interactive: BTreeSet<String> = map
             .build_options
             .interactive
@@ -1861,13 +1900,248 @@ fn apply_backdrop(plan: &mut Plan) -> Result<(), ConvertError> {
                 Terrain::Blank(z) if indoors => Some(z),
                 _ => None,
             };
-            run.slicer_config.backdrop = Some(crate::backdrop_stage::slicer_config(
-                settings,
-                interactive.clone(),
-                floor_z,
-            ));
+            let mut config =
+                crate::backdrop_stage::slicer_config(settings, interactive.clone(), floor_z);
+            if settings.local_floor_cut {
+                let triangles = run_triangles(run, &map.cells);
+                config.floor_field = match run.terrain {
+                    // The ground level: the navmesh near it, the terrain
+                    // elsewhere (stilts stand on the terrain).
+                    Terrain::Land => Some(crate::backdrop_stage::ground_field(
+                        &triangles,
+                        &map.sampler,
+                        &map.window,
+                    )),
+                    Terrain::Blank(z) => {
+                        crate::backdrop_stage::floor_field(settings, &triangles, Some(z))
+                    }
+                };
+            }
+            run.slicer_config.backdrop = Some(config);
             run.context = None;
         }
+    }
+    Ok(())
+}
+
+/// The walkable navmesh triangles of one run's elevation (in the scene's
+/// turned space): an exterior level's own, an interior storey's own (or
+/// those inside its band), else every triangle of the cells.
+fn run_triangles(run: &Run, cells: &[CellDoc]) -> Vec<[[f32; 3]; 3]> {
+    if let Some(level) = &run.level {
+        return crate::backdrop_stage::walkable_triangles(cells, |form, i, _| {
+            level.triangles.contains(&(form.to_owned(), i))
+        });
+    }
+    if let Some(interior) = &run.interior {
+        if let Some(own) = &interior.triangles {
+            return crate::backdrop_stage::walkable_triangles(cells, |form, i, _| {
+                own.contains(&(form.to_owned(), i))
+            });
+        }
+        let (lo, hi) = (
+            interior.floor_z - interior.below,
+            interior.floor_z + interior.above,
+        );
+        return crate::backdrop_stage::walkable_triangles(cells, |_, _, t| {
+            t.iter().all(|p| p[2] >= lo && p[2] <= hi)
+        });
+    }
+    crate::backdrop_stage::walkable_triangles(cells, |_, _, _| true)
+}
+
+/// The elevation of `map` a reference stands on: indoors the storey whose
+/// floor is nearest under it; on an exterior split into levels the highest
+/// level above the ground whose run holds it; else 0.
+fn reference_elevation(map: &MapRun, reference: &mir::Reference) -> u8 {
+    if map.interior.is_some() {
+        let z = reference.transform.position[2];
+        let mut best: Option<(f32, u8)> = None;
+        for run in &map.runs {
+            let Some(i) = &run.interior else { continue };
+            let d = z - i.floor_z;
+            // Under the floor counts only within its band.
+            let score = if d >= -i.below {
+                d.abs()
+            } else {
+                1.0e6 + d.abs()
+            };
+            if best.is_none_or(|(s, _)| score < s) {
+                best = Some((score, run.elevation));
+            }
+        }
+        return best.map_or(0, |(_, e)| e);
+    }
+    let key = reference.form.to_string();
+    map.runs
+        .iter()
+        .filter(|r| r.elevation > 0 && r.references.iter().any(|x| x.form.to_string() == key))
+        .map(|r| r.elevation)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Coherent routes (`[routes] coherent_routes`, contracts 12.4 "Routes"):
+/// per map with them on, the circulation plan over each elevation's
+/// walkable hexes, its stairs, its entrance and its destinations (named
+/// people, quest or script objects, teleport doors, terminals, primary
+/// containers), planned before slicing. The plan goes to the build
+/// (`BuildOptions::routes`) and, on a painted map, its corridor to each
+/// elevation's slicer as the walkway tone (`RouteTone`).
+fn apply_routes(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
+    let records = mir.records().map_err(stage)?;
+    let (referenced, _) = crate::placements::referenced_of(mir);
+    for m in 0..plan.maps.len() {
+        let settings = plan.maps[m].inputs.target_b()?.routes;
+        if !settings.coherent_routes {
+            continue;
+        }
+        let map = &plan.maps[m];
+        let frame = map_builder::walk::Frame::new(&map.window, &map.projection).map_err(stage)?;
+        let elevations = map
+            .runs
+            .iter()
+            .map(|r| usize::from(r.elevation) + 1)
+            .max()
+            .unwrap_or(1);
+        let mut walkable = vec![vec![false; 40_000]; elevations];
+        for run in &map.runs {
+            let hexes: Vec<i32> = match &run.slicer_config.landmark_walkers {
+                Some(w) => w.iter().copied().collect(),
+                None => run.slicer_config.open_hexes.iter().copied().collect(),
+            };
+            walkable[usize::from(run.elevation)] = map_builder::routes::mask(&hexes);
+        }
+        let hex_of = |r: &mir::Reference| {
+            let [x, y, _] = r.transform.position;
+            frame.hex_of_source(f64::from(x), f64::from(y))
+        };
+        let label = |r: &mir::Reference| {
+            r.editor_id
+                .clone()
+                .or_else(|| r.base_editor_id.clone())
+                .unwrap_or_else(|| r.form.to_string())
+        };
+        let mut destinations = Vec::new();
+        let mut occupied = Vec::new();
+        let mut doors: Vec<(u8, i32)> = Vec::new();
+        for r in &map.references {
+            if r.flags.deleted {
+                continue;
+            }
+            let Some(hex) = hex_of(r) else { continue };
+            let elevation = reference_elevation(map, r);
+            let kind = r.base_kind.as_deref().unwrap_or("");
+            let base = records.base_object(&r.base).ok().flatten();
+            let scripted = base.as_ref().is_some_and(|b| b.script.is_some());
+            let named = base
+                .as_ref()
+                .and_then(|b| b.name.clone())
+                .filter(|n| !n.trim().is_empty());
+            if crate::backdrop_stage::INTERACTIVE_KINDS.contains(&kind) {
+                occupied.push((elevation, hex));
+            }
+            if kind == "DOOR" {
+                doors.push((elevation, hex));
+            }
+            let destination = if kind == "NPC_" && !r.flags.initially_disabled && named.is_some() {
+                Some((map_builder::routes::DestinationKind::Npc, named.clone()))
+            } else if r.teleport.is_some() {
+                Some((map_builder::routes::DestinationKind::TeleportDoor, None))
+            } else if kind == "TERM" {
+                Some((map_builder::routes::DestinationKind::Terminal, None))
+            } else if kind == "CONT"
+                && (r.lock.is_some()
+                    || r.owner.is_some()
+                    || scripted
+                    || referenced.contains(&r.form))
+            {
+                Some((map_builder::routes::DestinationKind::Container, None))
+            } else if referenced.contains(&r.form)
+                && (crate::backdrop_stage::INTERACTIVE_KINDS.contains(&kind)
+                    || crate::backdrop_stage::SCRIPTED_KINDS.contains(&kind))
+            {
+                Some((map_builder::routes::DestinationKind::QuestObject, None))
+            } else {
+                None
+            };
+            if let Some((kind, name)) = destination {
+                destinations.push(map_builder::routes::RouteDestination {
+                    hex,
+                    elevation,
+                    kind,
+                    label: name.unwrap_or_else(|| label(r)),
+                });
+            }
+        }
+        let entrances: Vec<(u8, i32)> = map
+            .build_options
+            .entrance_near
+            .and_then(|[x, y]| frame.hex_of_source(f64::from(x), f64::from(y)))
+            .map(|hex| (map.entrance_elevation.unwrap_or(0), hex))
+            .into_iter()
+            .collect();
+        let input = map_builder::routes::RouteInput {
+            map: m,
+            frame: &frame,
+            walkable: &walkable,
+            stairs: &plan.stairs,
+            entrances,
+            destinations,
+            occupied,
+            options: map_builder::routes::RouteOptions {
+                widen_hexes: settings.widen_hexes,
+                max_crossings: settings.max_crossings as usize,
+                min_crossing_spacing_hexes: settings.min_crossing_spacing_hexes as i32,
+                prune_dead_ends: settings.prune_dead_ends,
+                dead_end_max_hexes: settings.dead_end_max_hexes as usize,
+                dead_end_neck_hexes: settings.dead_end_neck_hexes as usize,
+                ..map_builder::routes::RouteOptions::default()
+            },
+        };
+        let routes = map_builder::routes::plan_routes(&input)
+            .map_err(|e| stage(format!("{}: coherent routes: {e}", map.stem)))?;
+        let kept: Vec<(u8, i32)> = routes
+            .contacts
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.state,
+                    map_builder::routes::ContactState::Canonical
+                        | map_builder::routes::ContactState::Foreign
+                )
+            })
+            .flat_map(|c| {
+                c.elevations
+                    .iter()
+                    .zip(c.hexes.iter())
+                    .filter_map(|(e, h)| h.map(|h| (*e, h)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let map = &mut plan.maps[m];
+        for run in &mut map.runs {
+            let e = run.elevation;
+            let mut thresholds: Vec<i32> = doors
+                .iter()
+                .chain(kept.iter())
+                .filter(|(de, _)| *de == e)
+                .map(|(_, h)| *h)
+                .collect();
+            thresholds.sort_unstable();
+            thresholds.dedup();
+            if let Some(config) = run.slicer_config.backdrop.as_mut() {
+                config.routes = Some(crate::backdrop_stage::route_tone(
+                    &settings,
+                    &routes,
+                    e,
+                    thresholds.clone(),
+                ));
+            }
+            run.thresholds = thresholds;
+        }
+        map.build_options.routes = Some(std::sync::Arc::new(routes));
+        map.routes = Some(settings);
     }
     Ok(())
 }
@@ -1909,29 +2183,42 @@ fn ground_image(
         vertex_color_floor: map.inputs.slice.vertex_color_floor.unwrap_or(0.0),
         ..map_terrain::TerrainOptions::default()
     };
-    let image = match run.terrain {
-        Terrain::Blank(z) => map_terrain::build_ground_image_from(
-            &map_terrain::MemoryLand::default(),
-            &map.window,
-            &GroundSampler::flat(z),
-            &map.projection,
-            &map.calibration,
-            palette_map,
-            &overlays,
-            &options,
-        ),
-        Terrain::Land => map_terrain::build_ground_image(
-            mir,
-            &map.worldspace,
-            &map.window,
-            &map.sampler,
-            &map.projection,
-            &map.calibration,
-            palette_map,
-            &overlays,
-            &options,
-        ),
+    // Coherent routes: the same walkway tone as the painted statics.
+    let corridor: &[i32] = map
+        .build_options
+        .routes
+        .as_ref()
+        .map_or(&[][..], |p| p.corridor(run.elevation));
+    let route = map.routes.as_ref().map(|r| map_terrain::GroundRoute {
+        corridor_hexes: corridor,
+        threshold_hexes: &run.thresholds,
+        floor_lift: r.route_floor_lift as f32,
+        off_route_calm: r.off_route_calm as f32,
+    });
+    let land = map_terrain::MirLand {
+        mir,
+        worldspace: &map.worldspace,
     };
+    let blank = map_terrain::MemoryLand::default();
+    let flat;
+    let (source, sampler): (&dyn map_terrain::LandSource, &GroundSampler) = match run.terrain {
+        Terrain::Blank(z) => {
+            flat = GroundSampler::flat(z);
+            (&blank, &flat)
+        }
+        Terrain::Land => (&land, &map.sampler),
+    };
+    let image = map_terrain::build_ground_image_routed(
+        source,
+        &map.window,
+        sampler,
+        &map.projection,
+        &map.calibration,
+        palette_map,
+        &overlays,
+        &options,
+        route.as_ref(),
+    );
     image.map_err(|e| stage(format!("{}: {e}", run.label)))
 }
 
@@ -2795,6 +3082,44 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             // statics (no tile library; every square is the blank tile).
             let map = &mut plan.maps[m];
             let image = ground_image(inputs, &mir, &palette_map, map, r)?;
+            // With `under_floor`: real floor tiles under the fade pixels,
+            // from what the layer's tile list still has for this run.
+            let cap = map.runs[r].tile_cap + tile_carry;
+            tile_carry = cap;
+            let wants = map.backdrop.as_ref().is_some_and(|b| b.under_floor);
+            if wants
+                && let Some(statics) = map.runs[r]
+                    .sliced
+                    .as_ref()
+                    .and_then(|s| s.backdrop.as_ref())
+            {
+                let keep = match &map.district {
+                    Some(d) => {
+                        let frame = map_builder::walk::Frame::new(&map.window, &map.projection)
+                            .map_err(stage)?;
+                        Some(
+                            map_builder::districts::district_masks(&frame, &d.split, d.index)
+                                .context,
+                        )
+                    }
+                    None => None,
+                };
+                let _t = crate::timings::span(format!("fade floor {}", map.runs[r].label));
+                if let Some((under, report)) = crate::backdrop_stage::fade_floor(
+                    Some(&image),
+                    statics,
+                    &palette_map,
+                    cap,
+                    inputs.jobs,
+                    keep.as_deref(),
+                )
+                .map_err(|e| stage(format!("{}: {e}", map.runs[r].label)))?
+                {
+                    tile_carry = cap.saturating_sub(report.tiles_used);
+                    map.runs[r].under_floor = Some(under);
+                    map.runs[r].fade_floor = Some(report);
+                }
+            }
             map.runs[r].ground_image = Some(image);
             map.runs[r].squares = vec![map_builder::BLANK_SQUARE; 10_000];
             continue;
@@ -2946,13 +3271,23 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     let mut sets: BTreeMap<String, usize> = BTreeMap::new();
     let mut critter_art: Vec<map_builder::CritterArt> = Vec::new();
     for map in &mut plan.maps {
+        // Target B places creatures too (contracts 12.4, "Creatures"):
+        // every creature reference with a rendered set, as a fighter.
+        let mut creatures = BTreeMap::new();
+        let sink = map.backdrop.is_some().then_some(map::CreatureSink {
+            mir: &mir,
+            creatures: &mut creatures,
+        });
         let (mut critters, skipped) = map::critter_inputs_into(
             &map.inputs,
             &map.cells,
             &map.references,
             &mut sets,
             &mut critter_art,
+            sink,
         )?;
+        creatures.retain(|k, _| critters.iter().any(|c| &c.reference == k));
+        map.build_options.creatures = creatures;
         // A district places the people standing in its own region.
         if let Some(d) = &map.district {
             let owner_of: BTreeMap<String, Option<usize>> = map
@@ -3084,11 +3419,15 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                         .and_then(|s| s.backdrop.as_ref())
                         .map(|b| map_builder::BackdropBuild {
                             wall_hexes: b.wall_hexes.clone(),
+                            under_floor: run.under_floor.clone(),
                         }),
                 })
                 .collect();
             let mut options = map.build_options.clone();
             options.standalone = inputs.standalone;
+            if let Some(interaction) = options.interaction.as_mut() {
+                interaction.talk = crate::backdrop_stage::talkers(&mir, &map.critters)?;
+            }
             if map.backdrop.as_ref().is_some_and(|b| b.clean_descriptions) {
                 options.clean_descriptions = true;
                 options.display_names = crate::backdrop_stage::display_names(
@@ -3128,11 +3467,13 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     // Target B: every painted map's backdrop into the layer, before it is
     // written (`crate::backdrop_stage::compose`).
     let mut backdrops: Vec<Option<backdrop::Report>> = Vec::new();
+    let mut interaction: Vec<Option<crate::backdrop_stage::InteractionReport>> = Vec::new();
     {
         let _t = crate::timings::span("compose the backdrops");
         for (m, map) in plan.maps.iter_mut().enumerate() {
             let Some(settings) = map.backdrop.clone() else {
                 backdrops.push(None);
+                interaction.push(None);
                 continue;
             };
             // A district draws its region and the margin past it.
@@ -3171,6 +3512,31 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 .trim_start_matches("maps/")
                 .trim_end_matches(".map")
                 .to_owned();
+            // The pick clearance over the objects as written (contracts
+            // 12.4, "Interaction"), then the check over the finished planes.
+            let drawn =
+                map_builder::drawn::drawn_objects(&built.layer, &base, &format!("{stem}.map"))
+                    .map_err(stage)?;
+            let ids: BTreeSet<(u8, u32)> = built.maps[m]
+                .objects
+                .iter()
+                .map(|o| (o.elevation, o.id))
+                .collect();
+            let mut clearance = Vec::new();
+            for p in &mut painted {
+                if let Some(statics) = p.statics.as_mut() {
+                    let objects: Vec<&map_builder::drawn::DrawnObject> = drawn
+                        .iter()
+                        .filter(|o| {
+                            o.elevation == p.elevation && ids.contains(&(o.elevation, o.id))
+                        })
+                        .collect();
+                    clearance.push((
+                        p.elevation,
+                        crate::backdrop_stage::clear_picks(statics, &objects),
+                    ));
+                }
+            }
             let (report, finished) = crate::backdrop_stage::compose(
                 &mut built.layer,
                 &stem,
@@ -3178,6 +3544,24 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 painted,
                 &settings,
             )?;
+            let checked =
+                crate::backdrop_stage::check_picks(&drawn, &built.maps[m].objects, &finished);
+            let dropped: Vec<String> = map
+                .runs
+                .iter()
+                .flat_map(|run| {
+                    run.placements
+                        .iter()
+                        .map(move |p| (run.elevation, p.reference.clone()))
+                })
+                .filter(|(_, r)| !built.maps[m].objects.iter().any(|o| &o.reference == r))
+                .map(|(e, r)| format!("{r} (elevation {e})"))
+                .collect();
+            interaction.push(Some(crate::backdrop_stage::InteractionReport {
+                clearance,
+                checked,
+                dropped,
+            }));
             for (e, planes) in finished {
                 if let Some(run) = map.runs.iter_mut().find(|r| r.elevation == e) {
                     run.painted = planes;
@@ -3435,7 +3819,17 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         started.elapsed().as_secs_f64(),
     );
     let mut report = report;
-    target_b_section(&mut report, &plan, &built, &backdrops);
+    target_b_section(&mut report, &plan, &built, &backdrops, &interaction);
+    let problems: usize = interaction
+        .iter()
+        .zip(&built.maps)
+        .filter_map(|(i, b)| Some(i.as_ref()?.problems(b.backdrop.as_ref())))
+        .sum();
+    if problems > 0 {
+        eprintln!(
+            "warning: Target B interaction check: {problems} problems (map-report.md, \"interaction check\")"
+        );
+    }
     let report_path = inputs.out.join("map-report.md");
     std::fs::write(&report_path, report).map_err(io(&report_path))?;
 
@@ -3513,6 +3907,7 @@ fn target_b_section(
     plan: &Plan,
     built: &map_builder::BuiltLayer,
     backdrops: &[Option<backdrop::Report>],
+    interaction: &[Option<crate::backdrop_stage::InteractionReport>],
 ) {
     if plan
         .maps
@@ -3563,6 +3958,15 @@ fn target_b_section(
                 st.ceiling_triangles,
                 st.windows
             );
+            if let Some(f) = &run.fade_floor {
+                let _ = writeln!(
+                    text,
+                    "- elevation {}: {} (cap {})",
+                    run.elevation,
+                    f.to_line(),
+                    run.tile_cap
+                );
+            }
         }
         for (e, walkable) in built_map.walkable.iter().enumerate() {
             let total = walkable.iter().filter(|w| **w).count();
@@ -3594,6 +3998,18 @@ fn target_b_section(
                 b.skipped_on_doors,
                 b.tiles_not_written
             );
+            if b.under_floor_squares > 0 || b.under_floor_tiles > 0 {
+                let _ = writeln!(
+                    text,
+                    "- under-floor tiles: {} squares drawn with {} tiles ({} new to the tile list)",
+                    b.under_floor_squares, b.under_floor_tiles, b.under_floor_new
+                );
+            }
+        }
+        if let Some(Some(i)) = interaction.get(m) {
+            for line in i.lines(built_map.backdrop.as_ref()) {
+                let _ = writeln!(text, "{line}");
+            }
         }
         if let Some(d) = &map.district {
             let _ = writeln!(
@@ -3611,6 +4027,18 @@ fn target_b_section(
             }
         }
         let _ = writeln!(text);
+        if let Some(settings) = &map.routes {
+            for line in settings.lines() {
+                let _ = writeln!(text, "- {line}");
+            }
+            let _ = writeln!(text);
+        }
+        if let Some(plan) = &map.build_options.routes {
+            let _ = writeln!(text, "{}", plan.to_markdown());
+        }
+        if let Some(report) = &built_map.routes {
+            let _ = writeln!(text, "{}", report.to_markdown());
+        }
         if let Some(Some(report)) = backdrops.get(m) {
             let _ = writeln!(text, "{}", report.to_markdown());
         }
@@ -3800,6 +4228,11 @@ fn elevation_reach(text: &mut String, e: &map_builder::ElevationReport) {
 /// references, the ground level takes every one), else the run whose
 /// interior band holds it ([`trigger_elevation`]).
 fn marker_elevation(map: &MapRun, reference: &mir::Reference) -> u8 {
+    // Every storey of an interior holds all of its references: the storey
+    // is the one whose floor the marker stands on.
+    if map.interior.is_some() && map.runs.len() > 1 {
+        return reference_elevation(map, reference);
+    }
     map.runs
         .iter()
         .filter(|run| run.references.iter().any(|r| r.form == reference.form))
@@ -4574,6 +5007,14 @@ mod tests {
         assert!(error.contains("unknown key \"team_faction\""), "{error}");
         let bad = format!("{plain}\n[sim_options]\nteam_factions = \"TownFaction\"\n");
         assert!(LayerSpec::from_toml(&bad, dir.path()).is_err());
+        // The optional spacing the defaults leave out is a key too.
+        let spaced = format!("{plain}\n[sim_options]\nunits_per_hex = 56.0\n");
+        let layer = LayerSpec::from_toml(&spaced, dir.path()).unwrap();
+        let config: transpile::ir::SimConfig =
+            toml::Value::Table(layer.sim_options.clone().unwrap())
+                .try_into()
+                .unwrap();
+        assert_eq!(config.units_per_hex, Some(56.0));
     }
 
     #[test]

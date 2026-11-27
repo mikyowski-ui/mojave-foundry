@@ -180,6 +180,11 @@ pub static TABLE: &[Signature] = &[
     co("RemoveScriptPackage", &[Form], 0),
     c("ResetAI", &[]),
     co("StartCombat", &[Ref], 0),
+    // The inactive state of a critter program (spec 5.9 lists it as
+    // unsupported; `crate::actor_state` and `codegen` lower it as "stands
+    // still and does nothing until woken": the engine has no script word
+    // that knocks a critter out).
+    c("SetUnconscious", &[Int]),
     // ---- actor values
     c("SetActorValue", &[Av, Number]).alias(&["SetAV"]),
     c("ModActorValue", &[Av, Number]).alias(&["ModAV"]),
@@ -272,7 +277,6 @@ pub static TABLE: &[Signature] = &[
     d("SetOwnership", &[Form], 0),
     d("ModPCMiscStat", &[Any, Int], 2),
     d("PlayIdle", &[Form], 1),
-    d("SetUnconscious", &[Int], 1),
     d("SetPlayerTeammate", &[Int], 1),
     d("SetCombatStyle", &[Form], 1),
     d("ShowMap", &[Form, Int], 1),

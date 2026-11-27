@@ -274,6 +274,10 @@ pub enum GlobalPurpose {
     /// Per-actor globals: dead, faction overrides, kill counters, hoisted
     /// variables.
     Actor,
+    /// Actor values scripts use as state (`Variable01` to `Variable10`,
+    /// [`crate::actor_state`]), one per placed actor and value. Last, so
+    /// that a layer gaining them keeps every other global's index.
+    ActorState,
 }
 
 /// One campaign global the layer appends to `vault13.gam`

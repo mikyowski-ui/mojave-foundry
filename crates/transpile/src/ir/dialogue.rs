@@ -378,6 +378,13 @@ impl ActorValue {
             _ => return None,
         })
     }
+
+    /// Whether it is a general-purpose actor value scripts use as state
+    /// (`Variable01` to `Variable10`, 62 to 71): stored in a campaign
+    /// global per placed actor ([`crate::actor_state`]).
+    pub fn is_state(self) -> bool {
+        (62..=71).contains(&self.0)
+    }
 }
 
 /// One speaker's dialogue (spec 4.2 to 4.5): everything the speaker

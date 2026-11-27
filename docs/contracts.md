@@ -2301,13 +2301,155 @@ district owns it), `BuildOptions::district = Some(plan.build(k))` with
 kept by `DistrictSplit::owner_of` their position. A district on the
 one-map path is refused (a layer file is needed).
 
-**Cache keys.** Unchanged for Target A: `target_b::key_text` is hashed only
-for a painted map or one with districts, as before.
+**Interaction (2026-11-27).** Every interactive reference of a painted map
+is a clickable object with its art, its script and an approach:
+
+1. *The set.* `layer::apply_backdrop` and `map::apply_backdrop` widen
+   `BuildOptions::interactive` with `backdrop_stage::interaction`: every
+   reference whose base kind is in `INTERACTIVE_KINDS` (`DOOR CONT TERM
+   NPC_ CREA` and the item kinds of 11.2), and every `ACTI TACT FURN` with
+   a base script or already named; the slicer's `interactive` is that set
+   with the hidden one, so none of them is painted.
+2. *Prototype flags.* `BuildOptions::interaction = Some(Interaction {
+   usable, talk })` (default `None`: no prototype changes): a scenery
+   placement in `usable` (terminals, the scripted or named `ACTI TACT
+   FURN`) gets the use flag `0x800` (`emit::proto::with_use`), a critter
+   in `talk` (`backdrop_stage::talkers`: every placed person, not a
+   creature) the talk flag `0x4000` (`with_talk`). The engine offers Use
+   on scenery and Talk on a critter only with them; without them a click
+   looks at a terminal and opens the steal screen on a person. The flag
+   is part of the prototype keys (`ProtoKey`, `CritterKey`).
+3. *Wall blockers* (`plan.rs`): no blocker on the hex of a container,
+   item, door or interactive scenery (`BackdropReport::skipped_on_objects`).
+   After the walk verdicts, every such object and door needs a walkable
+   neighbour in its elevation's largest walkable component;
+   `plan::open_approaches` opens the shortest way to it through wall hexes
+   nothing else blocks (a furniture footprint keeps its hexes): first
+   through ones whose ground walks once the blocker goes (at most 8
+   hexes), then through any on the grid (at most 3). A reference reached
+   on a lower elevation is not a target again (a storey's copy of the one
+   below). `opened_for_approach` counts the hexes; `unreachable` lists
+   what is left, less what the layer's start reaches through links.
+4. *Pick clearance* (`backdrop_stage::clear_picks`, before `compose`):
+   the objects as written (`map_builder::drawn::drawn_objects`: each
+   object's frame placed as the engine places it) over the elevation's
+   painted statics; a pixel the engine's pick test counts as covering one
+   of the objects (`covers`: a group at or past its hex, any group over a
+   flat object) whose group stands level with or behind it on screen
+   (`LEVEL_PIXELS`: its hex centre at most 6 pixels nearer the camera) is
+   lowered to group `hex - 1` (depth 0 under a flat object). A group in
+   front keeps its depth.
+5. *The check* (`backdrop_stage::check_picks`, `InteractionReport`), in
+   `map-report.md` under each painted map: the clearance counts, the
+   blocker counts, the objects at least half hidden by geometry in front
+   (with how many covering pixels fade: the engine does not pick through
+   them, `docs/vault-engine-briefs/backdrop-click-picking.md`), and
+   `**interaction check: N problems**`: objects without a drawn pixel,
+   unreachable ones, and slicer placements the written map does not hold.
+   The stage prints a warning with the count and does not fail: some
+   objects stand where the source puts them out of reach (a dumpster
+   against a fence, an item on a high shelf), and the list is the place
+   to look.
+
+`mojave-convert probe picks --f2 DIR LAYER MAP [--json] [--from HEX]`
+prints each object of a written map as the pick test sees it (covered and
+faded pixels, blockers around it, a reached neighbour, a pixel to click,
+hexes to stand on, a route from `--from`); `scripts/tb/interact.py` uses
+it (`docs/running.md`, "Target B and districts").
+
+**Under-floor tiles (2026-11-27, `[backdrop] under_floor`, default on).**
+The slicer paints the floor-only plane (`BackdropConfig::under_floor`,
+`BackdropStatics::under_floor`). In the ground pass, right after the
+elevation's ground image, `backdrop_stage::fade_floor` cuts the floor under
+the statics' fade plane into tiles (`map_terrain::build_fade_floor`, layers
+the ground image then the floor-only plane, no `visible` plane; a district
+first drops the fade pixels outside its context mask), with `library_cap`
+the run's tile share plus what earlier runs left (`tile_carry`); what it
+does not use passes on. `FadeFloor::library_with_blank(BLANK_SQUARE)` and
+`UnderFloor::from_ground` give `BackdropBuild::under_floor`. The fade
+plane is the statics' (taken before the build; the pick clearance only
+ever clears fade bits). `map-report.md` gets `elevation e: fade floor: ..`
+(`FadeFloorReport::to_line`) and the builder's `under-floor tiles: ..`
+line. The one-map path does the same with the terrain options' cap.
+
+**Local floor (`[backdrop] local_floor_cut`, default on).** Each painted
+elevation's `BackdropConfig::floor_field` is
+`FloorField::from_triangles(&triangles, 64.0).with_fallback(..)`
+(`backdrop_stage::floor_field`): the triangles of an exterior level
+(`ExteriorLevel::triangles`), of an interior storey
+(`InteriorBuild::triangles`, else those inside its band), else every
+triangle of the cells, all in the scene's turned space; the fallback is
+the band's floor (`Terrain::Blank`'s height). On an exterior's ground
+level (`Terrain::Land`) the field is `backdrop_stage::ground_field`
+instead: the navmesh's height within `GROUND_FIELD_REACH` (64 units) of
+its triangles, the terrain (the map's sampler) everywhere else, over the
+window and a margin, no fallback; a field filled by the navmesh's reach
+alone carried deck and rim heights out over the ground and raised the cut
+there.
+
+**Lower-level tone.** `backdrop_stage::options` passes
+`lower_level_ceiling`, `lower_level_contrast` and `lower_level_cool` (new,
+0 to 1, default 0) as `backdrop::Options::{lower_ceiling, lower_contrast,
+lower_cool}`; `compose` builds its context table with
+`lower_table_with(&palette, &LowerTone::of(&options))`, the writer's
+table. `lower_level_ceiling` must be above 0.
+
+**Routes (`[routes] coherent_routes`).** `layer::apply_routes` runs in
+`plan` after `apply_backdrop`, per map with the key on (either target):
+`RouteInput` with each elevation's walkable mask (the run's
+`landmark_walkers`, else its open hexes), the plan's stairs, the entrance
+(`entrance_near` at the entrance elevation), destinations (named people
+not starting disabled, teleport doors, terminals, containers that are
+locked, owned, scripted or named by a quest or script, and the other
+interactive or scripted references a quest or script names) and
+`occupied` (every reference of an interactive kind). A reference's
+elevation is `layer::reference_elevation` (indoors the storey whose floor
+is nearest under it, on a split exterior the highest level run that
+holds it). The plan becomes `BuildOptions::routes`; each painted run gets
+`BackdropConfig::routes = RouteTone` (`backdrop_stage::route_tone`: the
+plan's corridor there, `route_floor_lift`, `off_route_calm`,
+`clearance_cut_z`, thresholds the door hexes and the landings of the
+canonical and foreign stairs) and the ground image the same numbers
+through `build_ground_image_routed` (`GroundRoute`). `map-report.md`
+gets the `[routes]` line, `RoutePlan::to_markdown` and
+`RouteBuildReport::to_markdown` under the map.
+
+**Creatures.** On a painted map `map::critter_inputs_into` takes a
+`CreatureSink`: every `CREA` reference whose actor entry has a rendered set
+is placed through the people's path (index entry, `read_set`,
+`CritterArt`, `CritterPlacement`, described "You see a ..."), and
+`BuildOptions::creatures` gets `Creature { fighter:
+creature_fighter(stats, 0, 0), keep_ai: false }` (the layer's packet and
+team; the stats from the actor document's `CreatureFacts`, its level and
+its skeleton's folder). A creature without a set, without figures, or of
+no health (a carcass) is listed under the people left out, never fatal.
+`BuildOptions::knocked_out` stays empty: a switched-off robot is the sim's
+inactive bit (`SetUnconscious`), which its activation clears. Target A
+skips creatures as before. A marker of a multi-storey interior is on the
+storey whose floor is nearest under it (`reference_elevation`), not the
+highest storey (every storey holds every reference).
+
+**Cache keys.** Unchanged for Target A: `target_b::key_text` (`target-b-3`
+since the under-floor tiles, local floor, routes and creatures) is hashed
+only for a painted map or one with districts, as before.
 
 **Sim.** The map stage adds `units_per_hex` (the start map's, when not 70)
 to `<out>/sim-options.toml`; `transpile::ir::SimConfig::units_per_hex`
 (default `None`, 70) sets package radii (`packages::radius_hexes_at`) and
 `GetDistance` (hexes times it, `codegen::Ctx::units_per_hex`).
+
+**Library changes made while wiring the second pass (2026-11-27):** the
+slicer cuts wire props too (`map_slicer::backdrop`: a wire prop is split
+with no floor band, so none of its lattice is floor, and the ceiling cut
+and the local floor reach it like any upright geometry; it was drawn
+whole); the transpiler activates a critter through a mailbox
+(`transpile::actor_state::ACTIVATION_AV`: `X.Activate` on a critter sets
+the critter's `MF_AV_<ref>_ACTIVATION` global, and the critter's
+`critter_p_proc` clears it and calls its `use_p_proc` before anything else
+of the tick; the engine's `use_obj` on a critter loots it and never runs
+its use procedure); the declutter pass keeps a cheap item whose base a
+script names (`mir::Records::script_named_forms`; the ID a robot asks
+for); `[sim_options]` accepts `units_per_hex`.
 
 **Library changes made while wiring:** an indoor painted storey drops
 triangles wholly below its floor band (`interior::split_between`; the
@@ -2318,7 +2460,5 @@ two districts' stubs never collide; `verify_layer` reads backdrop files.
 
 **Not done.** `extended_art` is parsed and keyed but not acted on: the art
 lists stay plain (no spill), which the three Target B layers do not need.
-A faded pixel is blended by the engine with what lies under it on the
-canvas, and under a painted wall nothing does (the floor squares are
-blank): the egg around a player behind a wall shows black there.
+(The black egg behind a faded wall is fixed by the under-floor tiles.)
 

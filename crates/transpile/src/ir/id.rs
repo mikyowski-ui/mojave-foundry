@@ -232,6 +232,11 @@ pub mod actor_sub {
     /// the base's membership in faction `i` of [`crate::ir::ActorRun::factions`]
     /// (rank + 1, 0 not a member), when a script changes it (spec 4.2, 5.9).
     pub const FACTION: u32 = 0x100;
+    /// Under a [`super::SimKind::Ref`]: `AV + n` stores actor value `n` of
+    /// a placed actor used as script state (`Variable01` to `Variable10`,
+    /// 62 to 71; [`crate::actor_state`]), shared by every program that
+    /// reads or writes it (gap R).
+    pub const AV: u32 = 0x200;
 }
 
 impl SimId {

@@ -1,0 +1,142 @@
+{
+  "variant": "mart-target-b",
+  "layer": "out/target-b-v2/mart-target-b",
+  "map": "sdmartin.map",
+  "settle": 0,
+  "steps": [
+    {
+      "name": "no fight (setup)",
+      "do": "calm",
+      "all": true,
+      "wait": 30
+    },
+    {
+      "name": "go to the Protectron terminal",
+      "do": "recentre",
+      "near": "fallout3.esm:06d922"
+    },
+    {
+      "name": "use the Protectron terminal (click)",
+      "do": "click",
+      "target": "fallout3.esm:06d922",
+      "wait": 300,
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "terminal: [Science] Hack (the locked terminal's hack check)",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "terminal: Run Maintenance Routine (the Protectron activation item)",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "screen": "dialog"
+        },
+        {
+          "gvar": "MF_AV_GENERICOFFICEPROTECTRON_06D921_ACTIVATION",
+          "to": 1
+        }
+      ]
+    },
+    {
+      "name": "terminal: Exit",
+      "do": "key",
+      "key": "Digit2",
+      "wait": 30,
+      "expect": [
+        {
+          "screen": "map"
+        }
+      ]
+    },
+    {
+      "name": "go to the locked terminal",
+      "do": "recentre",
+      "near": "fallout3.esm:067405"
+    },
+    {
+      "name": "use the locked terminal (click)",
+      "do": "click",
+      "target": "fallout3.esm:067405",
+      "wait": 300,
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "terminal: [Science] Hack",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "terminal: Disengage Lock",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "terminal: Exit",
+      "do": "key",
+      "key": "Digit2",
+      "wait": 30,
+      "expect": [
+        {
+          "screen": "map"
+        }
+      ]
+    },
+    {
+      "name": "go to the locked door",
+      "do": "recentre",
+      "near": "fallout3.esm:04135b"
+    },
+    {
+      "name": "pick its lock (Skilldex, Lockpick)",
+      "do": "skill",
+      "skill": "lockpick",
+      "target": "fallout3.esm:04135b",
+      "wait": 300
+    },
+    {
+      "name": "open the door (click)",
+      "do": "click",
+      "target": "fallout3.esm:04135b",
+      "wait": 200
+    },
+    {
+      "name": "go to the medicine kit",
+      "do": "recentre",
+      "near": "fallout3.esm:04bdb0"
+    },
+    {
+      "name": "open the medicine kit (click)",
+      "do": "click",
+      "target": "fallout3.esm:04bdb0",
+      "wait": 300
+    }
+  ],
+  "pause_at_start": false
+}

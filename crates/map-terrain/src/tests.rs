@@ -1584,3 +1584,291 @@ fn a_blank_interior_ground_image_is_zero_where_nothing_is_drawn() {
         build(&world, &overlays, &blank).stats.blank_squares
     );
 }
+
+#[test]
+fn the_routed_ground_image_lifts_the_corridor_and_is_the_plain_image_without_a_tone() {
+    let world = flat_world([110, 100, 90]);
+    let plain = build_image(&world, &[], &options());
+    // A corridor along row 100, columns 80 to 120.
+    let corridor: Vec<i32> = (80..120).map(|c| 100 * 200 + c).collect();
+    let routed = |lift: f32, calm: f32| {
+        build_ground_image_routed(
+            &world.land,
+            &window(),
+            &world.sampler,
+            &projection(),
+            &Calibration::default(),
+            &palette_map(),
+            &[],
+            &options(),
+            Some(&GroundRoute {
+                corridor_hexes: &corridor,
+                threshold_hexes: &[],
+                floor_lift: lift,
+                off_route_calm: calm,
+            }),
+        )
+        .expect("routed image")
+    };
+    assert_eq!(routed(0.0, 0.0).indexed, plain.indexed);
+    let toned = routed(0.12, 0.3);
+    assert_ne!(toned.indexed, plain.indexed);
+    let palette = Palette::parse(&quantize::fixture::synthetic_palette()).unwrap();
+    let rgba = palette.rgba8();
+    let luma = |i: u8| {
+        let [r, g, b, _] = rgba[usize::from(i)];
+        0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)
+    };
+    let grid = HexGrid::default();
+    let mean_near = |image: &GroundImage, hexes: &[i32]| {
+        let (mut sum, mut n) = (0.0, 0);
+        for &h in hexes {
+            let c = grid.hex_center(h).unwrap();
+            for dy in -3..=3 {
+                for dx in -6..=6 {
+                    let (x, y) = (c[0] + dx, c[1] + dy);
+                    let i = (y - i64::from(image.origin[1])) * i64::from(image.width)
+                        + (x - i64::from(image.origin[0]));
+                    sum += luma(image.indexed[i as usize]);
+                    n += 1;
+                }
+            }
+        }
+        sum / f64::from(n)
+    };
+    let on: Vec<i32> = (90..110).map(|c| 100 * 200 + c).collect();
+    let off: Vec<i32> = (90..110).map(|c| 130 * 200 + c).collect();
+    assert!(mean_near(&toned, &on) > mean_near(&plain, &on) + 2.0);
+    assert!(mean_near(&toned, &off) < mean_near(&plain, &off) - 1.0);
+    // Bad dials are refused.
+    let bad = build_ground_image_routed(
+        &world.land,
+        &window(),
+        &world.sampler,
+        &projection(),
+        &Calibration::default(),
+        &palette_map(),
+        &[],
+        &options(),
+        Some(&GroundRoute {
+            corridor_hexes: &corridor,
+            threshold_hexes: &[],
+            floor_lift: 0.9,
+            off_route_calm: 0.0,
+        }),
+    );
+    assert!(matches!(
+        bad,
+        Err(TerrainError::InvalidOption {
+            key: "floor_lift",
+            ..
+        })
+    ));
+}
+
+/// A noisy indexed image over the squares around square 5050, and a fade
+/// plane with a few pixels in square 5050 only.
+fn fade_scene() -> (Vec<u8>, [i32; 2], u32, u32, Vec<u8>) {
+    let grid = HexGrid::default();
+    let corner = grid.square_corner(5050, false).unwrap();
+    let origin = [corner[0] as i32 - 400, corner[1] as i32 - 300];
+    let (w, h) = (880u32, 640u32);
+    let image: Vec<u8> = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            1 + ((x * 7 + y * 13 + (x * y) % 11) % 200) as u8
+        })
+        .collect();
+    let mut fade = vec![0u8; (w * h) as usize];
+    let c = [corner[0] as i32 + 40, corner[1] as i32 + 18];
+    for (dx, dy) in [(0, 0), (3, 1), (-4, 2)] {
+        let (x, y) = (c[0] + dx - origin[0], c[1] + dy - origin[1]);
+        fade[(y as u32 * w + x as u32) as usize] = 1;
+    }
+    (image, origin, w, h, fade)
+}
+
+#[test]
+fn fade_floor_tiles_cover_the_fade_squares_and_a_margin_cut_as_the_ground_is() {
+    let (image, origin, width, height, fade) = fade_scene();
+    let layer = IndexedPlane {
+        origin,
+        width,
+        height,
+        pixels: &image,
+    };
+    let fades = IndexedPlane {
+        pixels: &fade,
+        ..layer
+    };
+    let built = build_fade_floor(
+        &[layer],
+        &fades,
+        None,
+        &palette_map(),
+        &FadeFloorOptions::default(),
+    )
+    .expect("fade floor");
+    let r = &built.report;
+    assert_eq!(r.fade_pixels, 3);
+    assert_eq!(r.fade_squares, 1);
+    assert_eq!(r.covered_squares, 9, "{r:?}");
+    assert!(!r.merged);
+    assert_eq!(r.tiles_used, 9);
+    let g = &built.ground;
+    assert_eq!(g.squares.len(), SQUARES);
+    assert_eq!(g.blank_squares.iter().filter(|b| !**b).count(), 9);
+    let grid = HexGrid::default();
+    for q in [5050, 4949, 5151, 5049, 4951] {
+        assert!(!g.is_blank(q), "square {q}");
+        let tile = &g.tiles[usize::from(g.squares[q])];
+        let corner = grid.square_corner(q as i32, false).unwrap();
+        for (p, &index) in tile.iter().enumerate() {
+            let x = corner[0] as i32 + (p % TILE_WIDTH as usize) as i32;
+            let y = corner[1] as i32 + (p / TILE_WIDTH as usize) as i32;
+            let ours = grid.pick_square([x, y], false) == Some(q as i32);
+            if ours {
+                let at = (y - origin[1]) as u32 * width + (x - origin[0]) as u32;
+                assert_eq!(index, image[at as usize], "square {q} ({x}, {y})");
+            } else {
+                assert_eq!(index, 0);
+            }
+        }
+    }
+    assert!(g.is_blank(5252) && g.is_blank(0));
+    let zero = g.squares[0];
+    assert!(g.tiles[usize::from(zero)].iter().all(|&i| i == 0));
+    // The composed tiles are the image wherever a covered square is.
+    let (blankless, squares) = built.library_with_blank(1);
+    assert_eq!(blankless.len(), 9);
+    assert_eq!(squares[0], 1);
+    assert_eq!(
+        blankless[usize::from(squares[5050])],
+        g.tiles[usize::from(g.squares[5050])]
+    );
+    // Deterministic, and independent of the jobs.
+    let again = build_fade_floor(
+        &[layer],
+        &fades,
+        None,
+        &palette_map(),
+        &FadeFloorOptions {
+            jobs: 4,
+            ..FadeFloorOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(again, built);
+}
+
+#[test]
+fn fade_floor_layers_stack_and_the_visible_plane_masks() {
+    let (image, origin, width, height, fade) = fade_scene();
+    let top: Vec<u8> = image
+        .iter()
+        .enumerate()
+        .map(|(i, _)| if i % 2 == 0 { 7 } else { 0 })
+        .collect();
+    let visible: Vec<u8> = (0..image.len()).map(|i| u8::from(i % 3 != 0)).collect();
+    let plane = |pixels| IndexedPlane {
+        origin,
+        width,
+        height,
+        pixels,
+    };
+    let built = build_fade_floor(
+        &[plane(&image), plane(&top)],
+        &plane(&fade),
+        Some(&plane(&visible)),
+        &palette_map(),
+        &FadeFloorOptions {
+            margin_squares: 0,
+            ..FadeFloorOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(built.report.covered_squares, 1);
+    let g = &built.ground;
+    let tile = &g.tiles[usize::from(g.squares[5050])];
+    let corner = HexGrid::default().square_corner(5050, false).unwrap();
+    for (p, &index) in tile.iter().enumerate() {
+        let x = corner[0] as i32 + (p % TILE_WIDTH as usize) as i32;
+        let y = corner[1] as i32 + (p / TILE_WIDTH as usize) as i32;
+        if HexGrid::default().pick_square([x, y], false) != Some(5050) {
+            continue;
+        }
+        let at = ((y - origin[1]) as u32 * width + (x - origin[0]) as u32) as usize;
+        let want = if visible[at] == 0 {
+            0
+        } else if top[at] != 0 {
+            7
+        } else {
+            image[at]
+        };
+        assert_eq!(index, want);
+    }
+}
+
+#[test]
+fn a_fade_floor_over_the_cap_merges_and_reports_the_error() {
+    let (image, origin, width, height, _) = fade_scene();
+    let fade = vec![1u8; image.len()];
+    let plane = |pixels| IndexedPlane {
+        origin,
+        width,
+        height,
+        pixels,
+    };
+    let built = build_fade_floor(
+        &[plane(&image)],
+        &plane(&fade),
+        None,
+        &palette_map(),
+        &FadeFloorOptions {
+            library_cap: 4,
+            ..FadeFloorOptions::default()
+        },
+    )
+    .unwrap();
+    let r = &built.report;
+    assert!(r.covered_squares > 4, "{r:?}");
+    assert!(r.merged && r.distinct_tiles > 4, "{r:?}");
+    assert!(r.tiles_used <= 4, "{r:?}");
+    assert!(r.mean_error > 0.0 && r.worst_error >= r.mean_error, "{r:?}");
+    assert!(r.to_line().contains("merged"));
+    // Every blank square still has the blank tile.
+    let g = &built.ground;
+    for q in 0..SQUARES {
+        if g.is_blank(q) {
+            assert!(g.tiles[usize::from(g.squares[q])].iter().all(|&i| i == 0));
+        }
+    }
+    // Refused: a plane of the wrong size, a cap of 0.
+    let short = IndexedPlane {
+        pixels: &image[..10],
+        ..plane(&image)
+    };
+    assert!(
+        build_fade_floor(
+            &[short],
+            &plane(&fade),
+            None,
+            &palette_map(),
+            &FadeFloorOptions::default()
+        )
+        .is_err()
+    );
+    assert!(matches!(
+        build_fade_floor(
+            &[plane(&image)],
+            &plane(&fade),
+            None,
+            &palette_map(),
+            &FadeFloorOptions {
+                library_cap: 0,
+                ..FadeFloorOptions::default()
+            }
+        ),
+        Err(TerrainError::LibraryCap(0))
+    ));
+}

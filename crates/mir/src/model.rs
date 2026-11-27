@@ -973,6 +973,30 @@ pub struct ActorDoc {
     /// Links that did not resolve, in the order they were met.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// A creature's own figures (`DATA`, `BNAM`, after templates); `None`
+    /// for an NPC and in a document written before creatures had them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creature: Option<CreatureFacts>,
+}
+
+/// What a creature record says about its body and fighting, after its
+/// templates (stats from the stats group, the rest from the model group).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CreatureFacts {
+    /// The creature type as stored: 0 animal, 1 mutated animal, 2 mutated
+    /// insect, 3 abomination, 4 super mutant, 5 feral ghoul, 6 robot,
+    /// 7 giant.
+    pub creature_type: u8,
+    /// The base scale (`BNAM`), 1 when the record has none.
+    pub scale: f32,
+    /// Combat, magic and stealth skill, 0 to 100 as stored.
+    pub combat_skill: u8,
+    pub magic_skill: u8,
+    pub stealth_skill: u8,
+    /// Unarmed damage per blow.
+    pub damage: i16,
+    /// The seven primary attributes, in the game's order.
+    pub attributes: [u8; 7],
 }
 
 /// One actor document of the directory.

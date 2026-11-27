@@ -85,6 +85,11 @@ pub struct World {
     /// Team numbers set with `critter_add_trait(obj, 1, 6, team)`, by
     /// object.
     pub teams: BTreeMap<u32, i32>,
+    /// The objects `use_obj` was asked to use, in order (the engine runs
+    /// their `use_p_proc` with the caller as the source object).
+    pub used: Vec<u32>,
+    /// `attack_setup` calls: (attacker, target).
+    pub attacks: Vec<(u32, u32)>,
     in_dialogue: bool,
 }
 
@@ -200,8 +205,17 @@ impl VmHost for World {
                 self.transcript.push(Event::Display(text));
             }
             "float_msg" => {
-                let text = String::from_utf8_lossy(call.text(1).unwrap_or_default()).into_owned();
-                self.transcript.push(Event::Float(text));
+                // The text operand is not resolved by the decoder (any
+                // type): read the string here.
+                let text = match call.text(1) {
+                    Some(text) => text.to_vec(),
+                    None => vm
+                        .host_string(call.args[1].value)?
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default(),
+                };
+                self.transcript
+                    .push(Event::Float(String::from_utf8_lossy(&text).into_owned()));
             }
             "give_exp_points" => self.transcript.push(Event::Xp(call.int(0))),
             "script_overrides" => self.transcript.push(Event::Overrides),
@@ -275,8 +289,39 @@ impl VmHost for World {
             "combat_is_initialized" => int(vm, 0)?,
             "obj_can_see_obj" => int(vm, i32::from(self.can_see))?,
             "tile_distance_objs" => int(vm, 5)?,
+            "tile_distance" => {
+                let d =
+                    vault_formats::geometry::HexGrid::lattice_distance(call.int(1), call.int(0))
+                        .unwrap_or(9999);
+                int(vm, d)?;
+            }
             "animate_move_obj_to_tile" => self.transcript.push(Event::Move(call.int(1))),
-            "attack_setup" => self.transcript.push(Event::Attack),
+            "attack_setup" => {
+                self.attacks.push((obj(1), obj(0)));
+                self.transcript.push(Event::Attack);
+            }
+            "use_obj" => self.used.push(obj(0)),
+            "obj_carrying_pid_obj" => {
+                // A carried item stands for itself: an id from its PID.
+                let carried = self
+                    .objects
+                    .get(&obj(1))
+                    .is_some_and(|o| o.inventory.contains(&call.int(0)));
+                int(vm, if carried { 1_000_000 + call.int(0) } else { 0 })?;
+            }
+            "rm_mult_objs_from_inven" => {
+                let (owner, item, count) = (obj(2), call.int(1), call.int(0));
+                let mut removed = 0;
+                if let Some(o) = self.objects.get_mut(&owner) {
+                    for _ in 0..count {
+                        if let Some(i) = o.inventory.iter().position(|p| 1_000_000 + *p == item) {
+                            o.inventory.remove(i);
+                            removed += 1;
+                        }
+                    }
+                }
+                int(vm, removed)?;
+            }
             "critter_add_trait" => {
                 if (call.int(2), call.int(1)) == (1, 6) {
                     self.teams.insert(obj(3), call.int(0));
@@ -284,14 +329,9 @@ impl VmHost for World {
                 int(vm, -1)?;
             }
             "add_timer_event" => self.timers.push((obj(2), call.int(1), call.int(0))),
-            "critter_heal"
-            | "rm_mult_objs_from_inven"
-            | "move_to"
-            | "create_object_sid"
-            | "obj_carrying_pid_obj" => int(vm, 0)?,
+            "critter_heal" | "move_to" | "create_object_sid" => int(vm, 0)?,
             "kill_critter"
             | "destroy_object"
-            | "use_obj"
             | "game_ui_disable"
             | "game_ui_enable"
             | "add_mult_objs_to_inven"

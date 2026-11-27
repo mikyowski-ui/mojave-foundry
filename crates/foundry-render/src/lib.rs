@@ -38,6 +38,7 @@ mod projection;
 mod resolve;
 mod texture;
 mod tone;
+mod walkway;
 
 pub use calibration::Calibration;
 pub use cpu::CpuRenderer;
@@ -48,6 +49,7 @@ pub use prepare::{MAX_SAMPLES, MAX_WINDOW_SIDE};
 pub use projection::Projection;
 pub use texture::{MAX_TEXTURE_SIDE, NoTextures, Texture, TextureSource};
 pub use tone::{ClassTones, Tone};
+pub use walkway::{WALKWAY_EDGE, WALKWAY_FULL, Walkway};
 
 /// The revision of what the renderers draw. Bump it whenever the pixels,
 /// depths or counts a renderer returns for the same scene, window and

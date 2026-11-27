@@ -3,6 +3,16 @@
 //! one with nothing to lower it to, is a counted fallback: as a statement
 //! it emits nothing, as a value it reads its fallback (0 unless the table
 //! says otherwise).
+//!
+//! Additions for an activation chain between programs: the state actor
+//! values (`Variable01` to `Variable10`) read and write their campaign
+//! globals ([`crate::actor_state`]: one known global, one per slot of the
+//! running critter, or one per candidate object compared at run time),
+//! and fall back as any actor value with no engine read when no global
+//! holds them; `SetUnconscious` sets or clears the critter program's
+//! inactive bit (`L_FLAGS` 8; waking sets `L_EVP`), as the engine has no
+//! word that knocks a critter out; `Say` and `SayTo` call the topic's
+//! `fl_<t>`, which picks its INFO at run time and runs its scripts.
 
 use super::asm::Proc;
 use super::generator::{Gen, Section, Ty, locals};
@@ -12,6 +22,18 @@ use crate::ir::{
 };
 use crate::lowered::Outcome;
 use crate::numbering::derived;
+
+/// Where a state actor value lives ([`Gen::state_at`]).
+enum StateAt {
+    /// One global.
+    One(u32),
+    /// Per slot of the running object: (k, global).
+    BySlot(Vec<(u32, u32)>),
+    /// Per object, compared at run time: (reference, global).
+    ByObject(Vec<(FormKey, u32)>),
+    /// None: the reason, for the report.
+    Nowhere(&'static str),
+}
 
 /// The quest a call's first argument names.
 fn quest_arg(call: &Call) -> Option<&FormKey> {
@@ -119,6 +141,186 @@ impl Gen<'_, '_> {
         self.global(&SimId::objective(quest, index))
     }
 
+    /// Where state value `av` of the actor `on` names is stored
+    /// ([`crate::actor_state`]).
+    fn state_at(&self, on: &Option<RefExpr>, av: u32) -> StateAt {
+        let numbers = self.ctx.numbers;
+        let global = |r: &FormKey| numbers.global(&crate::actor_state::av_global(r, av));
+        let by_slots = |pairs: Vec<(u32, FormKey)>| -> StateAt {
+            let list: Vec<(u32, u32)> = pairs
+                .iter()
+                .filter_map(|(k, r)| Some((*k, global(r)?)))
+                .collect();
+            if list.is_empty() {
+                StateAt::Nowhere("an actor value of an actor with no global for it; read as 0")
+            } else {
+                StateAt::BySlot(list)
+            }
+        };
+        match on {
+            None | Some(RefExpr::SelfRef) => {
+                let Some(base) = &self.actor else {
+                    return StateAt::Nowhere(
+                        "an actor value of an object that is no actor; read as 0",
+                    );
+                };
+                let placements = self
+                    .ctx
+                    .module
+                    .actors
+                    .get(base)
+                    .map(|a| a.placements.clone())
+                    .unwrap_or_default();
+                if let [only] = placements.as_slice()
+                    && let Some(g) = global(only)
+                {
+                    return StateAt::One(g);
+                }
+                let own = self
+                    .ctx
+                    .numbers
+                    .slots
+                    .iter()
+                    .filter(|(_, s)| {
+                        s.placed.as_ref().is_some_and(|o| {
+                            o.kind == crate::ir::PlacedKind::Critter && self.program_owns(o)
+                        })
+                    })
+                    .map(|(f, s)| (s.k, f.clone()))
+                    .collect();
+                by_slots(own)
+            }
+            Some(RefExpr::Placed(form)) => match global(form) {
+                Some(g) => StateAt::One(g),
+                None => StateAt::Nowhere(
+                    "an actor value of a reference with no global for it; read as 0",
+                ),
+            },
+            Some(RefExpr::Linked(inner)) => match &**inner {
+                RefExpr::Placed(form) => match self.linked_target(form).and_then(|t| global(&t)) {
+                    Some(g) => StateAt::One(g),
+                    None => StateAt::Nowhere(
+                        "an actor value of a linked reference with no global for it; read as 0",
+                    ),
+                },
+                RefExpr::SelfRef if self.scope.has_self => match self.own_linked() {
+                    Ok(targets) if targets.len() == 1 && targets[0].0.is_none() => {
+                        match global(&targets[0].1) {
+                            Some(g) => StateAt::One(g),
+                            None => StateAt::Nowhere(
+                                "an actor value of a linked reference with no global for it; \
+                                 read as 0",
+                            ),
+                        }
+                    }
+                    Ok(targets) => by_slots(
+                        targets
+                            .into_iter()
+                            .map(|(k, t)| (k.unwrap_or(0), t))
+                            .collect(),
+                    ),
+                    Err(reason) => StateAt::Nowhere(reason),
+                },
+                _ => StateAt::Nowhere(
+                    "an actor value of the linked reference of a reference known only at run \
+                     time; read as 0",
+                ),
+            },
+            Some(RefExpr::Player) => {
+                StateAt::Nowhere("a general-purpose actor value of the player; read as 0")
+            }
+            Some(RefExpr::Var(_) | RefExpr::Action) => {
+                let list: Vec<(FormKey, u32)> = numbers
+                    .globals
+                    .iter()
+                    .filter(|(id, _)| {
+                        id.kind == SimKind::Ref && id.sub == crate::ir::actor_sub::AV + av
+                    })
+                    .filter(|(id, _)| numbers.slots.contains_key(&id.form))
+                    .map(|(id, g)| (id.form.clone(), g.index))
+                    .collect();
+                if list.is_empty() {
+                    StateAt::Nowhere(
+                        "an actor value of a reference no global is kept for; read as 0",
+                    )
+                } else {
+                    StateAt::ByObject(list)
+                }
+            }
+        }
+    }
+
+    /// Whether state value `av` of `on` has a global here; else the value
+    /// lowers as any actor value with no engine read (a reported 0, and a
+    /// write dropped), as before [`crate::actor_state`].
+    pub(crate) fn state_known(&self, on: &Option<RefExpr>, av: u32) -> bool {
+        !matches!(self.state_at(on, av), StateAt::Nowhere(_))
+    }
+
+    /// Runs `body` with the global of state value `av` of `on` (its index
+    /// pushed by `index`'s caller as a constant): once for a known one,
+    /// per slot or per object otherwise. `missing` runs when none matches.
+    pub(crate) fn with_state(
+        &mut self,
+        p: &mut Proc,
+        on: &Option<RefExpr>,
+        av: u32,
+        mut body: impl FnMut(&mut Self, &mut Proc, u32),
+        missing: impl FnOnce(&mut Self, &mut Proc),
+    ) -> bool {
+        match self.state_at(on, av) {
+            StateAt::One(g) => {
+                body(self, p, g);
+                true
+            }
+            StateAt::BySlot(list) => {
+                let end = p.label();
+                for (k, g) in list {
+                    let next = p.label();
+                    p.branch_false(&next, |p| {
+                        p.push_i(locals::SLOT as i32);
+                        p.host(hw::LOCAL_VAR);
+                        p.push_i(k as i32);
+                        p.binary("eq");
+                    });
+                    body(self, p, g);
+                    p.jump(&end);
+                    p.place(&next);
+                }
+                missing(self, p);
+                p.place(&end);
+                true
+            }
+            StateAt::ByObject(list) => {
+                let t = p.temp();
+                let on = on.clone().unwrap_or(RefExpr::SelfRef);
+                self.object(p, &on);
+                p.store_local(t);
+                let end = p.label();
+                for (form, g) in list {
+                    let next = p.label();
+                    p.branch_false(&next, |p| p.fetch_local(t));
+                    p.branch_false(&next, |p| {
+                        p.fetch_local(t);
+                        self.slot_object(p, &form);
+                        p.binary("eq");
+                    });
+                    body(self, p, g);
+                    p.jump(&end);
+                    p.place(&next);
+                }
+                missing(self, p);
+                p.place(&end);
+                true
+            }
+            StateAt::Nowhere(reason) => {
+                self.fallback(reason);
+                missing(self, p);
+                false
+            }
+        }
+    }
+
     fn actor_value(&mut self, p: &mut Proc, call: &Call) -> Ty {
         let av = match call.args.first() {
             Some(Expr::Int(v)) => ActorValue(*v as u32),
@@ -128,6 +330,25 @@ impl Gen<'_, '_> {
                 return Ty::Int;
             }
         };
+        if av.is_state() && self.state_known(&call.on, av.0) {
+            // The value is the result temporary every path stores.
+            let t = p.temp();
+            let found = self.with_state(
+                p,
+                &call.on,
+                av.0,
+                |g, p, index| {
+                    g.get_global(p, index);
+                    p.store_local(t);
+                },
+                |_, _| {},
+            );
+            p.fetch_local(t);
+            if found {
+                self.count(Outcome::Compiled, "");
+            }
+            return Ty::Int;
+        }
         match (av.stat(), av.0) {
             (Some(Stat::Special(n)), _) => {
                 self.subject(p, &call.on);
@@ -935,6 +1156,70 @@ impl Gen<'_, '_> {
                 });
                 compiled(self);
             }
+            "SetActorValue" | "ModActorValue" | "RestoreActorValue"
+                if crate::actor_state::state_av(call)
+                    .is_some_and(|av| self.state_known(&call.on, av)) =>
+            {
+                let av = crate::actor_state::state_av(call).unwrap_or(0);
+                let amount = call.args.get(1).cloned().unwrap_or(Expr::Int(0));
+                let value = p.temp();
+                self.expr_int(p, &amount);
+                p.store_local(value);
+                let set = name == "SetActorValue";
+                let found = self.with_state(
+                    p,
+                    &call.on,
+                    av,
+                    |g, p, index| {
+                        g.set_global_with(p, index, |gw, p| {
+                            if !set {
+                                gw.get_global(p, index);
+                            }
+                            p.fetch_local(value);
+                            if !set {
+                                p.binary("add");
+                            }
+                        });
+                    },
+                    |_, _| {},
+                );
+                if found {
+                    compiled(self);
+                }
+            }
+            "SetUnconscious" => {
+                let on_self = matches!(call.on, None | Some(RefExpr::SelfRef));
+                if self.actor.is_none() || !on_self {
+                    self.fallback(
+                        "SetUnconscious on another actor, or outside an actor's program: the \
+                         inactive state is per program; dropped",
+                    );
+                    return;
+                }
+                let flag = call.args.first().cloned().unwrap_or(Expr::Int(1));
+                let wake = p.label();
+                let end = p.label();
+                self.expr_false(p, &flag, &wake);
+                self.set_local_with(p, locals::FLAGS, |_, p| {
+                    p.push_i(locals::FLAGS as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(locals::INACTIVE);
+                    p.binary("bor");
+                });
+                p.jump(&end);
+                p.place(&wake);
+                // Waking re-evaluates the packages at once.
+                self.set_local_with(p, locals::FLAGS, |_, p| {
+                    p.push_i(locals::FLAGS as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(!locals::INACTIVE);
+                    p.binary("band");
+                });
+                self.set_local(p, locals::EVP, 1);
+                p.place(&end);
+                self.count_in(Section::Packages, Outcome::Compiled, "");
+                compiled(self);
+            }
             "SetActorValue" | "ModActorValue" | "RestoreActorValue" => {
                 let health = matches!(call.args.first(), Some(Expr::Int(16)));
                 if !health {
@@ -1021,6 +1306,15 @@ impl Gen<'_, '_> {
                 let on_self = matches!(call.on, None | Some(RefExpr::SelfRef));
                 if on_self {
                     match self.scope.activation {
+                        Some(t) if self.scope.scripted_use => {
+                            p.push_i(1);
+                            p.store_local(t);
+                            self.count(
+                                Outcome::Fallback,
+                                "Activate of an actor another object activated: its default \
+                                 (activating its activate children, such as a pod) is not lowered",
+                            );
+                        }
                         Some(t) => {
                             p.push_i(1);
                             p.store_local(t);
@@ -1031,6 +1325,25 @@ impl Gen<'_, '_> {
                             "Activate on self outside an activation: the default action runs",
                         ),
                     }
+                } else if self.state_known(&call.on, crate::actor_state::ACTIVATION_AV) {
+                    // A critter with an activation mailbox: set it, its own
+                    // program runs its `OnActivate` on its next tick (the
+                    // engine's `use_obj` on a critter loots it). Any other
+                    // object is used as before.
+                    let on = call.on.clone();
+                    self.with_state(
+                        p,
+                        &on,
+                        crate::actor_state::ACTIVATION_AV,
+                        |g, p, index| g.set_global(p, index, 1),
+                        |g, p| {
+                            g.with_object(p, &on, |_, p, t| {
+                                p.fetch_local(t);
+                                p.host(hw::USE_OBJ);
+                            });
+                        },
+                    );
+                    compiled(self);
                 } else {
                     self.with_object(p, &call.on, |_, p, t| {
                         p.fetch_local(t);
@@ -1100,6 +1413,20 @@ impl Gen<'_, '_> {
             _ => None,
         };
         let on_self = matches!(call.on, None | Some(RefExpr::SelfRef));
+        if self.scope.in_float && on_self {
+            self.fallback("Say inside the scripts of a floated line; dropped");
+            return;
+        }
+        if let (Some(topic), true) = (&topic, on_self)
+            && let Some(t) = self.float_topic_index(&SimId::of(SimKind::Topic, topic))
+        {
+            // The topic's pick at run time: the first INFO that passes
+            // floats its line and runs its scripts (`fl_<t>`).
+            self.pending_floats.insert(t);
+            p.call_stmt(&format!("fl_{}", t + 1));
+            self.count(Outcome::Compiled, "");
+            return;
+        }
         let line = match (&topic, on_self) {
             (Some(topic), true) => self.first_line(&SimId::of(SimKind::Topic, topic)),
             _ => None,

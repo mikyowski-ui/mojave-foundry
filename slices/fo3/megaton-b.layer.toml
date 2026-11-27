@@ -39,6 +39,12 @@ ambient_lift = 0.35
 shadow_floor = 0.2
 floor_calm = 0.15
 
+# One coherent network of routes (destinations joined by widened,
+# dead-end-pruned paths with capped crossings), tinted on the backdrop. The
+# other keys stay at their defaults (docs/running.md "Target B and districts").
+[routes]
+coherent_routes = true
+
 [all_maps]
 loot = true
 # Pass 2: children of enable groups that start disabled are placed hidden.

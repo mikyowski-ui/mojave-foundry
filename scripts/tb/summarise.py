@@ -35,6 +35,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import tbconf  # noqa: E402
+import v2 as tbv2  # noqa: E402
 
 PLAY_FLAGS = "--viewport unlocked_widescreen --zoom 0.75 --camera-follow smooth"
 SECTION_WORDS = ("backdrop", "chunk", "district", "target b")
@@ -74,9 +75,11 @@ def shown(path, root=None, home=None):
     return scrub(path, root, home)
 
 
-def sections_named(report, words):
+def sections_named(report, words, exclude=()):
     """[(heading, body)] for every `##` or `###` section whose heading holds
-    one of `words` (case-insensitive), bodies cut to 80 lines."""
+    one of `words` (case-insensitive), bodies cut to 80 lines. Sub-sections
+    whose heading holds one of `exclude` are left out of the bodies (they are
+    listed on their own)."""
     out = []
     lines = report.splitlines()
     for i, line in enumerate(lines):
@@ -87,10 +90,18 @@ def sections_named(report, words):
             continue
         level = len(line) - len(line.lstrip("#"))
         body = []
+        skip_level = None
         for later in lines[i + 1:]:
-            if later.startswith("#") and len(later) - len(later.lstrip("#")) <= level:
-                break
-            body.append(later)
+            if later.startswith("#"):
+                depth = len(later) - len(later.lstrip("#"))
+                if depth <= level:
+                    break
+                if skip_level is not None and depth <= skip_level:
+                    skip_level = None
+                if skip_level is None and any(w in later.lower() for w in exclude):
+                    skip_level = depth
+            if skip_level is None:
+                body.append(later)
         while body and not body[0].strip():
             body.pop(0)
         while body and not body[-1].strip():
@@ -119,13 +130,138 @@ def failure_line(folder):
     return lines[-1] if lines else "failed"
 
 
-def build(conf, root, engine, f2, play_f2, repo=None, home=None):
+ROUTE_WORDS = ("route", "ramp", "dead end", "dead-end", "reachab", "crossing", "destination", "coherent")
+INTERACTION_WORDS = ("interaction",)
+PLAY_FLAGS_V2 = "--viewport unlocked_widescreen --zoom 0.75"
+
+
+def bullet_blocks(report, prefixes, limit=40):
+    """[(heading, lines)] for the bullets (`- interaction: ...`, `- **routes
+    ...**`) whose text starts with one of `prefixes`, with the indented lines
+    under each, grouped under the nearest heading above them. This is how the
+    converter writes some facts: as lines of a map's own section."""
+    out = []
+    heading, block, keep = "", [], False
+    lines = report.splitlines()
+
+    def flush():
+        nonlocal block
+        if block:
+            out.append((heading, block[:limit] + (["... (%d more lines)" % (len(block) - limit)] if len(block) > limit else [])))
+        block = []
+
+    for line in lines:
+        if line.startswith("#"):
+            flush()
+            heading, keep = line.lstrip("#").strip(), False
+            continue
+        text = line.lstrip("-* ").lower()
+        if line.startswith("- ") and any(text.startswith(p) for p in prefixes):
+            keep = True
+            block.append(line)
+        elif keep and line.startswith(("  ", "\t")) and line.strip():
+            block.append(line)
+        else:
+            keep = False
+    flush()
+    return out
+
+
+def v2provenance(data):
+    return tbv2.provenance_line(data)
+
+
+def total_row(report):
+    """(tiles, walls, scenery) of the FID budget's total row, or None."""
+    if report is None:
+        return None
+    rows, _ = collect.budget_rows(report)
+    for label, tiles, walls, scenery in rows:
+        if label.strip().lower() == "total":
+            return tiles[0], walls[0], scenery[0]
+    return None
+
+
+def before_after_rows(found, before_root):
+    """The previous pass against this one: build wall time, the FID budget's
+    totals and the engine checks."""
+    out = [
+        "| variant | build wall (s), before / after | tiles | walls | scenery | maps loaded clean |",
+        "|---|---|---|---|---|---|",
+    ]
+    for variant, folder in found:
+        before = os.path.join(before_root, variant["name"]) if before_root else None
+        have = before is not None and os.path.isdir(before)
+
+        def pair(a, b):
+            return "%s / %s" % ("-" if a is None else format(a, ","), "-" if b is None else format(b, ","))
+
+        rows_b = total_row(read_text(os.path.join(before, "map-report.md"))) if have else None
+        rows_a = total_row(read_text(os.path.join(folder, "map-report.md")))
+        cols = []
+        for i in range(3):
+            cols.append(pair(rows_b[i] if rows_b else None, rows_a[i] if rows_a else None))
+
+        def loaded(path):
+            text = read_text(os.path.join(path, "engine-check", "summary.txt")) if path else None
+            if text is None:
+                return None
+            loads, _ = collect.checks_of(text)
+            return "%d of %d" % (len([l for l in loads if l[1] == 0 and l[3] == 0]), len(loads))
+
+        out.append("| %s | %s / %s | %s | %s |" % (
+            variant["name"],
+            (done_value(before, "wall_s") or "-") if have else "-",
+            done_value(folder, "wall_s") or "-",
+            " | ".join(cols),
+            "%s / %s" % (loaded(before if have else None) or "-", loaded(folder) or "-")))
+    return out
+
+
+def interaction_lines(results):
+    """Markdown for the scripted interaction results (tb-interact.json)."""
+    out = ["| scenario | build | steps | result |", "|---|---|---:|---|"]
+    detail = []
+    for r in results:
+        if r["verdict"] == "SKIPPED":
+            out.append("| %s | %s | - | skipped: %s |" % (r["scenario"], r.get("variant") or "-", r.get("note") or ""))
+            continue
+        checks = [s for s in r["steps"] if s["verdict"] in ("PASS", "FAIL")]
+        bad = [s for s in checks if s["verdict"] == "FAIL"]
+        out.append("| %s | %s | %d (%d checked) | %s%s |" % (
+            r["scenario"], r["variant"], len(r["steps"]), len(checks), r["verdict"],
+            " (%d failed)" % len(bad) if bad else ""))
+        detail.append("- `%s` on `%s`, map `%s`, exit %s%s" % (
+            r["scenario"], r["variant"], r.get("map"), r.get("exit"), "; " + r["note"] if r.get("note") else ""))
+        for st in r["steps"]:
+            detail.append("  - %s %d %s%s" % (st["verdict"], st["n"], st["label"], ": " + st["detail"] if st["detail"] else ""))
+    return out + [""] + detail
+
+
+def maps_of(folder):
+    """The layer's map stems, in manifest order (the start map first)."""
+    text = read_text(os.path.join(folder, "mods", "mojave", "vault-mod.toml")) or ""
+    return re.findall(r'^file = "([^"]+)\.map"', text, re.M)
+
+
+def build(conf, root, engine, f2, play_f2, repo=None, home=None, v2=None):
+    """The summary text. `v2`, for the second pass: {"provenance": dict,
+    "interact": [result], "before_root": dir, "shots": [result]}; it adds the
+    provenance line, the before/after table, the routes and interaction
+    report sections, the scripted interaction results, the sheets, and plays
+    with the classic static camera."""
     found = []
     for variant in conf.variants:
         folder = os.path.join(root, variant["name"])
         if os.path.isdir(folder):
             found.append((variant, folder))
-    out = ["# Target B comparison: summary", ""]
+    out = ["# Target B comparison: summary" if v2 is None else "# Target B, second pass: summary", ""]
+    if v2 is not None:
+        out.append(v2provenance(v2.get("provenance")))
+        out.append("")
+        out.append("Before: the previous pass's build under `%s`; after: this run." % (
+            shown(v2["before_root"], repo, home) if v2.get("before_root") else "(none given)"))
+        out.append("")
     out.append("Variants found: %s." % (", ".join(v["name"] for v, _ in found) or "none"))
     out.append("")
     missing = [v["name"] for v in conf.variants if v["name"] not in [f[0]["name"] for f in found]]
@@ -143,6 +279,14 @@ def build(conf, root, engine, f2, play_f2, repo=None, home=None):
         out.append("| %s | %s | `%s` | %s |" % (
             variant["name"], "A (tiles)" if variant["target"] == "a" else "B (backdrop)", variant["layer"], state))
     out.append("")
+
+    if v2 is not None:
+        out.append("## Before and after")
+        out.append("")
+        out.append("Wall time, the FID budget's totals (entries used, tiles / walls / scenery) and the maps that load clean, the previous pass / this pass.")
+        out.append("")
+        out.extend(before_after_rows(found, v2.get("before_root")))
+        out.append("")
 
     out.append("## Build timings")
     out.append("")
@@ -167,7 +311,10 @@ def build(conf, root, engine, f2, play_f2, repo=None, home=None):
 
     out.append("## FID budget")
     out.append("")
-    out.append("Entries used against the format's 4,096. Under Target B the tiles column is expected to drop to what the lower-level context and the placeholder art need, and walls and scenery to the interactive objects.")
+    if v2 is not None:
+        out.append("Entries used against the format's 4,096, tiles, walls and scenery. The floor is painted under the faded paint now, so the tiles column is no longer 0 (the floor tiles that show where paint fades).")
+    else:
+        out.append("Entries used against the format's 4,096. Under Target B the tiles column is expected to drop to what the lower-level context and the placeholder art need, and walls and scenery to the interactive objects.")
     out.append("")
     for variant, folder in found:
         report = read_text(os.path.join(folder, "map-report.md"))
@@ -205,7 +352,7 @@ def build(conf, root, engine, f2, play_f2, repo=None, home=None):
             out.append("No map-report.md.")
             out.append("")
             continue
-        sections = sections_named(report, SECTION_WORDS)
+        sections = sections_named(report, SECTION_WORDS, ROUTE_WORDS + INTERACTION_WORDS if v2 is not None else ())
         if not sections:
             out.append("No backdrop or district section in map-report.md" + (
                 " (Target A has none)." if variant["target"] == "a" else
@@ -217,6 +364,42 @@ def build(conf, root, engine, f2, play_f2, repo=None, home=None):
             out.append("")
             out.append(body)
             out.append("")
+
+    if v2 is not None:
+        for title, words, none_text in (
+            ("Routes", ROUTE_WORDS, "No routes section in map-report.md (coherent routes are off, or the converter does not write one yet)."),
+            ("Interaction report", INTERACTION_WORDS, "No interaction section in map-report.md."),
+        ):
+            out.append("## %s" % title)
+            out.append("")
+            out.append("Copied from `map-report.md` as the converter wrote it." + (
+                " Look here for the destinations connected, canonical versus collapsed ramps, closed dead-end hexes and reachability." if title == "Routes" else
+                " What is left under `interaction check` (objects with no walkable approach, pixels still covering an object)."))
+            out.append("")
+            for variant, folder in found:
+                report = read_text(os.path.join(folder, "map-report.md"))
+                out.append("### %s" % variant["name"])
+                out.append("")
+                sections = sections_named(report, words) if report is not None else []
+                blocks = bullet_blocks(report, words) if report is not None else []
+                if not sections and not blocks:
+                    out.append(none_text if report is not None else "No map-report.md.")
+                    out.append("")
+                    continue
+                for heading, lines in blocks:
+                    out.append("#### %s" % heading)
+                    out.append("")
+                    out.extend(lines)
+                    out.append("")
+                seen = set()
+                for heading, body in sections:
+                    if (heading, body) in seen:
+                        continue
+                    seen.add((heading, body))
+                    out.append("#### %s" % heading)
+                    out.append("")
+                    out.append(body)
+                    out.append("")
 
     out.append("## Engine checks")
     out.append("")
@@ -256,29 +439,88 @@ def build(conf, root, engine, f2, play_f2, repo=None, home=None):
         out.append("No frame-time results (`tb-frame-time.json`): the check was not run, or no variant got far enough.")
     out.append("")
 
+    if v2 is not None:
+        out.append("## Scripted interaction")
+        out.append("")
+        out.append("`scripts/tb/interact.py` replays each scenario of `scripts/tb/scenarios/` headless with real clicks and keys; PASS or FAIL per checked step, DONE for a step with nothing to check (a setup step, or a key press whose effect a later step checks). Setup steps that are not clicks (debug teleport, pause, quest globals) are marked in the scenario.")
+        out.append("")
+        if v2.get("interact"):
+            out.extend(interaction_lines(v2["interact"]))
+        else:
+            out.append("No scripted interaction results (`tb-interact.json`): the scenarios were not run.")
+        out.append("")
+        before = v2.get("before_root")
+        if before:
+            old = frame_time.load_results(before, conf)
+            if old:
+                out.append("### Frame time of the previous pass")
+                out.append("")
+                out.extend(frame_time.table_rows(old))
+                out.append("")
+
     out.append("## Sheet frames")
     out.append("")
-    for variant, folder in found:
-        text = read_text(os.path.join(folder, "ab-shots", "shots.json"))
-        if text is None:
-            out.append("- %s: no frames taken." % variant["name"])
-            continue
-        try:
-            shots = json.loads(text)
-        except ValueError:
-            out.append("- %s: shots.json unreadable." % variant["name"])
-            continue
-        bad = ["%s (%s)" % (s["id"], s["error"]) for s in shots if not s["file"]]
-        out.append("- %s: %d of %d frames%s" % (
-            variant["name"], len(shots) - len(bad), len(shots), "; missing: " + "; ".join(bad) if bad else "."))
-    out.append("")
-    sheets = [g for g in conf.groups if os.path.isfile(os.path.join(root, "target-b-%s.png" % g))]
-    if sheets:
-        out.append("Side-by-side sheets: " + ", ".join("`target-b-%s.png`" % g for g in sheets) + " (columns: the variants of the group, rows: the viewpoints; rows marked `[fade check]` put the player behind a tall wall or shelf).")
+    if v2 is not None:
+        shots = v2.get("shots") or []
+        for sheet in conf.sheets:
+            path = os.path.join(root, sheet["file"])
+            rows = [x for x in conf.shots if x["sheet"] == sheet["name"]]
+            out.append("- `%s` (%s): %d rows, columns before / after" % (
+                sheet["file"], "made" if os.path.isfile(path) else "NOT MADE", len(rows)))
+            for shot in rows:
+                cells = []
+                for column in tbv2.COLUMNS:
+                    found_shot = [r for r in shots if (r["sheet"], r["id"], r["column"]) == (sheet["name"], shot["id"], column)]
+                    if not found_shot:
+                        cells.append("%s: not taken" % column)
+                    elif found_shot[0]["file"]:
+                        cells.append("%s: frame" % column)
+                    else:
+                        cells.append("%s: empty (%s)" % (column, found_shot[0]["error"]))
+                out.append("  - %s: %s" % (shot["label"], "; ".join(cells)))
         out.append("")
+        out.append("The fade rows put the player behind a tall wall, counter or shelf by a debug teleport to the open hex farthest from the camera near the named reference (the harness's `recentre`, then the Home key), after a pause: the front wall should be dissolved around the figure.")
+        out.append("")
+    else:
+        for variant, folder in found:
+            text = read_text(os.path.join(folder, "ab-shots", "shots.json"))
+            if text is None:
+                out.append("- %s: no frames taken." % variant["name"])
+                continue
+            try:
+                shots = json.loads(text)
+            except ValueError:
+                out.append("- %s: shots.json unreadable." % variant["name"])
+                continue
+            bad = ["%s (%s)" % (s["id"], s["error"]) for s in shots if not s["file"]]
+            out.append("- %s: %d of %d frames%s" % (
+                variant["name"], len(shots) - len(bad), len(shots), "; missing: " + "; ".join(bad) if bad else "."))
+        out.append("")
+        sheets = [g for g in conf.groups if os.path.isfile(os.path.join(root, "target-b-%s.png" % g))]
+        if sheets:
+            out.append("Side-by-side sheets: " + ", ".join("`target-b-%s.png`" % g for g in sheets) + " (columns: the variants of the group, rows: the viewpoints; rows marked `[fade check]` put the player behind a tall wall or shelf).")
+            out.append("")
+
 
     out.append("## Play commands")
     out.append("")
+    if v2 is not None:
+        out.append("The Wave 2A engine draws the backdrops. The classic static camera (the view stays where it is put, it does not follow the player), one command per layer, for its start map; the engine, the Fallout 2 directory, the output directory and the start map come first, the rest goes to the engine. Add `--render-path instanced` to draw the world canvas on the GPU.")
+        out.append("")
+        out.append("```sh")
+        others = []
+        for variant, folder in found:
+            stems = maps_of(folder) or ["<start map>"]
+            out.append("scripts/play.sh %s %s %s %s %s" % (
+                shown(engine, repo, home), play_f2, shown(folder, repo, home), stems[0], PLAY_FLAGS_V2))
+            others.append((variant["name"], stems[1:]))
+        out.append("```")
+        out.append("")
+        for name, rest in others:
+            if rest:
+                out.append("Other maps of `%s` (replace the start map in the command): %s." % (name, ", ".join(rest)))
+        out.append("")
+        return scrub("\n".join(out), repo, home)
     out.append("The Wave 2A engine draws the backdrops (an older engine draws the maps without them). `scripts/play.sh` takes the engine, the Fallout 2 directory, the output directory and the start map, then passes the rest to the engine. Add `--render-path instanced` to draw the world canvas on the GPU (it falls back to the CPU path by itself, and logs why).")
     out.append("")
     out.append("```sh")
@@ -304,6 +546,14 @@ def build(conf, root, engine, f2, play_f2, repo=None, home=None):
     return scrub("\n".join(out), repo, home)
 
 
+def read_json(path):
+    text = read_text(path)
+    try:
+        return json.loads(text) if text else None
+    except ValueError:
+        return None
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--conf", default=tbconf.DEFAULT_CONF)
@@ -311,6 +561,8 @@ def main(argv):
     parser.add_argument("--engine", default=DEFAULT_ENGINE)
     parser.add_argument("--f2", default="", help="shown as $F2_DIR unless under $HOME")
     parser.add_argument("--output")
+    parser.add_argument("--v2", action="store_true", help="the second pass's summary (see build)")
+    parser.add_argument("--before-root", help="--v2: the previous pass's output root")
     args = parser.parse_args(argv[1:])
     conf = tbconf.parse(args.conf)
     play_f2 = '"$F2_DIR"'
@@ -318,7 +570,16 @@ def main(argv):
         home = os.path.expanduser("~")
         if os.path.abspath(args.f2).startswith(home.rstrip("/") + "/"):
             play_f2 = '"%s"' % scrub(os.path.abspath(args.f2))
-    text = build(conf, os.path.abspath(args.root), args.engine, args.f2, play_f2)
+    extras = None
+    if args.v2:
+        root = os.path.abspath(args.root)
+        extras = {"provenance": read_json(os.path.join(root, "tb-provenance.json")),
+                  "interact": read_json(os.path.join(root, "tb-interact.json")) or [],
+                  "shots": read_json(os.path.join(root, "sheet-frames", "shots.json")) or [],
+                  "before_root": os.path.abspath(args.before_root) if args.before_root else None}
+        if extras["provenance"] is None:
+            extras["provenance"] = tbv2.provenance(tbconf.ROOT, os.path.join(tbconf.ROOT, "target/debug/mojave-convert"))
+    text = build(conf, os.path.abspath(args.root), args.engine, args.f2, play_f2, v2=extras)
     path = args.output or os.path.join(args.root, "summary.md")
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)

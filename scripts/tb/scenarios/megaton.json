@@ -1,0 +1,121 @@
+{
+  "variant": "megaton-target-b-single",
+  "layer": "out/target-b-v2/megaton-target-b-single",
+  "map": "megaton.map",
+  "settle": 0,
+  "pause_at_start": true,
+  "steps": [
+    {
+      "name": "talk to Lucas Simms (click)",
+      "do": "click",
+      "target": "editor:LucasSimmsRef",
+      "wait": 400,
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "Simms: friendly reply",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "gvar": "MF_QVAR_DIALOGUEMEGATON_LUCASGREET"
+        }
+      ]
+    },
+    {
+      "name": "Simms: directions",
+      "do": "key",
+      "key": "Digit1"
+    },
+    {
+      "name": "Simms: the clinic",
+      "do": "key",
+      "key": "Digit1"
+    },
+    {
+      "name": "Simms: the clinic again",
+      "do": "key",
+      "key": "Digit1"
+    },
+    {
+      "name": "Simms: the bomb comes up",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "gvar": "MF_QVAR_MS11_BOMBKNOWLEDGE",
+          "to": 1
+        }
+      ]
+    },
+    {
+      "name": "Simms: let's talk about something else",
+      "do": "key",
+      "key": "Digit6",
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "Simms: Let's discuss this bomb",
+      "do": "key",
+      "key": "Digit2",
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "Simms: Don't you think someone should disarm that thing?",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "Simms: I can see about disarming that bomb for you",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "screen": "dialog"
+        },
+        {
+          "gvar": "MF_QVAR_MS11_DISCUSSEDBOMBWITHSIMMS",
+          "to": 1
+        }
+      ]
+    },
+    {
+      "name": "Simms: 100 caps? All right, I'll take a look at it (starts the bomb quest)",
+      "do": "key",
+      "key": "Digit3",
+      "expect": [
+        {
+          "gvar": "MF_QUEST_MS11_*"
+        }
+      ]
+    },
+    {
+      "name": "leave the dialogue",
+      "do": "key",
+      "key": "Escape",
+      "wait": 30,
+      "expect": [
+        {
+          "screen": "map"
+        }
+      ]
+    }
+  ]
+}

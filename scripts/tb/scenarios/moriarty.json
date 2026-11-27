@@ -1,0 +1,88 @@
+{
+  "variant": "megaton-target-b-single",
+  "layer": "out/target-b-v2/megaton-target-b-single",
+  "map": "moriarty.map",
+  "settle": 0,
+  "pause_at_start": true,
+  "steps": [
+    {
+      "name": "the main quest is running (setup)",
+      "do": "set_global",
+      "global": "MF_QUEST_MQ01_FLAGS",
+      "value": 1,
+      "wait": 2
+    },
+    {
+      "name": "recentre beside the bar",
+      "do": "recentre",
+      "hex": 18899
+    },
+    {
+      "name": "talk to Colin Moriarty (click)",
+      "do": "click",
+      "target": "editor:ColinMoriartyRef",
+      "pause": true,
+      "wait": 400,
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "Colin: greeting reply",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "gvar": "MF_QVAR_MQ01_METMORIARTY",
+          "to": 1
+        }
+      ]
+    },
+    {
+      "name": "Colin: Huh? My father and I were born in Vault 101 (the branch with the Speech lie)",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "Colin: My Dad told me we were born in Vault 101",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "Colin: [Speech 30%] I was kidding! (the Speech check)",
+      "do": "key",
+      "key": "Digit1",
+      "expect": [
+        {
+          "screen": "dialog"
+        },
+        {
+          "gvar": "MF_ONCE_TRIED_MEGMORIARTYCHOICE2A*",
+          "to": 1
+        }
+      ]
+    },
+    {
+      "name": "leave the dialogue",
+      "do": "key",
+      "key": "Escape",
+      "expect": [
+        {
+          "screen": "map"
+        }
+      ]
+    }
+  ]
+}

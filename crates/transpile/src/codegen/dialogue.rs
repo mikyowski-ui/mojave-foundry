@@ -279,6 +279,125 @@ impl Gen<'_, '_> {
             .map(|&n| DialoguePlan::part_id(n, 0))
     }
 
+    /// The plan index of a topic this speaker can say, for `Say`.
+    pub fn float_topic_index(&self, topic: &SimId) -> Option<usize> {
+        self.dialogue
+            .as_ref()?
+            .topics
+            .iter()
+            .position(|x| &x.id == topic)
+    }
+
+    /// Whether a call is a `Say` or `SayTo` this speaker floats.
+    pub fn floats_topic(&self, call: &crate::ir::Call) -> bool {
+        let crate::ir::Func::Known(id) = &call.func else {
+            return false;
+        };
+        let topic = match (id.name(), call.args.as_slice()) {
+            ("Say", [crate::ir::Expr::Form(t), ..])
+            | ("SayTo", [_, crate::ir::Expr::Form(t), ..]) => t,
+            _ => return false,
+        };
+        matches!(call.on, None | Some(crate::ir::RefExpr::SelfRef))
+            && self
+                .float_topic_index(&SimId::of(crate::ir::SimKind::Topic, topic))
+                .is_some()
+    }
+
+    /// The `fl_<t>` procedures `Say` and `SayTo` asked for (spec 5.9),
+    /// until none is left: each picks the topic's INFO at run time (`p_<t>`)
+    /// and, for the one chosen, sets its say-once flags and given topics,
+    /// floats its first reply part over the speaker, runs its begin and
+    /// end blocks, and marks the speaker's `SayToDone` blocks due at its
+    /// next turn. Nothing passes: nothing is said and nothing runs.
+    pub fn float_procs(&mut self) {
+        let Some(plan) = self.dialogue.clone() else {
+            return;
+        };
+        let mut done = std::collections::BTreeSet::new();
+        loop {
+            let todo: Vec<usize> = self
+                .pending_floats
+                .iter()
+                .filter(|t| !done.contains(*t))
+                .copied()
+                .collect();
+            if todo.is_empty() {
+                break;
+            }
+            for t in todo {
+                done.insert(t);
+                self.float_topic(&plan, t);
+            }
+        }
+    }
+
+    fn float_topic(&mut self, plan: &DialoguePlan, t: usize) {
+        let mut p = Proc::new(&format!("fl_{}", t + 1));
+        self.scope.temps.clear();
+        let was_float = std::mem::replace(&mut self.scope.in_float, true);
+        let was_section = self.scope.section;
+        let was_owner = self.scope.owner.clone();
+        let chosen = p.temp();
+        p.keep(chosen);
+        p.call(&format!("p_{}", t + 1));
+        p.store_local(chosen);
+        let mut members: Vec<usize> = plan.topics[t].picks.iter().flatten().copied().collect();
+        members.sort_unstable();
+        members.dedup();
+        let end = p.label();
+        for n in members {
+            let info = self.ctx.module.infos[&plan.infos[n].id].clone();
+            self.scope.owner = info.id.form.to_string();
+            let mark = p.mark();
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.fetch_local(chosen);
+                p.push_i(DialoguePlan::ordinal(n));
+                p.binary("eq");
+            });
+            if info.flags.say_once
+                && let Some(g) = self.ctx.numbers.global(&derived::say_once(&info.id))
+            {
+                self.set_global(&mut p, g, 1);
+            }
+            if info.flags.say_once_a_day
+                && let Some(g) = self.ctx.numbers.global(&derived::say_day(&info.id))
+            {
+                self.set_global_with(&mut p, g, |gw, p| gw.game_day(p));
+            }
+            for topic in &info.add_topics {
+                if let Some(g) = self.ctx.numbers.global(&derived::topic_given(&topic.form)) {
+                    self.set_global(&mut p, g, 1);
+                }
+            }
+            self.self_obj(&mut p);
+            self.message_str(&mut p, DialoguePlan::part_id(n, 0));
+            p.push_i(0);
+            p.host(hw::FLOAT_MSG);
+            self.scope.section = Some(Section::Scripts);
+            for block in info.begin.iter().chain(&info.end) {
+                self.block(&mut p, &block.body);
+            }
+            if self.say_done_live {
+                self.set_local_with(&mut p, locals::FLAGS, |_, p| {
+                    p.push_i(locals::FLAGS as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(locals::SAY_DONE);
+                    p.binary("bor");
+                });
+            }
+            self.scope.section = was_section;
+            p.jump(&end);
+            p.place(&next);
+            p.release(mark);
+        }
+        p.place(&end);
+        self.asm.add(p);
+        self.scope.in_float = was_float;
+        self.scope.owner = was_owner;
+    }
+
     /// Jumps to `label` unless INFO `n` can be said now.
     fn passes_false(&mut self, p: &mut Proc, plan: &DialoguePlan, n: usize, label: &str) {
         let info = &self.ctx.module.infos[&plan.infos[n].id];

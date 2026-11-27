@@ -75,11 +75,49 @@
 //! tagging generously costs nothing; floor pixels and kerbs never fade.
 //!
 //! **Colour.** The declutter pass's floor and props tones (when it is on),
-//! then [`BackdropConfig::lighting`] with each pixel's surface (floor
-//! pixels face up and are walkable; an upright pixel's upward normal
-//! component is read from its neighbours' depths), then the palette map
-//! with every index above 228 reserved and ordered dither at absolute map
-//! screen coordinates. A painted pixel is never index 0.
+//! the route tone on floor pixels (below), then [`BackdropConfig::lighting`]
+//! with each pixel's surface (floor pixels face up and are walkable; an
+//! upright pixel's upward normal component is read from its neighbours'
+//! depths), then the palette map with every index above 228 reserved and
+//! ordered dither at absolute map screen coordinates. A painted pixel is
+//! never index 0.
+//!
+//! **Bare shapes.** With [`BackdropConfig::drop_bare_shapes`] (on by
+//! default) every primitive [`crate::is_bare_shape`] finds (no texture, no
+//! shader property, no alpha property, vertex colours) is left out of the
+//! painted meshes before anything else: filler the engine never shows,
+//! such as the apron slab inside a shop front, which the renderer's white
+//! texel would paint as a bright band once the cut opens the shell.
+//!
+//! **Floor-only plane.** With [`BackdropConfig::under_floor`], each window
+//! also keeps every pixel of the floor scene that the floor rule above
+//! makes floor (whether or not the upright scene hides it), coloured by
+//! exactly the floor pipeline (floor tone, route tone, lighting as
+//! [`Surface::FLOOR`], the same palette map and dither at the same
+//! coordinates): [`crate::BackdropStatics::under_floor`]. Where the floor
+//! is the visible surface the two planes hold the same index.
+//!
+//! **Local floor.** With [`BackdropConfig::floor_field`] (and with a
+//! corridor clearance, [`crate::RouteTone::clearance_cut_z`]) the cut of
+//! a reference is no longer one height: at every corner `p` of its
+//! triangles it is `min(F(p) + ceiling_cut_z, caps)`, `F(p)` the field's
+//! floor under `p` (the reference's own ground where the field has none),
+//! the caps the interior's own cut height and a shell cut, and over a
+//! corridor hex at most `F(p) + clearance_cut_z`. A triangle reaching above
+//! the lowest cut near its corners is halved along its longest edge while
+//! that edge is longer than two field cells (one floor square without a
+//! field), then clipped along the line where its height meets the cut.
+//! Splits are then made per reference, not shared.
+//!
+//! **Routes.** With [`BackdropConfig::routes`] ([`crate::RouteTone`]),
+//! floor pixels take `foundry_render::Walkway`'s tone at the corridor
+//! weight of their surface point (full on a corridor hex, falling softly
+//! to nothing about one and a half hexes past its edge; calmer and darker
+//! away from it), and an upright pixel standing on the camera's side of a
+//! corridor hex (the hex under the pixel on screen, or a walker box over
+//! the pixel, belongs to a corridor hex numbered at most its group hex)
+//! gets the fade bit whatever its height. Threshold hexes take the
+//! corridor's tone and are not faded in front of.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -97,7 +135,7 @@ use crate::slice::{
 };
 use crate::{
     BackdropConfig, BackdropStatics, BackdropStats, Class, Role, SkipReason, Skipped, SliceError,
-    Sliced, SlicerConfig,
+    Sliced, SlicerConfig, UnderFloor,
 };
 
 /// Two depths (metres along the view) of one surface.
@@ -215,12 +253,63 @@ pub(crate) fn paint(
         })
         .count();
 
-    // The meshes, in prepared order.
-    let shared: Vec<&StaticMesh> = prepared
+    // The meshes, in prepared order, less their bare shapes.
+    let prepared_meshes: Vec<&StaticMesh> = prepared
         .meshes
         .values()
         .filter_map(|m| m.as_ref().ok().map(|(mesh, _)| mesh))
         .collect();
+    let cleaned: Vec<Option<StaticMesh>> = prepared_meshes
+        .iter()
+        .map(|m| {
+            (settings.drop_bare_shapes && m.primitives.iter().any(crate::is_bare_shape)).then(
+                || StaticMesh {
+                    primitives: m
+                        .primitives
+                        .iter()
+                        .filter(|p| !crate::is_bare_shape(p))
+                        .cloned()
+                        .collect(),
+                    collision: m.collision.clone(),
+                    skipped_blocks: m.skipped_blocks.clone(),
+                },
+            )
+        })
+        .collect();
+    let shared: Vec<&StaticMesh> = prepared_meshes
+        .iter()
+        .zip(&cleaned)
+        .map(|(m, c)| c.as_ref().unwrap_or(m))
+        .collect();
+    // The local floor's cut and the corridor clearance (module notes,
+    // "Local floor").
+    let corridor: Option<Vec<bool>> = settings.routes.as_ref().map(|r| {
+        let mut v = vec![false; HEXES];
+        for &h in &r.corridor_hexes {
+            if let Some(slot) = usize::try_from(h).ok().and_then(|h| v.get_mut(h)) {
+                *slot = true;
+            }
+        }
+        v
+    });
+    let clearance = settings.routes.as_ref().and_then(|r| r.clearance_cut_z);
+    let field = settings.floor_field.as_ref();
+    let field_mode = field.is_some() || clearance.is_some();
+    let max_edge = match field {
+        Some(f) => 2.0 * f.cell_size,
+        None => projection.tile_units(),
+    };
+    let on_corridor = |x: f32, y: f32| -> bool {
+        let Some(c) = &corridor else {
+            return false;
+        };
+        let st = plane.tile_of_source([f64::from(x), f64::from(y)]);
+        let g = projection.screen([st[0] as f32, st[1] as f32, 0.0]);
+        hex::pick([f64::from(g[0]), f64::from(g[1])])
+            .and_then(|h| usize::try_from(h).ok())
+            .and_then(|h| c.get(h).copied())
+            .unwrap_or(false)
+    };
     let shared_index: BTreeMap<&str, usize> = prepared
         .meshes
         .iter()
@@ -230,7 +319,7 @@ pub(crate) fn paint(
         .map(|(i, k)| (k, i))
         .collect();
     let mut owned: Vec<StaticMesh> = Vec::new();
-    let mut splits: BTreeMap<(RenderKey, [u32; 4]), SplitParts> = BTreeMap::new();
+    let mut splits: BTreeMap<(RenderKey, [u32; 7]), SplitParts> = BTreeMap::new();
     let mut test = WireTest {
         renderer: &mut *renderer,
         verdicts: BTreeMap::new(),
@@ -256,6 +345,7 @@ pub(crate) fn paint(
             continue;
         };
         let mesh = shared[mesh_index];
+        stats.bare_shapes += usize::from(cleaned[mesh_index].is_some());
         let look = slice::look_of(prepared, i, class, config, textures, projection, &mut test);
         if look & LOOK_WIRE != 0 {
             report.wire_props += 1;
@@ -298,6 +388,24 @@ pub(crate) fn paint(
         if let (Some(c), Some(Some(shell))) = (cut, decision.map(|(_, d)| d.cuts[i])) {
             cut = Some(c.min(shell));
         }
+        // With the local floor or a corridor clearance, the cut varies over
+        // the reference: measured from the field under each corner, the
+        // ceiling term replaced, the constant terms (the interior's own
+        // cut height, a shell cut) kept as caps.
+        let surface = (field_mode && (cut.is_some() || (clearance.is_some() && cuts))).then(|| {
+            let ceiling = match interior {
+                Some(indoors) => settings.ceiling_cut_z.unwrap_or(indoors.cut_height),
+                None => settings.ceiling_cut_z.unwrap_or(f32::INFINITY),
+            };
+            let mut cap = f32::INFINITY;
+            if let Some(indoors) = interior {
+                cap = cap.min(indoors.cut_height);
+            }
+            if let Some(Some(shell)) = decision.map(|(_, d)| d.cuts[i]) {
+                cap = cap.min(shell);
+            }
+            (ceiling, cap)
+        });
         let band = match interior {
             Some(indoors) => indoors.floor_band,
             None => band_outdoors,
@@ -306,17 +414,27 @@ pub(crate) fn paint(
         // Rounded to a unit, as an interior render key's lift is, so that
         // references standing alike share one split.
         let lift = (z - cut_floor).round();
-        let parts = if look & LOOK_WIRE != 0 {
-            // Wire props are drawn whole: none of their lattice is floor.
-            (Some(MeshAt::Shared(mesh_index)), None, [0; 3])
-        } else {
+        // Wire props (fences, cables, lattices): none of their lattice is
+        // floor, but the ceiling cut takes them as it takes any upright
+        // geometry (a fence on a deck, a cable over a street).
+        let wire = look & LOOK_WIRE != 0;
+        let split_band = if wire { [f32::INFINITY; 2] } else { band };
+        let parts = {
+            // A varying cut depends on where the reference stands.
+            let at = match surface {
+                Some(_) => [x.to_bits(), y.to_bits(), z.to_bits()],
+                None => [0; 3],
+            };
             let split_key = (
                 key.clone(),
                 [
                     lift.to_bits(),
                     cut.unwrap_or(f32::INFINITY).to_bits(),
-                    band[0].to_bits(),
-                    band[1].to_bits(),
+                    split_band[0].to_bits(),
+                    split_band[1].to_bits(),
+                    at[0],
+                    at[1],
+                    at[2],
                 ],
             );
             match splits.get(&split_key) {
@@ -325,7 +443,7 @@ pub(crate) fn paint(
                     let slice_settings = InteriorSlice {
                         floor_z: 0.0,
                         cut_height: cut.unwrap_or(f32::INFINITY),
-                        floor_band: band,
+                        floor_band: split_band,
                         hang_clearance: f32::INFINITY,
                     };
                     // Indoors, the storey below this one's floor band is
@@ -335,15 +453,46 @@ pub(crate) fn paint(
                         Some(_) => band[0],
                         None => f32::NEG_INFINITY,
                     };
-                    let s = interior::split_between(
-                        mesh,
-                        &key.base_matrix(config),
-                        lift,
-                        &slice_settings,
-                        config.floor_min_up,
-                        cut.unwrap_or(f32::INFINITY),
-                        below,
-                    );
+                    let s = match surface {
+                        None => interior::split_between(
+                            mesh,
+                            &key.base_matrix(config),
+                            lift,
+                            &slice_settings,
+                            config.floor_min_up,
+                            cut.unwrap_or(f32::INFINITY),
+                            below,
+                        ),
+                        Some((ceiling, cap)) => {
+                            let cut_at = |p: [f32; 3]| -> [f32; 2] {
+                                let (wx, wy) = (p[0] + x, p[1] + y);
+                                let local = field
+                                    .and_then(|f| f.height(wx, wy))
+                                    .map_or(0.0, |h| h - cut_floor);
+                                let c = cap.min(local + ceiling);
+                                match clearance {
+                                    Some(clear) if on_corridor(wx, wy) => {
+                                        let c = c.min(local + clear);
+                                        [c, c]
+                                    }
+                                    Some(clear) => [c, c.min(local + clear)],
+                                    None => [c, c],
+                                }
+                            };
+                            let s = interior::split_by_surface(
+                                mesh,
+                                &key.base_matrix(config),
+                                lift,
+                                &slice_settings,
+                                config.floor_min_up,
+                                &cut_at,
+                                max_edge,
+                                below,
+                            );
+                            stats.field_splits += s.subdivided_triangles;
+                            s
+                        }
+                    };
                     let counts = [s.floor_triangles, s.cut_triangles, s.ceiling_triangles];
                     let whole =
                         s.floor.is_none() && s.cut_triangles == 0 && s.ceiling_triangles == 0;
@@ -592,6 +741,11 @@ pub(crate) fn paint(
         v
     });
     let grid = Grid::new(plane);
+    let route_rules = settings
+        .routes
+        .as_ref()
+        .filter(|r| !r.is_identity())
+        .map(|r| RouteRules::new(r, plane));
     let rules = Rules {
         projection,
         grid: &grid,
@@ -605,6 +759,8 @@ pub(crate) fn paint(
         walker_box: config.walker_box.map(i64::from),
         tones: decision.map(|(profile, _)| (profile.tones.floor, profile.tones.props)),
         lighting: settings.lighting,
+        under: settings.under_floor,
+        route: route_rules.as_ref(),
     };
     let palette = inputs.map.capped(LAST_STATIC_INDEX)?;
     let dither = Dither::Ordered {
@@ -639,6 +795,7 @@ pub(crate) fn paint(
             depth: Vec::new(),
             fade: Vec::new(),
             wall_hexes,
+            under_floor: settings.under_floor.then(UnderFloor::default),
             stats,
         });
         return Ok(());
@@ -647,6 +804,11 @@ pub(crate) fn paint(
     let mut colour = vec![0u8; cw * ch];
     let mut depth = vec![0u16; cw * ch];
     let mut fade = vec![0u8; cw * ch];
+    let mut under = if settings.under_floor {
+        vec![0u8; cw * ch]
+    } else {
+        Vec::new()
+    };
     let side = i64::from(config.render_tile.clamp(1, foundry_render::MAX_WINDOW_SIDE));
     let mut wy = rect[1];
     while wy < rect[3] {
@@ -708,12 +870,34 @@ pub(crate) fn paint(
                         fade[dst + k] = window.fade[src + k];
                     }
                 }
+                if let Some(rgba) = &window.under {
+                    let indexed = quantize::quantize_at(
+                        rgba,
+                        ww as u32,
+                        wh as u32,
+                        &palette,
+                        dither,
+                        [wx as i32, wy as i32],
+                    )?;
+                    for row in 0..wh as usize {
+                        let src = row * ww as usize;
+                        let dst = (wy - rect[1]) as usize * cw + row * cw + (wx - rect[0]) as usize;
+                        for k in 0..ww as usize {
+                            if rgba[(src + k) * 4 + 3] != 0 {
+                                under[dst + k] = indexed[src + k];
+                            }
+                        }
+                    }
+                }
             }
             wx += ww;
         }
         wy += wh;
     }
 
+    let under_floor = settings
+        .under_floor
+        .then(|| crop_under(&under, cw, ch, [rect[0], rect[1]]));
     // Crop to what was painted.
     let mut bbox = [usize::MAX, usize::MAX, 0, 0];
     for y in 0..ch {
@@ -737,6 +921,7 @@ pub(crate) fn paint(
             depth: Vec::new(),
             fade: Vec::new(),
             wall_hexes,
+            under_floor,
             stats,
         }
     } else {
@@ -760,11 +945,44 @@ pub(crate) fn paint(
             depth,
             fade: crop(&fade),
             wall_hexes,
+            under_floor,
             stats,
         }
     };
     sliced.backdrop = Some(statics);
     Ok(())
+}
+
+/// The floor-only canvas `cw` by `ch` at `origin` cropped to its painted
+/// pixels.
+fn crop_under(under: &[u8], cw: usize, ch: usize, origin: [i64; 2]) -> UnderFloor {
+    let mut bbox = [usize::MAX, usize::MAX, 0, 0];
+    for y in 0..ch {
+        for x in 0..cw {
+            if under[y * cw + x] != 0 {
+                bbox = [
+                    bbox[0].min(x),
+                    bbox[1].min(y),
+                    bbox[2].max(x + 1),
+                    bbox[3].max(y + 1),
+                ];
+            }
+        }
+    }
+    if bbox[0] >= bbox[2] {
+        return UnderFloor::default();
+    }
+    UnderFloor {
+        origin: [
+            (origin[0] + bbox[0] as i64) as i32,
+            (origin[1] + bbox[1] as i64) as i32,
+        ],
+        width: (bbox[2] - bbox[0]) as u32,
+        height: (bbox[3] - bbox[1]) as u32,
+        colour: (bbox[1]..bbox[3])
+            .flat_map(|y| under[y * cw + bbox[0]..y * cw + bbox[2]].iter().copied())
+            .collect(),
+    }
 }
 
 /// The mesh a piece points at.
@@ -862,6 +1080,9 @@ struct Rules<'a> {
     walker_box: [i64; 2],
     tones: Option<(foundry_render::Tone, foundry_render::Tone)>,
     lighting: foundry_render::Lighting,
+    /// Make the floor-only plane too.
+    under: bool,
+    route: Option<&'a RouteRules>,
 }
 
 /// One window's result, before quantizing.
@@ -870,6 +1091,57 @@ struct Window {
     rgba: Vec<u8>,
     depth: Vec<u16>,
     fade: Vec<u8>,
+    /// With [`Rules::under`]: the floor-only pixels, RGBA8.
+    under: Option<Vec<u8>>,
+}
+
+/// The route tone's tables (module notes, "Routes").
+struct RouteRules {
+    walkway: foundry_render::Walkway,
+    /// Fade in front of these: the corridor proper, thresholds left out.
+    fades: Vec<bool>,
+}
+
+impl RouteRules {
+    fn new(tone: &crate::RouteTone, plane: &Plane) -> Self {
+        let mut fades = vec![false; HEXES];
+        for &h in &tone.corridor_hexes {
+            if let Ok(h) = usize::try_from(h)
+                && h < HEXES
+            {
+                fades[h] = true;
+            }
+        }
+        RouteRules {
+            walkway: foundry_render::Walkway::new(
+                &tone.corridor_hexes,
+                &tone.threshold_hexes,
+                tone.floor_lift,
+                tone.off_route_calm,
+                |screen| plane.tile_of_screen(screen),
+            ),
+            fades,
+        }
+    }
+
+    fn is(set: &[bool], hex: i32) -> bool {
+        usize::try_from(hex)
+            .ok()
+            .and_then(|h| set.get(h).copied())
+            .unwrap_or(false)
+    }
+
+    /// The walkway tone of a floor colour over ground hex `own` at tile
+    /// point `st`; `None` when it changes nothing.
+    fn tone(&self, rgb: [u8; 3], own: i32, st: [f32; 2]) -> Option<[u8; 3]> {
+        if self.walkway.is_identity() {
+            return None;
+        }
+        let w = self
+            .walkway
+            .weight(own, [f64::from(st[0]), f64::from(st[1])]);
+        self.walkway.apply_rgb(rgb, w)
+    }
 }
 
 /// How an upright pixel found its hex.
@@ -998,9 +1270,9 @@ impl Rules<'_> {
         (n[2] / length) as f32
     }
 
-    /// The smallest walkable hex whose walker box holds each pixel of the
+    /// The smallest hex of `set` whose walker box holds each pixel of the
     /// window `[x, y, w, h]`, `i32::MAX` for none.
-    fn walker_cover(&self, [x, y, w, h]: [i64; 4]) -> Vec<i32> {
+    fn cover_of(&self, set: &[bool], [x, y, w, h]: [i64; 4]) -> Vec<i32> {
         let mut out = vec![i32::MAX; (w * h) as usize];
         if !self.fade {
             return out;
@@ -1008,7 +1280,7 @@ impl Rules<'_> {
         let [bw, bh] = self.walker_box;
         let half = bw / 2;
         for hex in 0..HEXES as i32 {
-            if !self.walk[hex as usize] {
+            if !set[hex as usize] {
                 continue;
             }
             let Some(c) = hex::center(hex) else {
@@ -1032,6 +1304,33 @@ impl Rules<'_> {
         out
     }
 
+    /// Whether a floor-scene surface over ground hex `own` at `height` is
+    /// floor (depth 0).
+    fn floor_here(&self, own: i32, height: f32) -> bool {
+        self.indoors
+            || height <= self.ground_band
+            || (!self.is(self.wall, own) && self.near_open.is_none_or(|v| self.is(v, own)))
+    }
+
+    /// A floor pixel's colour before lighting: the floor tone, then the
+    /// route tone. Counts a route-toned pixel in `toned`.
+    fn floor_rgb(&self, rgb: [u8; 3], own: i32, st: [f32; 2], toned: &mut u64) -> [u8; 3] {
+        let rgb = match self.tones {
+            Some((floor_tone, _)) => floor_tone.apply_rgb(rgb),
+            None => rgb,
+        };
+        match self.route {
+            Some(route) => match route.tone(rgb, own, st) {
+                Some(out) => {
+                    *toned += 1;
+                    out
+                }
+                None => rgb,
+            },
+            None => rgb,
+        }
+    }
+
     /// Decides every pixel of the window `[x, y, w, h]` from the two layers
     /// rendered over it with a one pixel margin.
     fn window(
@@ -1047,10 +1346,16 @@ impl Rules<'_> {
             rgba: vec![0; n * 4],
             depth: vec![0; n],
             fade: vec![0; n],
+            under: self.under.then(|| vec![0; n * 4]),
         };
         let mut surfaces = vec![Surface::WALL; n];
-        let cover = self.walker_cover([x, y, w, h]);
+        let cover = self.cover_of(self.walk, [x, y, w, h]);
+        let corridor_cover = self
+            .route
+            .filter(|r| r.fades.iter().any(|f| *f))
+            .map(|r| self.cover_of(&r.fades, [x, y, w, h]));
         let storey = self.projection.storey_units();
+        let mut toned = 0u64;
         for j in 0..h as usize {
             for i in 0..w as usize {
                 let local = (j + 1) * bw + i + 1;
@@ -1058,6 +1363,23 @@ impl Rules<'_> {
                 let (df, du) = (floor.depth[local], upright.depth[local]);
                 let f_on = floor.rgba[local * 4 + 3] != 0;
                 let u_on = upright.rgba[local * 4 + 3] != 0;
+                let q = [(x + i as i64) as f32 + 0.5, (y + j as i64) as f32 + 0.5];
+                // The floor-only plane: the floor scene's own pixel, when
+                // it is floor, coloured as the visible floor would be.
+                let mut under_floor: Option<[u8; 3]> = None;
+                if f_on && let Some(buffer) = &mut out.under {
+                    let ste = self.projection.unproject(q, df);
+                    if let Some((own, _)) = self.ground_hex([ste[0], ste[1]])
+                        && self.floor_here(own, ste[2] * storey)
+                    {
+                        let rgb = [0, 1, 2].map(|k| floor.rgba[local * 4 + k]);
+                        let mut quiet = 0;
+                        let rgb = self.floor_rgb(rgb, own, [ste[0], ste[1]], &mut quiet);
+                        buffer[at * 4..at * 4 + 3].copy_from_slice(&rgb);
+                        buffer[at * 4 + 3] = 255;
+                        under_floor = Some(rgb);
+                    }
+                }
                 let use_floor = match (f_on, u_on) {
                     (false, false) => continue,
                     (true, false) => true,
@@ -1069,23 +1391,31 @@ impl Rules<'_> {
                 } else {
                     (upright, du)
                 };
-                let q = [(x + i as i64) as f32 + 0.5, (y + j as i64) as f32 + 0.5];
                 let ste = self.projection.unproject(q, d);
                 let height = ste[2] * storey;
                 let Some((own, clamped)) = self.ground_hex([ste[0], ste[1]]) else {
                     stats.dropped_pixels += 1;
                     continue;
                 };
-                let is_floor = use_floor
-                    && (self.indoors
-                        || height <= self.ground_band
-                        || (!self.is(self.wall, own)
-                            && self.near_open.is_none_or(|v| self.is(v, own))));
+                let is_floor = use_floor && self.floor_here(own, height);
                 let rgb = [0, 1, 2].map(|k| layer.rgba[local * 4 + k]);
-                let rgb = match self.tones {
-                    Some((floor_tone, _)) if is_floor => floor_tone.apply_rgb(rgb),
-                    Some((_, props)) => props.apply_rgb(rgb),
-                    None => rgb,
+                let rgb = if is_floor {
+                    match under_floor {
+                        // The same pixel, already coloured.
+                        Some(rgb) => {
+                            toned += u64::from(
+                                self.route
+                                    .is_some_and(|r| r.tone(rgb, own, [ste[0], ste[1]]).is_some()),
+                            );
+                            rgb
+                        }
+                        None => self.floor_rgb(rgb, own, [ste[0], ste[1]], &mut toned),
+                    }
+                } else {
+                    match self.tones {
+                        Some((_, props)) => props.apply_rgb(rgb),
+                        None => rgb,
+                    }
                 };
                 out.rgba[at * 4..at * 4 + 3].copy_from_slice(&rgb);
                 out.rgba[at * 4 + 3] = 255;
@@ -1107,17 +1437,36 @@ impl Rules<'_> {
                 } else {
                     Surface::structure(self.up_at(upright, bw, bh, local, q))
                 };
-                if self.fade && height > self.kerb {
-                    let over = hex::pick([f64::from(q[0]), f64::from(q[1])])
-                        .is_some_and(|g| self.is(self.walk, g));
-                    if over || cover[at] < group {
-                        out.fade[at] = 1;
-                        stats.faded_pixels += 1;
+                if self.fade {
+                    let picked = hex::pick([f64::from(q[0]), f64::from(q[1])]);
+                    if height > self.kerb {
+                        let over = picked.is_some_and(|g| self.is(self.walk, g));
+                        if over || cover[at] < group {
+                            out.fade[at] = 1;
+                            stats.faded_pixels += 1;
+                        }
+                    }
+                    // In front of a corridor (on the camera's side of it):
+                    // always faded, whatever its height.
+                    if out.fade[at] == 0
+                        && let (Some(route), Some(corridor_cover)) = (self.route, &corridor_cover)
+                    {
+                        let over =
+                            picked.is_some_and(|g| g <= group && RouteRules::is(&route.fades, g));
+                        if over || corridor_cover[at] <= group {
+                            out.fade[at] = 1;
+                            stats.faded_pixels += 1;
+                            stats.corridor_faded_pixels += 1;
+                        }
                     }
                 }
             }
         }
+        stats.route_toned_pixels += toned;
         self.lighting.apply_with(&mut out.rgba, |k| surfaces[k]);
+        if let Some(buffer) = &mut out.under {
+            self.lighting.apply(buffer, Surface::FLOOR);
+        }
         out
     }
 }
@@ -1151,6 +1500,8 @@ pub(crate) mod rules {
             walker_box: [48, 80],
             tones: None,
             lighting: foundry_render::Lighting::IDENTITY,
+            under: false,
+            route: None,
         };
         let (own, _) = rules.ground_hex(st)?;
         Some(rules.group(own, st))

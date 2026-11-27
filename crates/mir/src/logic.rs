@@ -750,6 +750,29 @@ impl Records {
         Ok(out)
     }
 
+    /// Every form some script names (`SCRO`, any owner), placed reference
+    /// or not, sorted: the item an ID check counts, the base a script
+    /// spawns. Read by the declutter pass, which keeps a cheap item whose
+    /// base a script names.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors, and [`MirError::MissingTable`] on an older file.
+    pub fn script_named_forms(&self) -> Result<BTreeSet<FormKey>, MirError> {
+        self.require("script_refs")?;
+        let mut statement = self
+            .connection()
+            .prepare("SELECT DISTINCT form FROM script_refs")?;
+        let rows = statement.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = BTreeSet::new();
+        for row in rows {
+            if let Some(f) = form(Some(row?)) {
+                out.insert(f);
+            }
+        }
+        Ok(out)
+    }
+
     /// Everything that points at a placed reference, over the whole plugin
     /// list, sorted: quest objective targets, script reference lists,
     /// conditions run on a reference, linked references, enable parents

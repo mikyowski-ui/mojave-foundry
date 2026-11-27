@@ -484,6 +484,24 @@ enum Probe {
     },
     /// Open a Fallout 2 install and read its palette.
     F2 { dir: PathBuf },
+    /// Every object of a written map as the engine's pick test sees it
+    /// over its painted backdrop: covered pixels, wall blockers around it,
+    /// whether a neighbour is open and reached, and a pixel to click.
+    Picks {
+        /// The Fallout 2 install (its master.dat and critter.dat).
+        #[arg(long)]
+        f2: PathBuf,
+        /// The mod layer directory (the one holding vault-mod.toml).
+        layer: PathBuf,
+        /// The map's file name under maps/.
+        map: String,
+        /// One JSON object per line instead of a table.
+        #[arg(long)]
+        json: bool,
+        /// A hex of the map's elevation to route from (JSON `route`).
+        #[arg(long)]
+        from: Option<i32>,
+    },
     /// Read a map of a written mod layer and report what a walker can
     /// reach from its entry hex, with waypoints to every exit.
     Walk {
@@ -752,6 +770,13 @@ fn run(cli: Cli) -> Result<(), String> {
             cells,
         }) => probe::esm(&plugin, &cell, &cells),
         Command::Probe(Probe::F2 { dir }) => probe::f2(&dir),
+        Command::Probe(Probe::Picks {
+            f2,
+            layer,
+            map,
+            json,
+            from,
+        }) => mojave_convert::picks::picks(&f2, &layer, &map, json, from),
         Command::Probe(Probe::Walk {
             layer,
             map,

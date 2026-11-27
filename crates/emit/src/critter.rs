@@ -493,3 +493,200 @@ pub fn still_frm(source: &FrmSpec) -> Result<FrmSpec, EmitError> {
         directions,
     })
 }
+
+// ---------------------------------------------------------------------
+// Creatures: a source creature record's figures as a fighting critter.
+
+/// What a source creature record says that a Fallout 2 critter prototype
+/// can use, after its templates (the actor document's `creature` facts,
+/// health and level, and its skeleton's folder).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CreatureStats {
+    /// The source's creature type: 0 animal, 1 mutated animal, 2 mutated
+    /// insect, 3 abomination, 4 super mutant, 5 feral ghoul, 6 robot,
+    /// 7 giant.
+    pub creature_type: u8,
+    /// The skeleton's folder name, lowercase (`protectron`, `dog`): the
+    /// kind of beast, for the kill category.
+    pub folder: String,
+    /// Base health.
+    pub health: i32,
+    /// Level (the minimum for a level relative to the player's).
+    pub level: i32,
+    /// Unarmed damage per blow.
+    pub damage: i32,
+    /// The seven primary attributes, 1 to 10.
+    pub attributes: [u8; 7],
+    /// Combat skill, 0 to 100.
+    pub combat_skill: u8,
+}
+
+/// Body type 1, quadruped: cannot open doors (SPEC-003 §2.4).
+pub const BODY_QUADRUPED: i32 = 1;
+
+/// The body type of a creature: robotic for a robot, quadruped for the
+/// animals and insects, biped for the rest (super mutants, ghouls,
+/// abominations, giants).
+pub fn creature_body(creature_type: u8) -> i32 {
+    match creature_type {
+        6 => crate::proto::BODY_ROBOTIC,
+        0..=2 => BODY_QUADRUPED,
+        _ => crate::proto::BODY_BIPED,
+    }
+}
+
+/// The Fallout 2 kill category of a creature (`proto.msg` 1450 + n): by
+/// the kind its skeleton's folder names first (dog 11, brahmin 5,
+/// scorpion 6, rat 7, floater 8, centaur 9, mantis 12, deathclaw 13,
+/// plant 14, gecko 15, alien 16, ant 17), else by its creature type
+/// (robot 10, super mutant and giant 3, ghoul 4, insect 17, abomination
+/// 13, any other animal 7).
+pub fn creature_kill_category(creature_type: u8, folder: &str) -> i32 {
+    let folder = folder.to_ascii_lowercase();
+    const BY_FOLDER: [(&str, i32); 13] = [
+        ("dog", 11),
+        ("brahmin", 5),
+        ("scorpion", 6),
+        ("rat", 7),
+        ("floater", 8),
+        ("centaur", 9),
+        ("mantis", 12),
+        ("deathclaw", 13),
+        ("plant", 14),
+        ("spore", 14),
+        ("gecko", 15),
+        ("alien", 16),
+        ("ant", 17),
+    ];
+    if let Some((_, kill)) = BY_FOLDER.iter().find(|(word, _)| folder.contains(word)) {
+        return *kill;
+    }
+    match creature_type {
+        6 => 10,
+        4 | 7 => 3,
+        5 => 4,
+        2 => 17,
+        3 => 13,
+        _ => 7,
+    }
+}
+
+/// A creature's critter flags: it cannot be stolen from, does not drop
+/// its weapon (a robot's laser, a claw) and does not age; a robot does not
+/// heal by itself either.
+pub fn creature_flags(creature_type: u8) -> vault_formats::pro::CritterFlags {
+    use vault_formats::pro::CritterFlags as F;
+    let mut bits = F::NO_STEAL.0 | F::NO_DROP.0 | F::NO_AGE.0;
+    if creature_type == 6 {
+        bits |= F::NO_HEAL.0;
+    }
+    F(bits)
+}
+
+/// Experience a creature of `level` gives its killer: 10 a level (a
+/// clean-room default; the source computes it at run time).
+pub fn creature_experience(level: i32) -> i32 {
+    level.max(1) * 10
+}
+
+/// A creature as a fighting critter of AI packet `ai_packet` and team
+/// `team`: its attributes as SPECIAL (clamped to 1 to 10), its health as
+/// the target maximum hit points, its unarmed damage as the target melee
+/// damage, its combat skill as the target of every fighting skill (small,
+/// big and energy guns, unarmed, melee, throwing; never below the
+/// untrained base), body, kill category, flags and experience as
+/// [`creature_body`], [`creature_kill_category`], [`creature_flags`] and
+/// [`creature_experience`] say. Write it with
+/// [`crate::fighter_prototype`].
+pub fn creature_fighter(stats: &CreatureStats, ai_packet: i32, team: i32) -> crate::FighterSpec {
+    use crate::items::Skill;
+    let special = stats.attributes.map(|a| i32::from(a).clamp(1, 10));
+    let critter = crate::CritterSpec {
+        hit_points: stats.health.max(1),
+        ai_packet,
+        team,
+        special,
+        female: false,
+        age: 25,
+        experience: creature_experience(stats.level),
+        body: creature_body(stats.creature_type),
+        kill_category: Some(creature_kill_category(stats.creature_type, &stats.folder)),
+    };
+    let mut spec = crate::FighterSpec::new(critter);
+    spec.melee_damage = Some(stats.damage.max(0));
+    let skill = i32::from(stats.combat_skill).clamp(0, 200);
+    for fighting in [
+        Skill::SmallGuns,
+        Skill::BigGuns,
+        Skill::EnergyWeapons,
+        Skill::Unarmed,
+        Skill::MeleeWeapons,
+        Skill::Throwing,
+    ] {
+        spec.skills[fighting.index()] = Some(skill.max(fighting.base(special)));
+    }
+    spec.flags = creature_flags(stats.creature_type);
+    spec
+}
+
+#[cfg(test)]
+mod creature_tests {
+    use super::*;
+
+    fn robot() -> CreatureStats {
+        CreatureStats {
+            creature_type: 6,
+            folder: "tinbot".to_owned(),
+            health: 75,
+            level: 3,
+            damage: 2,
+            attributes: [6, 5, 7, 1, 3, 4, 0],
+            combat_skill: 50,
+        }
+    }
+
+    #[test]
+    fn a_robot_is_a_robotic_robot_that_does_not_heal() {
+        let spec = creature_fighter(&robot(), 7, 4);
+        assert_eq!(spec.critter.body, crate::proto::BODY_ROBOTIC);
+        assert_eq!(spec.critter.kill_category(), 10);
+        assert_eq!(spec.critter.special, [6, 5, 7, 1, 3, 4, 1]);
+        assert_eq!(spec.critter.hit_points, 75);
+        assert_eq!(spec.critter.experience, 30);
+        assert_eq!(spec.melee_damage, Some(2));
+        assert_eq!(
+            spec.skills[crate::items::Skill::EnergyWeapons.index()],
+            Some(50)
+        );
+        // The unarmed base (65 + (AG + ST) / 2 = 70) is above the source's 50.
+        assert_eq!(spec.skills[crate::items::Skill::Unarmed.index()], Some(70));
+        let flags = spec.flags.0;
+        assert_ne!(flags & vault_formats::pro::CritterFlags::NO_HEAL.0, 0);
+        assert_ne!(flags & vault_formats::pro::CritterFlags::NO_STEAL.0, 0);
+    }
+
+    #[test]
+    fn beasts_are_quadrupeds_named_by_their_folder() {
+        assert_eq!(creature_body(0), BODY_QUADRUPED);
+        assert_eq!(creature_body(4), crate::proto::BODY_BIPED);
+        assert_eq!(creature_kill_category(0, "Dog"), 11);
+        assert_eq!(creature_kill_category(2, "radroach"), 17);
+        assert_eq!(creature_kill_category(5, "feralghoul"), 4);
+        assert_eq!(creature_kill_category(0, "beast"), 7);
+        let spec = creature_fighter(
+            &CreatureStats {
+                creature_type: 0,
+                folder: "dog".to_owned(),
+                health: 0,
+                ..robot()
+            },
+            1,
+            2,
+        );
+        assert_eq!(spec.critter.hit_points, 1);
+        assert_eq!(
+            spec.flags.0 & vault_formats::pro::CritterFlags::NO_HEAL.0,
+            0
+        );
+    }
+}

@@ -246,6 +246,10 @@ pub struct SliceSpec {
     /// `render_target = "backdrop"`. `--backdrop KEY=VALUE` wins key by key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop: Option<crate::target_b::BackdropSpec>,
+    /// `[routes]`: coherent routes and their tint (`crate::target_b`),
+    /// allowed under either render target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routes: Option<crate::target_b::RoutesSpec>,
     /// `[[districts]]` (`[[maps.districts]]` in a layer's `[[maps]]`
     /// entry): the maps this map's ground is split into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -337,6 +341,7 @@ impl Default for SliceSpec {
             readability: None,
             render_target: None,
             backdrop: None,
+            routes: None,
             districts: None,
             split: None,
             district_margin_hexes: None,

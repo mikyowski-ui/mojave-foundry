@@ -686,6 +686,20 @@ pub fn critter_prototype(common: ProtoCommon, spec: &CritterSpec) -> Result<Prot
     ))
 }
 
+/// `prototype` with the use flag (`0x800`) added: the engine offers Use on
+/// a scenery object only with it (a terminal, a scripted activator).
+pub fn with_use(mut prototype: Prototype) -> Prototype {
+    prototype.extended = ExtendedFlags(prototype.extended.0 | ExtendedFlags::USE.0);
+    prototype
+}
+
+/// `prototype` with the talk flag (`0x4000`) added: the engine offers Talk
+/// on a critter only with it; without it a click opens the steal screen.
+pub fn with_talk(mut prototype: Prototype) -> Prototype {
+    prototype.extended = ExtendedFlags(prototype.extended.0 | ExtendedFlags::TALK.0);
+    prototype
+}
+
 /// Refuse a prototype the parser would read back differently, or would
 /// not read: a PID whose category is not the record's, list position 0
 /// (other than the player PID), a data variant of another category, and

@@ -17,6 +17,7 @@
 //! `codegen`, tasks T5, T6, T8) sit beside these and take a [`ir::Module`].
 //! Malformed source never stops a build: it is a diagnostic.
 
+pub mod actor_state;
 pub mod build;
 pub mod codegen;
 pub mod cond;

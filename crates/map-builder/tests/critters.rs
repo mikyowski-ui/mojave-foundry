@@ -678,3 +678,140 @@ fn a_build_without_critters_has_not_moved() {
     assert!(built.report.critters.is_empty() && built.report.critter_sets.is_empty());
     assert_eq!(built.report.critter_ai_packet, None);
 }
+
+#[test]
+fn a_robot_creature_is_placed_with_its_own_figures_and_may_start_knocked_out() {
+    use emit::critter::{CreatureStats, creature_fighter};
+    let mut scene = populated();
+    // A robot beside the townsfolk, with a stand, a walk and a hit only (no
+    // human placeholder is assumed), started switched off.
+    scene.critter_art.push(sprite_set("tinbot", 9));
+    let robot_art = scene.critter_art.len() - 1;
+    let frame = scene.frame();
+    let at = hex_point(&frame, hex_at(&frame, 52.0, 48.0));
+    let mut robot = critter(robot_art, "synthetic.esm:00a1ff", "Protectron", at, 1.0);
+    robot.hit_points = 75;
+    scene.critters.push(robot);
+    let stats = CreatureStats {
+        creature_type: 6,
+        folder: "protectron".into(),
+        health: 75,
+        level: 3,
+        damage: 4,
+        attributes: [6, 5, 7, 1, 3, 4, 1],
+        combat_skill: 50,
+    };
+    // Its own packet and team are replaced by the layer's (keep_ai off).
+    let fighter = creature_fighter(&stats, 77, 5);
+    scene.options.creatures.insert(
+        "synthetic.esm:00a1ff".into(),
+        map_builder::Creature {
+            fighter: fighter.clone(),
+            keep_ai: false,
+        },
+    );
+    scene
+        .options
+        .knocked_out
+        .insert("synthetic.esm:00a1ff".into());
+    let built = build_map(&scene.input()).unwrap();
+    let report = &built.report;
+    assert_eq!(report.critters.len(), 5);
+    let placed = report
+        .critters
+        .iter()
+        .find(|c| c.reference == "synthetic.esm:00a1ff")
+        .unwrap();
+    // Its own prototype, distinct from every person's.
+    assert!(
+        report
+            .critters
+            .iter()
+            .filter(|c| c.pid == placed.pid)
+            .count()
+            == 1
+    );
+    let vfs = mounted(&built.layer, &scene.base);
+    let prototype = vault_formats::Prototype::parse_for(
+        &vfs.read(&format!("proto/critters/{:08}.pro", placed.pid & 0xff_ffff))
+            .unwrap(),
+        GameProfile::Fallout2,
+    )
+    .unwrap();
+    let PrototypeData::Critter(data) = &prototype.data else {
+        panic!("a critter prototype")
+    };
+    assert_eq!(data.body, emit::proto::BODY_ROBOTIC);
+    assert_eq!(data.kill_category, 10, "robot");
+    assert_eq!((data.ai, data.team), (3, DEFAULT_CRITTER_TEAM));
+    assert_ne!(
+        data.flags.0 & vault_formats::pro::CritterFlags::NO_HEAL.0,
+        0
+    );
+    assert_eq!(data.experience, 30);
+    // A person keeps the human prototype.
+    let person = &report.critters[0];
+    let human = vault_formats::Prototype::parse_for(
+        &vfs.read(&format!("proto/critters/{:08}.pro", person.pid & 0xff_ffff))
+            .unwrap(),
+        GameProfile::Fallout2,
+    )
+    .unwrap();
+    let PrototypeData::Critter(human) = &human.data else {
+        panic!("a critter prototype")
+    };
+    assert_eq!(human.body, emit::proto::BODY_BIPED);
+    // The map object: its stand art, full hit points, knocked out; the
+    // people are not.
+    let map = parse_map(&vfs, &report.map_file);
+    let mut knocked = Vec::new();
+    for object in &map.objects.elevations[0] {
+        let ObjectState::Critter(state) = &object.state else {
+            continue;
+        };
+        if state.results.0 & map_builder::KNOCKED_OUT != 0 {
+            knocked.push(object.hex.unwrap());
+        }
+        if object.hex == Some(placed.hex) {
+            assert_eq!(state.hp, 75);
+            assert_eq!(object.pid, placed.pid);
+            let fid = Fid(object.art_id);
+            assert_eq!((fid.category(), fid.animation()), (1, 0));
+        }
+    }
+    assert_eq!(knocked, [placed.hex]);
+    assert_eq!(report.verify.critters, 5);
+    // Keeping its own packet: checked against the base table.
+    scene
+        .options
+        .creatures
+        .get_mut("synthetic.esm:00a1ff")
+        .unwrap()
+        .keep_ai = true;
+    let error = build_map(&scene.input()).unwrap_err();
+    assert!(error.to_string().contains("AI packet 77"), "{error}");
+    let mut kept = creature_fighter(&stats, 3, 5);
+    kept.critter.hit_points = 75;
+    scene.options.creatures.insert(
+        "synthetic.esm:00a1ff".into(),
+        map_builder::Creature {
+            fighter: kept,
+            keep_ai: true,
+        },
+    );
+    let own = build_map(&scene.input()).unwrap();
+    let vfs = mounted(&own.layer, &scene.base);
+    let map = parse_map(&vfs, &own.report.map_file);
+    let teams: Vec<i32> = map.objects.elevations[0]
+        .iter()
+        .filter_map(|o| match &o.state {
+            ObjectState::Critter(s) => Some(s.team),
+            _ => None,
+        })
+        .collect();
+    assert!(teams.contains(&5) && teams.contains(&DEFAULT_CRITTER_TEAM));
+    // Deterministic, and without the creature entries the people's layer
+    // is as before.
+    let again = build_map(&scene.input()).unwrap();
+    assert_eq!(again.layer.files(), own.layer.files());
+}

@@ -1,5 +1,10 @@
 //! One program per [`ProgramKey`] (spec 5.5, 5.6, 5.8, 8.3, 9, 10.1):
-//! which procedures it has and what each runs.
+//! which procedures it has and what each runs. A critter another
+//! program's code activates (`X.Activate`, `use_obj`) runs its `OnActivate`
+//! blocks in `use_p_proc`, with that program's object as the action
+//! reference; a critter whose code calls `SetUnconscious` skips its
+//! packages, its attack on sight and its talk while inactive; its
+//! `SayToDone` blocks run at its next turn after a line `Say` floated.
 
 use std::collections::BTreeMap;
 
@@ -222,6 +227,19 @@ impl Gen<'_, '_> {
         self.run_blocks(&mut p, &on_load);
         self.asm.add(p);
 
+        // The inactive state (`SetUnconscious`): only a program whose code
+        // sets it tests it.
+        let inactive_aware = self.actor_calls(
+            base,
+            script.as_ref(),
+            |_, c| matches!(&c.func, crate::ir::Func::Known(id) if id.name() == "SetUnconscious"),
+        );
+        // `SayToDone` runs at the critter's next turn after a line its
+        // `Say` floats (the line takes that long to say).
+        let say_done = Self::blocks_of(&blocks, |e| *e == Event::SayToDone);
+        self.say_done_live = !say_done.is_empty()
+            && self.actor_calls(base, script.as_ref(), |g, c| g.floats_topic(c));
+
         // talk_p_proc
         let activate = Self::blocks_of(&blocks, |e| *e == Event::OnActivate);
         if !activate.is_empty() || self.dialogue.is_some() {
@@ -235,10 +253,40 @@ impl Gen<'_, '_> {
                 self.scope.activation = None;
                 p.branch_false(&skip, |p| p.fetch_local(flag));
             }
+            if inactive_aware && self.dialogue.is_some() {
+                // An inactive actor does not talk.
+                p.branch_false(&skip, |p| {
+                    p.push_i(locals::FLAGS as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(locals::INACTIVE);
+                    p.binary("band");
+                    p.unary("not");
+                });
+            }
             if let Some(plan) = self.dialogue.clone() {
                 self.talk(&mut p, &plan);
             }
             p.place(&skip);
+            self.asm.add(p);
+        }
+
+        // use_p_proc: another object's code activates this actor
+        // (`X.Activate`, `use_obj`): its `OnActivate` blocks run with that
+        // object as the action reference; nothing else happens.
+        let used = !activate.is_empty() && self.ctx.activated.contains(base);
+        // Its activation mailbox (`actor_state::ACTIVATION_AV`): what other
+        // objects' code activates it waits there for its next tick.
+        let mailbox = used && self.state_known(&None, crate::actor_state::ACTIVATION_AV);
+        if used {
+            let mut p = Proc::new("use_p_proc");
+            self.scope.temps.clear();
+            let flag = p.temp();
+            self.scope.activation = Some(flag);
+            self.scope.scripted_use = true;
+            self.run_blocks(&mut p, &activate);
+            self.scope.scripted_use = false;
+            self.scope.activation = None;
+            p.host(hw::SCRIPT_OVERRIDES);
             self.asm.add(p);
         }
 
@@ -247,14 +295,69 @@ impl Gen<'_, '_> {
         let hostile = self.hostile();
         let game_mode = Self::blocks_of(&blocks, |e| *e == Event::GameMode);
         let combat_end = Self::blocks_of(&blocks, |e| *e == Event::OnCombatEnd);
-        if has_runner || hostile || !game_mode.is_empty() || !combat_end.is_empty() {
+        if has_runner
+            || hostile
+            || !game_mode.is_empty()
+            || !combat_end.is_empty()
+            || self.say_done_live
+            || mailbox
+        {
             let mut p = Proc::new("critter_p_proc");
             self.scope.temps.clear();
+            if mailbox {
+                // An activation another object left: cleared, then the
+                // `OnActivate` blocks run (`use_p_proc`), before anything
+                // else of the tick (they may wake it).
+                self.with_state(
+                    &mut p,
+                    &None,
+                    crate::actor_state::ACTIVATION_AV,
+                    |g, p, index| {
+                        let skip = p.label();
+                        p.branch_false(&skip, |p| {
+                            p.push_i(index as i32);
+                            p.host(hw::GLOBAL_VAR);
+                        });
+                        g.set_global(p, index, 0);
+                        p.call_stmt("use_p_proc");
+                        p.place(&skip);
+                    },
+                    |_, _| {},
+                );
+            }
+            if self.say_done_live {
+                let skip = p.label();
+                p.branch_false(&skip, |p| {
+                    p.push_i(locals::FLAGS as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(locals::SAY_DONE);
+                    p.binary("band");
+                });
+                self.clear_local_bit(&mut p, locals::FLAGS, locals::SAY_DONE);
+                self.run_blocks(&mut p, &say_done);
+                p.place(&skip);
+            }
+            let awake = inactive_aware.then(|| p.label());
+            if let Some(awake) = &awake
+                && (hostile || has_runner)
+            {
+                // Inactive: no package and no attack until woken.
+                p.branch_false(awake, |p| {
+                    p.push_i(locals::FLAGS as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(locals::INACTIVE);
+                    p.binary("band");
+                    p.unary("not");
+                });
+            }
             if hostile {
                 self.hostile_tick(&mut p);
             }
             if has_runner {
                 p.call_stmt("pk_tick");
+            }
+            if let Some(awake) = &awake {
+                p.place(awake);
             }
             if !combat_end.is_empty() {
                 let skip = p.label();
@@ -375,6 +478,16 @@ impl Gen<'_, '_> {
             self.asm.add(p);
         }
 
+        // The owner the dropped blocks are reported under, as before the
+        // dialogue's procedures change it.
+        let owner = self.scope.owner.clone();
+        if let Some(plan) = self.dialogue.clone() {
+            self.dialogue_procs(&plan);
+        }
+        // The lines `Say` floats.
+        self.float_procs();
+        let floats = self.say_done_live;
+        let after = std::mem::replace(&mut self.scope.owner, owner);
         self.drop_blocks(
             &blocks,
             |e| {
@@ -390,13 +503,56 @@ impl Gen<'_, '_> {
                         | Event::OnPackageStart(_)
                         | Event::OnPackageEnd(_)
                         | Event::OnPackageChange(_)
-                )
+                ) || (floats && *e == Event::SayToDone)
             },
             "not run by a critter program in Pass 2",
         );
-        if let Some(plan) = self.dialogue.clone() {
-            self.dialogue_procs(&plan);
+        // The program's `scripts.lst` comment is the owner left at the end.
+        self.scope.owner = after;
+    }
+
+    /// Whether a call of an actor's code passes `test`: its script, its
+    /// package event scripts, or the INFOs it says.
+    fn actor_calls(
+        &self,
+        base: &FormKey,
+        script: Option<&SimId>,
+        test: impl Fn(&Self, &crate::ir::Call) -> bool,
+    ) -> bool {
+        let module = self.ctx.module;
+        let mut bodies: Vec<&[crate::ir::Stmt]> = Vec::new();
+        let scripts = script.into_iter().cloned().chain(
+            module
+                .actors
+                .get(base)
+                .into_iter()
+                .flat_map(|a| a.packages.iter())
+                .filter_map(|p| module.packages.get(p))
+                .flat_map(|p| p.events.iter().filter_map(|(_, s)| s.clone())),
+        );
+        let scripts: Vec<SimId> = scripts.collect();
+        for id in &scripts {
+            if let Some(s) = module.scripts.get(id) {
+                bodies.extend(s.blocks.iter().map(|b| b.body.as_slice()));
+            }
         }
+        if let Some(dialogue) = module.dialogues.get(base) {
+            for node in &dialogue.nodes {
+                if let Some(info) = module.infos.get(&node.info) {
+                    bodies.extend(
+                        info.begin
+                            .iter()
+                            .chain(&info.end)
+                            .map(|b| b.body.as_slice()),
+                    );
+                }
+            }
+        }
+        bodies.iter().any(|body| {
+            crate::ir::visit::calls_in_stmts(body)
+                .iter()
+                .any(|c| test(self, c))
+        })
     }
 
     fn clear_local_bit(&mut self, p: &mut Proc, slot: u32, mask: i32) {

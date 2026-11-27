@@ -5,12 +5,12 @@ use super::resolve::{Lowered, Resolver};
 use crate::diag::{Category, Diag};
 use crate::ir::{Block, Event, Expr, Func, RefExpr, Stmt};
 
-/// Whether Pass 2 runs a block type (spec 5.3).
+/// Whether Pass 2 runs a block type (spec 5.3). `SayToDone` runs in a
+/// critter program right after each line its `Say` or `SayTo` floats.
 pub fn is_supported(event: &Event) -> bool {
     !matches!(
         event,
         Event::MenuMode
-            | Event::SayToDone
             | Event::OnAdd
             | Event::OnEquip
             | Event::OnUnequip

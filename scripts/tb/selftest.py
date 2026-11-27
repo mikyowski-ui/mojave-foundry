@@ -35,6 +35,8 @@ def load(name, filename):
 
 frame_time = load("tb_frame_time", "frame-time.py")
 summarise = load("tb_summarise", "summarise.py")
+v2 = load("tb_v2", "v2.py")
+interact = load("tb_interact", "interact.py")
 
 PLACEMENTS = {
     "schema_version": 2,
@@ -426,6 +428,319 @@ class Summary(unittest.TestCase):
         self.assertEqual([h for h, _ in found], ["Backdrop chunks", "Districts"])
         self.assertIn("### sub", found[0][1])
         self.assertEqual(found[1][1], "d")
+
+
+V2_TEXT = (
+    "group g base=b\n"
+    "variant va group=g layer=l target=b\n"
+    "variant vb group=g layer=l target=b\n"
+    "sheet s file=s.png title=\"A sheet\"\n"
+)
+
+
+class V2Conf(unittest.TestCase):
+    def test_the_checked_in_v2_file_builds_only_the_two_single_map_layers(self):
+        conf = tbconf.parse(v2.V2_CONF)
+        self.assertEqual([v["name"] for v in conf.variants], ["mart-target-b", "megaton-target-b-single"])
+        self.assertEqual({v["target"] for v in conf.variants}, {"b"})
+        for v_ in conf.variants:
+            self.assertTrue(os.path.isfile(os.path.join(tbconf.ROOT, v_["layer"])), v_["layer"])
+        self.assertEqual([x["file"] for x in conf.sheets],
+                         ["megaton-fade-and-gate.png", "mart-fade-kerb-protectron.png"])
+        rows = {x["name"]: [shot["id"] for shot in conf.shots if shot["sheet"] == x["name"]] for x in conf.sheets}
+        self.assertEqual(rows["megaton-fade-and-gate"], ["bar", "gate", "crater", "ramp"])
+        self.assertEqual(rows["mart-fade-kerb-protectron"], ["shelf", "kerb", "pod", "active"])
+        fades = [shot["id"] for shot in conf.shots if shot["fade"]]
+        self.assertEqual(fades, ["bar", "shelf"])
+        self.assertTrue(all(shot["prefer"] == "up" for shot in conf.shots if shot["fade"]))
+        for shot in conf.shots:
+            if shot["prelude"]:
+                self.assertTrue(os.path.isfile(os.path.join(tbconf.ROOT, shot["prelude"])))
+        self.assertTrue(conf.walks_of("megaton") and conf.walks_of("mart"))
+        # every scenario names a variant of the file
+        for path in v2.scenario_files():
+            spec = read_json(path)
+            self.assertIn(spec["variant"], [v_["name"] for v_ in conf.variants], path)
+
+    def test_the_split_layer_is_kept_but_not_in_the_v2_file(self):
+        self.assertTrue(os.path.isfile(os.path.join(tbconf.ROOT, "slices", "fo3", "megaton-b-split.layer.toml")))
+        self.assertNotIn("megaton-target-b-split", [v_["name"] for v_ in tbconf.parse(v2.V2_CONF).variants])
+
+    def test_shot_errors_name_the_line(self):
+        for extra, needle in [
+            ("shot s a variant=va map=m.map elev=0 label=x", "exactly one of near= and hex="),
+            ("shot s a variant=va map=m.map elev=0 near=x hex=1", "exactly one of near= and hex="),
+            ("shot s a variant=va map=m.map near=x", "needs elev="),
+            ("shot s a variant=va map=m.map elev=0 near=x prefer=left", "prefer= is first or up"),
+            ("shot zz a variant=va map=m.map elev=0 near=x", "unknown sheet zz"),
+            ("shot s a variant=nope map=m.map elev=0 near=x", "unknown variant nope"),
+            ("sheet s2", "needs file="),
+        ]:
+            with self.assertRaises(tbconf.ConfError) as raised:
+                tbconf.parse_text(V2_TEXT + extra + "\n", "t.conf")
+            self.assertIn(needle, str(raised.exception))
+        conf = tbconf.parse_text(V2_TEXT + "shot s a variant=va map=m.map elev=1 hex=77 label=L fade=yes\n")
+        self.assertEqual((conf.shots[0]["hex"], conf.shots[0]["near"], conf.shots[0]["label"]), (77, None, "L [fade check]"))
+
+    def test_the_variants_table_takes_a_conf(self):
+        out = subprocess.run(
+            [sys.executable, "-I", os.path.join(HERE, "tbconf.py"), "variants", "--conf", "scripts/tb/variants-v2.conf"],
+            stdout=subprocess.PIPE, universal_newlines=True, check=True,
+        ).stdout.splitlines()
+        self.assertEqual([l.split("\t")[0] for l in out], ["mart-target-b", "megaton-target-b-single"])
+        self.assertEqual(out[0].split("\t")[3], "out/fix3/mart")
+
+
+class V2Tools(unittest.TestCase):
+    def test_parse_interact_keeps_colons_in_step_names(self):
+        text = (
+            "moriarty: 90 input records, engine exit 0\n"
+            "DONE  1 setup: \n"
+            "PASS  2 terminal: Exit: screen map (want map)\n"
+            "FAIL  3 talk to Gob: gvar X: no change\n"
+            "        click on x at (1, 2)\n"
+            "moriarty: FAIL (1 failed); frames and logs in out/x\n"
+        )
+        got = v2.parse_interact(text, ["setup", "terminal: Exit", "talk to Gob"])
+        self.assertEqual([(x["verdict"], x["n"], x["label"]) for x in got["steps"]],
+                         [("DONE", 1, "setup"), ("PASS", 2, "terminal: Exit"), ("FAIL", 3, "talk to Gob")])
+        self.assertEqual(got["steps"][1]["detail"], "screen map (want map)")
+        self.assertEqual((got["verdict"], got["failed"]), ("FAIL", 1))
+        # Without the names the first colon splits.
+        self.assertEqual(v2.parse_interact(text)["steps"][1]["label"], "terminal")
+
+    def test_scenarios_run_on_the_build_they_name_and_skip_the_rest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "v2")
+            write(os.path.join(root, "megaton-target-b-single", "map-placements.json"), "{}")
+            files = []
+            for name, variant in [("one", "megaton-target-b-single"), ("two", "mart-target-b"), ("three", None)]:
+                path = os.path.join(tmp, name + ".json")
+                spec = {"map": "a.map", "steps": [{"name": "s1", "do": "wait"}]}
+                if variant:
+                    spec["variant"] = variant
+                write(path, json.dumps(spec))
+                files.append(path)
+            seen = []
+
+            def runner(command):
+                seen.append(command)
+                return 1, "x: 3 input records, engine exit 0\nPASS  1 s1: ok\nx: FAIL (1 failed); frames\n"
+
+            results = v2.run_scenarios(root, [], "conv", "eng", files, runner)
+            by = {r["scenario"]: r for r in results}
+            self.assertEqual(by["one"]["verdict"], "FAIL")
+            self.assertEqual(by["one"]["steps"][0]["verdict"], "PASS")
+            self.assertEqual(by["two"]["verdict"], "SKIPPED")
+            self.assertIn("not built", by["two"]["note"])
+            self.assertEqual(by["three"]["verdict"], "SKIPPED")
+            self.assertEqual(len(seen), 1)
+            self.assertIn("--layer", seen[0])
+            self.assertTrue(os.path.isfile(os.path.join(root, "megaton-target-b-single", "tb-interact", "one.log")))
+            # A second call for the other variant keeps the first's result.
+            write(os.path.join(root, "mart-target-b", "map-placements.json"), "{}")
+            again = v2.run_scenarios(root, ["mart-target-b"], "conv", "eng", files,
+                                     lambda c: (0, "x: PASS (0 failed)\nPASS  1 s1: ok\n"))
+            by = {r["scenario"]: r for r in again}
+            self.assertEqual((by["one"]["verdict"], by["two"]["verdict"]), ("FAIL", "PASS"))
+            self.assertEqual(len(by["two"]["steps"]), 1)
+            on_disk = read_json(os.path.join(root, "tb-interact.json"))
+            self.assertEqual(len(on_disk), 3)
+            # Steps but no total line (the harness died) is a failure, not a pass.
+            died = v2.run_scenarios(root, ["mart-target-b"], "conv", "eng", files,
+                                    lambda c: (0, "PASS  1 s1: ok\n"))
+            two = {r["scenario"]: r for r in died}["two"]
+            self.assertEqual(two["verdict"], "FAIL")
+            self.assertIn("no verdict line", two["note"])
+
+    def test_a_shot_is_a_teleport_scenario_with_the_prelude_first(self):
+        shot = {"map": "m.map", "elev": 1, "near": "a|b", "hex": None, "prefer": "up"}
+        spec = v2.shot_scenario(shot, [{"do": "calm"}])
+        self.assertEqual((spec["map"], spec["elevation"], spec["pause_at_start"]), ("m.map", 1, True))
+        self.assertEqual(spec["steps"][0], {"do": "calm"})
+        self.assertEqual((spec["steps"][-1]["do"], spec["steps"][-1]["near"], spec["steps"][-1]["prefer"]),
+                         ("recentre", "a|b", "up"))
+        by_hex = v2.shot_scenario(dict(shot, near=None, hex=77), [])
+        self.assertEqual(by_hex["steps"][0]["hex"], 77)
+        self.assertNotIn("near", by_hex["steps"][0])
+
+    def test_frames_are_taken_where_the_reference_is_placed_and_cells_are_labelled_where_not(self):
+        conf = tbconf.parse_text(
+            V2_TEXT
+            + "shot s here variant=va map=megaton.map elev=0 near=editor:LucasSimmsRef label=Here\n"
+            + "shot s gone variant=va map=megaton.map elev=0 near=fallout3.esm:ffffff needs=fallout3.esm:ffffff label=Gone\n"
+            + "shot s hexed variant=va map=megaton.map elev=0 hex=5 label=Hexed\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = os.path.join(tmp, "before"), os.path.join(tmp, "after")
+            write(os.path.join(after, "va", "map-placements.json"), json.dumps(FAKE_PLACEMENTS))
+            # `before` has no build of va at all.
+
+            def runner(command):
+                out = command[command.index("--out") + 1]
+                write(os.path.join(out, "01-stand-for-the-frame.png"), "png")
+                write(os.path.join(out, "00-start.png"), "png")
+                return 0, "DONE  1 stand for the frame: \n"
+
+            results = v2.run_shots(conf, after, before, [], "conv", "eng", runner)
+            by = {(r["id"], r["column"]): r for r in results}
+            self.assertEqual(by[("here", "after")]["file"], os.path.join("sheet-frames", "s", "here-after.png"))
+            self.assertTrue(os.path.isfile(os.path.join(after, by[("here", "after")]["file"])))
+            self.assertEqual(by[("here", "before")]["error"], "not built")
+            self.assertIn("not placed in this build", by[("gone", "after")]["error"])
+            self.assertIsNone(by[("hexed", "after")]["error"])
+            # Sheets: rows in order, before then after, grey labelled cells.
+            title, pictures = v2.contact_arguments(conf, conf.sheets[0], after, results)
+            self.assertEqual(title, "A sheet")
+            labels = [p.split("=", 1)[0] for p in pictures]
+            self.assertEqual(labels, [
+                "before | Here (no frame)", "after | Here",
+                "before | Gone (no frame)", "after | Gone (not placed)",
+                "before | Hexed (no frame)", "after | Hexed"])
+            commands = []
+            code = v2.run_sheets(conf, after, "conv", lambda c: (commands.append(c) or (0, "")))
+            self.assertEqual(code, 0)
+            self.assertEqual(commands[0][:2], ["conv", "contact"])
+            self.assertIn("2", commands[0])
+            self.assertEqual(commands[0][commands[0].index("--out") + 1], os.path.join(after, "s.png"))
+            # --only leaves the others' results in shots.json.
+            v2.run_shots(conf, after, before, ["nope"], "conv", "eng", runner)
+            self.assertEqual(len(read_json(os.path.join(after, "sheet-frames", "shots.json"))), 6)
+
+    def test_a_failed_teleport_is_no_frame(self):
+        conf = tbconf.parse_text(V2_TEXT + "shot s a variant=va map=m.map elev=0 hex=5 label=A\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            write(os.path.join(tmp, "va", "map-placements.json"), json.dumps(FAKE_PLACEMENTS))
+            results = v2.run_shots(conf, tmp, os.path.join(tmp, "none"), [], "c", "e",
+                                   lambda c: (1, "FAIL  1 stand for the frame: no open hex near it\n"))
+            after = [r for r in results if r["column"] == "after"][0]
+            self.assertIsNone(after["file"])
+            self.assertIn("could not stand there", after["error"])
+
+    def test_provenance_flags_a_dirty_tree_and_a_stale_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*words):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"] + list(words),
+                               cwd=tmp, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            git("init", "-q")
+            write(os.path.join(tmp, "a.txt"), "one")
+            git("add", "a.txt")
+            git("commit", "-q", "-m", "first")
+            binary = os.path.join(tmp, "conv")
+            write(binary, "x")
+            now = int(subprocess.run(["git", "show", "-s", "--format=%ct", "HEAD"], cwd=tmp,
+                                     stdout=subprocess.PIPE, universal_newlines=True).stdout)
+            os.utime(binary, (now + 60, now + 60))
+            data = v2.provenance(tmp, binary)
+            self.assertTrue(data["tree_clean"])
+            self.assertFalse(data["stale"])
+            line = v2.provenance_line(data)
+            self.assertIn("Built from commit %s, tree clean: yes." % data["commit"], line)
+            self.assertNotIn("STALE", line)
+            # An untracked file does not dirty it; a modified tracked one does.
+            write(os.path.join(tmp, "untracked.txt"), "u")
+            self.assertTrue(v2.provenance(tmp, binary)["tree_clean"])
+            write(os.path.join(tmp, "a.txt"), "two")
+            dirty = v2.provenance(tmp, binary)
+            self.assertFalse(dirty["tree_clean"])
+            self.assertEqual(dirty["dirty"], ["a.txt"])
+            self.assertIn("tree clean: no. tracked files modified: a.txt", v2.provenance_line(dirty))
+            # A binary older than the commit is stale; a missing one too.
+            os.utime(binary, (now - 3600, now - 3600))
+            stale = v2.provenance(tmp, binary)
+            self.assertTrue(stale["stale"])
+            self.assertIn("STALE BINARY", v2.provenance_line(stale))
+            self.assertTrue(v2.provenance(tmp, os.path.join(tmp, "missing"))["stale"])
+            # Not a repository.
+        self.assertIn("unknown", v2.provenance_line({"commit": None}))
+
+    def test_recentre_prefers_the_hex_farthest_from_the_camera(self):
+        harness = interact.Harness.__new__(interact.Harness)
+        # stand hexes: hex_ref y is -12 * (x // 2) + 12 * r with x = 199 - h % 200
+        near, far = 20100, 20100 - 200 * 3
+        harness.resolve = lambda ref: ({}, {"stand": [near, far]}) if ref == "a" else (_ for _ in ()).throw(LookupError("no " + ref))
+        harness.entry_hex = lambda: 4242
+        self.assertEqual(harness.near_hex("a"), near)
+        self.assertEqual(harness.near_hex("a", "up"), far)
+        self.assertEqual(harness.near_hex("zz|a", "first"), near)
+        self.assertEqual(harness.near_hex("entry"), 4242)
+        with self.assertRaises(LookupError) as raised:
+            harness.near_hex("x|y")
+        self.assertIn("no x", str(raised.exception))
+        self.assertIn("no y", str(raised.exception))
+
+
+class V2Summary(unittest.TestCase):
+    def test_the_v2_summary_has_every_part_and_no_camera_follow(self):
+        home = os.path.expanduser("~")
+        conf = tbconf.parse(v2.V2_CONF)
+        with tempfile.TemporaryDirectory() as tmp:
+            root, before = os.path.join(tmp, "target-b-v2"), os.path.join(tmp, "target-b")
+            report = (
+                "# R\n\n## FID budget\n\n| map | tiles | walls | scenery |\n|---|---|---|---|\n"
+                "| megaton e0 | 12 / 4096 | 30 / 4096 | 40 / 4096 |\n| total | 12 / 4096 | 30 / 4096 | 40 / 4096 |\n\n"
+                "## Target B\n\n### Map `maps/megaton.map`\n\n- elevation 0: painted 3 references\n"
+                "- interaction: 4 shown interactive objects\n- **interaction check: 1 problems**\n  - ref 1: no approach\n"
+                "- routes: 9 destinations connected, 2 canonical ramps, 1 collapsed\n\n"
+                "### Backdrop `megaton`\n\n12 chunks\n\n## Routes check\n\nreachable 100 %\n\n## Other\n\nx\n")
+            after_dir = os.path.join(root, "megaton-target-b-single")
+            write(os.path.join(after_dir, "map-report.md"), report)
+            write(os.path.join(after_dir, "tb-done"), "wall_s=60.0\nstages=build,engine\n")
+            write(os.path.join(after_dir, "mods", "mojave", "vault-mod.toml"),
+                  '[[maps]]\nfile = "megaton.map"\n[[maps]]\nfile = "crater.map"\n')
+            write(os.path.join(before, "megaton-target-b-single", "map-report.md"),
+                  report.replace("12 / 4096", "0 / 4096"))
+            write(os.path.join(before, "megaton-target-b-single", "tb-done"), "wall_s=48.0\n")
+            interact_results = [
+                {"scenario": "moriarty", "variant": "megaton-target-b-single", "map": "moriarty.map", "exit": 0,
+                 "verdict": "FAIL", "failed": 1, "note": "",
+                 "steps": [{"verdict": "PASS", "n": 1, "label": "talk", "detail": "screen dialog"},
+                           {"verdict": "FAIL", "n": 2, "label": "reply: one", "detail": "no change"}]},
+                {"scenario": "mart", "variant": "mart-target-b", "map": "sdmartin.map", "exit": None,
+                 "verdict": "SKIPPED", "failed": None, "note": "mart-target-b is not built under target-b-v2", "steps": []},
+            ]
+            shots = [{"sheet": "megaton-fade-and-gate", "id": "bar", "column": "before", "file": "f.png", "error": None},
+                     {"sheet": "megaton-fade-and-gate", "id": "bar", "column": "after", "file": None,
+                      "error": "could not stand there"}]
+            prov = {"commit": "a" * 40, "commit_time": 100, "tree_clean": True, "dirty": [],
+                    "converter": "target/debug/mojave-convert", "converter_built": 200, "stale": False}
+            engine = os.path.join(tmp, "target", "engine-wave2a", "vault-platform")
+            text = summarise.build(conf, root, engine, "", '"$HOME/games/fallout2"', repo=tmp, home=home,
+                                   v2={"provenance": prov, "interact": interact_results, "shots": shots,
+                                       "before_root": before})
+            self.assertIn("Built from commit %s, tree clean: yes." % ("a" * 40), text)
+            self.assertIn("| megaton-target-b-single | 48.0 / 60.0 | 0 / 12 | 30 / 30 | 40 / 40 |", text)
+            self.assertIn("## Routes", text)
+            self.assertIn("- routes: 9 destinations connected, 2 canonical ramps, 1 collapsed", text)
+            self.assertIn("#### Routes check", text)
+            self.assertIn("## Interaction report", text)
+            self.assertIn("- **interaction check: 1 problems**", text)
+            self.assertIn("| moriarty | megaton-target-b-single | 2 (2 checked) | FAIL (1 failed) |", text)
+            self.assertIn("  - FAIL 2 reply: one: no change", text)
+            self.assertIn("skipped: mart-target-b is not built", text)
+            self.assertIn("after: empty (could not stand there)", text)
+            play = [l for l in text.splitlines() if l.startswith("scripts/play.sh")]
+            self.assertEqual(play, [
+                'scripts/play.sh target/engine-wave2a/vault-platform "$HOME/games/fallout2" '
+                "target-b-v2/megaton-target-b-single megaton --viewport unlocked_widescreen --zoom 0.75"])
+            self.assertIn("Other maps of `megaton-target-b-single`", text)
+            self.assertNotIn("--camera-follow", text)
+            self.assertNotIn(tmp, text)
+            if home not in ("/", ""):
+                self.assertNotIn(home, text)
+            # A stale binary and a dirty tree are on the line.
+            prov.update(tree_clean=False, dirty=["x.rs"], stale=True)
+            text = summarise.build(conf, root, engine, "", '"$F2_DIR"', repo=tmp, home=home,
+                                   v2={"provenance": prov, "interact": [], "shots": [], "before_root": None})
+            self.assertIn("tree clean: no. tracked files modified: x.rs", text)
+            self.assertIn("STALE BINARY", text)
+            self.assertIn("No scripted interaction results", text)
+
+    def test_bullet_blocks_group_the_lines_under_their_heading(self):
+        report = "## A\n- routes: 1\n  - sub\n- other\n## B\n- routes: 2\n"
+        self.assertEqual(summarise.bullet_blocks(report, ("route",)),
+                         [("A", ["- routes: 1", "  - sub"]), ("B", ["- routes: 2"])])
 
 
 if __name__ == "__main__":

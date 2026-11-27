@@ -112,8 +112,8 @@ mod yaw;
 pub use actors::{
     ARMED_FAMILIES, DEFAULT_FAMILIES, DEFAULT_WEAPONS, HUMAN_ANIMATIONS, HUMAN_SKELETON,
     HUMAN_STAND, HUMAN_WALK_FEMALE, HUMAN_WALK_MALE, MAX_CHAIN, USE_AI_DATA, USE_BASE_DATA,
-    USE_FACTIONS, USE_INVENTORY, USE_MODEL, USE_STATS, USE_TRAITS, human_animation_slots,
-    weapon_family,
+    USE_FACTIONS, USE_INVENTORY, USE_MODEL, USE_STATS, USE_TRAITS, creature_animation_slots,
+    human_animation_slots, weapon_family,
 };
 pub use assets::AssetCounts;
 pub use error::MirError;
@@ -129,11 +129,11 @@ pub use logic::{
 pub use model::{
     ActorAnimations, ActorDoc, ActorEntry, ActorKind, ActorPart, ActorTint, ActorWeapon,
     AnimationInfo, ArchiveEntry, AssetEntry, AssetStatus, CELL_UNITS, CellDoc, CellKey,
-    CellLocation, CellRef, EnableParentDoc, Image, InteriorEntry, Issue, LAND_GRID, LAND_SPACING,
-    LandDefault, LandDoc, LandLayer, LayerOpacity, LockDoc, Manifest, MeshInfo, NavDoorLinkDoc,
-    NavExternalLinkDoc, NavTriangleDoc, NavmeshDoc, PartRole, PluginEntry, PrimitiveDoc,
-    PrimitiveShape, RECORDS_REVISION, RawStore, RefFlags, RefGroup, RefKind, Reference,
-    SCHEMA_VERSION, SkeletonInfo, Slice, TeleportDoc, TextureInfo, Transform, cell_of,
+    CellLocation, CellRef, CreatureFacts, EnableParentDoc, Image, InteriorEntry, Issue, LAND_GRID,
+    LAND_SPACING, LandDefault, LandDoc, LandLayer, LayerOpacity, LockDoc, Manifest, MeshInfo,
+    NavDoorLinkDoc, NavExternalLinkDoc, NavTriangleDoc, NavmeshDoc, PartRole, PluginEntry,
+    PrimitiveDoc, PrimitiveShape, RECORDS_REVISION, RawStore, RefFlags, RefGroup, RefKind,
+    Reference, SCHEMA_VERSION, SkeletonInfo, Slice, TeleportDoc, TextureInfo, Transform, cell_of,
 };
 pub use paths::{
     FormKey, MESH_ROOT, TEXTURE_ROOT, creature_model_path, form_file_stem, normalize_mesh_path,

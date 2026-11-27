@@ -286,6 +286,21 @@ pub struct Place {
     /// distance to the anchor, then hex, every k-th). Empty when the slot
     /// is not a sandbox or no walkable data was given.
     pub candidates: Vec<HexAt>,
+    /// A patrol's points on this map (spec 7.3, "Patrol cycles the linked
+    /// references' hexes"): the chain of linked references from the
+    /// package's start, in chain order, each once, on the elevation of
+    /// the first. Empty unless the slot is a patrol with at least two
+    /// points here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patrol: Vec<HexAt>,
+    /// The point a patrol goes on to after its last: where its chain loops
+    /// back (0 for a chain that ends, which restarts from its first point).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub patrol_loop: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// A hex at an elevation.
@@ -310,6 +325,9 @@ pub enum Anchor {
     Editor,
     /// Where the actor stands when the package is selected.
     Current,
+    /// The player, wherever it stands (a location near the player's
+    /// reference): the actor walks until it is within the place's radius.
+    Player,
 }
 
 /// Whom a package follows or faces.

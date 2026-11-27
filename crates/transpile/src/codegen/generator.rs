@@ -58,6 +58,13 @@ pub(crate) mod locals {
     pub const UNLOCKED: u32 = 5;
     /// System locals of an object program.
     pub const OBJECT: u32 = 5;
+    /// The `L_FLAGS` bit of a critter program's inactive state
+    /// (`SetUnconscious 1`): it stands still and does nothing until woken
+    /// (bit 1 is "in combat"; 2 and 4 are spec 5.4's trigger and hostile).
+    pub const INACTIVE: i32 = 8;
+    /// The `L_FLAGS` bit of a line `Say` floated whose `SayToDone` blocks
+    /// have not run yet.
+    pub const SAY_DONE: i32 = 16;
     /// System and runner locals of a critter program.
     pub const CRITTER: u32 = 13;
 }
@@ -81,6 +88,11 @@ pub(crate) struct Ctx<'a> {
     /// distances times this); [`crate::packages::UNITS_PER_HEX`] unless
     /// [`crate::ir::SimConfig::units_per_hex`] says otherwise.
     pub units_per_hex: i32,
+    /// Actor bases another program's code may activate (`X.Activate`,
+    /// `use_obj`): their programs get a `use_p_proc` that runs their
+    /// `OnActivate` blocks with that program's object as the action
+    /// reference.
+    pub activated: BTreeSet<FormKey>,
 }
 
 impl<'a> Ctx<'a> {
@@ -144,6 +156,7 @@ impl<'a> Ctx<'a> {
             }
         }
         let settings = module.settings.clone();
+        let activated = activated(module, numbers, &walk, &ref_codes);
         Self {
             module,
             numbers,
@@ -154,8 +167,55 @@ impl<'a> Ctx<'a> {
             group_of_parent,
             groups_of_child,
             units_per_hex: crate::packages::UNITS_PER_HEX,
+            activated,
         }
     }
+}
+
+/// The actor bases an `Activate` of another program's code may reach: a
+/// placed reference it names, the references a `ref` variable it runs on
+/// can hold, and, for one run on a variable or a linked reference, every
+/// linked reference the slice's code reads.
+fn activated(
+    module: &Module,
+    numbers: &Numbering,
+    walk: &crate::numbering::Walk<'_>,
+    ref_codes: &BTreeMap<VarRef, BTreeSet<RefCode>>,
+) -> BTreeSet<FormKey> {
+    let critter_base = |form: &FormKey| {
+        numbers
+            .slots
+            .get(form)
+            .and_then(|s| s.placed.as_ref())
+            .filter(|o| o.kind == crate::ir::PlacedKind::Critter)
+            .and_then(|o| o.base.clone())
+    };
+    let mut out = BTreeSet::new();
+    for call in &walk.calls {
+        let crate::ir::Func::Known(id) = &call.func else {
+            continue;
+        };
+        if id.name() != "Activate" {
+            continue;
+        }
+        match &call.on {
+            None | Some(RefExpr::SelfRef | RefExpr::Player | RefExpr::Action) => {}
+            Some(RefExpr::Placed(form)) => out.extend(critter_base(form)),
+            Some(RefExpr::Var(var)) => {
+                for code in ref_codes.get(var).into_iter().flatten() {
+                    if let Some((form, _)) = numbers.slots.iter().find(|(_, s)| s.k as i32 == *code)
+                    {
+                        out.extend(critter_base(form));
+                    }
+                }
+                out.extend(module.linked.values().filter_map(critter_base));
+            }
+            Some(RefExpr::Linked(_)) => {
+                out.extend(module.linked.values().filter_map(critter_base));
+            }
+        }
+    }
+    out
 }
 
 /// A variable's declared type.
@@ -187,6 +247,18 @@ enum Storage {
     Frame(u32),
 }
 
+/// A procedure temporary that stands for a variable.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum TempKey {
+    /// `VarRef::Temp(n)`.
+    Temp(u32),
+    /// A variable a result script declares (a menu item's, an INFO's own,
+    /// not its speaker's): it lives for one run of the script, so it is a
+    /// temporary of the procedure that runs it; a `ref` one holds the
+    /// object itself.
+    Var(SimId, u32),
+}
+
 /// The context of the block being generated.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Scope {
@@ -205,8 +277,13 @@ pub(crate) struct Scope {
     pub owner: String,
     /// The report section of statements and conditions.
     pub section: Option<Section>,
-    /// Temporaries of `VarRef::Temp`.
-    pub temps: BTreeMap<u32, u32>,
+    /// Temporaries of `VarRef::Temp` and of result-script variables.
+    pub temps: BTreeMap<TempKey, u32>,
+    /// Inside a critter's `use_p_proc`: another object activated it.
+    pub scripted_use: bool,
+    /// Inside a floated line's scripts (`fl_<t>`): a `Say` there is not
+    /// lowered, so that a line cannot say itself.
+    pub in_float: bool,
 }
 
 /// One program being generated.
@@ -235,6 +312,11 @@ pub(crate) struct Gen<'c, 'a> {
     pub dialogue: Option<super::DialoguePlan>,
     /// Procedures made while another is open, added after it.
     pub polls: Vec<Proc>,
+    /// Topics (plan indices) a `Say` floats from, generated as `fl_<t>`
+    /// after the rest of a critter program.
+    pub pending_floats: BTreeSet<usize>,
+    /// The critter program runs `SayToDone` blocks after a floated line.
+    pub say_done_live: bool,
 }
 
 impl<'c, 'a> Gen<'c, 'a> {
@@ -256,6 +338,8 @@ impl<'c, 'a> Gen<'c, 'a> {
             pending_procs: BTreeSet::new(),
             dialogue: None,
             polls: Vec::new(),
+            pending_floats: BTreeSet::new(),
+            say_done_live: false,
         }
     }
 
@@ -448,8 +532,44 @@ impl<'c, 'a> Gen<'c, 'a> {
 
     // ---- variables ---------------------------------------------------------
 
+    /// The temporary key of a variable that lives in the procedure: a
+    /// `Temp`, or a variable of a result script this program has no local
+    /// for.
+    fn temp_key(&self, var: &VarRef) -> Option<TempKey> {
+        match var {
+            VarRef::Temp(n) => Some(TempKey::Temp(*n)),
+            VarRef::Local { script, index, .. }
+                if !self.local_vars.contains_key(&(script.clone(), *index))
+                    && !self.ctx.hoisted.contains_key(&(script.clone(), *index))
+                    && self
+                        .ctx
+                        .module
+                        .scripts
+                        .get(script)
+                        .is_some_and(|s| matches!(s.kind, crate::ir::ScriptKind::Result(_))) =>
+            {
+                Some(TempKey::Var(script.clone(), *index))
+            }
+            _ => None,
+        }
+    }
+
+    /// The temporary of a procedure variable, made on first use.
+    fn temp_of(&mut self, p: &mut Proc, key: TempKey) -> u32 {
+        if let Some(&slot) = self.scope.temps.get(&key) {
+            return slot;
+        }
+        let slot = p.temp();
+        p.keep(slot);
+        self.scope.temps.insert(key, slot);
+        slot
+    }
+
     fn storage(&mut self, var: &VarRef) -> Option<Storage> {
         let numbers = self.ctx.numbers;
+        if let Some(key) = self.temp_key(var) {
+            return self.scope.temps.get(&key).copied().map(Storage::Frame);
+        }
         match var {
             VarRef::Local { script, index, .. } => {
                 if let Some(owner) = self.ctx.hoisted.get(&(script.clone(), *index)) {
@@ -469,10 +589,7 @@ impl<'c, 'a> Gen<'c, 'a> {
             VarRef::Hoisted { owner, index, .. } => numbers
                 .global(&derived::hoisted(owner, *index))
                 .map(Storage::Global),
-            VarRef::Temp(n) => {
-                let slot = *self.scope.temps.get(n)?;
-                Some(Storage::Frame(slot))
-            }
+            VarRef::Temp(_) => None,
         }
     }
 
@@ -504,10 +621,8 @@ impl<'c, 'a> Gen<'c, 'a> {
                 };
             }
             None => {
-                if let VarRef::Temp(n) = var {
-                    let slot = p.temp();
-                    p.keep(slot);
-                    self.scope.temps.insert(*n, slot);
+                if let Some(key) = self.temp_key(var) {
+                    let slot = self.temp_of(p, key);
                     p.fetch_local(slot);
                     return Ty::Int;
                 }
@@ -530,7 +645,7 @@ impl<'c, 'a> Gen<'c, 'a> {
 
     /// Pushes a variable's value (a reference variable's object).
     pub fn load(&mut self, p: &mut Proc, var: &VarRef) -> Ty {
-        if self.stored_ty(var) == VarTy::Ref {
+        if self.stored_ty(var) == VarTy::Ref && self.temp_key(var).is_none() {
             self.deref(p, var);
             return Ty::Int;
         }
@@ -543,11 +658,8 @@ impl<'c, 'a> Gen<'c, 'a> {
         let storage = match self.storage(var) {
             Some(s) => s,
             None => {
-                if let VarRef::Temp(n) = var {
-                    let slot = p.temp();
-                    p.keep(slot);
-                    self.scope.temps.insert(*n, slot);
-                    Storage::Frame(slot)
+                if let Some(key) = self.temp_key(var) {
+                    Storage::Frame(self.temp_of(p, key))
                 } else {
                     self.fallback(&format!(
                         "set {}: no storage in this program; dropped",
@@ -646,8 +758,14 @@ impl<'c, 'a> Gen<'c, 'a> {
         }
     }
 
-    /// Pushes the object a `ref` variable's code names.
+    /// Pushes the object a `ref` variable's code names (a procedure
+    /// variable holds the object itself).
     fn deref(&mut self, p: &mut Proc, var: &VarRef) {
+        if let Some(key) = self.temp_key(var) {
+            let slot = self.temp_of(p, key);
+            p.fetch_local(slot);
+            return;
+        }
         let codes: Vec<RefCode> = self
             .ctx
             .ref_codes
@@ -743,8 +861,116 @@ impl<'c, 'a> Gen<'c, 'a> {
             }
             RefExpr::Placed(form) => self.slot_object(p, form),
             RefExpr::Var(var) => self.deref(p, var),
-            RefExpr::Linked(_) => {
-                self.fallback("linked references are not in the IR; read as none");
+            RefExpr::Linked(inner) => self.linked_object(p, inner),
+        }
+    }
+
+    /// A reference's linked reference: the placement index's, else the
+    /// module's (`Module::linked`).
+    pub fn linked_target(&self, of: &FormKey) -> Option<FormKey> {
+        self.ctx
+            .facts
+            .placement
+            .of_reference(of)
+            .find_map(|o| o.linked_ref.clone())
+            .or_else(|| self.ctx.module.linked.get(of).cloned())
+    }
+
+    /// The references this program runs as: its placed objects', sorted.
+    pub fn own_references(&self) -> Vec<FormKey> {
+        let mut out: Vec<FormKey> = self
+            .ctx
+            .facts
+            .placement
+            .objects
+            .iter()
+            .filter(|o| !o.marker && self.program_owns(o))
+            .filter_map(|o| o.reference.clone())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The linked target of the running object, by its own reference:
+    /// one target for all of them, or per slot in a critter program.
+    pub fn own_linked(&self) -> Result<Vec<(Option<u32>, FormKey)>, &'static str> {
+        let own: Vec<(FormKey, Option<FormKey>)> = self
+            .own_references()
+            .into_iter()
+            .map(|r| {
+                let target = self.linked_target(&r);
+                (r, target)
+            })
+            .collect();
+        let targets: BTreeSet<&FormKey> = own.iter().filter_map(|(_, t)| t.as_ref()).collect();
+        if targets.is_empty() {
+            return Err("the running object has no linked reference in the slice; read as none");
+        }
+        if targets.len() == 1 && own.iter().all(|(_, t)| t.is_some()) {
+            let target = (*targets.iter().next().unwrap_or(&&own[0].0)).clone();
+            return Ok(vec![(None, target)]);
+        }
+        if self.actor.is_none() {
+            return Err(
+                "the program's references have different linked references and no slot to tell \
+                 them apart; read as none",
+            );
+        }
+        Ok(own
+            .iter()
+            .filter_map(|(r, t)| {
+                let k = self.ctx.numbers.slots.get(r)?.k;
+                Some((Some(k), t.clone()?))
+            })
+            .collect())
+    }
+
+    /// Pushes the object of the linked reference of `inner` (spec 5.8:
+    /// a placed reference's slot).
+    fn linked_object(&mut self, p: &mut Proc, inner: &RefExpr) {
+        match inner {
+            RefExpr::Placed(form) => match self.linked_target(form) {
+                Some(target) => self.slot_object(p, &target),
+                None => {
+                    self.fallback(
+                        "a reference with no linked reference in the slice; read as none",
+                    );
+                    p.push_i(0);
+                }
+            },
+            RefExpr::SelfRef if self.scope.has_self => match self.own_linked() {
+                Ok(targets) if targets.len() == 1 && targets[0].0.is_none() => {
+                    let target = targets[0].1.clone();
+                    self.slot_object(p, &target);
+                }
+                Ok(targets) => {
+                    let end = p.label();
+                    for (k, target) in targets {
+                        let next = p.label();
+                        let k = k.unwrap_or(0) as i32;
+                        p.branch_false(&next, |p| {
+                            p.push_i(locals::SLOT as i32);
+                            p.host(hw::LOCAL_VAR);
+                            p.push_i(k);
+                            p.binary("eq");
+                        });
+                        self.slot_object(p, &target);
+                        p.jump(&end);
+                        p.place(&next);
+                    }
+                    p.push_i(0);
+                    p.place(&end);
+                }
+                Err(reason) => {
+                    self.fallback(reason);
+                    p.push_i(0);
+                }
+            },
+            _ => {
+                self.fallback(
+                    "the linked reference of a reference known only at run time; read as none",
+                );
                 p.push_i(0);
             }
         }

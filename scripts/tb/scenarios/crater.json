@@ -1,0 +1,43 @@
+{
+  "variant": "megaton-target-b-single",
+  "layer": "out/target-b-v2/work-interact/megaton-target-b-single",
+  "map": "crater.map",
+  "settle": 0,
+  "pause_at_start": true,
+  "steps": [
+    {
+      "name": "walk up to Moira Brown (clicks)",
+      "do": "walk_near",
+      "target": "editor:MoiraBrownREF",
+      "wait": 30
+    },
+    {
+      "name": "talk to Moira Brown (click)",
+      "do": "click",
+      "target": "editor:MoiraBrownREF",
+      "pause": true,
+      "wait": 400,
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "Moira: option 1",
+      "do": "key",
+      "key": "Digit1"
+    },
+    {
+      "name": "leave the dialogue",
+      "do": "key",
+      "key": "Escape",
+      "wait": 30,
+      "expect": [
+        {
+          "screen": "map"
+        }
+      ]
+    }
+  ]
+}

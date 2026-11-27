@@ -54,6 +54,10 @@ use crate::sprites::MirTextures;
 const STAGE_VERSION: &str = "critters-3";
 /// The same for every other level.
 const ANIMATED_STAGE_VERSION: &str = "critters-5";
+/// The version of the creature rules (rig inference, rigid shapes riding
+/// named bones, the fallbacks for missing animations), in a creature
+/// set's key only.
+const CREATURE_RULES: &str = "creatures-1";
 /// The version of `set.json` written by the levels above minimal. A set
 /// written before has no `schema` field (it reads as 0).
 pub const SET_SCHEMA: u32 = 2;
@@ -87,12 +91,9 @@ const GET_UP_FRAMES: usize = 12;
 const POINT_SECONDS: f32 = 0.3;
 /// Seconds of automatic fire: the source's short fire loop repeated.
 const BURST_SECONDS: f32 = 0.5;
-/// The bones of a weapon in hand, in order of preference.
-const WEAPON_BONES: [&str; 2] = ["Weapon", "Bip01 R Hand"];
-/// The bone an upper-body overlay (aim over a walk) starts at.
-const UPPER_BODY: &str = "Bip01 Spine1";
-/// The hand a weapon is in while it is drawn.
-const HAND_BONE: &str = "Bip01 R Hand";
+// The bones a human's weapon rides, its upper body starts at and its
+// drawn weapon is in are `nif::Rig::human`'s; a creature's are its own
+// rig's (`Body::rig`).
 
 /// How many animations a sprite set carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -244,10 +245,26 @@ pub trait DeathSampler: Send + Sync {
     ) -> Result<Vec<nif::Pose>, String>;
     /// Part of every cache key the falls go into.
     fn name(&self) -> String;
+    /// [`DeathSampler::fall`] for a creature, whose skeleton may fit no
+    /// human spec; the same by default.
+    fn creature_fall(
+        &self,
+        skeleton: &nif::Skeleton,
+        start: &nif::Pose,
+        fall: Fall,
+        seed: u64,
+        sample_rate: f32,
+    ) -> Result<Vec<nif::Pose>, String> {
+        self.fall(skeleton, start, fall, seed, sample_rate)
+    }
 }
 
 /// [`DeathSampler`] by the `ragdoll` crate: the humanoid spec, the fall
-/// presets, at most 3.5 s.
+/// presets, at most 3.5 s. For a creature
+/// ([`DeathSampler::creature_fall`]) a skeleton the humanoid spec does not
+/// fit gets the crate's generic spec of its own bone tree
+/// ([`ragdoll::RagdollSpec::generic`], at most [`GENERIC_BODIES`]
+/// bodies); a human's falls are as before.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RagdollSampler;
 
@@ -271,10 +288,67 @@ impl DeathSampler for RagdollSampler {
         Ok(clip.poses)
     }
 
+    fn creature_fall(
+        &self,
+        skeleton: &nif::Skeleton,
+        start: &nif::Pose,
+        fall: Fall,
+        seed: u64,
+        sample_rate: f32,
+    ) -> Result<Vec<nif::Pose>, String> {
+        let generic = |why: String| {
+            let preset = match fall {
+                Fall::Back => ragdoll::Preset::FallBackward,
+                Fall::Front => ragdoll::Preset::FallForward,
+            };
+            let impulse = ragdoll::Impulse::preset(preset);
+            let spec = ragdoll::RagdollSpec::generic(skeleton, GENERIC_BODIES)
+                .map_err(|e| format!("{why}generic ragdoll: {e}"))?;
+            ragdoll::simulate(skeleton, start, &spec, &impulse, seed, 3.5, sample_rate)
+                .map(|clip| clip.poses)
+                .map_err(|e| format!("{why}generic ragdoll: {e}"))
+        };
+        self.fall(skeleton, start, fall, seed, sample_rate)
+            .or_else(|humanoid| generic(format!("{humanoid}; ")))
+    }
+
     fn name(&self) -> String {
         "ragdoll humanoid 3.5s".to_owned()
     }
 }
+
+/// Whether a creature stands upright: in its stand's first pose, its
+/// rig's head is further above its upper body than ahead of it or beside
+/// it (a robot on two legs), not the other way (a beast on four legs, an
+/// insect). Without both bones: its bones span more height than ground.
+fn upright(body: &Body) -> bool {
+    let pose = nif::pose(&body.skeleton, &body.stand, 0.0);
+    let at = |bone: Option<u32>| {
+        bone.and_then(|b| pose.world.get(b as usize))
+            .map(|m| [m[0][3], m[1][3], m[2][3]])
+    };
+    if let (Some(head), Some(spine)) = (at(body.bones.head), at(body.bones.upper_body)) {
+        let rise = head[2] - spine[2];
+        let reach = ((head[0] - spine[0]).powi(2) + (head[1] - spine[1]).powi(2)).sqrt();
+        return rise > reach;
+    }
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for m in &pose.world {
+        for k in 0..3 {
+            lo[k] = lo[k].min(m[k][3]);
+            hi[k] = hi[k].max(m[k][3]);
+        }
+    }
+    let height = hi[2] - lo[2];
+    let ground = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    height.is_finite() && height > ground
+}
+
+/// Seconds a creature's procedural fall takes to roll onto its side.
+const ROLL_SECONDS: f32 = 0.8;
+
+/// The most bodies a generic (creature) ragdoll has.
+pub const GENERIC_BODIES: usize = 16;
 
 /// Everything the stage takes beyond [`Inputs`]. The default is what
 /// `all` does.
@@ -294,6 +368,12 @@ pub struct CritterOptions {
     pub only: Vec<String>,
     /// The falls; [`RagdollSampler`] by default.
     pub sampler: Arc<dyn DeathSampler>,
+    /// Rigs stated for creature skeletons, by normalised skeleton path
+    /// (lowercase, `\` separators); a creature whose skeleton is not
+    /// listed gets [`nif::Rig::infer`]. Humans always use
+    /// [`nif::Rig::human`]. [`CritterOptions::for_run`] reads them from
+    /// `rigs/<game>.toml` ([`load_rigs`]).
+    pub rigs: BTreeMap<String, nif::Rig>,
 }
 
 impl Default for CritterOptions {
@@ -306,6 +386,7 @@ impl Default for CritterOptions {
             weapon_codes: BTreeMap::new(),
             only: Vec::new(),
             sampler: Arc::new(RagdollSampler),
+            rigs: BTreeMap::new(),
         }
     }
 }
@@ -320,6 +401,7 @@ impl std::fmt::Debug for CritterOptions {
             .field("weapon_codes", &self.weapon_codes)
             .field("only", &self.only)
             .field("sampler", &self.sampler.name())
+            .field("rigs", &self.rigs)
             .finish()
     }
 }
@@ -379,6 +461,13 @@ pub struct CritterSetMeta {
     /// Bytes of all the set's files.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub bytes: u64,
+    /// A creature's rig ([`nif::Rig::key`]); absent for a human.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rig: Option<String>,
+    /// A creature's notes: the animations made from others, the shapes
+    /// left out. Absent for a human (its notes are in the stage's lines).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -542,6 +631,19 @@ struct Part {
     mesh: nif::StaticMesh,
     /// Drawn with the hair colour multiplied in.
     tinted: bool,
+    /// How it follows the skeleton.
+    ride: Ride,
+}
+
+/// How a part follows the skeleton.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ride {
+    /// Through its skin; a rigid part ([`nif::RigidRule::Head`]) carried
+    /// by the head, as a human's hair and hats.
+    Skin,
+    /// A rigid part modelled in this bone's own space
+    /// ([`nif::RigidRule::NamedBone`]).
+    Bone(u32),
 }
 
 /// An actor's parts, ready to pose.
@@ -554,6 +656,17 @@ struct Body {
     /// The skeleton's own pose.
     rest: nif::Pose,
     hair: Option<[u8; 3]>,
+    /// Which bones play which part ([`nif::Rig::human`] for every human).
+    rig: nif::Rig,
+    /// `rig` as bone indexes.
+    bones: nif::ResolvedRig,
+    /// A creature's own scale (`BNAM`); 1 for a human.
+    scale: f32,
+    /// A creature: the stage's creature rules apply (fallbacks for the
+    /// animations it lacks, rig in the cache keys).
+    creature: bool,
+    /// Rigid shapes left out because they name no bone, for the report.
+    dropped: Vec<String>,
 }
 
 /// Applies a 3 × 4 matrix to a mesh's positions and normals.
@@ -583,6 +696,13 @@ impl Body {
         self.parts
             .iter()
             .map(|part| {
+                if let Ride::Bone(bone) = part.ride {
+                    let mut mesh = part.mesh.clone();
+                    if let Some(matrix) = pose.world.get(bone as usize) {
+                        transform_mesh(&mut mesh, matrix);
+                    }
+                    return mesh;
+                }
                 if part.mesh.primitives.iter().any(|p| p.skin.is_some()) {
                     return nif::skin(&part.mesh, &self.skeleton, pose);
                 }
@@ -686,6 +806,7 @@ struct Sample {
 }
 
 /// One animation's poses and how to write them.
+#[derive(Clone)]
 struct Clip {
     anim: Anim,
     weapon: WeaponCode,
@@ -895,7 +1016,8 @@ impl ClipMaker<'_> {
         }
         let (aim, aim_hash) = self.sources.get(&format!("{}.stand", set.family))?;
         let walk = &self.body.walk;
-        let mask = nif::subtree_mask(self.skeleton(), UPPER_BODY);
+        let upper = self.body.rig.upper_body.as_str();
+        let mask = nif::subtree_mask(self.skeleton(), upper);
         let times = frame_times(walk.duration, WALK_FPS);
         let samples = times
             .iter()
@@ -921,7 +1043,7 @@ impl ClipMaker<'_> {
             contact: None,
             clamp_ground: false,
             source: format!("walk under {}.stand", set.family),
-            key: format!("layer {walk_hash} {aim_hash} {UPPER_BODY}"),
+            key: format!("layer {walk_hash} {aim_hash} {upper}"),
             weapon_mesh: None,
             cycle,
         })
@@ -938,9 +1060,16 @@ impl ClipMaker<'_> {
         ) {
             return Some(clip);
         }
-        let (dodge, dodge_hash) = self.sources.get("dodge")?;
+        // A creature without a dodge flinches as when hit.
+        let (dodge, dodge_hash) = self.sources.get("dodge").or_else(|| {
+            self.body
+                .creature
+                .then(|| self.sources.get("hit_front"))
+                .flatten()
+        })?;
         let (aim, aim_hash) = self.sources.get(&format!("{}.stand", set.family))?;
-        let mask = nif::subtree_mask(self.skeleton(), UPPER_BODY);
+        let upper = self.body.rig.upper_body.as_str();
+        let mask = nif::subtree_mask(self.skeleton(), upper);
         let times = once_times(dodge.duration, ACTION_FPS);
         let samples = times
             .iter()
@@ -965,7 +1094,7 @@ impl ClipMaker<'_> {
             contact: nearest(&times, dodge.duration * 0.5),
             clamp_ground: false,
             source: format!("dodge under {}.stand", set.family),
-            key: format!("layer-once {dodge_hash} {aim_hash} {UPPER_BODY}"),
+            key: format!("layer-once {dodge_hash} {aim_hash} {upper}"),
             weapon_mesh: None,
             cycle: [0.0; 2],
         })
@@ -990,16 +1119,17 @@ impl ClipMaker<'_> {
         // The switch: the source's `Attach` (take out) or `Detach` (put
         // away) key; else its parent switch into or out of the hand; half
         // way without either.
+        let hand = self.body.rig.hand.as_str();
         let switch = if take_out {
             animation
                 .text_key_time("attach")
-                .or_else(|| animation.parent_switch_time(HAND_BONE))
+                .or_else(|| animation.parent_switch_time(hand))
         } else {
             animation.text_key_time("detach").or_else(|| {
                 animation.text_keys.iter().find_map(|(t, text)| {
                     let (head, rest) = text.trim().split_once(':')?;
                     (head.trim().eq_ignore_ascii_case("prn")
-                        && !rest.trim().eq_ignore_ascii_case(HAND_BONE))
+                        && !rest.trim().eq_ignore_ascii_case(hand))
                     .then_some(*t)
                 })
             })
@@ -1099,16 +1229,34 @@ impl ClipMaker<'_> {
             Fall::Back => Anim::FallBack,
             Fall::Front => Anim::FallFront,
         };
+        // A creature on four legs (or none) does not fall like a person:
+        // its own knock-down, its death, else a roll onto its side.
+        if self.body.creature && !upright(self.body) {
+            let slot = match fall {
+                Fall::Back => "fall_back",
+                Fall::Front => "fall_front",
+            };
+            return self
+                .baked_once(anim, slot)
+                .or_else(|| {
+                    self.baked_once(anim, "death").map(|clip| Clip {
+                        source: format!("{} (no knock-down)", clip.source),
+                        key: format!("{} {fall:?}", clip.key),
+                        ..clip
+                    })
+                })
+                .or_else(|| Some(self.roll(anim, fall)));
+        }
         if self.options.deaths == DeathSource::Ragdoll {
             let start = nif::pose(self.skeleton(), &self.body.stand, 0.0);
             let seed = self.seed ^ (anim.code() as u64);
-            match self.options.sampler.fall(
-                self.skeleton(),
-                &start,
-                fall,
-                seed,
-                f32::from(ACTION_FPS),
-            ) {
+            let sampler = &self.options.sampler;
+            let sampled = if self.body.creature {
+                sampler.creature_fall(self.skeleton(), &start, fall, seed, f32::from(ACTION_FPS))
+            } else {
+                sampler.fall(self.skeleton(), &start, fall, seed, f32::from(ACTION_FPS))
+            };
+            match sampled {
                 Ok(poses) if poses.len() >= 2 => {
                     return Some(Clip {
                         anim,
@@ -1166,6 +1314,238 @@ impl ClipMaker<'_> {
             weapon_mesh: None,
             cycle: [0.0; 2],
         })
+    }
+}
+
+/// Seconds of the stand a creature without a hit animation flinches with.
+const HIT_SEGMENT_SECONDS: f32 = 0.6;
+
+impl ClipMaker<'_> {
+    /// The first `seconds` of `animation` as a one-shot in place, its
+    /// contact half way: a creature's stand-in for an animation its
+    /// source lacks.
+    fn segment(
+        &self,
+        anim: Anim,
+        animation: &nif::Animation,
+        hash: &str,
+        seconds: f32,
+        source: String,
+    ) -> Clip {
+        let duration = seconds.min(animation.duration).max(0.0);
+        let times = once_times(duration, ACTION_FPS);
+        let samples = times
+            .iter()
+            .map(|&t| Sample {
+                pose: nif::pose(self.skeleton(), animation, t),
+                weapon: false,
+            })
+            .collect();
+        Clip {
+            anim,
+            weapon: WeaponCode::Unarmed,
+            fps: ACTION_FPS,
+            motion: ClipMotion::InPlace,
+            samples,
+            contact: nearest(&times, duration * 0.5),
+            clamp_ground: false,
+            source,
+            key: format!("segment {hash} {duration}"),
+            weapon_mesh: None,
+            cycle: [0.0; 2],
+        }
+    }
+
+    /// A one-shot whose body moves in the pixels (a creature's death as a
+    /// fall), held to the ground.
+    fn baked_once(&self, anim: Anim, slot: &str) -> Option<Clip> {
+        let (animation, hash) = self.sources.get(slot)?;
+        let times = once_times(animation.duration, ACTION_FPS);
+        let samples = times
+            .iter()
+            .map(|&t| Sample {
+                pose: baked(nif::pose(self.skeleton(), &animation, t)),
+                weapon: false,
+            })
+            .collect();
+        Some(Clip {
+            anim,
+            weapon: WeaponCode::Unarmed,
+            fps: ACTION_FPS,
+            motion: ClipMotion::Baked,
+            samples,
+            contact: None,
+            clamp_ground: true,
+            source: source_name(slot, &animation),
+            key: format!("fall {hash}"),
+            weapon_mesh: None,
+            cycle: [0.0; 2],
+        })
+    }
+
+    /// A creature's fall made from its stand: the first pose rolled about
+    /// its forward axis onto its side (to its right for a fall back, its
+    /// left for a fall front) over [`ROLL_SECONDS`], faster as it goes,
+    /// held to the ground; its last frame is the corpse.
+    fn roll(&self, anim: Anim, fall: Fall) -> Clip {
+        let start = nif::pose(self.skeleton(), &self.body.stand, 0.0);
+        let times = once_times(ROLL_SECONDS, ACTION_FPS);
+        let last = (times.len() - 1) as f32;
+        let side = match fall {
+            Fall::Back => 1.0f32,
+            Fall::Front => -1.0,
+        };
+        let samples = (0..times.len())
+            .map(|k| {
+                let w = k as f32 / last;
+                let angle = side * std::f32::consts::FRAC_PI_2 * w * w;
+                let (sin, cos) = angle.sin_cos();
+                // About +Y (forward): x' = x cos + z sin, z' = -x sin + z cos.
+                let turn = [
+                    [cos, 0.0, sin, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [-sin, 0.0, cos, 0.0],
+                ];
+                let mut pose = start.clone();
+                for m in &mut pose.world {
+                    *m = std::array::from_fn(|r| {
+                        std::array::from_fn(|c| {
+                            (0..3).map(|i| turn[r][i] * m[i][c]).sum::<f32>()
+                                + if c == 3 { turn[r][3] } else { 0.0 }
+                        })
+                    });
+                }
+                pose.travel = [0.0; 2];
+                Sample {
+                    pose,
+                    weapon: false,
+                }
+            })
+            .collect();
+        self.notes.borrow_mut().push(format!(
+            "{fall:?} fall: no knock-down or death; the stand rolls onto its side"
+        ));
+        Clip {
+            anim,
+            weapon: WeaponCode::Unarmed,
+            fps: ACTION_FPS,
+            motion: ClipMotion::Baked,
+            samples,
+            contact: None,
+            clamp_ground: true,
+            source: format!("stand rolled onto its side ({fall:?})"),
+            key: format!("roll {} {fall:?} {ROLL_SECONDS}", self.body.stand.name),
+            weapon_mesh: None,
+            cycle: [0.0; 2],
+        }
+    }
+
+    /// The unarmed animations a creature's source lacks, made from what it
+    /// has, each one noted: a hit from the first
+    /// [`HIT_SEGMENT_SECONDS`] of the stand; a dodge from the hit; a punch
+    /// from the kick, the carried weapon's attack or the stand; a kick from
+    /// the punch; a fall (with its get-up and corpse) from the death.
+    /// What is still missing after these becomes a still of the stand, as
+    /// for a human.
+    fn creature_fallbacks(
+        &self,
+        clips: &[Clip],
+        armed: &[ArmedSet],
+        stand_hash: &str,
+    ) -> Vec<Clip> {
+        let has = |list: &[Clip], anim: Anim| {
+            list.iter()
+                .any(|c| c.anim == anim && c.weapon == WeaponCode::Unarmed)
+        };
+        let find = |list: &[Clip], anim: Anim| {
+            list.iter()
+                .find(|c| c.anim == anim && c.weapon == WeaponCode::Unarmed)
+                .cloned()
+        };
+        let mut out: Vec<Clip> = Vec::new();
+        let note = |text: String| self.notes.borrow_mut().push(text);
+        let renamed = |clip: Clip, anim: Anim, why: &str| Clip {
+            anim,
+            source: format!("{} ({why})", clip.source),
+            key: format!("as {} {}", anim.code(), clip.key),
+            ..clip
+        };
+        let all = |out: &[Clip]| -> Vec<Clip> { clips.iter().chain(out).cloned().collect() };
+
+        if !has(clips, Anim::HitFront) {
+            let clip = self.segment(
+                Anim::HitFront,
+                &self.body.stand,
+                stand_hash,
+                HIT_SEGMENT_SECONDS,
+                format!("first {HIT_SEGMENT_SECONDS} s of the stand (no hit animation)"),
+            );
+            note("ao: the source has no hit; the first seconds of the stand stand in".to_owned());
+            out.push(clip);
+        }
+        let now = all(&out);
+        if !has(&now, Anim::Dodge)
+            && let Some(hit) = find(&now, Anim::HitFront)
+        {
+            note("an: the source has no dodge; the hit stands in".to_owned());
+            out.push(renamed(hit, Anim::Dodge, "no dodge animation"));
+        }
+        let now = all(&out);
+        if !has(&now, Anim::Punch) {
+            let made = find(&now, Anim::Kick)
+                .map(|kick| renamed(kick, Anim::Punch, "no punch animation"))
+                .or_else(|| {
+                    armed.iter().find_map(|set| {
+                        self.once(
+                            Anim::Punch,
+                            WeaponCode::Unarmed,
+                            &format!("{}.attack", set.family),
+                            Some(0.3),
+                        )
+                    })
+                })
+                .unwrap_or_else(|| {
+                    self.segment(
+                        Anim::Punch,
+                        &self.body.stand,
+                        stand_hash,
+                        HIT_SEGMENT_SECONDS,
+                        "first seconds of the stand (no attack animation)".to_owned(),
+                    )
+                });
+            note(format!(
+                "aq: the source has no unarmed attack; {}",
+                made.source
+            ));
+            out.push(made);
+        }
+        let now = all(&out);
+        if !has(&now, Anim::Kick)
+            && let Some(punch) = find(&now, Anim::Punch)
+        {
+            note("ar: the source has one unarmed attack; the punch stands in".to_owned());
+            out.push(renamed(punch, Anim::Kick, "no second attack"));
+        }
+        let now = all(&out);
+        for (fall, anim) in [(Fall::Back, Anim::FallBack), (Fall::Front, Anim::FallFront)] {
+            if has(&now, anim) {
+                continue;
+            }
+            if let Some(clip) = self.baked_once(anim, "death") {
+                note(format!(
+                    "{fall:?} fall: no physics fall or knock-down; the death stands in"
+                ));
+                let clip = Clip {
+                    source: format!("{} (no fall {fall:?})", clip.source),
+                    key: format!("{} {fall:?}", clip.key),
+                    ..clip
+                };
+                out.push(get_up(&clip));
+                out.push(corpse(&clip));
+                out.push(clip);
+            }
+        }
+        out
     }
 }
 
@@ -1310,12 +1690,15 @@ fn stride_travel(direction: usize, travel: &[[f32; 2]], stride: Stride) -> (Vec<
     (scaled, hexes)
 }
 
-/// Both feet of one frame: screen position (in place) and height.
-type Feet = [([f32; 2], f32); 2];
+/// The feet of one frame: screen position (in place) and height, one per
+/// foot of the rig.
+type Feet = Vec<([f32; 2], f32)>;
 
-/// The slide of the planted foot over one cycle: `feet` the screen
-/// positions (in place) and heights of the two feet per frame, `offsets`
-/// the frame offsets the engine adds.
+/// The slide of the planted feet over one cycle: `feet` the screen
+/// positions (in place) and heights of the feet per frame, `offsets` the
+/// frame offsets the engine adds. A foot is planted over a frame step when
+/// it is near the ground in both frames and, for a biped, the lower of the
+/// two in both; a creature of more feet has several planted at once.
 fn foot_slide(feet: &[Feet], offsets: &[[i16; 2]]) -> f32 {
     if feet.len() < 2 || offsets.len() != feet.len() {
         return 0.0;
@@ -1329,16 +1712,25 @@ fn foot_slide(feet: &[Feet], offsets: &[[i16; 2]]) -> f32 {
     for (frame, offset) in feet.iter().zip(offsets) {
         accumulated[0] += f32::from(offset[0]);
         accumulated[1] += f32::from(offset[1]);
-        positions.push(frame.map(|(p, z)| ([p[0] + accumulated[0], p[1] + accumulated[1]], z)));
+        positions.push(
+            frame
+                .iter()
+                .map(|&(p, z)| ([p[0] + accumulated[0], p[1] + accumulated[1]], z))
+                .collect::<Vec<_>>(),
+        );
     }
     let mut slide = 0.0;
     for pair in positions.windows(2) {
-        // The planted foot: the lower one in both frames, near the ground.
-        for foot in 0..2 {
-            let other = 1 - foot;
+        let count = pair[0].len().min(pair[1].len());
+        for foot in 0..count {
             let (a, za) = pair[0][foot];
             let (b, zb) = pair[1][foot];
-            if za <= pair[0][other].1 && zb <= pair[1][other].1 && za.max(zb) < lowest + 3.0 {
+            // A biped's planted foot is the lower one in both frames.
+            let lower = count != 2 || {
+                let other = 1 - foot;
+                za <= pair[0][other].1 && zb <= pair[1][other].1
+            };
+            if lower && za.max(zb) < lowest + 3.0 {
                 slide += ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
             }
         }
@@ -1347,10 +1739,12 @@ fn foot_slide(feet: &[Feet], offsets: &[[i16; 2]]) -> f32 {
 }
 
 impl Shared<'_> {
-    /// Whether the stage renders this actor: a human with a skeleton, both
-    /// animations and every part converted.
-    fn renderable(doc: &ActorDoc) -> Result<(), String> {
-        if doc.kind != ActorKind::Npc {
+    /// Whether the stage renders this actor: a skeleton, both animations
+    /// and every part converted. A creature is rendered above
+    /// [`AnimationLevel::Minimal`] only (the minimal level is the first
+    /// wave's output, which had humans alone).
+    fn renderable(doc: &ActorDoc, level: AnimationLevel) -> Result<(), String> {
+        if doc.kind != ActorKind::Npc && level == AnimationLevel::Minimal {
             return Err("not a human: creatures are not rendered yet".to_owned());
         }
         if doc.skeleton.is_none() {
@@ -1386,7 +1780,12 @@ impl Shared<'_> {
 
     /// The key of a set above the minimal level: [`Shared::key`]'s inputs,
     /// every further animation and the armed sets.
-    fn animated_key(&self, doc: &ActorDoc, armed: &[ArmedSet]) -> String {
+    fn animated_key(
+        &self,
+        doc: &ActorDoc,
+        armed: &[ArmedSet],
+        rigs: &BTreeMap<String, nif::Rig>,
+    ) -> String {
         let mut hasher = Sha256::new();
         hasher.update(self.key(doc).as_bytes());
         if let Some(animations) = &doc.animations {
@@ -1406,12 +1805,34 @@ impl Shared<'_> {
                 .as_bytes(),
             );
         }
+        // A creature: the creature rules' version, its stated rig (an
+        // inferred one follows from the skeleton, already in the key) and
+        // its scale. Nothing is added for a human.
+        if doc.kind == ActorKind::Creature {
+            let stated = doc
+                .skeleton_path
+                .as_deref()
+                .and_then(|p| rigs.get(&p.to_ascii_lowercase()))
+                .map_or_else(|| "inferred".to_owned(), nif::Rig::key);
+            let scale = doc.creature.map_or(1.0, |c| c.scale);
+            hasher.update(format!("{CREATURE_RULES} rig {stated} scale {scale}").as_bytes());
+        }
         hex(&hasher.finalize())
     }
 
     /// Loads the skeleton, the animations and the parts, with each part's
     /// skin texture override applied to its materials.
     fn body(&self, doc: &ActorDoc) -> Result<Body, String> {
+        self.body_with(doc, &BTreeMap::new())
+    }
+
+    /// [`Shared::body`] with the rigs stated for creature skeletons, by
+    /// skeleton path ([`CritterOptions::rigs`]). A human always has
+    /// [`nif::Rig::human`]; a creature its stated rig, else
+    /// [`nif::Rig::infer`]. A creature's rigid shapes ride the bone their
+    /// name names ([`nif::RigidRule::NamedBone`]), one part per shape; a
+    /// shape that names none is left out and listed in `Body::dropped`.
+    fn body_with(&self, doc: &ActorDoc, rigs: &BTreeMap<String, nif::Rig>) -> Result<Body, String> {
         let skeleton = doc.skeleton.as_deref().ok_or("no skeleton")?;
         let animations = doc.animations.as_ref().ok_or("no animations")?;
         let skeleton = self
@@ -1426,7 +1847,18 @@ impl Shared<'_> {
             .mir
             .animation(&animations.walk)
             .map_err(|e| format!("walk animation: {e}"))?;
+        let creature = doc.kind == ActorKind::Creature;
+        let rig = if creature {
+            doc.skeleton_path
+                .as_deref()
+                .and_then(|path| rigs.get(&path.to_ascii_lowercase()))
+                .cloned()
+                .unwrap_or_else(|| nif::Rig::infer(&skeleton))
+        } else {
+            nif::Rig::human()
+        };
         let mut parts = Vec::with_capacity(doc.parts.len());
+        let mut dropped = Vec::new();
         for part in &doc.parts {
             let hash = part.mesh.as_deref().ok_or("an unconverted part")?;
             let mut mesh = self
@@ -1448,21 +1880,67 @@ impl Shared<'_> {
             mesh.primitives.retain(|primitive| {
                 !is_gore(primitive) && !(hair && primitive.name.eq_ignore_ascii_case("hat"))
             });
-            if !mesh.primitives.is_empty() {
-                parts.push(Part { mesh, tinted: hair });
+            if mesh.primitives.is_empty() {
+                continue;
             }
+            if rig.rigid == nif::RigidRule::NamedBone {
+                // Skinned shapes stay together; each rigid shape rides
+                // its own bone.
+                let (skinned, rigid): (Vec<_>, Vec<_>) = std::mem::take(&mut mesh.primitives)
+                    .into_iter()
+                    .partition(|p| p.skin.is_some());
+                if !skinned.is_empty() {
+                    parts.push(Part {
+                        mesh: nif::StaticMesh {
+                            primitives: skinned,
+                            ..mesh.clone()
+                        },
+                        tinted: hair,
+                        ride: Ride::Skin,
+                    });
+                }
+                for primitive in rigid {
+                    match nif::bone_of_shape(&skeleton, &primitive.name) {
+                        Some(bone) => parts.push(Part {
+                            mesh: nif::StaticMesh {
+                                primitives: vec![primitive],
+                                ..mesh.clone()
+                            },
+                            tinted: hair,
+                            ride: Ride::Bone(bone),
+                        }),
+                        None => dropped.push(format!("{} in {}", primitive.name, part.path)),
+                    }
+                }
+                continue;
+            }
+            parts.push(Part {
+                mesh,
+                tinted: hair,
+                ride: Ride::Skin,
+            });
         }
         if parts.is_empty() {
             return Err("no visible geometry".to_owned());
         }
+        let bones = rig.resolve(&skeleton);
         Ok(Body {
             head: skeleton.find(HEAD_BONE),
             rest: nif::Pose::rest(&skeleton),
+            scale: doc
+                .creature
+                .map(|c| c.scale)
+                .filter(|s| creature && s.is_finite() && *s > 0.0)
+                .unwrap_or(1.0),
             skeleton,
             stand,
             walk,
             parts,
             hair: doc.tint.hair,
+            rig,
+            bones,
+            creature,
+            dropped,
         })
     }
 
@@ -1613,6 +2091,8 @@ impl Shared<'_> {
             placeholders: Vec::new(),
             weapons: BTreeMap::new(),
             bytes: 0,
+            rig: None,
+            notes: Vec::new(),
         };
         let text = serde_json::to_string_pretty(&meta).expect("plain data");
         std::fs::write(&meta_path, text + "\n")
@@ -1641,7 +2121,8 @@ struct SetRenderer<'r, 'a> {
     /// Weapon meshes by hash.
     weapons: BTreeMap<String, nif::StaticMesh>,
     weapon_bone: Option<u32>,
-    feet: [Option<u32>; 2],
+    /// The rig's feet, for the stride measure.
+    feet: Vec<u32>,
     missing: BTreeSet<String>,
     /// Everything of the set's cache key but the clip.
     key_prefix: String,
@@ -1716,21 +2197,28 @@ impl SetRenderer<'_, '_> {
 
     /// The screen position (in place) and height of each foot.
     fn feet(&self, pose: &nif::Pose, direction: usize) -> Feet {
-        let figure = figure_transform_with(self.shared.yaws[direction], 1.0, self.look.girth);
-        self.feet.map(|bone| {
-            let Some(m) = bone.and_then(|b| pose.world.get(b as usize)) else {
-                return ([0.0; 2], 0.0);
-            };
-            let p = [m[0][3], m[1][3], m[2][3]];
-            let w: [f32; 3] = std::array::from_fn(|r| {
-                figure[r][0] * p[0] + figure[r][1] * p[1] + figure[r][2] * p[2] + figure[r][3]
-            });
-            let screen = self
-                .shared
-                .projection
-                .screen(self.shared.projection.tile_from_source([0.0; 3], w));
-            (screen, p[2])
-        })
+        let figure = figure_transform_with(
+            self.shared.yaws[direction],
+            self.body.scale,
+            self.look.girth,
+        );
+        self.feet
+            .iter()
+            .map(|&bone| {
+                let Some(m) = pose.world.get(bone as usize) else {
+                    return ([0.0; 2], 0.0);
+                };
+                let p = [m[0][3], m[1][3], m[2][3]];
+                let w: [f32; 3] = std::array::from_fn(|r| {
+                    figure[r][0] * p[0] + figure[r][1] * p[1] + figure[r][2] * p[2] + figure[r][3]
+                });
+                let screen = self
+                    .shared
+                    .projection
+                    .screen(self.shared.projection.tile_from_source([0.0; 3], w));
+                (screen, p[2] * self.body.scale)
+            })
+            .collect()
     }
 
     /// Renders a clip to an FRM spec, or takes it from the cache.
@@ -1781,7 +2269,7 @@ impl SetRenderer<'_, '_> {
                     scale: 1.0,
                 }
                 .matrix();
-                let figure = figure_transform_with(yaw, 1.0, self.look.girth);
+                let figure = figure_transform_with(yaw, self.body.scale, self.look.girth);
                 let scene = Scene {
                     anchor: [0.0; 3],
                     instances: meshes
@@ -1833,7 +2321,7 @@ impl SetRenderer<'_, '_> {
                     1.0
                 } else {
                     self.look.girth
-                };
+                } * self.body.scale;
                 let ground = [
                     (turn[0][0] * step[0] + turn[0][1] * step[1]) * widen,
                     (turn[1][0] * step[0] + turn[1][1] * step[1]) * widen,
@@ -1981,7 +2469,7 @@ impl Shared<'_> {
         if meta_path.is_file() {
             return Ok(None);
         }
-        let body = self.body(doc)?;
+        let body = self.body_with(doc, &options.rigs)?;
         let animations = doc.animations.as_ref().ok_or("no animations")?;
         let armed = Shared::armed_sets(doc, options);
         // The falls' seed: the body's content only (appearance, skeleton,
@@ -2059,6 +2547,10 @@ impl Shared<'_> {
                 clips.push(dead);
             }
         }
+        if body.creature {
+            let more = maker.creature_fallbacks(&clips, &armed, &animations.stand);
+            clips.extend(more);
+        }
         let mut weapon_meshes = BTreeMap::new();
         for set in &armed {
             let start = clips.len();
@@ -2098,14 +2590,14 @@ impl Shared<'_> {
             }
         }
 
-        let weapon_bone = WEAPON_BONES.iter().find_map(|b| body.skeleton.find(b));
+        let weapon_bone = body.bones.weapon;
         if weapon_bone.is_none() && !armed.is_empty() {
             maker
                 .notes
                 .borrow_mut()
                 .push("the skeleton has no weapon bone: weapons are not drawn".to_owned());
         }
-        let feet = ["Bip01 L Foot", "Bip01 R Foot"].map(|b| body.skeleton.find(b));
+        let feet = body.bones.feet.clone();
         let mut render = SetRenderer {
             shared: self,
             body: &body,
@@ -2122,7 +2614,14 @@ impl Shared<'_> {
                 hex(&self.key_prefix),
                 self.key(doc),
                 options.look.key()
-            ) + &format!(" stride {:?}", options.stride),
+            ) + &format!(" stride {:?}", options.stride)
+                + &if body.creature {
+                    // A creature's clips also follow the creature rules
+                    // and its rig; a human's key is as before.
+                    format!(" {CREATURE_RULES} {}", body.rig.key())
+                } else {
+                    String::new()
+                },
             strides: BTreeMap::new(),
         };
 
@@ -2214,6 +2713,18 @@ impl Shared<'_> {
                 })
                 .collect(),
             bytes: bytes_total,
+            rig: body.creature.then(|| body.rig.key()),
+            notes: if body.creature {
+                let mut notes = maker.notes.borrow().clone();
+                notes.extend(
+                    body.dropped
+                        .iter()
+                        .map(|shape| format!("left out: {shape} (names no bone)")),
+                );
+                notes
+            } else {
+                Vec::new()
+            },
         };
         let text = serde_json::to_string_pretty(&meta).expect("plain data");
         std::fs::write(&meta_path, text + "\n")
@@ -2341,8 +2852,63 @@ impl CritterOptions {
             weapon_codes,
             only,
             sampler: Arc::new(RagdollSampler),
+            rigs: load_rigs(inputs)?,
         })
     }
+}
+
+/// The name of the rig file of a game: `rigs/fo3.toml` or `rigs/fnv.toml`.
+pub fn rig_file_name(game: mir::GameVariant) -> String {
+    crate::rebalance::file_name(game).to_owned()
+}
+
+/// The rigs stated for creature skeletons: `rigs/<game>.toml` in the slice
+/// file's directory or any directory above it (as for the rebalance
+/// tables), else none. The file is one table per skeleton, keyed by its
+/// path as the extract writes it, each field of [`nif::Rig`] optional
+/// (the human rig's value when left out), for example:
+///
+/// ```toml
+/// ['meshes\creatures\dog\skeleton.nif']
+/// feet = ["Bip01 L Foot", "Bip01 R Foot", "Bip01 L Finger0", "Bip01 R Finger0"]
+/// head = "Bip01 Head"
+/// rigid = "named_bone"
+/// ```
+pub fn load_rigs(inputs: &Inputs) -> Result<BTreeMap<String, nif::Rig>, ConvertError> {
+    let start = inputs
+        .slice_file
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let start = if start.is_absolute() {
+        start
+    } else {
+        match std::env::current_dir() {
+            Ok(dir) => dir.join(start),
+            Err(_) => return Ok(BTreeMap::new()),
+        }
+    };
+    let name = rig_file_name(inputs.game);
+    let Some(path) = start
+        .ancestors()
+        .map(|dir| dir.join("rigs").join(&name))
+        .find(|path| path.is_file())
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let text = std::fs::read_to_string(&path).map_err(io(&path))?;
+    parse_rigs(&text)
+        .map_err(|e| ConvertError::stage("critters", format!("{}: {e}", path.display())))
+}
+
+/// Parses a rig file ([`load_rigs`]); keys are lowercased.
+pub fn parse_rigs(text: &str) -> Result<BTreeMap<String, nif::Rig>, String> {
+    let table: BTreeMap<String, nif::Rig> = toml::from_str(text).map_err(|e| e.to_string())?;
+    Ok(table
+        .into_iter()
+        .map(|(k, v)| (k.to_ascii_lowercase().replace('/', "\\"), v))
+        .collect())
 }
 
 /// [`critters`] with options.
@@ -2438,7 +3004,7 @@ pub fn critters_with(
     let mut keys: Vec<Result<String, String>> = Vec::with_capacity(docs.len());
     let mut jobs: BTreeMap<String, usize> = BTreeMap::new();
     for (index, doc) in docs.iter().enumerate() {
-        let key = Shared::renderable(doc)
+        let key = Shared::renderable(doc, options.level)
             .and_then(|()| {
                 if selected(doc) {
                     Ok(())
@@ -2450,7 +3016,7 @@ pub fn critters_with(
                 if minimal {
                     shared.key(doc)
                 } else {
-                    shared.animated_key(doc, &Shared::armed_sets(doc, options))
+                    shared.animated_key(doc, &Shared::armed_sets(doc, options), &options.rigs)
                 }
             });
         if let Ok(key) = &key {
@@ -2646,7 +3212,7 @@ pub fn preview(
         }
     }
     let doc = found.ok_or_else(|| stage(&format!("no actor named {editor_id}")))?;
-    Shared::renderable(&doc).map_err(|e| stage(&e))?;
+    Shared::renderable(&doc, AnimationLevel::Combat).map_err(|e| stage(&e))?;
     let shared = Shared {
         mir: &mir,
         map: &map,
@@ -2749,13 +3315,20 @@ mod tests {
     fn a_planted_foot_that_moves_with_the_offsets_does_not_slide() {
         // The foot drawn in place moves back 8 pixels a frame while the
         // offsets carry the figure forward 8: it stays put.
-        let feet: Vec<[([f32; 2], f32); 2]> = (0..4)
-            .map(|k| [([-8.0 * k as f32, 0.0], 0.0), ([0.0, 0.0], 10.0)])
+        let feet: Vec<Feet> = (0..4)
+            .map(|k| vec![([-8.0 * k as f32, 0.0], 0.0), ([0.0, 0.0], 10.0)])
             .collect();
         assert_eq!(foot_slide(&feet, &[[0, 0], [8, 0], [8, 0], [8, 0]]), 0.0);
         // Offsets a quarter too long: 2 pixels a frame of slide.
         let slide = foot_slide(&feet, &[[0, 0], [10, 0], [10, 0], [10, 0]]);
         assert!((slide - 6.0).abs() < 1e-4, "{slide}");
+        // Four feet: every foot near the ground is planted.
+        let four: Vec<Feet> = (0..4)
+            .map(|k| vec![([-8.0 * k as f32, 0.0], 0.0); 4])
+            .collect();
+        assert_eq!(foot_slide(&four, &[[0, 0], [8, 0], [8, 0], [8, 0]]), 0.0);
+        let slide = foot_slide(&four, &[[0, 0], [10, 0], [10, 0], [10, 0]]);
+        assert!((slide - 24.0).abs() < 1e-4, "{slide}");
     }
 
     #[test]

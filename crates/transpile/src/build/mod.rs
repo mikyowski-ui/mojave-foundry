@@ -17,7 +17,8 @@
 //! reports), [`crate::state`] (groups from the placement, the per-map
 //! tables, actor globals), [`crate::terminals`] (terminal programs, locks,
 //! holodisks, messages), [`crate::dialogue`] (per-speaker dialogues, checks,
-//! once-flags) and [`crate::packages`] (runners, teams, presence).
+//! once-flags), [`crate::packages`] (runners, teams, presence) and
+//! [`crate::actor_state`] (linked references, actor values used as state).
 //! Lowering is task T8's.
 
 mod records;
@@ -119,6 +120,7 @@ pub fn build_module(
     crate::terminals::compile(&mut pass);
     crate::dialogue::compile(&mut pass);
     crate::packages::compile(&mut pass);
+    crate::actor_state::compile(&mut pass);
     module.texts = texts.into_texts();
     module.diagnostics.sort();
     module.diagnostics.dedup();

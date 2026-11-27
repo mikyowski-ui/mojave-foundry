@@ -815,7 +815,7 @@ pub struct LootCheck {
 }
 
 /// Mount `layer` (and its manifest text) over `base_files`.
-fn mount(
+pub(crate) fn mount(
     layer: &emit::ModLayer,
     base_files: &BTreeMap<String, Vec<u8>>,
 ) -> Result<LayeredVfs, BuildError> {

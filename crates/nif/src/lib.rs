@@ -30,6 +30,7 @@ mod header;
 mod mesh;
 mod pose;
 mod reader;
+mod rig;
 mod skeleton;
 mod skin_blocks;
 
@@ -75,6 +76,7 @@ pub use skin_blocks::{
 };
 
 pub use pose::{LocalPose, Pose, blend, compose, layer, local_pose, pose, subtree_mask};
+pub use rig::{ResolvedRig, Rig, RigidRule, bone_of_shape};
 pub use skeleton::{Bone, BoneTransform, Skeleton, extract_skeleton};
 pub use skin::{Skin, SkinBone, skin};
 

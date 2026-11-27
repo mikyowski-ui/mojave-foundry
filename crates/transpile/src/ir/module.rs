@@ -82,6 +82,11 @@ pub struct Module {
     /// 100, spec 7.5).
     #[serde(default)]
     pub teams: Vec<FormKey>,
+    /// The linked reference (`XLKR`) of each placed reference whose code
+    /// reads it (`GetLinkedRef`, a condition run on the linked reference),
+    /// by reference ([`crate::actor_state`]). Left out when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub linked: BTreeMap<FormKey, FormKey>,
 }
 
 impl Module {

@@ -8,7 +8,10 @@ use foundry_render::Lighting;
 
 use super::*;
 use crate::hex::{self, Plane};
-use crate::{ArtCategory, BackdropConfig, BackdropStatics, Role, SkipReason, estimate_with};
+use crate::{
+    ArtCategory, BackdropConfig, BackdropStatics, FloorField, Role, RouteTone, SkipReason,
+    estimate_with,
+};
 
 /// The hexes whose centre lies within `[x0, x1] x [y0, y1]` (source units).
 fn hexes_in_box(x: [f32; 2], y: [f32; 2]) -> BTreeSet<i32> {
@@ -789,4 +792,532 @@ fn the_ceiling_cut_clips_a_tall_scenery_post_outdoors() {
         cut.height,
         whole.height
     );
+}
+
+#[test]
+fn the_ceiling_cut_clips_a_wire_prop_too() {
+    // A tall lattice (a fence on a deck, a cable mast) named a wire prop:
+    // drawn without floor, and cut like any upright geometry.
+    let ground = flat();
+    let mast = reference(3, "STAT", "post.nif", "post", &ground, [0.0, 0.0], 0.0, 0.0);
+    let assets = assets().with(
+        "post",
+        mesh(&nif::fixture::box_mesh([20.0, 20.0, 500.0], WALL)),
+    );
+    let run_with = |cut: Option<f32>| {
+        let mut config = config_with(
+            BTreeSet::new(),
+            BackdropConfig {
+                ceiling_cut_z: cut,
+                ..BackdropConfig::default()
+            },
+        );
+        config.wire = Some(crate::WireRule {
+            patterns: vec!["post".to_owned()],
+            ..crate::WireRule::default()
+        });
+        run(
+            &assets,
+            std::slice::from_ref(&mast),
+            &flat(),
+            &big_budget(),
+            &config,
+        )
+        .expect("backdrop run")
+    };
+    let whole = run_with(None);
+    assert_eq!(whole.report.wire_props, 1, "the mast is a wire prop");
+    let whole = whole.backdrop.unwrap();
+    let cut = run_with(Some(180.0)).backdrop.unwrap();
+    check_planes(&cut);
+    assert!(cut.stats.cut_triangles > 0, "{:?}", cut.stats);
+    assert!(cut.stats.upright_pixels > 0);
+    assert_eq!(cut.stats.floor_triangles, 0, "no lattice is floor");
+    assert!(
+        cut.height + 40 <= whole.height,
+        "{} high cut, {} whole",
+        cut.height,
+        whole.height
+    );
+}
+
+/// The display luma (0 to 1) of every index of the synthetic palette.
+fn lumas() -> Vec<f64> {
+    let palette = vault_formats::Palette::parse(&quantize::fixture::synthetic_palette()).unwrap();
+    palette
+        .rgba8()
+        .iter()
+        .map(|[r, g, b, _]| {
+            (0.2126 * f64::from(*r) + 0.7152 * f64::from(*g) + 0.0722 * f64::from(*b)) / 255.0
+        })
+        .collect()
+}
+
+/// A painted run over `ground` with these extra assets.
+fn painted_on(
+    extra: &[(&str, nif::StaticMesh)],
+    refs: &[Reference],
+    ground: &mir::GroundSampler,
+    config: &SlicerConfig,
+) -> Sliced {
+    let mut a = assets();
+    for (hash, m) in extra {
+        a = a.with(hash, m.clone());
+    }
+    run(&a, refs, ground, &big_budget(), config).expect("backdrop run")
+}
+
+#[test]
+fn the_floor_only_plane_matches_the_visible_floor_and_runs_on_under_walls() {
+    let ground = flat();
+    let porch = reference(
+        1,
+        "STAT",
+        "porch.nif",
+        "porch",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    let fence = reference(
+        2,
+        "STAT",
+        "fence.nif",
+        "fence",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    let on_porch = hexes_in_box([-150.0, 150.0], [-150.0, 150.0]);
+    let config = |under: bool| SlicerConfig {
+        open_hexes: on_porch.clone(),
+        ..config_with(
+            hexes_in_box([-700.0, 700.0], [-700.0, 700.0]),
+            BackdropConfig {
+                under_floor: under,
+                ..BackdropConfig::default()
+            },
+        )
+    };
+    let refs = [porch, fence];
+    let plain = painted(&refs, &config(false)).backdrop.unwrap();
+    let with = painted(&refs, &config(true)).backdrop.unwrap();
+    assert!(plain.under_floor.is_none());
+    let under = with.under_floor.clone().expect("the floor-only plane");
+    // The visible planes are the same bytes either way.
+    assert_eq!(
+        (&plain.colour, &plain.depth, &plain.fade, plain.origin),
+        (&with.colour, &with.depth, &with.fade, with.origin)
+    );
+    assert_eq!(plain.stats, with.stats);
+    let under_at = |x: i64, y: i64| -> u8 {
+        let (i, j) = (
+            x - i64::from(under.origin[0]),
+            y - i64::from(under.origin[1]),
+        );
+        if i < 0 || j < 0 || i >= i64::from(under.width) || j >= i64::from(under.height) {
+            return 0;
+        }
+        under.colour[(j * i64::from(under.width) + i) as usize]
+    };
+    assert!(
+        under
+            .colour
+            .iter()
+            .all(|c| *c <= quantize::LAST_STATIC_INDEX)
+    );
+    let (mut same, mut beneath) = (0, 0);
+    for j in 0..with.height as i64 {
+        for i in 0..with.width as i64 {
+            let k = (j * i64::from(with.width) + i) as usize;
+            let (x, y) = (i64::from(with.origin[0]) + i, i64::from(with.origin[1]) + j);
+            let u = under_at(x, y);
+            if with.colour[k] != 0 && with.depth[k] == 0 {
+                // Every visible floor pixel: the same index, so the floor
+                // tiles under a faded wall meet the floor without a seam.
+                assert_eq!(u, with.colour[k], "floor pixel ({x}, {y})");
+                same += 1;
+            } else if with.depth[k] >= 1 && u != 0 {
+                beneath += 1;
+            }
+        }
+    }
+    assert!(same > 500, "{same} floor pixels");
+    assert!(beneath > 100, "{beneath} floor pixels under the fence");
+}
+
+/// A long plank: 1,400 units east-west.
+fn plank() -> nif::StaticMesh {
+    mesh(&nif::fixture::box_mesh([1400.0, 300.0, 40.0], ROOF))
+}
+
+/// The walkable surface of `height` over the test area, as triangles.
+fn surface(height: impl Fn(f32, f32) -> f32) -> Vec<[[f32; 3]; 3]> {
+    let p = |x: f32, y: f32| [x, y, height(x, y)];
+    let mut out = Vec::new();
+    let step = 500.0;
+    for i in -8..8 {
+        for j in -8..8 {
+            let (x, y) = (i as f32 * step, j as f32 * step);
+            out.push([p(x, y), p(x + step, y), p(x + step, y + step)]);
+            out.push([p(x, y), p(x + step, y + step), p(x, y + step)]);
+        }
+    }
+    out
+}
+
+/// The ceiling cut measured from the local floor: a sloping floor with a
+/// deck anchored on its high side and overhanging the low side. Measured
+/// from its own anchor the deck stands under the cut; measured from the
+/// floor under each fragment, its overhang lies far above it and goes,
+/// while the part over the high side stays.
+#[test]
+fn the_local_floor_cut_removes_a_deck_overhanging_the_low_side() {
+    let slope = |x: f32, _y: f32| 100.0 + 0.4 * x;
+    let ground = sampler(slope);
+    let deck = reference(
+        1,
+        "STAT",
+        "plank.nif",
+        "plank",
+        &ground,
+        [600.0, 0.0],
+        100.0,
+        0.0,
+    );
+    let run_with = |field: Option<FloorField>| {
+        painted_on(
+            &[("plank", plank())],
+            std::slice::from_ref(&deck),
+            &ground,
+            &config_with(
+                BTreeSet::new(),
+                BackdropConfig {
+                    ceiling_cut_z: Some(180.0),
+                    floor_field: field,
+                    ..BackdropConfig::default()
+                },
+            ),
+        )
+        .backdrop
+        .unwrap()
+    };
+    let anchored = run_with(None);
+    let field = FloorField::from_triangles(&surface(slope), 50.0).with_fallback(Some(100.0));
+    let local = run_with(Some(field));
+    check_planes(&local);
+    assert_eq!(anchored.stats.cut_triangles, 0, "{:?}", anchored.stats);
+    assert!(local.stats.cut_triangles > 0, "{:?}", local.stats);
+    assert!(local.stats.field_splits > 0, "{:?}", local.stats);
+    let (a, l) = (anchored.stats.upright_pixels, local.stats.upright_pixels);
+    assert!(l > 0, "the high side stays");
+    assert!(l * 10 < a * 8, "{l} of {a} pixels left");
+    // The local floor that is the anchor's own everywhere changes nothing
+    // that matters: a flat field at the anchor's ground keeps the deck.
+    let flat_field = FloorField::from_triangles(&surface(|_, _| 100.0 + 0.4 * 600.0), 50.0);
+    let level = run_with(Some(flat_field));
+    assert_eq!(level.stats.cut_triangles, 0);
+}
+
+/// The varying cut leaves a wall's lower part with a clean top: every
+/// kept corner lies under the cut surface, and the top edge follows it.
+#[test]
+fn the_varying_cut_follows_the_surface_along_a_wall() {
+    use crate::interior::{InteriorSlice, split_by_surface};
+    let wall = mesh(&nif::fixture::box_mesh([1000.0, 10.0, 400.0], WALL));
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let settings = InteriorSlice {
+        floor_z: 0.0,
+        cut_height: f32::INFINITY,
+        floor_band: [-1.0e9, 8.0],
+        hang_clearance: f32::INFINITY,
+    };
+    let cut = |p: [f32; 3]| 150.0 + 0.1 * p[0];
+    let s = split_by_surface(
+        &wall,
+        &identity,
+        0.0,
+        &settings,
+        0.7,
+        &|p| [cut(p), cut(p)],
+        100.0,
+        f32::NEG_INFINITY,
+    );
+    assert!(s.cut_triangles > 0 && s.subdivided_triangles > 0, "{s:?}");
+    let walls = s.walls.expect("the lower part stays");
+    let mut top_at = [f32::NEG_INFINITY; 2];
+    for p in &walls.primitives {
+        for t in p.indices.as_chunks::<3>().0 {
+            for &i in t {
+                let v = p.positions[i as usize];
+                assert!(v[2] <= cut(v) + 0.5, "{v:?} above the cut");
+                let end = usize::from(v[0] > 0.0);
+                if (v[0].abs() - 500.0).abs() < 1.0 {
+                    top_at[end] = top_at[end].max(v[2]);
+                }
+            }
+        }
+    }
+    // The top edge at both ends of the wall stands at the cut there.
+    assert!(
+        (top_at[0] - cut([-500.0, 0.0, 0.0])).abs() < 1.0,
+        "{top_at:?}"
+    );
+    assert!(
+        (top_at[1] - cut([500.0, 0.0, 0.0])).abs() < 1.0,
+        "{top_at:?}"
+    );
+    // A constant cut is the plain split, byte for byte.
+    let flat = split_by_surface(
+        &wall,
+        &identity,
+        0.0,
+        &settings,
+        0.7,
+        &|_| [150.0, 150.0],
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    );
+    let plain = crate::interior::split_between(
+        &wall,
+        &identity,
+        0.0,
+        &settings,
+        0.7,
+        150.0,
+        f32::NEG_INFINITY,
+    );
+    assert_eq!(flat.walls, plain.walls);
+    assert_eq!(flat.cut_triangles, plain.cut_triangles);
+}
+
+/// A plaza floor 2,000 units a side, 45 high: floor pixels everywhere.
+fn plaza() -> nif::StaticMesh {
+    mesh(&nif::fixture::box_mesh([2000.0, 2000.0, 45.0], ROOF))
+}
+
+/// The corridor of the route tests: hexes within 100 units of y = 0.
+fn corridor() -> Vec<i32> {
+    hexes_in_box([-900.0, 900.0], [-100.0, 100.0])
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn the_route_tone_lifts_the_walkway_softly_and_calms_the_rest() {
+    let ground = flat();
+    let floor = reference(
+        1,
+        "STAT",
+        "plaza.nif",
+        "plaza",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    // Its top is walkable.
+    let on_plaza = hexes_in_box([-950.0, 950.0], [-950.0, 950.0]);
+    let run_with = |routes: Option<RouteTone>| {
+        painted_on(
+            &[("plaza", plaza())],
+            std::slice::from_ref(&floor),
+            &ground,
+            &SlicerConfig {
+                open_hexes: on_plaza.clone(),
+                ..config_with(
+                    on_plaza.clone(),
+                    BackdropConfig {
+                        routes,
+                        ..BackdropConfig::default()
+                    },
+                )
+            },
+        )
+        .backdrop
+        .unwrap()
+    };
+    let plain = run_with(None);
+    // The identity tone is no tone.
+    let identity = run_with(Some(RouteTone::default()));
+    assert_eq!(
+        (&plain.colour, &plain.depth, &plain.fade),
+        (&identity.colour, &identity.depth, &identity.fade)
+    );
+    let toned = run_with(Some(RouteTone {
+        corridor_hexes: corridor(),
+        floor_lift: 0.12,
+        off_route_calm: 0.3,
+        ..RouteTone::default()
+    }));
+    check_planes(&toned);
+    assert!(toned.stats.route_toned_pixels > 0, "{:?}", toned.stats);
+    assert_eq!(toned.stats.floor_pixels, plain.stats.floor_pixels);
+    // Mean luma by distance from the corridor's centre line (source y).
+    let p = projection();
+    let w = window();
+    let plane = Plane::new(&p, w.x_west, w.y_north).unwrap();
+    let luma = lumas();
+    let bands = |b: &BackdropStatics| {
+        let mut sums = [(0.0f64, 0usize); 4];
+        for j in 0..b.height as usize {
+            for i in 0..b.width as usize {
+                let k = j * b.width as usize + i;
+                if b.colour[k] == 0 || b.depth[k] != 0 {
+                    continue;
+                }
+                let q = [
+                    f64::from(b.origin[0]) + i as f64 + 0.5,
+                    f64::from(b.origin[1]) + j as f64 + 0.5,
+                ];
+                // The plaza's top stands 45 units up; near enough.
+                let s = plane.source_of_tile(plane.tile_of_screen(q));
+                if s[0].abs() > 700.0 {
+                    continue;
+                }
+                let band = match s[1].abs() {
+                    d if d < 60.0 => 0,
+                    d if d < 200.0 => 1,
+                    d if d > 450.0 && d < 900.0 => 3,
+                    _ => 2,
+                };
+                sums[band].0 += luma[usize::from(b.colour[k])];
+                sums[band].1 += 1;
+            }
+        }
+        sums.map(|(s, n)| s / n.max(1) as f64)
+    };
+    let (before, after) = (bands(&plain), bands(&toned));
+    assert!(after[0] > before[0] + 0.02, "{before:?} -> {after:?}");
+    assert!(after[3] < before[3] - 0.01, "{before:?} -> {after:?}");
+    // A soft edge: the band just past the corridor lies between.
+    let gain = |k: usize| after[k] - before[k];
+    assert!(
+        gain(1) < gain(0) && gain(1) > gain(3),
+        "{before:?} -> {after:?}"
+    );
+}
+
+#[test]
+fn a_corridor_gets_its_clearance_cut_and_fades_what_stands_in_front() {
+    let ground = flat();
+    // A fence across the corridor, and one in front of it (south).
+    let across = reference(
+        1,
+        "STAT",
+        "fence.nif",
+        "fence",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        std::f32::consts::FRAC_PI_2,
+    );
+    let front = reference(
+        2,
+        "STAT",
+        "fence.nif",
+        "fence",
+        &ground,
+        [0.0, -260.0],
+        0.0,
+        0.0,
+    );
+    let run_with = |refs: &[Reference], routes: Option<RouteTone>| {
+        painted(
+            refs,
+            &config_with(
+                BTreeSet::new(),
+                BackdropConfig {
+                    fade_kerb_z: 200.0,
+                    routes,
+                    ..BackdropConfig::default()
+                },
+            ),
+        )
+        .backdrop
+        .unwrap()
+    };
+    let tone = RouteTone {
+        corridor_hexes: corridor(),
+        clearance_cut_z: Some(40.0),
+        ..RouteTone::default()
+    };
+    let whole = run_with(std::slice::from_ref(&across), None);
+    let cleared = run_with(std::slice::from_ref(&across), Some(tone.clone()));
+    check_planes(&cleared);
+    assert_eq!(whole.stats.cut_triangles, 0);
+    assert!(cleared.stats.cut_triangles > 0, "{:?}", cleared.stats);
+    assert!(cleared.stats.upright_pixels < whole.stats.upright_pixels);
+    // Off the corridor the fence keeps its full height: some of it is left
+    // above the clearance.
+    assert!(cleared.stats.upright_pixels * 2 > whole.stats.upright_pixels);
+
+    let unfaded = run_with(std::slice::from_ref(&front), None);
+    assert_eq!(unfaded.stats.faded_pixels, 0, "under the kerb height");
+    let faded = run_with(std::slice::from_ref(&front), Some(tone));
+    check_planes(&faded);
+    assert!(faded.stats.corridor_faded_pixels > 50, "{:?}", faded.stats);
+    assert_eq!(faded.stats.faded_pixels, faded.stats.corridor_faded_pixels);
+}
+
+/// A bare shape (untextured, no shader, no alpha property, vertex
+/// colours) is left out of the painting; with the switch off it is drawn.
+#[test]
+fn bare_shapes_are_left_out_of_the_painting() {
+    let mut slab = mesh(&nif::fixture::box_mesh([600.0, 100.0, 150.0], WALL));
+    for p in &mut slab.primitives {
+        p.material.textures.clear();
+        p.material.shader = None;
+        p.material.alpha_flags = None;
+        p.colors = Some(vec![[0.65, 0.65, 0.63, 1.0]; p.positions.len()]);
+        assert!(crate::is_bare_shape(p));
+    }
+    let ground = flat();
+    let r = reference(
+        1,
+        "STAT",
+        "apron.nif",
+        "apron",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    let run_with = |drop: bool| {
+        painted_on(
+            &[("apron", slab.clone())],
+            std::slice::from_ref(&r),
+            &ground,
+            &config_with(
+                BTreeSet::new(),
+                BackdropConfig {
+                    drop_bare_shapes: drop,
+                    ..BackdropConfig::default()
+                },
+            ),
+        )
+    };
+    let dropped = run_with(true);
+    let b = dropped.backdrop.as_ref().unwrap();
+    assert_eq!(b.stats.references, 0);
+    assert_eq!(b.stats.bare_shapes, 1);
+    assert!(b.colour.is_empty());
+    assert!(
+        dropped
+            .skipped
+            .iter()
+            .any(|s| s.reason == SkipReason::NoGeometry)
+    );
+    let kept = run_with(false).backdrop.unwrap();
+    assert_eq!(kept.stats.references, 1);
+    assert!(kept.stats.floor_pixels + kept.stats.upright_pixels > 0);
+    // A textured shape is never bare.
+    let walls = mesh(&nif::fixture::box_mesh([10.0, 10.0, 10.0], WALL));
+    assert!(walls.primitives.iter().all(|p| !crate::is_bare_shape(p)));
 }

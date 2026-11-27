@@ -17,6 +17,8 @@
 //!
 //! The form ids are in [`forms`]; [`key`] makes their form keys.
 
+pub mod robot;
+
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 

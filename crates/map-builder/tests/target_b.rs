@@ -71,6 +71,7 @@ fn a_painted_elevation_has_blank_floor_and_one_wall_blocker_per_hex() {
     let wall_hexes = walls(&painted);
     painted.options.backdrop = Some(BackdropBuild {
         wall_hexes: wall_hexes.clone(),
+        under_floor: None,
     });
     let a = build_map(&plain.input()).unwrap();
     let b = build_map(&painted.input()).unwrap();
@@ -186,6 +187,7 @@ fn a_painted_layer_shares_one_blocker_prototype_across_maps() {
     let scene = town();
     let backdrop = Some(BackdropBuild {
         wall_hexes: walls(&scene),
+        under_floor: None,
     });
     let input = |maps| LayerInput {
         layer_id: "synthetic-layer",
@@ -280,4 +282,306 @@ fn clean_descriptions_name_no_model_path() {
     assert!(all.contains("A wall."), "a generic text by role");
     // Only text changed: the maps are the same objects.
     assert_eq!(today.report.objects, clean.report.objects);
+}
+
+/// Target B's interaction guarantee (contracts 12.4, "Interaction"): no
+/// wall blocker on an interactive object's hex, a way opened through wall
+/// hexes to one walled in, the use flag on usable scenery and the talk
+/// flag on a person.
+#[test]
+fn interactive_objects_keep_their_hex_an_approach_and_their_flags() {
+    use vault_formats::pro::ExtendedFlags;
+    use vault_formats::{HexGrid, Prototype};
+    let mut s = town();
+    let frame = s.frame();
+    let container = s
+        .placements
+        .iter()
+        .find(|p| p.role == Role::Container)
+        .unwrap()
+        .hex;
+    let rock = s
+        .placements
+        .iter()
+        .find(|p| p.role == Role::Scenery)
+        .unwrap()
+        .reference
+        .clone();
+    // The container's own hex and two rings of wall hexes around it.
+    let mut walls = vec![container];
+    let mut ring = vec![container];
+    for _ in 0..2 {
+        let mut next = Vec::new();
+        for h in &ring {
+            for d in 0..6 {
+                if let Ok(Some(n)) = HexGrid::neighbor(*h, d)
+                    && !walls.contains(&n)
+                {
+                    walls.push(n);
+                    next.push(n);
+                }
+            }
+        }
+        ring = next;
+    }
+    s.options.backdrop = Some(BackdropBuild {
+        wall_hexes: walls.clone(),
+        under_floor: None,
+    });
+    s.options.interactive.insert(rock.clone());
+    let person = "synthetic.esm:00c001";
+    s.critter_art = vec![sprite_set("resident", 3)];
+    let at = frame.source_of_tile([50.0, 50.0]);
+    s.critters = vec![critter(0, person, "Pat", [at[0] as f32, at[1] as f32], 0.0)];
+    s.options.interaction = Some(map_builder::Interaction {
+        usable: [rock.clone()].into(),
+        talk: [person.to_owned()].into(),
+    });
+    let b = build_map(&s.input()).unwrap();
+    let report = b.backdrop.clone().expect("a backdrop report");
+    assert_eq!(report.skipped_on_objects, 1, "{report:?}");
+    assert!(report.opened_for_approach >= 1, "{report:?}");
+    assert!(report.unreachable.is_empty(), "{report:?}");
+    let map = map_of(&b, &s.base);
+    let objects = &map.objects.elevations[0];
+    assert!(
+        !objects
+            .iter()
+            .any(|o| o.pid == report.blocker_pid && o.hex == Some(container)),
+        "no wall blocker on the container's hex"
+    );
+    assert!(
+        (0..6).any(|d| HexGrid::neighbor(container, d)
+            .ok()
+            .flatten()
+            .is_some_and(|n| b.walkable[n as usize])),
+        "the container has a walkable neighbour"
+    );
+    // The flags, read back from the prototypes the objects name.
+    let protos: Vec<Prototype> = b
+        .layer
+        .files()
+        .iter()
+        .filter(|(p, _)| p.starts_with("proto/") && p.ends_with(".pro"))
+        .filter_map(|(_, bytes)| Prototype::parse_for(bytes, GameProfile::Fallout2).ok())
+        .collect();
+    let ext_of = |reference: &str| {
+        let id = b
+            .objects
+            .iter()
+            .find(|o| o.reference == reference)
+            .unwrap()
+            .pid;
+        protos.iter().find(|p| p.pid == id).unwrap().extended
+    };
+    assert!(ext_of(&rock).contains(ExtendedFlags::USE));
+    assert!(ext_of(person).contains(ExtendedFlags::TALK));
+
+    // Without the interaction options nothing of it is set (Target A).
+    let plain = town();
+    let a = build_map(&plain.input()).unwrap();
+    let protos_a: Vec<Prototype> = a
+        .layer
+        .files()
+        .iter()
+        .filter(|(p, _)| p.starts_with("proto/scenery/") && p.ends_with(".pro"))
+        .filter_map(|(_, bytes)| Prototype::parse_for(bytes, GameProfile::Fallout2).ok())
+        .collect();
+    let rock_pid = a.objects.iter().find(|o| o.reference == rock).unwrap().pid;
+    assert!(
+        !protos_a
+            .iter()
+            .find(|p| p.pid == rock_pid)
+            .unwrap()
+            .extended
+            .contains(ExtendedFlags::USE)
+    );
+}
+
+// --- Under-floor tiles ----------------------------------------------------------
+
+fn tile(value: u8) -> Vec<u8> {
+    vec![value; 80 * 36]
+}
+
+/// The pixels of floor tile list entry `entry` as the layer wrote it.
+fn tile_pixels(layer: &emit::ModLayer, entry: u16) -> Vec<u8> {
+    let files = layer.files();
+    let list = String::from_utf8(files["art/tiles/tiles.lst"].clone()).unwrap();
+    let name = list.lines().nth(usize::from(entry)).unwrap().trim();
+    let frm = vault_formats::FrmArchive::parse(&files[&format!("art/tiles/{name}")]).unwrap();
+    frm.frame(0, 0).unwrap().pixels().to_vec()
+}
+
+#[test]
+fn under_floor_tiles_fill_a_painted_floor_and_share_one_library() {
+    use map_builder::UnderFloor;
+    let scene = town();
+    let wall_hexes = walls(&scene);
+    // Map one: tiles A, B, an unused C, and D equal to A; squares blank,
+    // A, B, D in turn. Map two: A again and E.
+    let first = UnderFloor {
+        tiles: vec![tile(30), tile(40), tile(50), tile(30)],
+        squares: (0..10_000).map(|q| [0, 2, 3, 5][q % 4]).collect(),
+    };
+    let second = UnderFloor {
+        tiles: vec![tile(30), tile(60)],
+        squares: (0..10_000).map(|q| [2, 3][q % 2]).collect(),
+    };
+    let painted = |under: Option<UnderFloor>| {
+        Some(BackdropBuild {
+            wall_hexes: wall_hexes.clone(),
+            under_floor: under,
+        })
+    };
+    let input = |maps| LayerInput {
+        layer_id: "synthetic-layer",
+        layer_name: "Synthetic layer",
+        base_files: &scene.base,
+        critter_art: &scene.critter_art,
+        maps,
+        stairs: Vec::new(),
+        options: LayerOptions {
+            link_doors: false,
+            ..LayerOptions::default()
+        },
+    };
+    let blank = build_layer(&input(vec![
+        layer_map(&scene, "synth", painted(None)),
+        layer_map(&scene, "other", painted(None)),
+    ]))
+    .unwrap();
+    let built = build_layer(&input(vec![
+        layer_map(&scene, "synth", painted(Some(first))),
+        layer_map(&scene, "other", painted(Some(second))),
+    ]))
+    .unwrap();
+    let frms = |b: &map_builder::BuiltLayer| {
+        b.layer
+            .files()
+            .keys()
+            .filter(|p| p.starts_with("art/tiles/") && p.ends_with(".frm"))
+            .count()
+    };
+    // A, B and E: C is unused and D shares A's entry.
+    assert_eq!(frms(&built), frms(&blank) + 3);
+    let a = built.maps[0].backdrop.clone().unwrap();
+    let b = built.maps[1].backdrop.clone().unwrap();
+    assert_eq!((a.under_floor_tiles, a.under_floor_new), (2, 2));
+    assert_eq!((b.under_floor_tiles, b.under_floor_new), (2, 1));
+    assert_eq!(
+        (a.under_floor_squares, b.under_floor_squares),
+        (7_500, 10_000)
+    );
+    // The written squares.
+    let vfs = mounted(&built.layer, &scene.base);
+    let catalog = LocalPrototypeCatalog::for_game(&vfs, GameProfile::Fallout2);
+    let parse = |file: &str| {
+        MapFile::parse_for(&vfs.read(file).unwrap(), &catalog, GameProfile::Fallout2).unwrap()
+    };
+    let one = parse(&built.maps[0].file);
+    let two = parse(&built.maps[1].file);
+    let floor =
+        |map: &MapFile, square: usize| (map.tiles[0].as_ref().unwrap()[square].word & 0xfff) as u16;
+    assert_eq!(floor(&one, 0), 1, "square value 0 is the blank tile");
+    let (entry_a, entry_b) = (floor(&one, 1), floor(&one, 2));
+    assert!(entry_a >= 2 && entry_b >= 2 && entry_a != entry_b);
+    assert_eq!(floor(&one, 3), entry_a, "equal tiles share one entry");
+    assert_eq!(floor(&two, 0), entry_a, "across maps too");
+    let entry_e = floor(&two, 1);
+    assert!(![1, entry_a, entry_b].contains(&entry_e));
+    assert_eq!(tile_pixels(&built.layer, entry_a), tile(30));
+    assert_eq!(tile_pixels(&built.layer, entry_b), tile(40));
+    assert_eq!(tile_pixels(&built.layer, entry_e), tile(60));
+    // Without an under-floor the painted floor stays blank.
+    let blank_map = {
+        let vfs = mounted(&blank.layer, &scene.base);
+        let catalog = LocalPrototypeCatalog::for_game(&vfs, GameProfile::Fallout2);
+        MapFile::parse_for(
+            &vfs.read(&blank.maps[0].file).unwrap(),
+            &catalog,
+            GameProfile::Fallout2,
+        )
+        .unwrap()
+    };
+    assert!(
+        blank_map.tiles[0]
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(|p| p.word & 0xfff == 1)
+    );
+    let report = blank.maps[0].backdrop.clone().unwrap();
+    assert_eq!(
+        (report.under_floor_tiles, report.under_floor_squares),
+        (0, 0)
+    );
+    // From a ground's numbering.
+    let ground = UnderFloor::from_ground(vec![tile(30)], &[0, map_builder::BLANK_SQUARE]);
+    assert_eq!(ground.squares, [2, 1]);
+    // Deterministic.
+    let again = build_layer(&input(vec![
+        layer_map(
+            &scene,
+            "synth",
+            painted(Some(UnderFloor {
+                tiles: vec![tile(30), tile(40), tile(50), tile(30)],
+                squares: (0..10_000).map(|q| [0, 2, 3, 5][q % 4]).collect(),
+            })),
+        ),
+        layer_map(
+            &scene,
+            "other",
+            painted(Some(UnderFloor {
+                tiles: vec![tile(30), tile(60)],
+                squares: (0..10_000).map(|q| [2, 3][q % 2]).collect(),
+            })),
+        ),
+    ]))
+    .unwrap();
+    assert_eq!(again.layer.files(), built.layer.files());
+}
+
+#[test]
+fn under_floor_tiles_past_the_cap_or_out_of_range_are_refused() {
+    use map_builder::{BuildError, UnderFloor};
+    let mut scene = town();
+    let wall_hexes = walls(&scene);
+    // 4,096 distinct tiles, each named by a square.
+    let tiles: Vec<Vec<u8>> = (0..4_096u32)
+        .map(|k| {
+            let mut t = vec![0u8; 80 * 36];
+            t[0] = (k % 251) as u8;
+            t[1] = (k / 251) as u8;
+            t
+        })
+        .collect();
+    let squares: Vec<u16> = (0..10_000u16).map(|q| 2 + q % 4_096).collect();
+    scene.options.backdrop = Some(BackdropBuild {
+        wall_hexes: wall_hexes.clone(),
+        under_floor: Some(UnderFloor { tiles, squares }),
+    });
+    match build_map(&scene.input()) {
+        Err(BuildError::FidBudget {
+            category, largest, ..
+        }) => {
+            assert_eq!(category, "tiles");
+            assert_eq!(largest[0].0, "under-floor tiles", "{largest:?}");
+        }
+        other => panic!("expected the tile budget error, got {other:?}"),
+    }
+    scene.options.backdrop = Some(BackdropBuild {
+        wall_hexes,
+        under_floor: Some(UnderFloor {
+            tiles: vec![tile(30)],
+            squares: (0..10_000).map(|q| if q == 7 { 3 } else { 2 }).collect(),
+        }),
+    });
+    let error = build_map(&scene.input()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("under-floor square 7 names tile entry 3"),
+        "{error}"
+    );
 }

@@ -39,6 +39,13 @@
 //! map screen space ([`GroundImage`]) instead of deduplicating: the ground
 //! of a painted backdrop (`docs/contracts.md` section 12).
 //!
+//! **Routes and fade floors.** [`build_ground_image_routed`] lays the
+//! coherent routes' walkway tone ([`GroundRoute`], `foundry_render::Walkway`)
+//! over the ground image, the same tone the painted statics give their
+//! floor. [`build_fade_floor`] (the `fade` module) cuts the floor under a
+//! painted backdrop's fade pixels into real floor tiles for the squares
+//! that need them.
+//!
 //! **Tile shape.** Square `q`'s tile is the 80 × 36 box at
 //! `square_corner(q, false)`; a box pixel belongs to `q` exactly when
 //! `pick_square` returns `q`, and every other pixel is index 0.
@@ -82,6 +89,7 @@
 //! [`TerrainOptions::missing_texture_rgb`] instead draws every missing
 //! layer in that flat tone.
 
+mod fade;
 mod library;
 mod parallel;
 mod terrain;
@@ -97,7 +105,45 @@ use mir::{GroundSampler, MapWindow, Mir};
 use quantize::{Dither, PaletteMap};
 use vault_formats::geometry::HexGrid;
 
+pub use fade::{FadeFloor, FadeFloorOptions, FadeFloorReport, IndexedPlane, build_fade_floor};
 pub use terrain::{LandSource, MemoryLand, MirLand};
+
+/// The coherent routes' walkway tone for the ground image
+/// ([`build_ground_image_routed`]): the same numbers as the painted
+/// statics' `map_slicer::RouteTone` (corridor and threshold hexes, lift,
+/// calm), as plain data. Lift and calm 0: no change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundRoute<'a> {
+    pub corridor_hexes: &'a [i32],
+    pub threshold_hexes: &'a [i32],
+    /// 0 to 0.5.
+    pub floor_lift: f32,
+    /// 0 to 1.
+    pub off_route_calm: f32,
+}
+
+impl GroundRoute<'_> {
+    /// Whether it changes nothing.
+    pub fn is_identity(&self) -> bool {
+        self.floor_lift == 0.0 && self.off_route_calm == 0.0
+    }
+
+    fn validate(&self) -> Result<(), TerrainError> {
+        if !(self.floor_lift.is_finite() && (0.0..=0.5).contains(&self.floor_lift)) {
+            return Err(TerrainError::InvalidOption {
+                key: "floor_lift",
+                reason: format!("{} is outside [0, 0.5]", self.floor_lift),
+            });
+        }
+        if !(self.off_route_calm.is_finite() && (0.0..=1.0).contains(&self.off_route_calm)) {
+            return Err(TerrainError::InvalidOption {
+                key: "off_route_calm",
+                reason: format!("{} is outside [0, 1]", self.off_route_calm),
+            });
+        }
+        Ok(())
+    }
+}
 
 /// Width of a floor tile in pixels.
 pub const TILE_WIDTH: u32 = 80;
@@ -614,6 +660,7 @@ pub fn build_ground_from(
         map,
         overlays,
         options,
+        None,
     )?;
     let Evaluated {
         land,
@@ -759,6 +806,37 @@ pub fn build_ground_image_from(
     overlays: &[Overlay],
     options: &TerrainOptions,
 ) -> Result<GroundImage, TerrainError> {
+    build_ground_image_routed(
+        source,
+        window,
+        sampler,
+        projection,
+        calibration,
+        map,
+        overlays,
+        options,
+        None,
+    )
+}
+
+/// [`build_ground_image_from`] with the coherent routes' walkway tone
+/// ([`GroundRoute`]) on every drawn pixel, after the overlays and before
+/// the palette map: the same tone the painted statics give their floor
+/// (`foundry_render::Walkway`), so the two meet without a seam. `None`, or
+/// a route whose lift and calm are 0, is [`build_ground_image_from`]
+/// exactly.
+#[allow(clippy::too_many_arguments)]
+pub fn build_ground_image_routed(
+    source: &dyn LandSource,
+    window: &MapWindow,
+    sampler: &GroundSampler,
+    projection: &Projection,
+    calibration: &Calibration,
+    map: &PaletteMap,
+    overlays: &[Overlay],
+    options: &TerrainOptions,
+    route: Option<&GroundRoute>,
+) -> Result<GroundImage, TerrainError> {
     let evaluated = evaluate(
         source,
         window,
@@ -768,6 +846,7 @@ pub fn build_ground_image_from(
         map,
         overlays,
         options,
+        route,
     )?;
     let (origin, width, height) = Ground::bounds();
     let (w, h) = (i64::from(width), i64::from(height));
@@ -858,6 +937,7 @@ fn evaluate(
     map: &PaletteMap,
     overlays: &[Overlay],
     options: &TerrainOptions,
+    route: Option<&GroundRoute>,
 ) -> Result<Evaluated, TerrainError> {
     options.validate()?;
     for (index, overlay) in overlays.iter().enumerate() {
@@ -887,6 +967,18 @@ fn evaluate(
     };
     let land = terrain::Terrain::load(source, &geometry, options, repeat, sampler.yaw())?;
     let load_time = started.elapsed();
+    if let Some(r) = route {
+        r.validate()?;
+    }
+    let walkway = route.filter(|r| !r.is_identity()).map(|r| {
+        foundry_render::Walkway::new(
+            r.corridor_hexes,
+            r.threshold_hexes,
+            r.floor_lift,
+            r.off_route_calm,
+            |screen| geometry.source(screen),
+        )
+    });
 
     let started = Instant::now();
     let grid = HexGrid::default();
@@ -911,6 +1003,7 @@ fn evaluate(
                 dither,
                 options.blank_without_land,
                 options.tone.filter(|t| !t.is_identity()),
+                walkway.as_ref(),
             )
         },
     );
@@ -984,6 +1077,7 @@ fn evaluate_square(
     dither: Dither,
     blank_without_land: bool,
     tone: Option<Tone>,
+    walkway: Option<&foundry_render::Walkway>,
 ) -> Result<SquareTile, TerrainError> {
     let corner = grid
         .square_corner(square, false)
@@ -1077,6 +1171,14 @@ fn evaluate_square(
             rgba[at + k] = (rgb[k] + 0.5) as u8;
         }
         rgba[at + 3] = 255;
+        if let Some(w) = walkway {
+            let rgb8 = [rgba[at], rgba[at + 1], rgba[at + 2]];
+            let own = grid.pick_hex(point).unwrap_or(-1);
+            let ground = geometry.source([f64::from(point[0]) + 0.5, f64::from(point[1]) + 0.5]);
+            if let Some(toned) = w.apply_rgb(rgb8, w.weight(own, ground)) {
+                rgba[at..at + 3].copy_from_slice(&toned);
+            }
+        }
     }
     let indexed = quantize::quantize_at(&rgba, TILE_WIDTH, TILE_HEIGHT, map, dither, corner)?;
     Ok(SquareTile {

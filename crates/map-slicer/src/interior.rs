@@ -162,6 +162,8 @@ pub(crate) struct Split {
     /// Triangles wholly below the `below` height of [`split_between`]
     /// (the storey under this one's), dropped.
     pub below_triangles: usize,
+    /// Triangles split in two for a varying cut ([`split_by_surface`]).
+    pub subdivided_triangles: usize,
 }
 
 /// New vertices of one primitive, made where an edge crosses the cut.
@@ -171,8 +173,9 @@ struct Grown<'a> {
     normals: Option<Vec<[f32; 3]>>,
     uvs: Option<Vec<[f32; 2]>>,
     colors: Option<Vec<[f32; 4]>>,
-    /// Edge (low index, high index) to its new vertex.
-    edges: BTreeMap<(u32, u32), u32>,
+    /// Edge (low index, high index, kind: 0 the cut's crossing, 1 a
+    /// midpoint) to its new vertex.
+    edges: BTreeMap<(u32, u32, u8), u32>,
 }
 
 impl<'a> Grown<'a> {
@@ -194,10 +197,19 @@ impl<'a> Grown<'a> {
     /// The vertex where edge `a`-`b` meets the cut, `t` along it from `a`.
     fn cross(&mut self, a: u32, b: u32, t: f32) -> u32 {
         // One vertex per edge, whichever way it is walked.
+        self.grow(a, b, t, 0)
+    }
+
+    /// The midpoint of edge `a`-`b` (one per edge).
+    fn midpoint(&mut self, a: u32, b: u32) -> u32 {
+        self.grow(a, b, 0.5, 1)
+    }
+
+    fn grow(&mut self, a: u32, b: u32, t: f32, kind: u8) -> u32 {
         let (key, t) = if a < b {
-            ((a, b), t)
+            ((a, b, kind), t)
         } else {
-            ((b, a), 1.0 - t)
+            ((b, a, kind), 1.0 - t)
         };
         if let Some(&v) = self.edges.get(&key) {
             return v;
@@ -287,19 +299,52 @@ pub(crate) fn split_between(
     cut: f32,
     below: f32,
 ) -> Split {
+    split_by_surface(
+        mesh,
+        matrix,
+        lift,
+        interior,
+        min_up,
+        &|_| [cut, cut],
+        f32::INFINITY,
+        below,
+    )
+}
+
+/// [`split_between`] with a cut that varies over the mesh: `cut(p)[0]` is
+/// the cut height (above the floor, as `cut`) at the placed corner `p`
+/// (`matrix` applied, mesh origin at 0, so the floor height of `p` is
+/// `p[2] + lift`), and `cut(p)[1]` the lowest the cut may come anywhere
+/// near `p` (a stricter cut over a corridor the triangle may cross between
+/// its corners). A triangle that is not wholly floor and reaches above the
+/// lowest of those at its corners is first split at the midpoint of its
+/// longest edge, again and again (at most six times deep), while that edge
+/// is longer than `max_edge` source units across the ground; then each
+/// part is clipped along the line where its height meets the cut, read
+/// linearly between its corners. With a constant `cut` and an infinite
+/// `max_edge` this is exactly [`split_between`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn split_by_surface(
+    mesh: &StaticMesh,
+    matrix: &[[f32; 4]; 3],
+    lift: f32,
+    interior: &InteriorSlice,
+    min_up: f32,
+    cut: &dyn Fn([f32; 3]) -> [f32; 2],
+    max_edge: f32,
+    below: f32,
+) -> Split {
+    const MAX_DEPTH: u8 = 6;
+    let place = |p: [f32; 3]| {
+        [0, 1, 2]
+            .map(|r| matrix[r][0] * p[0] + matrix[r][1] * p[1] + matrix[r][2] * p[2] + matrix[r][3])
+    };
     let mut out = Split::default();
     let mut walls = Vec::new();
     let mut floors = Vec::new();
     for primitive in mesh.primitives.iter().filter(|p| p.is_well_formed()) {
-        let placed: Vec<[f32; 3]> = primitive
-            .positions
-            .iter()
-            .map(|p| {
-                [0, 1, 2].map(|r| {
-                    matrix[r][0] * p[0] + matrix[r][1] * p[1] + matrix[r][2] * p[2] + matrix[r][3]
-                })
-            })
-            .collect();
+        let mut placed: Vec<[f32; 3]> = primitive.positions.iter().map(|p| place(*p)).collect();
+        let mut cuts: Vec<[f32; 2]> = placed.iter().map(|p| cut(*p)).collect();
         let two_sided = primitive.material.two_sided;
         let mut grown = Grown::new(primitive);
         let mut wall_indices = Vec::new();
@@ -324,30 +369,88 @@ pub(crate) fn split_between(
                 out.ceiling_triangles += 1;
                 continue;
             }
-            let under = heights.map(|h| h <= cut);
-            if under.iter().all(|u| *u) {
-                wall_indices.extend_from_slice(triangle);
-                continue;
-            }
-            out.cut_triangles += 1;
-            if !under.iter().any(|u| *u) {
-                continue;
-            }
-            // One plane against a triangle (Sutherland-Hodgman): the part
-            // under the cut is a triangle or a quad, in the same winding.
-            let mut polygon: Vec<u32> = Vec::with_capacity(4);
-            for k in 0..3 {
-                let (a, b) = (k, (k + 1) % 3);
-                if under[a] {
-                    polygon.push(triangle[a]);
+            let mut stack = vec![(*triangle, 0u8)];
+            let mut counted = false;
+            while let Some((t, depth)) = stack.pop() {
+                let corners = t.map(|i| placed[i as usize]);
+                let heights = corners.map(|p| p[2] + lift);
+                let lowest_cut = t
+                    .iter()
+                    .map(|&i| cuts[i as usize][1].min(cuts[i as usize][0]))
+                    .fold(f32::INFINITY, f32::min);
+                let at = t.map(|i| cuts[i as usize][0]);
+                if max_edge.is_finite() && depth < MAX_DEPTH {
+                    let high = heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let length = |k: usize| {
+                        let (a, b) = (corners[k], corners[(k + 1) % 3]);
+                        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+                    };
+                    let longest = (0..3)
+                        .max_by(|&a, &b| length(a).total_cmp(&length(b)).then(b.cmp(&a)))
+                        .unwrap_or(0);
+                    if high > lowest_cut && length(longest) > max_edge {
+                        let (a, b, c) = (longest, (longest + 1) % 3, (longest + 2) % 3);
+                        let m = grown.midpoint(t[a], t[b]);
+                        if m as usize >= placed.len() {
+                            let p = place(grown.positions[m as usize]);
+                            placed.push(p);
+                            cuts.push(cut(p));
+                        }
+                        out.subdivided_triangles += 1;
+                        // Same winding: (a, m, c) and (m, b, c).
+                        let mut first = [0u32; 3];
+                        first[a] = t[a];
+                        first[b] = m;
+                        first[c] = t[c];
+                        let mut second = [0u32; 3];
+                        second[a] = m;
+                        second[b] = t[b];
+                        second[c] = t[c];
+                        stack.push((second, depth + 1));
+                        stack.push((first, depth + 1));
+                        continue;
+                    }
                 }
-                if under[a] != under[b] {
-                    let t = (cut - heights[a]) / (heights[b] - heights[a]);
-                    polygon.push(grown.cross(triangle[a], triangle[b], t.clamp(0.0, 1.0)));
+                let under = [0, 1, 2].map(|k| heights[k] <= at[k]);
+                if under.iter().all(|u| *u) {
+                    wall_indices.extend_from_slice(&t);
+                    continue;
                 }
-            }
-            for k in 1..polygon.len().saturating_sub(1) {
-                wall_indices.extend_from_slice(&[polygon[0], polygon[k], polygon[k + 1]]);
+                if !counted {
+                    out.cut_triangles += 1;
+                    counted = true;
+                }
+                if !under.iter().any(|u| *u) {
+                    continue;
+                }
+                // One surface against a triangle (Sutherland-Hodgman): the
+                // part under the cut is a triangle or a quad, in the same
+                // winding.
+                let mut polygon: Vec<u32> = Vec::with_capacity(4);
+                for k in 0..3 {
+                    let (a, b) = (k, (k + 1) % 3);
+                    if under[a] {
+                        polygon.push(t[a]);
+                    }
+                    if under[a] != under[b] {
+                        let s = if at[a].to_bits() == at[b].to_bits() {
+                            (at[a] - heights[a]) / (heights[b] - heights[a])
+                        } else {
+                            let (da, db) = (heights[a] - at[a], heights[b] - at[b]);
+                            da / (da - db)
+                        };
+                        let v = grown.cross(t[a], t[b], s.clamp(0.0, 1.0));
+                        if v as usize >= placed.len() {
+                            let p = place(grown.positions[v as usize]);
+                            placed.push(p);
+                            cuts.push(cut(p));
+                        }
+                        polygon.push(v);
+                    }
+                }
+                for k in 1..polygon.len().saturating_sub(1) {
+                    wall_indices.extend_from_slice(&[polygon[0], polygon[k], polygon[k + 1]]);
+                }
             }
         }
         if !floor_indices.is_empty() {

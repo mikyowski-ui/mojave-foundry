@@ -163,9 +163,9 @@ impl Tone {
 
 /// How much a full ground calm (1.0) takes off the floor's gain,
 /// saturation and contrast ([`Tone::calmed`]).
-const CALM_GAIN: f32 = 0.20;
-const CALM_SATURATION: f32 = 0.35;
-const CALM_CONTRAST: f32 = 0.05;
+pub(crate) const CALM_GAIN: f32 = 0.20;
+pub(crate) const CALM_SATURATION: f32 = 0.35;
+pub(crate) const CALM_CONTRAST: f32 = 0.05;
 
 impl Default for Tone {
     fn default() -> Self {

@@ -7,8 +7,10 @@
 //! - **Terms.** Each function lowers by its row of [`functions::TABLE`]:
 //!   a runtime call with the condition's run-on as the call's `on`
 //!   (0 subject, 1 target, 2 the condition's reference, 3 combat target,
-//!   4 linked reference); a variable read; an actor-value read; or a
-//!   fallback.
+//!   4 linked reference); a variable read; an actor-value read (the
+//!   general-purpose `Variable01` to `Variable10` too, which scripts use
+//!   as state: [`crate::actor_state`]); or a fallback. A reference that is
+//!   the player's (`PlayerRef`) is the player.
 //! - **Form lists.** `IsInList` (index 372) becomes the disjunction of
 //!   `GetIsID` terms over the list's members (nested lists flattened), or
 //!   its negation, from the comparison; a list the plugin list does not
@@ -87,6 +89,10 @@ pub fn lower(
     };
     simplify(&cond)
 }
+
+/// The raw form id of the player's reference (`PlayerRef`) in a
+/// condition parameter: local id `0x14` of the first master.
+pub const PLAYER_REF: u32 = 0x14;
 
 /// A literal as an expression: an integer when it is one.
 fn number(value: f64) -> Expr {
@@ -200,6 +206,7 @@ fn term(
         0 => RefExpr::SelfRef,
         1 => RefExpr::Player,
         2 => match &condition.reference {
+            Some(r) if names.is_player(r) => RefExpr::Player,
             Some(r) => {
                 uses.refs.insert(r.clone());
                 RefExpr::Placed(r.clone())
@@ -256,7 +263,7 @@ fn term(
             if (25..=30).contains(&av.0) {
                 return fallback_term(condition, op, &rhs, 100.0, false, owner, uses);
             }
-            if av.stat().is_none() && av.0 != 16 && av.0 != 23 {
+            if av.stat().is_none() && av.0 != 16 && av.0 != 23 && !av.is_state() {
                 return fallback_term(condition, op, &rhs, 0.0, true, owner, uses);
             }
             runtime_call(row, on, vec![Expr::Int(av.0 as i32)])
@@ -269,6 +276,10 @@ fn term(
             for (i, kind) in sig.args.iter().enumerate() {
                 let (raw, form) = param(condition, i);
                 let arg = match (kind, form) {
+                    (Arg::Ref, Some(form)) if names.is_player(form) => Expr::Ref(RefExpr::Player),
+                    // The player's reference is no record of the plugin
+                    // list: its raw id, local 0x14 of the first master.
+                    (Arg::Ref, None) if raw == PLAYER_REF => Expr::Ref(RefExpr::Player),
                     (Arg::Ref, Some(form)) => {
                         uses.refs.insert(form.clone());
                         Expr::Ref(RefExpr::Placed(form.clone()))
