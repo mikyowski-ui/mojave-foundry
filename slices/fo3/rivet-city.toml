@@ -1,0 +1,19 @@
+# Rivet City, outside (Fallout 3): the aircraft carrier moored in the
+# Potomac, in the Capital Wasteland. Coordinates only: the exterior cells of
+# the ship (RivetCityExterior01 to 08, grid x 17..20, y -19..-17), the doors' reach
+# (depth 2: the market, then the decks its doors lead to) and a map
+# centre in source units on the flight deck. Its teleport doors lead to the
+# marketplace (RCHangar), the bridge tower (RCTower) and the stairwell
+# (RCStairwell), and the bow (RCLowerDeckFore); the layer file
+# rivet-city-b.layer.toml names the interiors it builds. Run with
+# --standalone; see docs/running.md.
+name = "rivet-city"
+game = "fo3"
+worldspace = "Wasteland"
+plugins = ["Fallout3.esm"]
+x = [17, 20]
+y = [-19, -17]
+interior_depth = 2
+map_center = [79000.0, -73000.0]
+loot = true
+animations = "combat"

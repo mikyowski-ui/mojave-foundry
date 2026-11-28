@@ -57,7 +57,10 @@ const ANIMATED_STAGE_VERSION: &str = "critters-5";
 /// The version of the creature rules (rig inference, rigid shapes riding
 /// named bones, the fallbacks for missing animations), in a creature
 /// set's key only.
-const CREATURE_RULES: &str = "creatures-1";
+/// `creatures-2` (2026-11-27): the lift keeps a creature's colour
+/// ([`lift_keeping_colour`]), and a texture the renderer could not find is
+/// a note in the set.
+const CREATURE_RULES: &str = "creatures-2";
 /// The version of `set.json` written by the levels above minimal. A set
 /// written before has no `schema` field (it reads as 0).
 pub const SET_SCHEMA: u32 = 2;
@@ -586,9 +589,43 @@ fn lift_with(rgba: &mut [u8], gamma: f32) {
     }
 }
 
+/// One note per texture the renderer could not find or use: those faces
+/// are drawn the renderer's neutral mid-grey, never a debug colour, and
+/// the set says so (`set.json` `notes` of a creature, the stage's line of
+/// every set).
+fn missing_texture_notes(missing: &[String]) -> Vec<String> {
+    missing
+        .iter()
+        .map(|path| format!("texture not found: {path} (drawn neutral grey)"))
+        .collect()
+}
+
 /// Lifts the mid-tones of every opaque pixel by [`LIFT_GAMMA`].
 fn lift(rgba: &mut [u8]) {
     lift_with(rgba, LIFT_GAMMA);
+}
+
+/// A creature's lift: the pixel's luma is lifted by `gamma` and its three
+/// channels are scaled together to the new luma (each capped at 255), so
+/// the hue and the channels' ratios stay the source's. [`lift_with`] lifts
+/// each channel apart, which on a strongly coloured hide (a brahmin's
+/// red-brown) raises the weak channels most and washes it out towards
+/// pink; the people's outfits are near grey, where the two agree.
+fn lift_keeping_colour(rgba: &mut [u8], gamma: f32) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        if pixel[3] == 0 {
+            continue;
+        }
+        let [r, g, b] = [0, 1, 2].map(|k| f32::from(pixel[k]) / 255.0);
+        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if luma <= 0.0 {
+            continue;
+        }
+        let gain = luma.powf(gamma) / luma;
+        for (k, v) in [r, g, b].into_iter().enumerate() {
+            pixel[k] = (v * gain * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
 }
 
 /// The animation times of `frames` evenly spaced frames over `duration`.
@@ -2292,7 +2329,11 @@ impl SetRenderer<'_, '_> {
                     .renderer
                     .render(&scene, Window::Fit)
                     .map_err(|e| format!("render: {e}"))?;
-                lift_with(&mut output.rgba, self.look.lift_gamma);
+                if self.body.creature {
+                    lift_keeping_colour(&mut output.rgba, self.look.lift_gamma);
+                } else {
+                    lift_with(&mut output.rgba, self.look.lift_gamma);
+                }
                 if !self.look.tone.is_identity() {
                     self.look.tone.apply(&mut output.rgba);
                 }
@@ -2686,7 +2727,7 @@ impl Shared<'_> {
             std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
             suffixes.push(suffix);
         }
-        let meta = CritterSetMeta {
+        let mut meta = CritterSetMeta {
             schema: SET_SCHEMA,
             appearance: doc.appearance.clone(),
             label: doc
@@ -2714,18 +2755,18 @@ impl Shared<'_> {
                 .collect(),
             bytes: bytes_total,
             rig: body.creature.then(|| body.rig.key()),
-            notes: if body.creature {
-                let mut notes = maker.notes.borrow().clone();
-                notes.extend(
-                    body.dropped
-                        .iter()
-                        .map(|shape| format!("left out: {shape} (names no bone)")),
-                );
-                notes
-            } else {
-                Vec::new()
-            },
+            notes: Vec::new(),
         };
+        if body.creature {
+            let mut notes = maker.notes.borrow().clone();
+            notes.extend(
+                body.dropped
+                    .iter()
+                    .map(|shape| format!("left out: {shape} (names no bone)")),
+            );
+            notes.extend(missing_texture_notes(&meta.missing_textures));
+            meta.notes = notes;
+        }
         let text = serde_json::to_string_pretty(&meta).expect("plain data");
         std::fs::write(&meta_path, text + "\n")
             .map_err(|e| format!("{}: {e}", meta_path.display()))?;
@@ -2755,6 +2796,11 @@ impl Shared<'_> {
         }
         for note in maker.notes.borrow().iter() {
             line.push_str(&format!("; note: {note}"));
+        }
+        // A person's set keeps its `set.json` as before; the line says it
+        // for both kinds.
+        for note in missing_texture_notes(&meta.missing_textures) {
+            line.push_str(&format!("; WARNING {note}"));
         }
         Ok(Some(line))
     }
@@ -3244,7 +3290,11 @@ pub fn preview(
         let mut output = renderer
             .render(&scene, Window::Fit)
             .map_err(|e| stage(&e))?;
-        lift(&mut output.rgba);
+        if body.creature {
+            lift_keeping_colour(&mut output.rgba, LIFT_GAMMA);
+        } else {
+            lift(&mut output.rgba);
+        }
         outputs.push(output);
     }
     let width: u32 = outputs.iter().map(|o| o.width + 8).sum();
@@ -3274,6 +3324,55 @@ pub fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_creature_lift_keeps_the_hue_and_a_grey_lifts_as_a_person() {
+        // A red-brown hide: the people's lift washes it towards pink (the
+        // weak channels rise most); the creature's keeps the ratios.
+        let hide = [97u8, 43, 30, 255];
+        let mut person = hide;
+        lift_with(&mut person, LIFT_GAMMA);
+        let mut creature = hide;
+        lift_keeping_colour(&mut creature, LIFT_GAMMA);
+        let ratio = |p: [u8; 4]| f32::from(p[1]) / f32::from(p[0]);
+        assert!(ratio(person) > ratio(hide) + 0.05, "{person:?}");
+        assert!((ratio(creature) - ratio(hide)).abs() < 0.02, "{creature:?}");
+        // Both lift: the creature's luma rises as the person's does.
+        let luma = |p: [u8; 4]| {
+            0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])
+        };
+        assert!(luma(creature) > luma(hide) * 1.2);
+        // A grey is lifted alike by both, within rounding.
+        let mut a = [90u8, 90, 90, 255];
+        let mut b = a;
+        lift_with(&mut a, LIFT_GAMMA);
+        lift_keeping_colour(&mut b, LIFT_GAMMA);
+        assert!(
+            a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 1),
+            "{a:?} {b:?}"
+        );
+        // Transparent and black pixels are left alone; a bright one caps at 255.
+        let mut clear = [10u8, 200, 30, 0];
+        lift_keeping_colour(&mut clear, LIFT_GAMMA);
+        assert_eq!(clear, [10, 200, 30, 0]);
+        let mut black = [0u8, 0, 0, 255];
+        lift_keeping_colour(&mut black, LIFT_GAMMA);
+        assert_eq!(black, [0, 0, 0, 255]);
+        let mut hot = [250u8, 40, 20, 255];
+        lift_keeping_colour(&mut hot, LIFT_GAMMA);
+        assert_eq!(hot[0], 255);
+    }
+
+    #[test]
+    fn a_missing_texture_is_a_note_naming_the_grey_fallback() {
+        let notes = missing_texture_notes(&["textures\\creatures\\x.dds".to_owned()]);
+        assert_eq!(notes.len(), 1);
+        assert!(
+            notes[0].contains("x.dds") && notes[0].contains("neutral grey"),
+            "{notes:?}"
+        );
+        assert!(missing_texture_notes(&[]).is_empty());
+    }
 
     #[test]
     fn levels_parse_and_default_to_combat() {

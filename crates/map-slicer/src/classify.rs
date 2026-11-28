@@ -223,6 +223,14 @@ pub enum SkipReason {
     /// ([`crate::DeclutterProfile::decorative_items`]: in the converter, an
     /// unreferenced miscellaneous item of little value and weight).
     DecorativeItem,
+    /// Target B's structural filter: an overhead deck, bridge, catwalk,
+    /// awning or pipe over walkable ground ([`crate::StructureFilter`]),
+    /// every part of the reference.
+    Overhead,
+    /// Target B's structural filter: a stilt, pylon, strut or brace of an
+    /// upper deck assembly ([`crate::StructureFilter`]), every part of the
+    /// reference.
+    Support,
 }
 
 /// The share of a mesh's triangle area whose material is alpha-tested or
@@ -280,6 +288,8 @@ impl SkipReason {
             SkipReason::Decal => "decal",
             SkipReason::Overhang => "overhang",
             SkipReason::Wire => "wire prop",
+            SkipReason::Overhead => "overhead structure",
+            SkipReason::Support => "deck support",
             SkipReason::TreeFormat => "tree format not converted",
             SkipReason::DecorativeItem => "decorative item",
         }

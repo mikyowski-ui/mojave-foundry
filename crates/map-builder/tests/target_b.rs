@@ -543,11 +543,13 @@ fn under_floor_tiles_fill_a_painted_floor_and_share_one_library() {
 }
 
 #[test]
-fn under_floor_tiles_past_the_cap_or_out_of_range_are_refused() {
-    use map_builder::{BuildError, UnderFloor};
+fn under_floor_tiles_past_the_cap_merge_and_out_of_range_are_refused() {
+    use map_builder::{UNDER_FLOOR_TILE_CAP, UnderFloor};
     let mut scene = town();
     let wall_hexes = walls(&scene);
-    // 4,096 distinct tiles, each named by a square.
+    // 4,096 distinct tiles, each named by a square: more than the tile
+    // list holds. The layer's cap (default 3,000) keeps the most used
+    // ones and draws the rest with their nearest kept tile.
     let tiles: Vec<Vec<u8>> = (0..4_096u32)
         .map(|k| {
             let mut t = vec![0u8; 80 * 36];
@@ -561,15 +563,22 @@ fn under_floor_tiles_past_the_cap_or_out_of_range_are_refused() {
         wall_hexes: wall_hexes.clone(),
         under_floor: Some(UnderFloor { tiles, squares }),
     });
-    match build_map(&scene.input()) {
-        Err(BuildError::FidBudget {
-            category, largest, ..
-        }) => {
-            assert_eq!(category, "tiles");
-            assert_eq!(largest[0].0, "under-floor tiles", "{largest:?}");
-        }
-        other => panic!("expected the tile budget error, got {other:?}"),
-    }
+    let built = build_map(&scene.input()).unwrap();
+    let report = built.backdrop.clone().unwrap();
+    let cap = report.under_floor_cap.clone().unwrap();
+    assert_eq!(cap.distinct, 4_096);
+    assert_eq!(cap.requested, UNDER_FLOOR_TILE_CAP);
+    assert_eq!(
+        (cap.cap, cap.used),
+        (UNDER_FLOOR_TILE_CAP, UNDER_FLOOR_TILE_CAP)
+    );
+    assert_eq!(cap.merged, 4_096 - UNDER_FLOOR_TILE_CAP);
+    assert!(cap.merging() && cap.to_line().contains("merged 1096"));
+    assert_eq!(report.under_floor_tiles, UNDER_FLOOR_TILE_CAP);
+    // Every square still draws a tile (none blank), from the kept ones.
+    assert_eq!(report.under_floor_squares, 10_000);
+    let list = String::from_utf8(built.layer.files()["art/tiles/tiles.lst"].clone()).unwrap();
+    assert!(list.lines().count() <= 4_096 - map_builder::UNDER_FLOOR_TILE_RESERVE);
     scene.options.backdrop = Some(BackdropBuild {
         wall_hexes,
         under_floor: Some(UnderFloor {
@@ -584,4 +593,85 @@ fn under_floor_tiles_past_the_cap_or_out_of_range_are_refused() {
             .contains("under-floor square 7 names tile entry 3"),
         "{error}"
     );
+}
+
+#[test]
+fn the_under_floor_cap_is_layer_wide_and_merges_the_least_used_tiles() {
+    use map_builder::UnderFloor;
+    let scene = town();
+    let wall_hexes = walls(&scene);
+    // Map one draws A on most squares and B on a few; map two A again and
+    // C on a few. With a cap of 2 the layer keeps A (most used) and B
+    // (first seen of the two used least) and draws C with its nearest.
+    let near_a = {
+        let mut t = tile(30);
+        t[0] = 31;
+        t
+    };
+    let first = UnderFloor {
+        tiles: vec![tile(30), tile(40)],
+        squares: (0..10_000)
+            .map(|q| if q % 10 == 0 { 3 } else { 2 })
+            .collect(),
+    };
+    let second = UnderFloor {
+        tiles: vec![tile(30), near_a.clone()],
+        squares: (0..10_000)
+            .map(|q| if q % 10 == 0 { 3 } else { 2 })
+            .collect(),
+    };
+    let painted = |under: UnderFloor| {
+        Some(BackdropBuild {
+            wall_hexes: wall_hexes.clone(),
+            under_floor: Some(under),
+        })
+    };
+    let input = |maps, cap| LayerInput {
+        layer_id: "synthetic-layer",
+        layer_name: "Synthetic layer",
+        base_files: &scene.base,
+        critter_art: &scene.critter_art,
+        maps,
+        stairs: Vec::new(),
+        options: LayerOptions {
+            link_doors: false,
+            under_floor_tile_cap: cap,
+            ..LayerOptions::default()
+        },
+    };
+    let maps = || {
+        vec![
+            layer_map(&scene, "synth", painted(first.clone())),
+            layer_map(&scene, "other", painted(second.clone())),
+        ]
+    };
+    let open = build_layer(&input(maps(), 10)).unwrap();
+    let capped = build_layer(&input(maps(), 2)).unwrap();
+    let report = |b: &map_builder::BuiltLayer, m: usize| b.maps[m].backdrop.clone().unwrap();
+    let open_cap = report(&open, 0).under_floor_cap.unwrap();
+    assert_eq!(
+        (open_cap.distinct, open_cap.used, open_cap.merged),
+        (3, 3, 0)
+    );
+    assert!(!open_cap.merging());
+    let cap = report(&capped, 0).under_floor_cap.unwrap();
+    assert_eq!((cap.distinct, cap.used, cap.cap, cap.merged), (3, 2, 2, 1));
+    assert_eq!(report(&capped, 1).under_floor_cap, Some(cap));
+    // Map two's C squares now draw A's entry: one tile for the whole map.
+    assert_eq!(report(&capped, 1).under_floor_tiles, 1);
+    assert_eq!(report(&capped, 1).under_floor_squares, 10_000);
+    let vfs = mounted(&capped.layer, &scene.base);
+    let catalog = LocalPrototypeCatalog::for_game(&vfs, GameProfile::Fallout2);
+    let two = MapFile::parse_for(
+        &vfs.read(&capped.maps[1].file).unwrap(),
+        &catalog,
+        GameProfile::Fallout2,
+    )
+    .unwrap();
+    let floor = |square: usize| (two.tiles[0].as_ref().unwrap()[square].word & 0xfff) as u16;
+    assert_eq!(floor(0), floor(1));
+    assert_eq!(tile_pixels(&capped.layer, floor(0)), tile(30));
+    // Deterministic.
+    let again = build_layer(&input(maps(), 2)).unwrap();
+    assert_eq!(again.layer.files(), capped.layer.files());
 }

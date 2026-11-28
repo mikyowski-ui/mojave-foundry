@@ -575,3 +575,270 @@ pub fn walk(
     }
     Ok(())
 }
+
+/// The decorative-item rule's keep decisions on a finished output
+/// directory, read from its MIR and placement index (`map-placements.json`):
+/// per map, the references it names (placed or unplaced) stand for what
+/// the map places; every cheap `MISC` reference among them that the rule
+/// would prune (`crate::declutter::MiscPrune::judge`, default thresholds,
+/// against `mir::Records::referenced_refs`) is counted as kept by the
+/// earlier rule (its base named by any script of the plugin list,
+/// `mir::Records::script_named_forms`) and by the present rule
+/// (`crate::declutter::kept_by_present_logic`). Writes nothing.
+pub fn items(out: &Path) -> Result<(), String> {
+    let mir = mir::Mir::open(&out.join("mir")).map_err(|e| format!("mir: {e}"))?;
+    let records = mir.records().map_err(|e| format!("records: {e}"))?;
+    let text = std::fs::read_to_string(out.join("map-placements.json"))
+        .map_err(|e| format!("map-placements.json: {e}"))?;
+    let index: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("map-placements.json: {e}"))?;
+    let referenced: std::collections::BTreeSet<String> = records
+        .referenced_refs()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let any_script = records.script_named_forms().map_err(|e| e.to_string())?;
+    let facts = records.naming_facts().map_err(|e| e.to_string())?;
+    let quest_items = records.quest_item_forms().map_err(|e| e.to_string())?;
+    let rule = crate::declutter::MiscPrune::default();
+    // Every extracted reference, by form.
+    let mut all: BTreeMap<String, mir::Reference> = BTreeMap::new();
+    let mut docs = Vec::new();
+    for key in mir.cells().collect::<Vec<_>>() {
+        if let Some(doc) = mir
+            .cell(&key.worldspace, key.x, key.y)
+            .map_err(|e| e.to_string())?
+        {
+            docs.push(doc);
+        }
+    }
+    for id in mir.interiors().map(|e| e.id.clone()).collect::<Vec<_>>() {
+        if let Some(doc) = mir.interior(&id).map_err(|e| e.to_string())? {
+            docs.push(doc);
+        }
+    }
+    for doc in docs {
+        for r in doc.references {
+            all.insert(r.form.to_string(), r);
+        }
+    }
+    let mut by_map: BTreeMap<String, Vec<mir::Reference>> = BTreeMap::new();
+    for list in ["placed", "unplaced"] {
+        for entry in index[list].as_array().into_iter().flatten() {
+            let (Some(map), Some(reference)) = (entry["map"].as_str(), entry["reference"].as_str())
+            else {
+                continue;
+            };
+            if let Some(r) = all.get(reference) {
+                by_map.entry(map.to_owned()).or_default().push(r.clone());
+            }
+        }
+    }
+    for references in by_map.values_mut() {
+        references.sort_by(|a, b| a.form.cmp(&b.form));
+        references.dedup_by(|a, b| a.form == b.form);
+    }
+    let mut totals = (0usize, 0usize, 0usize);
+    for (map, references) in &by_map {
+        let items = crate::declutter::decorative_items(&rule, references, &referenced, |base| {
+            let o = records.base_object(base).ok().flatten()?;
+            Some(crate::declutter::ItemFacts {
+                value: o.value,
+                weight: o.weight,
+                scripted: o.script.is_some(),
+            })
+        });
+        let before: Vec<&mir::Reference> = references
+            .iter()
+            .filter(|r| items.contains(&r.form.to_string()) && any_script.contains(&r.base))
+            .collect();
+        let names = facts.named_by_present(&crate::declutter::present_forms(references));
+        let kept =
+            crate::declutter::kept_by_present_logic(&items, references, &names.forms, &quest_items);
+        println!(
+            "{map}: {} references; {} cheap MISC the rule names; kept before {}, kept now {}; \
+             {} present owners",
+            references.len(),
+            items.len(),
+            before.len(),
+            kept.len(),
+            names.owners.len()
+        );
+        let label = |r: &mir::Reference| {
+            let base = records
+                .base_object(&r.base)
+                .ok()
+                .flatten()
+                .and_then(|o| o.editor_id)
+                .unwrap_or_default();
+            format!("{} ({base})", r.form)
+        };
+        let mut tally: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for r in &before {
+            let base = label(r)
+                .split_once(' ')
+                .map(|(_, b)| b.to_owned())
+                .unwrap_or_default();
+            tally.entry(base).or_default().0 += 1;
+        }
+        for r in references
+            .iter()
+            .filter(|r| kept.contains(&r.form.to_string()))
+        {
+            let base = label(r)
+                .split_once(' ')
+                .map(|(_, b)| b.to_owned())
+                .unwrap_or_default();
+            tally.entry(base).or_default().1 += 1;
+            println!("  kept now: {}", label(r));
+        }
+        for (base, (b, n)) in &tally {
+            println!("  base {base}: kept before {b}, now {n}");
+        }
+        totals.0 += items.len();
+        totals.1 += before.len();
+        totals.2 += kept.len();
+    }
+    println!(
+        "total: {} cheap MISC the rule names; kept before {}, kept now {}",
+        totals.0, totals.1, totals.2
+    );
+    Ok(())
+}
+
+/// Decodes a written map's backdrop (`maps/<map>.bkd` and its `.bkc`
+/// chunks, through `vault_formats::backdrop`) and writes each elevation's
+/// whole planes to `dump`: `e<E>.colour` (one palette index a pixel),
+/// `e<E>.depth` (u16 little-endian a pixel), `e<E>.fade` (0 or 1 a pixel)
+/// and `e<E>.json` (origin hex and pixel, size, chunk counts). Prints a
+/// line per elevation. For looking at pixels; writes nothing else.
+///
+/// With `palette` (a `color.pal`), also writes `palette.rgb` (the display
+/// colours, 3 bytes an entry) and, for each `tones` entry
+/// `dim,desaturate,ceiling,contrast,cool`, the composer's lower-level table
+/// (`backdrop::lower_table_with`) as `lower-<k>.table` (256 bytes).
+pub fn backdrop(
+    layer: &Path,
+    map: &str,
+    dump: &Path,
+    palette: Option<&Path>,
+    tones: &[String],
+) -> Result<(), String> {
+    use vault_formats::backdrop::{BackdropChunk, BackdropIndex, chunk_path, index_path};
+    std::fs::create_dir_all(dump).map_err(|e| format!("{}: {e}", dump.display()))?;
+    if let Some(path) = palette {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let pal = vault_formats::Palette::parse(&bytes).map_err(|e| e.to_string())?;
+        let rgb: Vec<u8> = pal
+            .rgba8()
+            .iter()
+            .flat_map(|c| [c[0], c[1], c[2]])
+            .collect();
+        std::fs::write(dump.join("palette.rgb"), rgb).map_err(|e| e.to_string())?;
+        for (k, tone) in tones.iter().enumerate() {
+            let v: Vec<f32> = tone
+                .split(',')
+                .map(|t| {
+                    t.trim()
+                        .parse::<f32>()
+                        .map_err(|e| format!("--tone {tone}: {e}"))
+                })
+                .collect::<Result<_, _>>()?;
+            let [dim, desaturate, ceiling, contrast, cool] = v[..] else {
+                return Err(format!("--tone {tone}: five numbers"));
+            };
+            let table = backdrop::lower_table_with(
+                &pal,
+                &backdrop::LowerTone {
+                    dim,
+                    desaturate,
+                    ceiling,
+                    contrast,
+                    cool,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            std::fs::write(dump.join(format!("lower-{k}.table")), table)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let stem = map.trim_end_matches(".map");
+    let read = |rel: &str| std::fs::read(layer.join(rel)).map_err(|e| format!("{rel}: {e}"));
+    let index = BackdropIndex::parse(&read(&index_path(stem))?).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dump).map_err(|e| format!("{}: {e}", dump.display()))?;
+    for e in &index.elevations {
+        let (w, h) = (e.size[0] as usize, e.size[1] as usize);
+        let mut colour = vec![0u8; w * h];
+        let mut depth = vec![0u16; w * h];
+        let mut fade = vec![0u8; w * h];
+        let mut present = 0usize;
+        for row in 0..e.chunks[1] {
+            for column in 0..e.chunks[0] {
+                if !e.is_present(column, row) {
+                    continue;
+                }
+                present += 1;
+                let chunk = BackdropChunk::parse(
+                    &read(&chunk_path(stem, e.elevation, column, row))?,
+                    &index,
+                    e.elevation,
+                )
+                .map_err(|err| err.to_string())?;
+                let (cw, ch) = (usize::from(chunk.size[0]), usize::from(chunk.size[1]));
+                for y in 0..ch {
+                    for x in 0..cw {
+                        let at = (chunk.origin[1] as usize + y) * w + chunk.origin[0] as usize + x;
+                        colour[at] = chunk.colour[y * cw + x];
+                        if let Some(d) = &chunk.depth {
+                            depth[at] = d[y * cw + x];
+                        }
+                        fade[at] = u8::from(chunk.fade_at(x as u16, y as u16));
+                    }
+                }
+            }
+        }
+        let base = dump.join(format!("e{}", e.elevation));
+        let write = |ext: &str, bytes: &[u8]| {
+            let path = base.with_extension(ext);
+            std::fs::write(&path, bytes).map_err(|err| format!("{}: {err}", path.display()))
+        };
+        write("colour", &colour)?;
+        write(
+            "depth",
+            &depth
+                .iter()
+                .flat_map(|d| d.to_le_bytes())
+                .collect::<Vec<_>>(),
+        )?;
+        write("fade", &fade)?;
+        let painted = colour.iter().filter(|c| **c != 0).count();
+        let meta = serde_json::json!({
+            "elevation": e.elevation,
+            "origin_hex": e.origin_hex,
+            "origin_px": e.origin_px,
+            "size": e.size,
+            "chunks": e.chunks,
+            "present": present,
+            "painted": painted,
+            "depth_plane": e.planes.depth,
+            "fade_plane": e.planes.fade,
+        });
+        write(
+            "json",
+            serde_json::to_string_pretty(&meta)
+                .expect("plain data")
+                .as_bytes(),
+        )?;
+        println!(
+            "elevation {}: {}x{} px, origin hex {} at pixel {:?}, {present} of {} chunks, {painted} painted pixels",
+            e.elevation,
+            w,
+            h,
+            e.origin_hex,
+            e.origin_px,
+            usize::from(e.chunks[0]) * usize::from(e.chunks[1])
+        );
+    }
+    Ok(())
+}

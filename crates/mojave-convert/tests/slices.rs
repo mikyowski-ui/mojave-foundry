@@ -42,7 +42,12 @@ fn read_dir(sub: &str, game: GameVariant) -> BTreeMap<String, SliceSpec> {
         assert_eq!(spec.name, stem, "{}", path.display());
         assert_eq!(spec.plugins, [game.master_name()], "{stem}");
         assert_eq!(spec.stated_game(), Some(game), "{stem}");
-        assert_eq!(spec.interior_depth, 1, "{stem}");
+        // Rivet City's market leads on to its decks: depth 2.
+        assert_eq!(
+            spec.interior_depth,
+            if stem == "rivet-city" { 2 } else { 1 },
+            "{stem}"
+        );
         // What the parser reads, it writes back.
         assert_eq!(SliceSpec::from_toml(&spec.to_toml()), Ok(spec.clone()));
         out.insert(stem.to_owned(), spec);
@@ -167,6 +172,7 @@ fn every_fallout3_slice_parses_and_names_its_game() {
         [
             "megaton",
             "megaton-saloon",
+            "rivet-city",
             "springvale",
             "super-duper-mart",
             "super-duper-mart-exterior"
@@ -193,6 +199,12 @@ fn every_fallout3_slice_parses_and_names_its_game() {
                 (low..high).contains(&value),
                 "{stem}: map_center {axis} {value} outside cells {range:?}"
             );
+        }
+        // Rivet City holds only the cells of the ship: the shore the
+        // window reaches over is not extracted (its walkable extent would
+        // not fit the camera box with it).
+        if stem == "rivet-city" {
+            continue;
         }
         let margin = if stem == "megaton" { -1 } else { 1 };
         let window = mir::MapWindow::from_center(center, 140.0);
@@ -336,6 +348,13 @@ fn every_checked_in_layer_resolves() {
             (
                 "megaton-b-split".to_owned(),
                 vec!["megaton", "moriarty", "crater", "clinic"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            ),
+            (
+                "rivet-city-b".to_owned(),
+                vec!["rivet", "market", "middeck", "upperdk"]
                     .into_iter()
                     .map(String::from)
                     .collect()

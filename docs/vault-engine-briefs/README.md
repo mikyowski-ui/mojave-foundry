@@ -19,6 +19,7 @@ requirement `[Must-match]`, `[May-improve]` or `[Safe rule]`.
 | [ogg-audio-streaming.md](ogg-audio-streaming.md) | Ogg Vorbis playback for mod layers' music, speech and effects, with a portable decoder in `vault-formats` and streaming in `vault-platform`, base data unaffected (at `4d5183a`) |
 | [manifest-script-dialogue-msg.md](manifest-script-dialogue-msg.md) | Dialogue message files (`dialog/<name>.msg`) for script rows a `[[scripts]]` manifest table registers, resolved through the same registry that finds the program, in every layer order, with `Error` text for a missing file (at `4d5183a`) |
 | [backdrop-click-picking.md](backdrop-click-picking.md) | A backdrop pixel the refresh draws dissolved through the player's see-through mask (or the cursor peek) no longer stops the pick, so an object seen through a painted wall in front of the player can be clicked (at `a84701f`) |
+| [backdrop-underfloor-plane.md](backdrop-underfloor-plane.md) | An optional under-floor colour plane (plane bit 3, version 1) in backdrop chunks, drawn in the floor pass under every object, so a wall faded through the player's mask or dissolved by the cursor peek shows the intended floor instead of blank floor squares, with no floor tiles needed (at `a84701f`) |
 
 Landed in the engine and removed from this folder: the camera follow
 setting and the elevation-change fix for carried objects (the engine's

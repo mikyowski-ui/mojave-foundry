@@ -194,6 +194,11 @@ class Harness:
         # in the scenario; the player is teleported onto it by `recentre`).
         self.elevation = int(spec.get("elevation", 0))
         self.camera = None
+        # The elevation the engine's view shows: the map's entry elevation
+        # at the start (`entry_elevation`); a debug teleport onto another
+        # leaves it, so `recentre` presses the view's elevation keys
+        # (PageUp, PageDown) once per level of difference.
+        self.view_elevation = None
         self.mode = "move"
         self.f9 = False
         self.paused = False
@@ -407,6 +412,8 @@ class Harness:
         self.walk(grid)
         self.ticks(240)
         self.map, self.camera, self.elevation = step["map"], arrival, elevation
+        # The engine shows the elevation the player arrives on.
+        self.view_elevation = elevation
         self.picks_cache.pop(self.map, None)
 
     def walk_near(self, step, wait_per_hex=50):
@@ -419,6 +426,28 @@ class Harness:
             self.camera = w
         self.notes.append(f"walked {len(obj['route'])} waypoints to hex {self.camera} near {step['target']}")
 
+    def entry_elevation(self):
+        """The elevation whose walk report names the entry hex."""
+        for e in range(3):
+            out = subprocess.run([self.converter, "probe", "walk", self.mod, self.map, "--elevation", str(e)],
+                                 capture_output=True, text=True).stdout
+            if re.search(r"entry hex \d+", out):
+                return e
+        return 0
+
+    def view_to(self, elevation):
+        """Presses PageUp or PageDown until the view shows `elevation`."""
+        if self.view_elevation is None:
+            self.view_elevation = self.entry_elevation()
+        diff = elevation - self.view_elevation
+        for _ in range(abs(diff)):
+            self.key("PageUp" if diff > 0 else "PageDown")
+            self.ticks(2)
+        if diff:
+            self.notes.append(f"view elevation {self.view_elevation} -> {elevation} ({abs(diff)} x "
+                              f"{'PageUp' if diff > 0 else 'PageDown'})")
+        self.view_elevation = elevation
+
     def recentre(self, step):
         if "near" in step:
             hex_ = self.near_hex(step["near"], step.get("prefer", "first"))
@@ -426,6 +455,7 @@ class Harness:
             hex_ = step["hex"]
         self.debug({"op": "teleport_object", "object": 1, "hex": hex_, "elevation": self.elevation})
         self.ticks(2)
+        self.view_to(self.elevation)
         # A debug teleport leaves the view; Home walks it to the player.
         self.key("Home")
         self.ticks(2)

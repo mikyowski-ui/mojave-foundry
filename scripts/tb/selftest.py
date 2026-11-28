@@ -449,7 +449,7 @@ class V2Conf(unittest.TestCase):
                          ["megaton-fade-and-gate.png", "mart-fade-kerb-protectron.png"])
         rows = {x["name"]: [shot["id"] for shot in conf.shots if shot["sheet"] == x["name"]] for x in conf.sheets}
         self.assertEqual(rows["megaton-fade-and-gate"], ["bar", "gate", "crater", "ramp"])
-        self.assertEqual(rows["mart-fade-kerb-protectron"], ["shelf", "kerb", "pod", "active"])
+        self.assertEqual(rows["mart-fade-kerb-protectron"], ["shelf", "kerb", "upper", "pod", "active"])
         fades = [shot["id"] for shot in conf.shots if shot["fade"]]
         self.assertEqual(fades, ["bar", "shelf"])
         self.assertTrue(all(shot["prefer"] == "up" for shot in conf.shots if shot["fade"]))
@@ -460,7 +460,9 @@ class V2Conf(unittest.TestCase):
         # every scenario names a variant of the file
         for path in v2.scenario_files():
             spec = read_json(path)
-            self.assertIn(spec["variant"], [v_["name"] for v_ in conf.variants], path)
+            # (the Rivet City scenario belongs to the third pass: skipped here)
+            if spec["variant"] != "rivet-city-b":
+                self.assertIn(spec["variant"], [v_["name"] for v_ in conf.variants], path)
 
     def test_the_split_layer_is_kept_but_not_in_the_v2_file(self):
         self.assertTrue(os.path.isfile(os.path.join(tbconf.ROOT, "slices", "fo3", "megaton-b-split.layer.toml")))
@@ -741,6 +743,190 @@ class V2Summary(unittest.TestCase):
         report = "## A\n- routes: 1\n  - sub\n- other\n## B\n- routes: 2\n"
         self.assertEqual(summarise.bullet_blocks(report, ("route",)),
                          [("A", ["- routes: 1", "  - sub"]), ("B", ["- routes: 2"])])
+
+
+V3_CONF = os.path.join(HERE, "variants-v3.conf")
+
+V3_REPORT = (
+    "# R\n\n## FID budget\n\n| map | tiles | walls | scenery |\n|---|---|---|---|\n"
+    "| rivet e0 | 12 / 4096 | 30 / 4096 | 40 / 4096 |\n| total | 12 / 4096 | 30 / 4096 | 40 / 4096 |\n\n"
+    "## Target B\n\n### Map `maps/rivet.map`\n\n"
+    "- elevation 0: floor mode: structure filter, 5 overhead and 3 support references excluded\n"
+    "  - top contributors: deck plate 4, girder 2\n"
+    "- elevation 0: edge-kerb lines 12, floorplate lines 3\n"
+    "- elevation 0: fade floor: 900 fade pixels on 10 squares, 20 squares covered, 18 tiles (merged from 20 distinct) (cap 30)\n"
+    "- elevation 1: fade floor: 90 fade pixels on 2 squares, 3 squares covered, 3 tiles (no merge) (cap 9)\n"
+    "- under-floor tiles: 23 squares drawn with 21 tiles (20 new to the tile list)\n"
+    "- interaction: 7 shown interactive objects; the pick clearance lowered 100 painted pixels over 2 of them (x); 1 still partly covered by painted geometry in front of them\n"
+    "- interaction: wall hexes left to interactive objects 4, opened for an approach 3\n"
+    "- **interaction check: 2 problems**\n  - ref 1: no approach\n\n"
+    "### Map `maps/market.map`\n\n"
+    "- elevation 0: fade floor: 5 fade pixels on 1 squares, 1 squares covered, 1 tiles (no merge) (cap 4)\n"
+    "- under-floor tiles: 2 squares drawn with 2 tiles (2 new to the tile list)\n"
+    "- interaction: 3 shown interactive objects; the pick clearance lowered 0 painted pixels over 0 of them (x); 0 still partly covered by painted geometry in front of them\n"
+    "- interaction: 1 objects at least half hidden by painted geometry in front of them; x:\n\n"
+    "## Other\n\nx\n")
+
+
+class V3Conf(unittest.TestCase):
+    def test_the_checked_in_v3_file_builds_the_three_layers(self):
+        conf = tbconf.parse(V3_CONF)
+        self.assertEqual([v["name"] for v in conf.variants],
+                         ["megaton-target-b-single", "mart-target-b", "rivet-city-b"])
+        for v_ in conf.variants:
+            self.assertTrue(os.path.isfile(os.path.join(tbconf.ROOT, v_["layer"])), v_["layer"])
+            self.assertEqual(v_["target"], "b")
+        self.assertEqual([x["file"] for x in conf.sheets], ["megaton-v3.png", "mart-v3.png", "rivet-city-v3.png"])
+        # Rivet City has no earlier build: one column; the other two compare.
+        self.assertEqual([x["columns"] for x in conf.sheets],
+                         [("before", "after"), ("before", "after"), ("after",)])
+        rows = {x["name"]: [shot["id"] for shot in conf.shots if shot["sheet"] == x["name"]] for x in conf.sheets}
+        self.assertEqual(rows["megaton-v3"], ["gate", "ramp", "crater", "catwalk", "bar", "supply"])
+        self.assertEqual(rows["mart-v3"], ["shelf", "lower", "protectron"])
+        self.assertEqual(rows["rivet-city-v3"], ["market", "middeck", "upperdk", "flight"])
+        for shot in conf.shots:
+            self.assertTrue(shot["near"] or shot["hex"] is not None, shot["id"])
+        self.assertTrue(conf.walks_of("megaton") and conf.walks_of("mart"))
+        for group in conf.groups:
+            self.assertTrue(conf.groups[group]["base"])
+        for path in v2.scenario_files():
+            spec = read_json(path)
+            self.assertIn(spec["variant"], [v_["name"] for v_ in conf.variants], path)
+
+    def test_a_sheet_may_have_one_column(self):
+        conf = tbconf.parse_text(V2_TEXT.replace('title="A sheet"', 'title="A sheet" columns=after'))
+        self.assertEqual(conf.sheets[0]["columns"], ("after",))
+        with self.assertRaises(tbconf.ConfError):
+            tbconf.parse_text(V2_TEXT.replace('title="A sheet"', "columns=left"))
+
+    def test_a_one_column_sheet_takes_only_the_after_frames(self):
+        conf = tbconf.parse_text(
+            V2_TEXT.replace('title="A sheet"', 'title="A sheet" columns=after')
+            + "shot s here variant=va map=megaton.map elev=0 near=editor:LucasSimmsRef label=Here\n"
+            + "shot s hexed variant=va map=megaton.map elev=0 hex=5 label=Hexed\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = os.path.join(tmp, "before"), os.path.join(tmp, "after")
+            write(os.path.join(after, "va", "map-placements.json"), json.dumps(FAKE_PLACEMENTS))
+            seen = []
+
+            def runner(command):
+                seen.append(command)
+                out = command[command.index("--out") + 1]
+                write(os.path.join(out, "01-stand-for-the-frame.png"), "png")
+                return 0, "DONE  1 stand for the frame: \n"
+
+            results = v2.run_shots(conf, after, before, [], "conv", "eng", runner)
+            self.assertEqual({r["column"] for r in results}, {"after"})
+            self.assertEqual(len(seen), 2)
+            title, pictures = v2.contact_arguments(conf, conf.sheets[0], after, results)
+            self.assertEqual([p.split("=", 1)[0] for p in pictures], ["Here", "Hexed"])
+            commands = []
+            v2.run_sheets(conf, after, "conv", lambda c: (commands.append(c) or (0, "")))
+            self.assertEqual(commands[0][commands[0].index("--columns") + 1], "1")
+
+    def test_the_shell_script_takes_v3(self):
+        shell = os.path.join(tbconf.ROOT, "scripts", "target-b.sh")
+        done = subprocess.run(["bash", shell, "--v3", "--dry-run", "--force", "--skip-engine"], capture_output=True, text=True,
+                              env=dict(os.environ, AB_BIN="/nowhere/mojave-convert"), timeout=60, cwd=tbconf.ROOT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for name in ("megaton-target-b-single", "mart-target-b", "rivet-city-b"):
+            self.assertIn("== %s (target b): out/target-b-v3/%s" % (name, name), done.stdout)
+        self.assertIn("summarise.py", done.stdout)
+        self.assertIn("--v3", done.stdout)
+        self.assertIn("--before-root", done.stdout)
+        self.assertIn("out/target-b-v2", done.stdout)
+        self.assertNotIn("v2.py provenance", done.stdout)
+        # --v2 still means the second pass.
+        done = subprocess.run(["bash", shell, "--v2", "--dry-run", "--force", "--skip-engine"], capture_output=True, text=True,
+                              env=dict(os.environ, AB_BIN="/nowhere/mojave-convert"), timeout=60, cwd=tbconf.ROOT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("v2.py provenance", done.stdout)
+        self.assertNotIn("rivet-city-b", done.stdout)
+
+
+class V3Summary(unittest.TestCase):
+    def test_floor_lines_under_floor_and_interaction_counts(self):
+        blocks = summarise.floor_lines(V3_REPORT)
+        self.assertEqual([h for h, _ in blocks], ["Map `maps/rivet.map`"])
+        text = "\n".join(blocks[0][1])
+        self.assertIn("structure filter, 5 overhead and 3 support", text)
+        self.assertIn("  - top contributors: deck plate 4", text)
+        self.assertIn("edge-kerb lines 12", text)
+        self.assertNotIn("fade floor", text)
+        self.assertEqual(summarise.floor_lines("# R\n- nothing here\n"), [])
+        rows = summarise.under_floor(V3_REPORT)
+        self.assertEqual(rows[0], ("maps/rivet.map", [(0, 18, 30), (1, 3, 9)], (23, 21, 20)))
+        self.assertEqual(rows[1], ("maps/market.map", [(0, 1, 4)], (2, 2, 2)))
+        counts = summarise.interaction_counts(V3_REPORT)
+        self.assertEqual(counts["shown interactive objects"], 10)
+        self.assertEqual(counts["still partly covered"], 1)
+        self.assertEqual(counts["at least half hidden"], 1)
+        self.assertEqual(counts["interaction check problems"], 2)
+        self.assertEqual(counts["wall hexes opened for an approach"], 3)
+
+    def test_the_v3_summary_has_its_sections_and_the_three_play_commands(self):
+        home = os.path.expanduser("~")
+        conf = tbconf.parse(V3_CONF)
+        with tempfile.TemporaryDirectory() as tmp:
+            root, before = os.path.join(tmp, "target-b-v3"), os.path.join(tmp, "target-b-v2")
+            for name, stem in (("rivet-city-b", "rivet"), ("megaton-target-b-single", "megaton"), ("mart-target-b", "sdmart")):
+                write(os.path.join(root, name, "mods", "mojave", "vault-mod.toml"),
+                      '[[maps]]\nfile = "%s.map"\n[[maps]]\nfile = "other.map"\n' % stem)
+            write(os.path.join(root, "rivet-city-b", "map-report.md"), V3_REPORT)
+            write(os.path.join(root, "rivet-city-b", "tb-done"), "wall_s=100.0\n")
+            write(os.path.join(root, "mart-target-b", "map-report.md"), "# R\n\n## Target B\n\n### Map `maps/a.map`\n\n- x\n")
+            prov = {"commit": "b" * 40, "commit_time": 100, "tree_clean": True, "dirty": [],
+                    "converter": "target/release/mojave-convert", "converter_built": 200, "stale": False}
+            engine = os.path.join(tmp, "target", "engine-wave2a", "target", "release", "vault-platform")
+            f2 = '"$HOME/games/fallout2"'
+            text = summarise.build(conf, root, engine, "", f2, repo=tmp, home=home,
+                                   v2={"provenance": prov, "interact": [], "shots": [], "before_root": before, "v3": True})
+            self.assertTrue(text.startswith("# Target B, third pass: summary"))
+            self.assertIn("Built from commit %s, tree clean: yes." % ("b" * 40), text)
+            self.assertIn("## Floor mode and structure filter", text)
+            self.assertIn("top contributors: deck plate 4", text)
+            self.assertIn("Not present in `map-report.md`", text)  # the Mart's report has none
+            self.assertIn("| rivet-city-b | maps/rivet.map | e0 18 / 30; e1 3 / 9 | 23 | 21 | 20 |", text)
+            self.assertIn("| rivet-city-b | maps/market.map | e0 1 / 4 | 2 | 2 | 2 |", text)
+            self.assertIn("## Interaction report counts", text)
+            self.assertIn("| rivet-city-b | 10 | 2 | 1 | 1 | 2 | 3 |", text)
+            self.assertIn("columns before / after", text)
+            self.assertIn("columns after", text)
+            play = [l for l in text.splitlines() if l.startswith("scripts/play.sh")]
+            self.assertEqual(len(play), 3)
+            for l, stem, name in zip(play, ("megaton", "sdmart", "rivet"),
+                                     ("megaton-target-b-single", "mart-target-b", "rivet-city-b")):
+                self.assertEqual(l, 'scripts/play.sh target/engine-wave2a/target/release/vault-platform '
+                                    '"$HOME/games/fallout2" target-b-v3/%s %s --viewport unlocked_widescreen --zoom 0.75' % (name, stem))
+            self.assertNotIn(tmp, text)
+            if home not in ("/", ""):
+                self.assertNotIn(home, text)
+            # The second pass's summary is unchanged by all this.
+            old = summarise.build(tbconf.parse(v2.V2_CONF), root, engine, "", f2, repo=tmp, home=home,
+                                  v2={"provenance": prov, "interact": [], "shots": [], "before_root": None})
+            self.assertTrue(old.startswith("# Target B, second pass: summary"))
+            self.assertNotIn("## Floor mode and structure filter", old)
+
+    def test_refresh_provenance_rewrites_only_that_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "summary.md")
+            original = "# T\n\nBuilt from commit %s, tree clean: no. old words.\n\n## A\n\nBuilt from commit not on its own line\nrest\n" % ("c" * 40)
+            write(path, original)
+            self.assertEqual(summarise.refresh_provenance(path, os.path.join(tmp, "nothing")), 0)
+            text = read_text_of(path)
+            lines = text.split("\n")
+            self.assertEqual([l for i, l in enumerate(lines) if i != 2], [l for i, l in enumerate(original.split("\n")) if i != 2])
+            self.assertTrue(lines[2].startswith("Built from commit "))
+            self.assertNotIn("old words", lines[2])
+            self.assertIn("STALE BINARY", lines[2])  # the converter is missing
+            self.assertEqual(summarise.refresh_provenance(os.path.join(tmp, "none.md"), None), 1)
+            write(path, "no such line\n")
+            self.assertEqual(summarise.refresh_provenance(path, None), 1)
+
+
+def read_text_of(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
 
 
 if __name__ == "__main__":

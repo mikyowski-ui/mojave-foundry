@@ -89,6 +89,13 @@
 //! such as the apron slab inside a shop front, which the renderer's white
 //! texel would paint as a bright band once the cut opens the shell.
 //!
+//! **Shadow skirts.** With [`BackdropConfig::drop_shadow_skirts`] (on by
+//! default) every [`crate::is_shadow_skirt`] shape (alpha-blended, near-black
+//! vertex colours, no texture or a white or single-texel one: the soft
+//! contact shadow under a shelf or a case) is left out the same way, of the
+//! statics and so of the floor-only plane: alpha-tested it would paint an
+//! opaque black band. Counted in `shadow_skirts`.
+//!
 //! **Floor-only plane.** With [`BackdropConfig::under_floor`], each window
 //! also keeps every pixel of the floor scene that the floor rule above
 //! makes floor (whether or not the upright scene hides it), coloured by
@@ -118,21 +125,68 @@
 //! the pixel, belongs to a corridor hex numbered at most its group hex)
 //! gets the fade bit whatever its height. Threshold hexes take the
 //! corridor's tone and are not faded in front of.
+//!
+//! **Flattened floorplates.** With [`BackdropConfig::floor_mode`]
+//! `NavmeshFlat`, every painted reference is baked in place and lowered by
+//! the floor reference under each vertex (the `flat` module) before it is
+//! split and drawn with an identity transform under the anchor
+//! `(x_west, y_north, 0)`: the floor band, the cut (and the corridor
+//! clearance) become heights above the plane, wall hexes are read from the
+//! baked triangles over the plane, and the upward normal component of the
+//! lighting is read from the surface raised back by the reference.
+//!
+//! **Below the plane.** Flattened, a visible pixel more than
+//! [`FLAT_SINK_Z`] under the plane is dropped wherever it lies
+//! (`below_plane_pixels`): the hex plane is the floor, and geometry under
+//! it (a deck's fascia over lower ground, a wall's foot down a slope the
+//! floor reference does not follow) would otherwise hang down the screen
+//! over the ground beside it.
+//!
+//! **Floorplate.** With [`BackdropConfig::floorplate`] its walkable hexes
+//! are the ground truth for floor. Flattened, over a walkable hex only a
+//! floor-scene surface within `max(floor_band[0], step_height)` of the
+//! plane is floor (depth 0); one higher is upright on its hex
+//! (`raised_floor_pixels`) and anything visible further below the plane is
+//! dropped (`sunk_pixels`): no slab or deck fragment paints depth 0 over the
+//! walkable floor. (As built, heights are above each reference's own
+//! ground, not the walkable surface, so only the shade applies.) In either
+//! mode, after the lighting, every floor pixel (and the floor-only plane)
+//! takes `foundry_render::FloorplateShade`: the contact-shadow kerb along
+//! the smoothed walkable boundary and the sill frame on threshold hexes,
+//! the shade the ground image takes too
+//! (`map_terrain::GroundPaint::floorplate`).
+//!
+//! **Structural filter.** With [`BackdropConfig::structure`] every painted
+//! reference's connected parts are classified first (the `structure`
+//! module) and the overhead decks, their supports and braces are left out
+//! before the split; a reference with nothing left is skipped
+//! ([`crate::SkipReason::Overhead`], [`crate::SkipReason::Support`]); a
+//! support standing in a hole of the walkable set (the floorplate's
+//! walkable hexes, else the walkers; every hex with neither) keeps its hex
+//! blocked and is painted as a stump up to `stump_height` above its floor.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_render::{Instance, Projection, Renderer, Scene, Surface};
+/// How far (source units) under the flattened plane a visible pixel may
+/// lie before it is dropped (module notes, "Below the plane").
+pub const FLAT_SINK_Z: f32 = 48.0;
+
+use foundry_render::{
+    FloorReference, FloorplateShade, Instance, Projection, Renderer, Scene, Surface,
+};
 use mir::GroundSampler;
 use nif::StaticMesh;
 use quantize::{Dither, LAST_STATIC_INDEX};
 
 use crate::classify::Footprint;
+use crate::flat;
 use crate::hex::{self, Plane};
 use crate::interior::{self, InteriorSlice};
 use crate::render::{self, Look};
 use crate::slice::{
     self, BLOCK_REACH, Inputs, LOOK_TWO_SIDED, LOOK_WIRE, Prepared, RenderKey, WireTest,
 };
+use crate::structure::{self, StructureClass};
 use crate::{
     BackdropConfig, BackdropStatics, BackdropStats, Class, Role, SkipReason, Skipped, SliceError,
     Sliced, SlicerConfig, UnderFloor,
@@ -145,6 +199,23 @@ const SAME_SURFACE: f32 = 0.02;
 const NORMAL_BREAK: f32 = 0.25;
 /// Hexes in a map.
 const HEXES: usize = 40_000;
+/// The identity placement of a baked (flattened) mesh.
+const IDENTITY: [[f32; 4]; 3] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
+
+/// A table of 40,000 hexes from a list (off-grid entries ignored).
+fn mark(list: &[i32]) -> Vec<bool> {
+    let mut v = vec![false; HEXES];
+    for &h in list {
+        if let Some(slot) = usize::try_from(h).ok().and_then(|h| v.get_mut(h)) {
+            *slot = true;
+        }
+    }
+    v
+}
 
 /// Whether reference `i` of class `class` stays an ordinary object.
 fn interactive(prepared: &Prepared<'_>, i: usize, settings: &BackdropConfig) -> bool {
@@ -259,21 +330,36 @@ pub(crate) fn paint(
         .values()
         .filter_map(|m| m.as_ref().ok().map(|(mesh, _)| mesh))
         .collect();
+    let skirts: Vec<usize> = prepared_meshes
+        .iter()
+        .map(|m| {
+            if settings.drop_shadow_skirts {
+                m.primitives
+                    .iter()
+                    .filter(|p| crate::is_shadow_skirt(p, textures))
+                    .count()
+            } else {
+                0
+            }
+        })
+        .collect();
+    let left_out = |p: &nif::Primitive| {
+        (settings.drop_bare_shapes && crate::is_bare_shape(p))
+            || (settings.drop_shadow_skirts && crate::is_shadow_skirt(p, textures))
+    };
     let cleaned: Vec<Option<StaticMesh>> = prepared_meshes
         .iter()
         .map(|m| {
-            (settings.drop_bare_shapes && m.primitives.iter().any(crate::is_bare_shape)).then(
-                || StaticMesh {
-                    primitives: m
-                        .primitives
-                        .iter()
-                        .filter(|p| !crate::is_bare_shape(p))
-                        .cloned()
-                        .collect(),
-                    collision: m.collision.clone(),
-                    skipped_blocks: m.skipped_blocks.clone(),
-                },
-            )
+            m.primitives.iter().any(left_out).then(|| StaticMesh {
+                primitives: m
+                    .primitives
+                    .iter()
+                    .filter(|p| !left_out(p))
+                    .cloned()
+                    .collect(),
+                collision: m.collision.clone(),
+                skipped_blocks: m.skipped_blocks.clone(),
+            })
         })
         .collect();
     let shared: Vec<&StaticMesh> = prepared_meshes
@@ -330,6 +416,77 @@ pub(crate) fn paint(
     let mut floor_hexes: BTreeSet<i32> = BTreeSet::new();
     let anchor = [inputs.window.x_west, inputs.window.y_north, 0.0];
     let band_outdoors = [-1.0e9f32, config.floor_band[1]];
+    // The ground of baked meshes: the plane.
+    let flat_ground = GroundSampler::flat(0.0);
+    // Flattened floorplates (the `flat` module) and the structural filter
+    // (the `structure` module).
+    let flat_ref: Option<&FloorReference> = settings.floor_mode.reference();
+    let plate_walk: Option<Vec<bool>> = settings
+        .floorplate
+        .as_ref()
+        .map(|p| mark(&p.walkable_hexes));
+    let hex_at = |x: f64, y: f64| -> Option<i32> {
+        let st = plane.tile_of_source([x, y]);
+        let g = projection.screen([st[0] as f32, st[1] as f32, 0.0]);
+        hex::pick([f64::from(g[0]), f64::from(g[1])])
+    };
+    let mut candidate_of: Vec<Option<usize>> = vec![None; prepared.refs.len()];
+    let verdict: Option<structure::Outcome> = settings.structure.as_ref().map(|filter| {
+        let mut candidates = Vec::new();
+        let mut grounds = Vec::new();
+        for (i, r) in prepared.refs.iter().enumerate() {
+            if !painted.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let (Some(hash), Some(key)) = (r.mesh.as_ref(), RenderKey::of(r, config)) else {
+                continue;
+            };
+            let Some(&mesh_index) = shared_index.get(hash.as_str()) else {
+                continue;
+            };
+            let [x, y, z] = r.transform.position;
+            let mut placed = key.base_matrix(config);
+            placed[0][3] = x;
+            placed[1][3] = y;
+            placed[2][3] = z;
+            candidate_of[i] = Some(candidates.len());
+            candidates.push(structure::Candidate {
+                model: slice::model_of(r),
+                mesh: shared[mesh_index],
+                placed,
+            });
+            grounds.push(floor_z.unwrap_or_else(|| sampler.height(x, y).unwrap_or(z)));
+        }
+        let floor = |ci: usize, x: f64, y: f64| -> f64 {
+            match flat_ref {
+                Some(f) => f.height_f64(x, y),
+                None => field
+                    .and_then(|f| f.height(x as f32, y as f32))
+                    .map_or(f64::from(grounds[ci]), f64::from),
+            }
+        };
+        let walk_table: Option<Vec<bool>> = plate_walk.clone().or_else(|| {
+            (!walkers.is_empty()).then(|| mark(&walkers.iter().copied().collect::<Vec<_>>()))
+        });
+        let walkable = |h: i32| -> bool {
+            match &walk_table {
+                Some(t) => usize::try_from(h)
+                    .ok()
+                    .and_then(|h| t.get(h).copied())
+                    .unwrap_or(false),
+                None => true,
+            }
+        };
+        structure::classify(
+            &candidates,
+            filter,
+            &structure::Ground {
+                floor: &floor,
+                hex: &hex_at,
+                walkable: &walkable,
+            },
+        )
+    });
 
     for (i, r) in prepared.refs.iter().enumerate() {
         if !painted.get(i).copied().unwrap_or(false) {
@@ -345,7 +502,37 @@ pub(crate) fn paint(
             continue;
         };
         let mesh = shared[mesh_index];
-        stats.bare_shapes += usize::from(cleaned[mesh_index].is_some());
+        let skirt_count = skirts[mesh_index];
+        stats.bare_shapes += usize::from(
+            settings.drop_bare_shapes
+                && prepared_meshes[mesh_index]
+                    .primitives
+                    .iter()
+                    .any(crate::is_bare_shape),
+        );
+        stats.shadow_skirt_references += usize::from(skirt_count > 0);
+        stats.shadow_skirts += skirt_count;
+        // The structural filter's verdict on this reference.
+        let candidate = candidate_of[i];
+        let keep_mask = candidate.and_then(|c| verdict.as_ref().and_then(|v| v.keep[c].as_ref()));
+        let stump_mask =
+            candidate.and_then(|c| verdict.as_ref().and_then(|v| v.stumps[c].as_ref()));
+        let body_owned: Option<StaticMesh> =
+            keep_mask.and_then(|keep| structure::filtered(mesh, keep));
+        let body: Option<&StaticMesh> = match keep_mask {
+            Some(_) => body_owned.as_ref(),
+            None => Some(mesh),
+        };
+        let stump_mesh: Option<StaticMesh> =
+            stump_mask.and_then(|stump| structure::filtered(mesh, stump));
+        if body.is_none() && stump_mesh.is_none() {
+            let reason = match candidate.map(|c| verdict.as_ref().map(|v| v.class[c])) {
+                Some(Some(StructureClass::Overhead)) => SkipReason::Overhead,
+                _ => SkipReason::Support,
+            };
+            demoted.push(skip(r, class, reason));
+            continue;
+        }
         let look = slice::look_of(prepared, i, class, config, textures, projection, &mut test);
         if look & LOOK_WIRE != 0 {
             report.wire_props += 1;
@@ -419,7 +606,176 @@ pub(crate) fn paint(
         // geometry (a fence on a deck, a cable over a street).
         let wire = look & LOOK_WIRE != 0;
         let split_band = if wire { [f32::INFINITY; 2] } else { band };
-        let parts = {
+        // The split of one mesh as built: the reference's lift, its band
+        // and its cut (constant, or varying with the local floor).
+        let as_built = |m: &StaticMesh, top: Option<f32>, band: [f32; 2], varying: bool| {
+            let slice_settings = InteriorSlice {
+                floor_z: 0.0,
+                cut_height: top.unwrap_or(f32::INFINITY),
+                floor_band: band,
+                hang_clearance: f32::INFINITY,
+            };
+            // Indoors, the storey below this one's floor band is not this
+            // elevation's: the composer shows it, dimmed, as the lower
+            // context.
+            let below = match interior {
+                Some(_) => band[0],
+                None => f32::NEG_INFINITY,
+            };
+            match surface.filter(|_| varying) {
+                None => (
+                    interior::split_between(
+                        m,
+                        &key.base_matrix(config),
+                        lift,
+                        &slice_settings,
+                        config.floor_min_up,
+                        top.unwrap_or(f32::INFINITY),
+                        below,
+                    ),
+                    0,
+                ),
+                Some((ceiling, cap)) => {
+                    let cut_at = |p: [f32; 3]| -> [f32; 2] {
+                        let (wx, wy) = (p[0] + x, p[1] + y);
+                        let local = field
+                            .and_then(|f| f.height(wx, wy))
+                            .map_or(0.0, |h| h - cut_floor);
+                        let c = cap.min(local + ceiling);
+                        match clearance {
+                            Some(clear) if on_corridor(wx, wy) => {
+                                let c = c.min(local + clear);
+                                [c, c]
+                            }
+                            Some(clear) => [c, c.min(local + clear)],
+                            None => [c, c],
+                        }
+                    };
+                    let s = interior::split_by_surface(
+                        m,
+                        &key.base_matrix(config),
+                        lift,
+                        &slice_settings,
+                        config.floor_min_up,
+                        &cut_at,
+                        max_edge,
+                        below,
+                    );
+                    let n = s.subdivided_triangles;
+                    (s, n)
+                }
+            }
+        };
+        // The split of one mesh flattened (the `flat` module): baked, then
+        // split with every height above the plane.
+        let mut world = key.base_matrix(config);
+        world[0][3] = x;
+        world[1][3] = y;
+        world[2][3] = z;
+        let band_flat = interior.map_or(band_outdoors, |indoors| indoors.floor_band);
+        let flattened = |reference: &FloorReference,
+                         m: &StaticMesh,
+                         top: Option<f32>,
+                         band: [f32; 2],
+                         corridor_rule: bool| {
+            let (baked, warped) = flat::bake(m, &world, reference);
+            let top = top.unwrap_or(f32::INFINITY);
+            let clear = clearance.filter(|_| corridor_rule);
+            let cut_at = |p: [f32; 3]| -> [f32; 2] {
+                match clear {
+                    Some(c) if on_corridor(p[0], p[1]) => {
+                        let c = top.min(c);
+                        [c, c]
+                    }
+                    Some(c) => [top, top.min(c)],
+                    None => [top, top],
+                }
+            };
+            let slice_settings = InteriorSlice {
+                floor_z: 0.0,
+                cut_height: top,
+                floor_band: band,
+                hang_clearance: f32::INFINITY,
+            };
+            let below = match interior {
+                Some(_) => band[0],
+                None => f32::NEG_INFINITY,
+            };
+            let s = interior::split_by_surface(
+                &baked,
+                &IDENTITY,
+                0.0,
+                &slice_settings,
+                config.floor_min_up,
+                &cut_at,
+                if clear.is_some() {
+                    projection.tile_units()
+                } else {
+                    f32::INFINITY
+                },
+                below,
+            );
+            let n = s.subdivided_triangles;
+            (s, n, warped)
+        };
+        let per_reference = flat_ref.is_some() || keep_mask.is_some() || stump_mesh.is_some();
+        let mut stump_part: Option<MeshAt> = None;
+        let parts = if per_reference {
+            let mut keep = |m: Option<StaticMesh>| {
+                m.map(|m| {
+                    owned.push(m);
+                    MeshAt::Owned(owned.len() - 1)
+                })
+            };
+            let mut counts = [0usize; 3];
+            let mut parts_of = |s: interior::Split| {
+                counts[0] += s.floor_triangles;
+                counts[1] += s.cut_triangles;
+                counts[2] += s.ceiling_triangles;
+                (s.walls, s.floor)
+            };
+            let (walls, floor_part) = match body {
+                None => (None, None),
+                Some(m) => match flat_ref {
+                    Some(reference) => {
+                        let (s, n, warped) = flattened(
+                            reference,
+                            m,
+                            cut,
+                            if wire { [f32::INFINITY; 2] } else { band_flat },
+                            true,
+                        );
+                        stats.field_splits += n;
+                        stats.warp_splits += warped;
+                        parts_of(s)
+                    }
+                    None => {
+                        let (s, n) = as_built(m, cut, split_band, true);
+                        stats.field_splits += n;
+                        parts_of(s)
+                    }
+                },
+            };
+            // A support standing in a hole of the walkable set keeps a
+            // footing (the `structure` module, "Blocking").
+            if let (Some(m), Some(height)) = (
+                &stump_mesh,
+                settings.structure.as_ref().and_then(|f| f.stump_height),
+            ) {
+                let walls = match flat_ref {
+                    Some(reference) => {
+                        flattened(reference, m, Some(height), [f32::INFINITY; 2], false)
+                            .0
+                            .walls
+                    }
+                    None => as_built(m, Some(height), [f32::INFINITY; 2], false).0.walls,
+                };
+                stump_part = keep(walls);
+            }
+            let upright = keep(walls);
+            let floor = keep(floor_part);
+            (upright, floor, counts)
+        } else {
             // A varying cut depends on where the reference stands.
             let at = match surface {
                 Some(_) => [x.to_bits(), y.to_bits(), z.to_bits()],
@@ -440,59 +796,8 @@ pub(crate) fn paint(
             match splits.get(&split_key) {
                 Some(parts) => *parts,
                 None => {
-                    let slice_settings = InteriorSlice {
-                        floor_z: 0.0,
-                        cut_height: cut.unwrap_or(f32::INFINITY),
-                        floor_band: split_band,
-                        hang_clearance: f32::INFINITY,
-                    };
-                    // Indoors, the storey below this one's floor band is
-                    // not this elevation's: the composer shows it, dimmed,
-                    // as the lower context.
-                    let below = match interior {
-                        Some(_) => band[0],
-                        None => f32::NEG_INFINITY,
-                    };
-                    let s = match surface {
-                        None => interior::split_between(
-                            mesh,
-                            &key.base_matrix(config),
-                            lift,
-                            &slice_settings,
-                            config.floor_min_up,
-                            cut.unwrap_or(f32::INFINITY),
-                            below,
-                        ),
-                        Some((ceiling, cap)) => {
-                            let cut_at = |p: [f32; 3]| -> [f32; 2] {
-                                let (wx, wy) = (p[0] + x, p[1] + y);
-                                let local = field
-                                    .and_then(|f| f.height(wx, wy))
-                                    .map_or(0.0, |h| h - cut_floor);
-                                let c = cap.min(local + ceiling);
-                                match clearance {
-                                    Some(clear) if on_corridor(wx, wy) => {
-                                        let c = c.min(local + clear);
-                                        [c, c]
-                                    }
-                                    Some(clear) => [c, c.min(local + clear)],
-                                    None => [c, c],
-                                }
-                            };
-                            let s = interior::split_by_surface(
-                                mesh,
-                                &key.base_matrix(config),
-                                lift,
-                                &slice_settings,
-                                config.floor_min_up,
-                                &cut_at,
-                                max_edge,
-                                below,
-                            );
-                            stats.field_splits += s.subdivided_triangles;
-                            s
-                        }
-                    };
+                    let (s, n) = as_built(mesh, cut, split_band, true);
+                    stats.field_splits += n;
                     let counts = [s.floor_triangles, s.cut_triangles, s.ceiling_triangles];
                     let whole =
                         s.floor.is_none() && s.cut_triangles == 0 && s.ceiling_triangles == 0;
@@ -515,10 +820,11 @@ pub(crate) fn paint(
             }
         };
         let (upright, floor, counts) = parts;
+        stats.flattened_references += usize::from(flat_ref.is_some());
         stats.floor_triangles += counts[0];
         stats.cut_triangles += counts[1];
         stats.ceiling_triangles += counts[2];
-        if upright.is_none() && floor.is_none() {
+        if upright.is_none() && floor.is_none() && stump_part.is_none() {
             let reason = if counts[1] > 0 {
                 SkipReason::AboveCut
             } else {
@@ -538,11 +844,21 @@ pub(crate) fn paint(
         transform[0][3] = x;
         transform[1][3] = y;
         transform[2][3] = draw_z;
+        if flat_ref.is_some() {
+            // Baked in place, heights above the plane: only the stretch.
+            transform = IDENTITY;
+            transform[2][2] = vertical;
+        }
         let render_look = key.look(config);
         let mut any = false;
-        for (part, pieces) in [(upright, &mut upright_pieces), (floor, &mut floor_pieces)] {
+        for (part, is_floor) in [(upright, false), (floor, true), (stump_part, false)] {
             let Some(at) = part else {
                 continue;
+            };
+            let pieces = if is_floor {
+                &mut floor_pieces
+            } else {
+                &mut upright_pieces
             };
             let m = mesh_at(at, &shared, &owned);
             let Some(bounds) = render::screen_bounds(projection, anchor, m, &transform)
@@ -564,11 +880,16 @@ pub(crate) fn paint(
         }
         stats.references += 1;
 
-        // Where it blocks: on the source geometry left after the cut.
+        // Where it blocks: on the source geometry left after the cut (baked
+        // in place and measured from the plane, when flattened).
         let mut placed = key.base_matrix(config);
         placed[0][3] = x;
         placed[1][3] = y;
         placed[2][3] = z;
+        let (placed, ground_z, sampler) = match flat_ref {
+            Some(_) => (IDENTITY, 0.0, &flat_ground),
+            None => (placed, ground_z, sampler),
+        };
         let kept: Vec<&StaticMesh> = [upright, floor]
             .into_iter()
             .flatten()
@@ -698,6 +1019,14 @@ pub(crate) fn paint(
         }
     }
     drop(test);
+    if let Some(v) = &verdict {
+        for &h in &v.obstacle_hexes {
+            if let Some(slot) = usize::try_from(h).ok().and_then(|h| wall.get_mut(h)) {
+                *slot = true;
+            }
+        }
+        stats.structure = Some(v.stats.clone());
+    }
 
     // Report the painted references that left.
     for (_, kind) in &demoted {
@@ -741,6 +1070,11 @@ pub(crate) fn paint(
         v
     });
     let grid = Grid::new(plane);
+    let plate_rules = settings.floorplate.as_ref().map(|p| PlateRules {
+        shade: FloorplateShade::new(p),
+        walk: mark(&p.walkable_hexes),
+        tolerance: config.floor_band[0].max(config.step_height),
+    });
     let route_rules = settings
         .routes
         .as_ref()
@@ -761,6 +1095,9 @@ pub(crate) fn paint(
         lighting: settings.lighting,
         under: settings.under_floor,
         route: route_rules.as_ref(),
+        plane,
+        flat: flat_ref,
+        plate: plate_rules.as_ref(),
     };
     let palette = inputs.map.capped(LAST_STATIC_INDEX)?;
     let dither = Dither::Ordered {
@@ -1083,6 +1420,29 @@ struct Rules<'a> {
     /// Make the floor-only plane too.
     under: bool,
     route: Option<&'a RouteRules>,
+    plane: &'a Plane,
+    /// Flattened (the `flat` module): the floor reference, to read normals
+    /// from the unflattened surface.
+    flat: Option<&'a FloorReference>,
+    /// The authoritative floorplate.
+    plate: Option<&'a PlateRules>,
+}
+
+/// The floorplate's tables (module notes, "Floorplate").
+struct PlateRules {
+    shade: FloorplateShade,
+    walk: Vec<bool>,
+    /// Over a walkable hex, floor stands within this of the plane.
+    tolerance: f32,
+}
+
+impl PlateRules {
+    fn walkable(&self, hex: i32) -> bool {
+        usize::try_from(hex)
+            .ok()
+            .and_then(|h| self.walk.get(h).copied())
+            .unwrap_or(false)
+    }
 }
 
 /// One window's result, before quantizing.
@@ -1208,7 +1568,14 @@ impl Rules<'_> {
         let tile = self.projection.tile_units();
         let storey = self.projection.storey_units();
         let point = |q: [f32; 2], d: f32| {
-            let p = self.projection.unproject(q, d);
+            let mut p = self.projection.unproject(q, d);
+            if let Some(reference) = self.flat {
+                // Raised back onto the surface as built.
+                let src = self
+                    .plane
+                    .source_of_tile([f64::from(p[0]), f64::from(p[1])]);
+                p[2] += (reference.height_f64(src[0], src[1]) / f64::from(storey)) as f32;
+            }
             [
                 f64::from(p[0]) * f64::from(tile),
                 f64::from(p[1]) * f64::from(tile),
@@ -1371,6 +1738,12 @@ impl Rules<'_> {
                     let ste = self.projection.unproject(q, df);
                     if let Some((own, _)) = self.ground_hex([ste[0], ste[1]])
                         && self.floor_here(own, ste[2] * storey)
+                        && self
+                            .plate
+                            .filter(|_| self.flat.is_some())
+                            .is_none_or(|plate| {
+                                !plate.walkable(own) || (ste[2] * storey).abs() <= plate.tolerance
+                            })
                     {
                         let rgb = [0, 1, 2].map(|k| floor.rgba[local * 4 + k]);
                         let mut quiet = 0;
@@ -1397,7 +1770,39 @@ impl Rules<'_> {
                     stats.dropped_pixels += 1;
                     continue;
                 };
-                let is_floor = use_floor && self.floor_here(own, height);
+                let mut is_floor = use_floor && self.floor_here(own, height);
+                // Flattened, the floorplate is the ground truth over
+                // walkable hexes: only the floor itself (within the
+                // tolerance of the plane) paints depth 0 there; anything
+                // sunk under the plane is dropped, a slab above it stands
+                // upright on its hex. (As built, heights are above each
+                // reference's own ground, which is not the walkable
+                // surface: only the kerbs apply.)
+                // Flattened, nothing paints below the plane anywhere: a
+                // deck's fascia, a wall's foot or a stilt reaching down to
+                // ground the floor reference lies above would hang down
+                // the screen as a dark curtain over the ground (the ground
+                // image shows the land there instead).
+                if self.flat.is_some()
+                    && height < -FLAT_SINK_Z
+                    && !self.plate.is_some_and(|plate| plate.walkable(own))
+                {
+                    stats.below_plane_pixels += 1;
+                    continue;
+                }
+                if let Some(plate) = self.plate
+                    && self.flat.is_some()
+                    && plate.walkable(own)
+                {
+                    if height < -plate.tolerance {
+                        stats.sunk_pixels += 1;
+                        continue;
+                    }
+                    if is_floor && height > plate.tolerance {
+                        stats.raised_floor_pixels += 1;
+                        is_floor = false;
+                    }
+                }
                 let rgb = [0, 1, 2].map(|k| layer.rgba[local * 4 + k]);
                 let rgb = if is_floor {
                     match under_floor {
@@ -1467,6 +1872,31 @@ impl Rules<'_> {
         if let Some(buffer) = &mut out.under {
             self.lighting.apply(buffer, Surface::FLOOR);
         }
+        // The kerbs and threshold frames, on floor pixels only, after the
+        // lighting (laid like the other floor cues).
+        if let Some(plate) = self.plate {
+            for j in 0..h as usize {
+                for i in 0..w as usize {
+                    let at = j * w as usize + i;
+                    let q = [(x + i as i64) as f64 + 0.5, (y + j as i64) as f64 + 0.5];
+                    if out.rgba[at * 4 + 3] != 0 && surfaces[at].floor {
+                        let rgb = [0, 1, 2].map(|k| out.rgba[at * 4 + k]);
+                        if let Some(c) = plate.shade.apply_rgb(rgb, q) {
+                            out.rgba[at * 4..at * 4 + 3].copy_from_slice(&c);
+                            stats.kerb_pixels += 1;
+                        }
+                    }
+                    if let Some(buffer) = &mut out.under
+                        && buffer[at * 4 + 3] != 0
+                    {
+                        let rgb = [0, 1, 2].map(|k| buffer[at * 4 + k]);
+                        if let Some(c) = plate.shade.apply_rgb(rgb, q) {
+                            buffer[at * 4..at * 4 + 3].copy_from_slice(&c);
+                        }
+                    }
+                }
+            }
+        }
         out
     }
 }
@@ -1502,6 +1932,9 @@ pub(crate) mod rules {
             lighting: foundry_render::Lighting::IDENTITY,
             under: false,
             route: None,
+            plane: &plane,
+            flat: None,
+            plate: None,
         };
         let (own, _) = rules.ground_hex(st)?;
         Some(rules.group(own, st))

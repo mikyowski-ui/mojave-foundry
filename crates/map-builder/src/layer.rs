@@ -529,13 +529,15 @@ impl LayerBuilder {
 
     /// Write the tiles of one under-floor ([`crate::UnderFloor`]) that
     /// `used` marks, sharing an entry with any equal tile written before
-    /// (ground or under-floor, this group included); returns each tile's
-    /// floor art index ([`BLANK_TILE`] for an unused one) and how many
-    /// entries were new.
+    /// (ground or under-floor, this group included); a tile in `remap`
+    /// (the layer's cap, [`crate::under_cap`]) is drawn with its kept tile,
+    /// or blank. Returns each tile's floor art index ([`BLANK_TILE`] for an
+    /// unused one) and how many entries were new.
     pub(crate) fn add_under_tiles(
         &mut self,
         tiles: &[Vec<u8>],
         used: &[bool],
+        remap: &BTreeMap<&[u8], Option<&[u8]>>,
     ) -> Result<(Vec<u16>, usize), BuildError> {
         let mut index = Vec::with_capacity(tiles.len());
         let mut new = 0;
@@ -544,6 +546,15 @@ impl LayerBuilder {
                 index.push(BLANK_TILE);
                 continue;
             }
+            let tile = match remap.get(tile.as_slice()) {
+                None => tile.clone(),
+                Some(None) => {
+                    index.push(BLANK_TILE);
+                    continue;
+                }
+                Some(Some(kept)) => kept.to_vec(),
+            };
+            let tile = &tile;
             if let Some(shared) = self.tiles.get(tile) {
                 index.push(*shared);
                 continue;

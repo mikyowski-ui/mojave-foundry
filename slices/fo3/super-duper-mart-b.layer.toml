@@ -1,52 +1,23 @@
-# The Super-Duper Mart for Target B: the super-duper-mart.layer.toml layer
-# drawn as painted backdrops, spread to 56 units per hex (the world not
-# turned). Compare with super-duper-mart.layer.toml (Target A);
-# scripts/target-b.sh builds both. Run with --standalone.
+# The Super-Duper Mart for Target B: painted backdrops with the backdrop profile's
+# defaults (docs/running.md "Target B and districts", "The backdrop
+# profile"): flattened navmesh floors, the floorplate, the structural
+# filter, the lighting lift, the lower-level tone, coherent routes, the
+# under-floor tile cap, the spacing chosen per map (interiors 56 units per
+# hex, an exterior fitted to its focus area) and the default entrance. This
+# file says only which maps, their stems and the world's turn; the three
+# Target B layers (megaton-b, super-duper-mart-b, rivet-city-b) differ only
+# in those. scripts/target-b.sh --v3 builds them. Run with --standalone.
 name = "super-duper-mart-b"
 start = "sdmart"
-# Pass 2: a named actor whose packages lead to another map of the layer gets
-# a hidden copy there (presence copies).
 presence_copies = true
-# Pass 2 (task T9): `all` runs the simulation stage after the map stage
-# (dialogue, scripts, quests, packages into the layer; needs --f2).
 sim = true
-
 render_target = "backdrop"
 
-# Target B settings (docs/contracts.md section 12):
-# spread to 56 units per hex, not turned.
 [readability]
-units_per_hex = 56
-# As the readability variants: the window placed so that the walkable extent
-# sits inside the engine's view border.
-fit_view_border = true
-
-[backdrop]
-fade = true
-ceiling_cut_z = 180
-fade_kerb_z = 60
-# The upper storey's view of the sales floor below: dimmed, greyed, a
-# ceiling on its brightest tones, a little contrast taken out and a cool
-# shift, so the storey the player stands on reads first.
-lower_level_dim = 0.55
-lower_level_desaturate = 0.35
-lower_level_ceiling = 0.50
-lower_level_contrast = 0.10
-lower_level_cool = 0.3
-# Lighting, tuned by eye on the real Megaton and Super-Duper Mart: the
-# shadows of rust and sheet metal lifted (ambient lift, a floor under the
-# darkest luma) and the floor calmed a little against what stands on it,
-# without washing the lit faces out.
-ambient_lift = 0.35
-shadow_floor = 0.2
-floor_calm = 0.15
-
-# Laid over both slices: items and armed, sided people; the readable
-# declutter pass (door stubs, cutaway); shopping carts drawn solid.
+world_yaw_deg = 0
 
 [all_maps]
 loot = true
-# Pass 2: children of enable groups that start disabled are placed hidden.
 enable_groups = true
 animations = "combat"
 wire = true
@@ -58,27 +29,7 @@ profile = "readable"
 [[maps]]
 slice = "super-duper-mart-exterior.toml"
 map = "sdmart"
-# In the car park in front of the doors (the window centre is inside the
-# store, whose footprint the car park's navmesh reaches under).
-entrance = [19800.0, -16800.0]
-# The car park keeps today's window: at 56 units per hex the 200-hex window
-# is 11,200 units square and leaves 275 references off (the checkpoint
-# soldier and his group among them), and its walkable ground cannot fit the
-# camera box at any spacing below 224. At 70 units per hex, not moved for
-# the border, every reference of today's window is placed.
-[maps.readability]
-units_per_hex = 70
-fit_view_border = false
 
 [[maps]]
 slice = "super-duper-mart.toml"
 map = "sdmartin"
-storeys = "auto"
-footprints = true
-navmesh_coverage = "share:0.5"
-
-[sim_options]
-# The start map (the car park) is at 70 units per hex, the store at 56: the
-# Protectron's patrol and its intruder distance run in the store, so the
-# simulation converts package radii and distances at the store's spacing.
-units_per_hex = 56.0

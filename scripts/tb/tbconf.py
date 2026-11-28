@@ -148,8 +148,16 @@ def parse_text(text, path="<conf>"):
                 fail("sheet %s needs file=" % rest[0])
             if any(x["name"] == rest[0] for x in conf.sheets):
                 fail("sheet %s is defined twice" % rest[0])
+            if fields.get("columns", "both") not in ("both", "after"):
+                fail("sheet %s: columns= is both or after" % rest[0])
             conf.sheets.append(
-                {"name": rest[0], "file": fields["file"], "title": fields.get("title", rest[0])}
+                {
+                    "name": rest[0],
+                    "file": fields["file"],
+                    "title": fields.get("title", rest[0]),
+                    # "after": a layer with no earlier build has one column
+                    "columns": ("before", "after") if fields.get("columns", "both") == "both" else ("after",),
+                }
             )
         elif keyword == "shot":
             if len(rest) < 2:

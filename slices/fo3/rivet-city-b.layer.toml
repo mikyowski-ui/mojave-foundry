@@ -1,0 +1,43 @@
+# Rivet City (the flight deck, the marketplace, the mid and upper decks) for Target B: painted backdrops with the backdrop profile's
+# defaults (docs/running.md "Target B and districts", "The backdrop
+# profile"): flattened navmesh floors, the floorplate, the structural
+# filter, the lighting lift, the lower-level tone, coherent routes, the
+# under-floor tile cap, the spacing chosen per map (interiors 56 units per
+# hex, an exterior fitted to its focus area) and the default entrance. This
+# file says only which maps, their stems and the world's turn; the three
+# Target B layers (megaton-b, super-duper-mart-b, rivet-city-b) differ only
+# in those. scripts/target-b.sh --v3 builds them. Run with --standalone.
+name = "rivet-city-b"
+start = "rivet"
+presence_copies = true
+sim = true
+render_target = "backdrop"
+
+[readability]
+world_yaw_deg = 90
+
+[all_maps]
+loot = true
+enable_groups = true
+animations = "combat"
+wire = true
+sight = "visible"
+
+[all_maps.declutter]
+profile = "readable"
+
+[[maps]]
+slice = "rivet-city.toml"
+map = "rivet"
+
+[[maps]]
+interior = "RCHangar"
+map = "market"
+
+[[maps]]
+interior = "RCHangarDeckMid"
+map = "middeck"
+
+[[maps]]
+interior = "RCUpperDeckMid"
+map = "upperdk"

@@ -498,8 +498,9 @@ fn slot(
         Some(Location::ObjectType(_)) => Some((Vec::new(), 0)),
     };
     if let Some((list, radius)) = &resolved {
-        let hexes = radius_hexes_at(*radius, units);
         for (map, anchor, at) in list {
+            // Each map converts at its own spacing.
+            let hexes = radius_hexes_at(*radius, pass.config.units_per_hex_on(map));
             let candidates = match (runner, at) {
                 (Runner::Sandbox, Some(at)) => {
                     let found: Vec<HexAt> = walkable

@@ -6,6 +6,7 @@ mod classes;
 mod declutter;
 mod dials;
 mod fixes;
+mod flat;
 mod interior;
 mod ladder;
 mod landmarks;

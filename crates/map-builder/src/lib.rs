@@ -292,13 +292,43 @@
 //! drawn. Reach, islands, links, exits, the entrance and the view border
 //! are as in Target A. Without a backdrop nothing of this runs.
 //!
+//! **Approaches.** No blocker stands on the hex of a container, item,
+//! door or interactive scenery, and each of them needs a walkable
+//! neighbour joined to its elevation's largest walkable component: the
+//! engine walks an actor to the object's hex less one step and then
+//! requires an object distance of at most 1 (hex distance less one for
+//! each multihex object; the player is not multihex), so it never uses an
+//! object across a hex it cannot stand on. A target without one gets the
+//! shortest way opened, in passes: through wall hexes whose ground walks
+//! once the blocker goes (at most 8 hexes); then an item, if a walkable
+//! hex of that component lies two steps away across a hex that is not a
+//! painted wall, is moved there with its
+//! displacement changed so that it is drawn exactly where it was (an item
+//! never blocks, so this is the reach across a counter or a shelf; the
+//! wall hex it left closes again); then through any wall hex on the grid
+//! or wall hex left to an object that does not block it (at most 3); then
+//! through any ground on the grid nothing blocks, such as water or a ledge
+//! the navmesh leaves out under a fixture fenced off by the sealing border
+//! (at most 3). The slicer's blocked hexes and furniture footprints are
+//! never opened, but for a container's own footprint on its own approach
+//! (a desk closed in by its own body). With
+//! [`BuildOptions::approach_facing`] each pass is tried from the object's
+//! front side first. A reference reached on one elevation is not a target
+//! again on a later one, and one left without an approach on an elevation
+//! but reached on another is listed apart
+//! ([`BackdropReport::reached_elsewhere`]), not as unreachable.
+//!
 //! With [`BackdropBuild::under_floor`] the painted elevation's squares are
 //! drawn with the given floor tiles instead of the blank one, so that a
 //! wall the engine fades around the player shows a floor beneath it
 //! ([`UnderFloor`]: the tile list's numbering, entries 0 and 1 blank). The
 //! tiles some square names are written once across the layer (shared with
 //! equal ground tiles), after every ground library, within the tile list's
-//! cap; [`BackdropReport::under_floor_tiles`] counts them.
+//! cap; [`BackdropReport::under_floor_tiles`] counts them. The layer
+//! writes at most [`LayerOptions::under_floor_tile_cap`] of them (default
+//! [`UNDER_FLOOR_TILE_CAP`], never more than the tile list has free less
+//! [`UNDER_FLOOR_TILE_RESERVE`]); past it the least used are drawn with
+//! their nearest kept tile ([`under_cap`], [`BackdropReport::under_floor_cap`]).
 //!
 //! # Examine text
 //!
@@ -370,6 +400,7 @@ pub mod reach;
 mod readability;
 pub mod routes;
 pub mod storeys;
+pub mod under_cap;
 mod verify;
 pub mod walk;
 
@@ -383,6 +414,7 @@ pub use loot::{
     MapLoot, PlacedLoot,
 };
 pub use plan::{VIEW_BORDER_COLUMNS, VIEW_BORDER_ROWS, inside_view_border};
+pub use under_cap::{UNDER_FLOOR_TILE_CAP, UNDER_FLOOR_TILE_RESERVE, UnderFloorCap};
 pub use verify::{
     ClearanceCheck, LinkCheck, LootCheck, VerifyReport, read_layer, verify_clearance, verify_layer,
     verify_links, verify_loot,
@@ -704,6 +736,15 @@ pub struct BuildOptions {
     /// ([`districts`] notes, contracts 12.3). Default `None`: the map owns
     /// every hex, as before.
     pub district: Option<districts::DistrictBuild>,
+    /// Target B: the hex direction (0 to 5, as `HexGrid::neighbor` and
+    /// [`walk::Frame::orientation_of_yaw`] number them) each interactive
+    /// object's front faces, by reference form key. An object without a
+    /// walkable approach gets its way opened through the neighbours on
+    /// that side first (that direction and the two beside it), so an
+    /// object in a wall opens into the room it faces, not through the wall
+    /// behind it (crate notes, "Target B"). Default empty: the shortest way
+    /// from any side, as before.
+    pub approach_facing: BTreeMap<String, u8>,
     /// Target B's interaction guarantee (contracts 12.4, "Interaction"):
     /// which scenery prototypes carry the use flag and which critter
     /// prototypes the talk flag, so that the engine's click acts on them.
@@ -729,6 +770,18 @@ pub struct BuildOptions {
     /// written grids, and checks every destination against its own reach
     /// ([`BuiltMap::routes`]). Default `None`: nothing changes.
     pub routes: Option<std::sync::Arc<routes::RoutePlan>>,
+    /// Close every hex outside the engine's view border
+    /// ([`inside_view_border`], the camera box): walkable ground there is
+    /// made off the grid (not walkable, never opened, no blocker), as a
+    /// district closes ground it does not own; what stands there is still
+    /// drawn. The count goes to the map's notes. Default `false`.
+    pub view_box_only: bool,
+    /// The entrance is sought in the elevation's largest walkable
+    /// component, at its hex nearest [`BuildOptions::entrance_near`], even
+    /// on an exterior (which otherwise takes the component of the walkable
+    /// hex nearest the point): a default entrance that must not land on a
+    /// perch. Default `false`.
+    pub entrance_in_main: bool,
 }
 
 /// The engine's knocked-out bit of a critter's combat result word
@@ -867,6 +920,15 @@ pub struct BackdropReport {
     /// Interactive references still without such a neighbour after the
     /// opening: `<reference> on elevation <e> hex <h>`.
     pub unreachable: Vec<String>,
+    /// Items closed in by furniture moved for the reach across one hex
+    /// (crate notes, "Target B"): `<reference> on elevation <e> hex <from>
+    /// to <to>`.
+    pub moved_for_reach: Vec<String>,
+    /// Interactive references without an approach on one elevation that
+    /// are reached on another (a copy of the reference on a storey it does
+    /// not stand on; the copy is still written): `<reference> on elevation
+    /// <e> hex <h>`. Not counted in `unreachable`.
+    pub reached_elsewhere: Vec<String>,
     /// Elevations of this map with a backdrop.
     pub elevations: Vec<u8>,
     /// Library tiles not written because their elevation is painted.
@@ -878,6 +940,10 @@ pub struct BackdropReport {
     pub under_floor_tiles: usize,
     pub under_floor_new: usize,
     pub under_floor_squares: usize,
+    /// The layer-wide under-floor tile cap ([`under_cap`]): the same value
+    /// on every map of the layer; `None` when no elevation of the layer has
+    /// under-floor tiles.
+    pub under_floor_cap: Option<UnderFloorCap>,
 }
 
 /// One level of a multi-level exterior map ([`levels::LevelSplit::exterior_level`]):
@@ -1016,9 +1082,12 @@ impl Default for BuildOptions {
             display_names: BTreeMap::new(),
             district: None,
             interaction: None,
+            approach_facing: BTreeMap::new(),
             creatures: BTreeMap::new(),
             knocked_out: BTreeSet::new(),
             routes: None,
+            view_box_only: false,
+            entrance_in_main: false,
         }
     }
 }
@@ -1854,6 +1923,16 @@ pub struct LayerOptions {
     /// teleport on both elevations. Default `false`: every stair kept, as
     /// before.
     pub prune_dead_end_stairs: bool,
+    /// Target B: the most under-floor tiles ([`UnderFloor`]) the layer
+    /// writes into the floor art list, over every map and elevation, equal
+    /// tiles counted once ([`under_cap`]). Never more than the list has
+    /// free less [`UNDER_FLOOR_TILE_RESERVE`]. Default
+    /// [`UNDER_FLOOR_TILE_CAP`]; below it nothing changes.
+    pub under_floor_tile_cap: usize,
+    /// The palette's display colours, by index, for the cap's nearest-tile
+    /// merge ([`under_cap`]). Default `None`: tiles are compared by their
+    /// indexes.
+    pub under_floor_palette: Option<std::sync::Arc<[[u8; 3]; 256]>>,
 }
 
 impl Default for LayerOptions {
@@ -1868,6 +1947,8 @@ impl Default for LayerOptions {
             catalogue: None,
             close_unreached: true,
             prune_dead_end_stairs: false,
+            under_floor_tile_cap: UNDER_FLOOR_TILE_CAP,
+            under_floor_palette: None,
         }
     }
 }

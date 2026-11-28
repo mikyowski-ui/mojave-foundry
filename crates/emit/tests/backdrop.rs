@@ -47,6 +47,7 @@ impl Owned {
             depth: &self.depth,
             fade: &self.fade,
             suppress: self.suppress.clone(),
+            under_floor: &[],
         }
     }
 }
@@ -246,6 +247,7 @@ fn a_painted_hex_centre_picks_its_hex_in_any_view() {
         depth: &[],
         fade: &[],
         suppress: Suppression::None,
+        under_floor: &[],
     };
     let mut layer = layer();
     write(&mut layer, "pick", 64, &palette, &[planes]).unwrap();
@@ -288,6 +290,7 @@ fn colour_only_planes_and_empty_chunks() {
         depth: &depth,
         fade: &[],
         suppress: Suppression::Pids(vec![0x0200_0005, 0x0200_0001, 0x0200_0005]),
+        under_floor: &[],
     };
     let blank = vec![0u8; 64 * 64];
     let empty = ElevationPlanes {
@@ -299,6 +302,7 @@ fn colour_only_planes_and_empty_chunks() {
         depth: &[],
         fade: &[],
         suppress: Suppression::None,
+        under_floor: &[],
     };
     let mut layer = layer();
     let stats = write(&mut layer, "two", 64, &palette, &[planes, empty]).unwrap();
@@ -411,6 +415,7 @@ fn invalid_input_is_refused_and_the_layer_kept() {
             depth: &[],
             fade: &[],
             suppress: Suppression::None,
+            under_floor: &[],
         };
         refuse(&mut layer, 512, &palette, &[planes]);
     }

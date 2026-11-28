@@ -779,19 +779,24 @@ table (or the repeatable `--backdrop KEY=VALUE`) sets:
 | `ceiling_cut_z` | 180 | Geometry more than this many source units above its ground (indoors the storey floor; on an exterior level above the ground the reference's own origin) is clipped away: decks, stilts, beams and roofs vanish and walls get a straight top. `0` or `"off"`: no cut outdoors. |
 | `fade`, `fade_kerb_z` | true, 60 | Upright pixels taller than the kerb that could hide a walker carry the fade bit: the engine dissolves them around the player. |
 | `lower_level_dim`, `lower_level_desaturate` | 0.55, 0.25 | An elevation above another shows the finished elevation below, dimmed and greyed, where it paints nothing itself. 0 turns the context off. |
-| `ambient_lift`, `shadow_floor`, `floor_calm` | 0, 0, 0 | Legibility lighting of the painted image (`foundry_render::Lighting`). |
+| `ambient_lift`, `shadow_floor`, `floor_calm` | 0.35, 0.2, 0.15 | Legibility lighting of the painted image (`foundry_render::Lighting`). |
 | `clean_descriptions` | true | Prototype names and descriptions are the source's display names, never a model path. |
 | `extended_art` | true | Accepted and keyed, not yet acted on: the Target B art lists are small (interactive objects only), so no list has had to spill past 4,096. |
 | `under_floor` | true | Real floor tiles under every faded pixel (and one square around), cut from the ground image and the slicer's floor-only plane, from what the layer's tile list has left: a wall the engine dissolves around the player shows the floor behind it, not black. `map-report.md`: `fade floor` and `under-floor tiles` lines. |
 | `local_floor_cut` | true | The ceiling cut is measured from the walkable surface under each fragment (a floor field of the elevation's navmesh triangles, 64-unit cells), not from one storey height: decks, stilts and undersides over a walkway go, a raised floor keeps its walls. |
-| `lower_level_ceiling`, `lower_level_contrast`, `lower_level_cool` | 1, 0, 0 | More tone for the lower-level context: a ceiling on its lightness (above 0 to 1, 1 off), contrast taken out (0 to 1), a cool shift (0 to 1). The Super-Duper Mart layer uses dim 0.55, desaturate 0.35, ceiling 0.5, contrast 0.1, cool 0.3. |
+| `lower_level_ceiling`, `lower_level_contrast`, `lower_level_cool` | 1, 0, 0 (interiors 0.5, 0.1, 0.3) | More tone for the lower-level context: a ceiling on its lightness (above 0 to 1, 1 off), contrast taken out (0 to 1), a cool shift (0 to 1). An interior's `lower_level_desaturate` defaults to 0.35. |
+| `floor_mode` | `"navmesh_flat"` | Every painted vertex lowered by the elevation's floor reference (a smooth field of its walkable navmesh, the terrain far from it on an exterior's ground level) before the projection: ramps, craters and angled walkways lie flat on the hex plane under the walkers' feet; doors and containers stand on it. Paint more than 48 units under the plane is dropped. `"as_built"`: as before. |
+| `[backdrop.floorplate]` `edge_strength`, `edge_width_px`, `threshold_strength` | 0.32, 6, 0.22 | The contact-shadow kerb along the edge of the walkable hexes and the sill frame on door hexes and kept landings, on the painted floor and the ground alike. 0 turns each off. |
+| `structure_filter`, `doorway_z`, `stilt_min_slenderness`, `stilt_max_base_area` | true, 220, 3, 22500 | Decks overhead and their stilts and braces are left out whole (a footing stump stays where a stilt stands in a hole of the walkable ground); walls, facades, counters and lamp posts stay. |
+| `under_floor_tile_cap` | 3000 | The layer's most under-floor tiles (never more than the tile list has free less 64 and the Target A ground tiles), split over the painted elevations by their fade pixels. |
+| `underfloor_plane` | false | Ship the under-floor plane as plane bit 3 of the backdrop files. The pinned engine refuses such files: leave off until the engine reads it (below). |
 
-`[routes]` (either target; `--routes KEY=VALUE`), off unless
-`coherent_routes = true` (the Megaton layer sets it):
+`[routes]` (either target; `--routes KEY=VALUE`), on by default under the
+backdrop target and off under the tile target:
 
 | Key | Default | What |
 |---|---|---|
-| `coherent_routes` | false | Plan one network of routes before slicing: the entrance joined to every named person, teleport door, terminal, primary container and quest object by the cheapest paths, reusing a few ramps (the canonical crossings); the other ramps between the same levels lose their exit grids, small dead-end pockets that hold nothing are closed, and everything reachable before stays reachable (the build checks it). |
+| `coherent_routes` | true under `backdrop`, else false | Plan one network of routes before slicing: the entrance joined to every named person, teleport door, terminal, primary container and quest object by the cheapest paths, reusing a few ramps (the canonical crossings); the other ramps between the same levels lose their exit grids, small dead-end pockets that hold nothing are closed, and everything reachable before stays reachable (the build checks it). |
 | `widen_hexes` | 1 | Rings of hexes around a route's centre line (0 to 3). |
 | `max_crossings`, `min_crossing_spacing_hexes` | 8, 12 | The most canonical ramps, and the fewest hexes between two of them. |
 | `prune_dead_ends`, `dead_end_max_hexes`, `dead_end_neck_hexes` | true, 24, 2 | Closing pockets: at most this many hexes behind a neck at most this wide. |
@@ -815,6 +820,58 @@ written bytes). The gallery's `map-<stem>.png` previews draw the backdrop
 as the engine does (floor, then per hex its objects and the upright pixels
 standing on it). With no Target B key set, every output byte and cache key
 is what it was.
+
+**The backdrop profile.** The table's defaults above are one profile: a
+Target B layer file needs only its name, start map, maps (a slice or an
+interior id, and a stem), the world's turn (`[readability] world_yaw_deg`),
+`sim`, `render_target = "backdrop"`, the shared `[all_maps]` block and
+optional `[sim_options]` (`slices/fo3/megaton-b.layer.toml`,
+`super-duper-mart-b.layer.toml` and `rivet-city-b.layer.toml` differ only in
+names, cells and turn). Under the target an interior also takes
+`footprints = true`, `navmesh_coverage = "share:0.5"`, `cut_height = 150`
+and 56 units per hex, an exterior `levels = "auto"`, both
+`fit_view_border = true`; a key the entry sets wins. `map-report.md`
+prints every map's effective settings under `## Target B`.
+
+**Per-map spacing.** An exterior whose `units_per_hex` nothing sets is
+fitted to its focus area: the layer's destinations on it (teleport doors
+into the layer's other maps, named people, terminals, quest objects, the
+doors first and the others nearest them while the area still fits at 76
+units per hex) and the coherent routes between them, 280 units around each. Its spacing is the
+smallest at or above 56 units per hex at which that area fits the engine's
+camera box (the view border), at most 76; the window is centred on it; and
+walkable ground outside the camera box is closed (not walkable, still
+painted; the count is in the map's notes). The `focus fit` lines under the
+map's storey and level split say what was found. Interiors are at 56. The
+sim converts package radii at each map's own spacing (`units_per_hex_maps`
+in `<out>/sim-options.toml`); `GetDistance` still uses the start map's.
+
+**Default entrance.** With no `entrance` key the start map's entrance is a
+hex of the largest walkable component of its lowest elevation that holds a
+door, a person or a terminal, the one nearest the focus area's centre: never
+a perch.
+
+**Switching on the under-floor plane.** Each painted elevation's
+under-floor plane (the slicer's floor-only plane over the ground image) is
+composed already and not written. When the pinned engine reads plane bit 3
+(`docs/vault-engine-briefs/backdrop-underfloor-plane.md`):
+
+1. Move the engine pin in the root `Cargo.toml` (`vault-formats`) to the
+   revision that reads plane bit 3, and update `Cargo.lock`.
+2. Rebuild the engine checkout the scripts use (`gate.env` `ENGINE`, the
+   Wave 2A binary of `scripts/target-b.sh`) at that revision.
+3. Point `map_builder::verify_layer` back at `vault_formats::backdrop` if the
+   upstream parser now takes bit 3 (today it reads through
+   `emit::backdrop::parse_index` and `parse_chunk`).
+4. Set `[backdrop] underfloor_plane = true` in the three layer files, or
+   make it the profile's default in `target_b::Backdrop::default`.
+5. Decide whether the fallback floor tiles stay: with the plane written,
+   `under_floor = false` frees the tile list (the plane shows the floor).
+6. Rebuild the layers; `map-report.md` must say `written as plane bit 3`
+   for every painted elevation, and `scripts/layer-check.sh` must load
+   every map.
+7. Update `docs/contracts.md` 12.5 and this section, and bump
+   `target_b::key_text`.
 
 **Interaction.** On a painted map every door, container, terminal, item,
 scripted activator and person stays a map object; terminals and scripted
@@ -841,7 +898,10 @@ frame per step. It needs `F2_DIR` (gate.env) and
 `target/release/mojave-convert` (for `probe picks` and `probe walk`). The
 steps that are not clicks are marked so in the script and in its output:
 a debug teleport to put the camera where the harness knows it is
-(`recentre`), a debug pause while a walking person is aimed at, putting a
+(`recentre`, after which the harness presses the engine's elevation-view
+keys, PageUp or PageDown, once per level between the view's elevation and
+the player's, so a frame of an upper storey shows that storey), a debug
+pause while a walking person is aimed at, putting a
 map's hostiles down (`calm`, `"except": [REF]` leaves some standing) and
 setting a quest global (`set_global`).
 
@@ -885,10 +945,11 @@ under "people and creatures left out" and the build goes on.
 
 **Sim.** A layer whose start map is spread to `units_per_hex` other than 70
 gets that value in `<out>/sim-options.toml` (`[sim_options] units_per_hex`
-wins when it sets it: the Super-Duper Mart's car park is at 70 and the
-store at 56, and the store's Protectron patrol is what the spacing matters
-for); the transpiler converts package radii and `GetDistance` at it
-(`transpile::ir::SimConfig::units_per_hex`, default 70).
+wins when it sets it), and a layer of the backdrop target every map's own
+spacing in `units_per_hex_maps` (stem to units): the transpiler converts a
+package's radius on a map at that map's spacing
+(`transpile::ir::SimConfig::units_per_hex_on`) and `GetDistance` at the
+start map's (`SimConfig::units_per_hex`, default 70).
 
 **The comparison.** `scripts/target-b.sh` builds the variants of
 `scripts/tb/variants.conf` (Target A and B of the Super-Duper Mart and of

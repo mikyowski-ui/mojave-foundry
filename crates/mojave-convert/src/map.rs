@@ -1120,6 +1120,10 @@ pub(crate) struct DeclutterChoice {
     /// The decorative-item rule and the references of the window it named
     /// (`crate::declutter::MiscPrune`), with the pass on.
     pub(crate) decorative: Option<(crate::declutter::MiscPrune, usize)>,
+    /// References the rule named that stay because the logic of what the
+    /// map places names them or their base, or the base is a quest item
+    /// (`crate::declutter::kept_by_present_logic`).
+    pub(crate) kept_by_logic: usize,
 }
 
 /// Sets the scene's declutter profile (`crate::declutter::profile`) and,
@@ -1235,18 +1239,25 @@ pub(crate) fn apply_declutter(
                     scripted: o.script.is_some(),
                 })
             });
-        // A cheap item whose base a script names (the ID a robot asks
-        // for, a part a quest counts) is not decoration.
-        let named = records.script_named_forms().unwrap_or_default();
-        let base_of: BTreeMap<String, &mir::FormKey> = scene
-            .references
-            .iter()
-            .map(|r| (r.form.to_string(), &r.base))
-            .collect();
-        let items: BTreeSet<String> = items
-            .into_iter()
-            .filter(|k| base_of.get(k).is_none_or(|b| !named.contains(*b)))
-            .collect();
+        // A cheap item that the logic of what this map places names (the
+        // ID a robot here asks for, a part a quest here counts), or a
+        // quest item by its flags, is not decoration; one only some
+        // unrelated script names is.
+        let names = records
+            .naming_facts()
+            .map(|facts| {
+                facts.named_by_present(&crate::declutter::present_forms(&scene.references))
+            })
+            .unwrap_or_default();
+        let quest_items = records.quest_item_forms().unwrap_or_default();
+        let kept = crate::declutter::kept_by_present_logic(
+            &items,
+            &scene.references,
+            &names.forms,
+            &quest_items,
+        );
+        let items: BTreeSet<String> = items.difference(&kept).cloned().collect();
+        choice.kept_by_logic = kept.len();
         choice.decorative = Some((rule, items.len()));
         declutter.decorative_items = items;
     }
@@ -1686,6 +1697,7 @@ pub(crate) fn apply_backdrop(
             mir,
             &scene.references,
             &scene.build_options.interactive,
+            &crate::backdrop_stage::activation_named(mir),
         )?;
         scene.build_options.interactive = all;
         scene.build_options.interaction = Some(map_builder::Interaction {
@@ -1701,18 +1713,33 @@ pub(crate) fn apply_backdrop(
             .collect();
         let floor_z = scene.interior.as_ref().map(|i| i.floor_z);
         let mut config = crate::backdrop_stage::slicer_config(settings, interactive, floor_z);
+        // The map's one elevation: indoors the triangles of the floor's
+        // band, outdoors every triangle of the window's cells.
+        let band = floor_z.map(|z| {
+            (
+                z - map_builder::INTERIOR_BAND_BELOW,
+                z + map_builder::INTERIOR_BAND_ABOVE,
+            )
+        });
+        let triangles = crate::backdrop_stage::walkable_triangles(&scene.cells, |_, _, t| {
+            band.is_none_or(|(lo, hi)| t.iter().all(|p| p[2] >= lo && p[2] <= hi))
+        });
+        if settings.floor_mode == crate::target_b::FloorMode::NavmeshFlat {
+            let far = floor_z.is_none().then_some(&scene.sampler);
+            config.floor_mode = map_slicer::FloorMode::NavmeshFlat(
+                crate::backdrop_stage::floor_reference(&triangles, floor_z, far),
+            );
+        }
+        config.structure = crate::backdrop_stage::structure(settings, Vec::new());
+        if let Some(walkers) = &scene.slicer_config.landmark_walkers {
+            let doors: Vec<i32> = Vec::new();
+            config.floorplate = crate::backdrop_stage::floorplate(
+                settings,
+                walkers.iter().copied().collect(),
+                doors,
+            );
+        }
         if settings.local_floor_cut {
-            // The map's one elevation: indoors the triangles of the floor's
-            // band, outdoors every triangle of the window's cells.
-            let band = floor_z.map(|z| {
-                (
-                    z - map_builder::INTERIOR_BAND_BELOW,
-                    z + map_builder::INTERIOR_BAND_ABOVE,
-                )
-            });
-            let triangles = crate::backdrop_stage::walkable_triangles(&scene.cells, |_, _, t| {
-                band.is_none_or(|(lo, hi)| t.iter().all(|p| p[2] >= lo && p[2] <= hi))
-            });
             config.floor_field = crate::backdrop_stage::floor_field(settings, &triangles, floor_z);
         }
         scene.slicer_config.backdrop = Some(config);
@@ -2507,6 +2534,10 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
                 .backdrop
                 .as_ref()
                 .and_then(crate::backdrop_stage::statics_planes),
+            under_floor: sliced
+                .backdrop
+                .as_ref()
+                .and_then(|b| crate::backdrop_stage::under_floor_planes(ground_image.as_ref(), b)),
         };
         // The pick clearance over the objects as written (contracts 12.4,
         // "Interaction"), then the check over the finished planes.
@@ -3034,10 +3065,11 @@ pub(crate) fn write_declutter_section(
     if let Some((rule, named)) = &choice.decorative {
         let _ = writeln!(
             text,
-            "- decorative items (unreferenced MISC worth at most {} caps, weighing at most {}): {named} in the window, {} pruned",
+            "- decorative items (unreferenced MISC worth at most {} caps, weighing at most {}): {named} in the window, {} pruned; {} kept as part of the game (named by the logic of what the map places, or quest items)",
             rule.max_value,
             rule.max_weight,
-            stats.pruned.get("decorative item").copied().unwrap_or(0)
+            stats.pruned.get("decorative item").copied().unwrap_or(0),
+            choice.kept_by_logic
         );
     }
     let protected: Vec<String> = stats

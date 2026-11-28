@@ -63,6 +63,36 @@ pub const DEFAULT_LOWER_LEVEL_DESATURATE: f64 = 0.25;
 pub const DEFAULT_LOWER_LEVEL_CONTRAST: f64 = 0.0;
 pub const DEFAULT_LOWER_LEVEL_CEILING: f64 = 1.0;
 pub const DEFAULT_LOWER_LEVEL_COOL: f64 = 0.0;
+/// The backdrop profile's legibility lighting (`foundry_render::Lighting`),
+/// tuned by eye on the real Megaton and Super-Duper Mart: the shadows of
+/// rust and sheet metal lifted and the floor calmed a little against what
+/// stands on it.
+pub const DEFAULT_AMBIENT_LIFT: f64 = 0.35;
+pub const DEFAULT_SHADOW_FLOOR: f64 = 0.2;
+pub const DEFAULT_FLOOR_CALM: f64 = 0.15;
+/// The lower-level tone of an interior's storey below (the profile's
+/// interior keys): greyed more, a ceiling on its lightness, contrast taken
+/// out, a cool shift, so that the storey the player stands on reads first.
+pub const INTERIOR_LOWER_LEVEL_DESATURATE: f64 = 0.35;
+pub const INTERIOR_LOWER_LEVEL_CEILING: f64 = 0.5;
+pub const INTERIOR_LOWER_LEVEL_CONTRAST: f64 = 0.1;
+pub const INTERIOR_LOWER_LEVEL_COOL: f64 = 0.3;
+/// Defaults of the floor-plate keys: `foundry_render::Floorplate`'s own.
+pub const DEFAULT_EDGE_STRENGTH: f64 = 0.32;
+pub const DEFAULT_EDGE_WIDTH_PX: u32 = 6;
+pub const DEFAULT_THRESHOLD_STRENGTH: f64 = 0.22;
+/// Defaults of the structural filter (`map_slicer::StructureFilter`'s own,
+/// kept on the real Megaton, Super-Duper Mart and Rivet City builds): a
+/// walker passes under 220 units; a support is at least 3 times as tall
+/// as its foot is wide, with a foot of at most 150 by 150 units.
+pub const DEFAULT_DOORWAY_Z: f64 = 220.0;
+pub const DEFAULT_STILT_MIN_SLENDERNESS: f64 = 3.0;
+pub const DEFAULT_STILT_MAX_BASE_AREA: f64 = 22_500.0;
+pub const DEFAULT_UNDER_FLOOR_TILE_CAP: u32 = 3000;
+/// Widest floor-plate edge, in pixels.
+pub const MAX_EDGE_WIDTH_PX: u32 = 16;
+/// Largest `under_floor_tile_cap`: the tile list's addressable rows.
+pub const MAX_UNDER_FLOOR_TILE_CAP: u32 = 16_383;
 /// Defaults of the `[routes]` table.
 pub const DEFAULT_WIDEN_HEXES: u32 = 1;
 pub const DEFAULT_MAX_CROSSINGS: u32 = 8;
@@ -231,6 +261,58 @@ fn clearance<'de, D: Deserializer<'de>>(d: D) -> Result<Option<CeilingCut>, D::E
     d.deserialize_any(CutVisitor("clearance_cut_z")).map(Some)
 }
 
+/// `[backdrop] floor_mode`: where the painted floor comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FloorMode {
+    /// The floor the source's meshes paint, as built (today's).
+    #[default]
+    AsBuilt,
+    /// A flat floor plate over the navmesh's walkable surface.
+    NavmeshFlat,
+}
+
+impl FloorMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FloorMode::AsBuilt => "as_built",
+            FloorMode::NavmeshFlat => "navmesh_flat",
+        }
+    }
+}
+
+/// `[backdrop.floorplate]` as written (the same keys may stand in
+/// `[backdrop]` itself; one key set in both is refused).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FloorplateSpec {
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edge_strength: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_width_px: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub threshold_strength: Option<f64>,
+}
+
+impl FloorplateSpec {
+    /// `self` with every key `over` sets replaced by `over`'s.
+    pub fn over(&self, over: &FloorplateSpec) -> FloorplateSpec {
+        FloorplateSpec {
+            edge_strength: over.edge_strength.or(self.edge_strength),
+            edge_width_px: over.edge_width_px.or(self.edge_width_px),
+            threshold_strength: over.threshold_strength.or(self.threshold_strength),
+        }
+    }
+}
+
 /// The `[backdrop]` table as written: every key optional, so tables laid
 /// over one another merge key by key ([`BackdropSpec::over`]).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -304,6 +386,50 @@ pub struct BackdropSpec {
         skip_serializing_if = "Option::is_none"
     )]
     pub lower_level_cool: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_mode: Option<FloorMode>,
+    /// `[backdrop.floorplate]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floorplate: Option<FloorplateSpec>,
+    /// The floor-plate keys written in `[backdrop]` itself.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edge_strength: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_width_px: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub threshold_strength: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structure_filter: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub doorway_z: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stilt_min_slenderness: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stilt_max_base_area: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under_floor_tile_cap: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underfloor_plane: Option<bool>,
 }
 
 impl BackdropSpec {
@@ -326,7 +452,46 @@ impl BackdropSpec {
             lower_level_contrast: over.lower_level_contrast.or(self.lower_level_contrast),
             lower_level_ceiling: over.lower_level_ceiling.or(self.lower_level_ceiling),
             lower_level_cool: over.lower_level_cool.or(self.lower_level_cool),
+            floor_mode: over.floor_mode.or(self.floor_mode),
+            floorplate: match (self.floorplate, over.floorplate) {
+                (Some(a), Some(b)) => Some(a.over(&b)),
+                (a, b) => b.or(a),
+            },
+            edge_strength: over.edge_strength.or(self.edge_strength),
+            edge_width_px: over.edge_width_px.or(self.edge_width_px),
+            threshold_strength: over.threshold_strength.or(self.threshold_strength),
+            structure_filter: over.structure_filter.or(self.structure_filter),
+            doorway_z: over.doorway_z.or(self.doorway_z),
+            stilt_min_slenderness: over.stilt_min_slenderness.or(self.stilt_min_slenderness),
+            stilt_max_base_area: over.stilt_max_base_area.or(self.stilt_max_base_area),
+            under_floor_tile_cap: over.under_floor_tile_cap.or(self.under_floor_tile_cap),
+            underfloor_plane: over.underfloor_plane.or(self.underfloor_plane),
         }
+    }
+
+    /// The floor-plate keys, from `[backdrop.floorplate]` and `[backdrop]`
+    /// together; a key set in both is refused.
+    fn floorplate_keys(&self) -> Result<FloorplateSpec, String> {
+        let table = self.floorplate.unwrap_or_default();
+        let both = |key: &str| {
+            Err(format!(
+                "[backdrop] {key} is set both in [backdrop] and in [backdrop.floorplate]: keep one"
+            ))
+        };
+        if table.edge_strength.is_some() && self.edge_strength.is_some() {
+            return both("edge_strength");
+        }
+        if table.edge_width_px.is_some() && self.edge_width_px.is_some() {
+            return both("edge_width_px");
+        }
+        if table.threshold_strength.is_some() && self.threshold_strength.is_some() {
+            return both("threshold_strength");
+        }
+        Ok(FloorplateSpec {
+            edge_strength: table.edge_strength.or(self.edge_strength),
+            edge_width_px: table.edge_width_px.or(self.edge_width_px),
+            threshold_strength: table.threshold_strength.or(self.threshold_strength),
+        })
     }
 
     /// Whether no key is set.
@@ -343,7 +508,13 @@ impl BackdropSpec {
         };
         let key = key.trim();
         let value = value.trim();
-        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        if key.is_empty()
+            || key.starts_with('.')
+            || key.ends_with('.')
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'.')
+        {
             return Err(format!("--backdrop {text}: {key:?} is not a key"));
         }
         if value.is_empty() {
@@ -398,6 +569,64 @@ pub struct Backdrop {
     pub lower_level_ceiling: f64,
     /// A cool (blue) shift of the lower-level context, 0 to 1 (0 = none).
     pub lower_level_cool: f64,
+    /// Where the painted floor comes from (`as_built` or `navmesh_flat`).
+    pub floor_mode: FloorMode,
+    /// The floor plate's edges and thresholds.
+    pub floorplate: Floorplate,
+    /// The structure filter: doorways and stilts.
+    pub structure: StructureFilter,
+    /// Most under-floor tiles a map may draw.
+    pub under_floor_tile_cap: u32,
+    /// The under-floor plane in the backdrop file itself (plane bit 3),
+    /// which needs an engine that reads it.
+    pub underfloor_plane: bool,
+}
+
+/// `[backdrop.floorplate]`, effective.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Floorplate {
+    /// How dark the plate's edge is drawn, 0 to 1.
+    pub edge_strength: f64,
+    /// The edge's width in pixels, 1 to [`MAX_EDGE_WIDTH_PX`].
+    pub edge_width_px: u32,
+    /// How strongly a threshold (a doorway's floor) is marked, 0 to 1.
+    pub threshold_strength: f64,
+}
+
+impl Default for Floorplate {
+    fn default() -> Self {
+        Floorplate {
+            edge_strength: DEFAULT_EDGE_STRENGTH,
+            edge_width_px: DEFAULT_EDGE_WIDTH_PX,
+            threshold_strength: DEFAULT_THRESHOLD_STRENGTH,
+        }
+    }
+}
+
+/// `structure_filter` and its keys, effective. The keys are read only
+/// with the filter on.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct StructureFilter {
+    pub on: bool,
+    /// Source units above the floor below which an opening counts as a
+    /// doorway.
+    pub doorway_z: f64,
+    /// Height over base width at which an upright piece counts as a
+    /// stilt.
+    pub stilt_min_slenderness: f64,
+    /// The largest footprint a stilt may have, source units squared.
+    pub stilt_max_base_area: f64,
+}
+
+impl Default for StructureFilter {
+    fn default() -> Self {
+        StructureFilter {
+            on: true,
+            doorway_z: DEFAULT_DOORWAY_Z,
+            stilt_min_slenderness: DEFAULT_STILT_MIN_SLENDERNESS,
+            stilt_max_base_area: DEFAULT_STILT_MAX_BASE_AREA,
+        }
+    }
 }
 
 /// What the map stage's key hashes: the fields of the first pass in their
@@ -433,6 +662,21 @@ impl fmt::Debug for Backdrop {
         if self.lower_level_cool != d.lower_level_cool {
             s.field("lower_level_cool", &self.lower_level_cool);
         }
+        if self.floor_mode != d.floor_mode {
+            s.field("floor_mode", &self.floor_mode);
+        }
+        if self.floorplate != d.floorplate {
+            s.field("floorplate", &self.floorplate);
+        }
+        if self.structure != d.structure {
+            s.field("structure", &self.structure);
+        }
+        if self.under_floor_tile_cap != d.under_floor_tile_cap {
+            s.field("under_floor_tile_cap", &self.under_floor_tile_cap);
+        }
+        if self.underfloor_plane != d.underfloor_plane {
+            s.field("underfloor_plane", &self.underfloor_plane);
+        }
         s.finish()
     }
 }
@@ -446,9 +690,9 @@ impl Default for Backdrop {
             fade_kerb_z: DEFAULT_FADE_KERB_Z,
             lower_level_dim: DEFAULT_LOWER_LEVEL_DIM,
             lower_level_desaturate: DEFAULT_LOWER_LEVEL_DESATURATE,
-            ambient_lift: 0.0,
-            shadow_floor: 0.0,
-            floor_calm: 0.0,
+            ambient_lift: DEFAULT_AMBIENT_LIFT,
+            shadow_floor: DEFAULT_SHADOW_FLOOR,
+            floor_calm: DEFAULT_FLOOR_CALM,
             clean_descriptions: true,
             extended_art: true,
             under_floor: true,
@@ -456,6 +700,11 @@ impl Default for Backdrop {
             lower_level_contrast: DEFAULT_LOWER_LEVEL_CONTRAST,
             lower_level_ceiling: DEFAULT_LOWER_LEVEL_CEILING,
             lower_level_cool: DEFAULT_LOWER_LEVEL_COOL,
+            floor_mode: FloorMode::NavmeshFlat,
+            floorplate: Floorplate::default(),
+            structure: StructureFilter::default(),
+            under_floor_tile_cap: DEFAULT_UNDER_FLOOR_TILE_CAP,
+            underfloor_plane: false,
         }
     }
 }
@@ -463,7 +712,35 @@ impl Default for Backdrop {
 impl Backdrop {
     /// The defaults with the table's keys laid over them, validated.
     pub fn from_spec(spec: &BackdropSpec) -> Result<Self, String> {
-        let d = Backdrop::default();
+        Self::from_spec_for(spec, false)
+    }
+
+    /// The backdrop profile of an exterior ([`Backdrop::default`]) or an
+    /// interior ([`Backdrop::interior`]).
+    pub fn profile(interior: bool) -> Backdrop {
+        if interior {
+            Backdrop::interior()
+        } else {
+            Backdrop::default()
+        }
+    }
+
+    /// The profile of an interior: the exterior's with the interior
+    /// lower-level tone.
+    pub fn interior() -> Backdrop {
+        Backdrop {
+            lower_level_desaturate: INTERIOR_LOWER_LEVEL_DESATURATE,
+            lower_level_ceiling: INTERIOR_LOWER_LEVEL_CEILING,
+            lower_level_contrast: INTERIOR_LOWER_LEVEL_CONTRAST,
+            lower_level_cool: INTERIOR_LOWER_LEVEL_COOL,
+            ..Backdrop::default()
+        }
+    }
+
+    /// [`Backdrop::from_spec`] over the profile of an interior or an
+    /// exterior ([`Backdrop::profile`]).
+    pub fn from_spec_for(spec: &BackdropSpec, interior: bool) -> Result<Self, String> {
+        let d = Backdrop::profile(interior);
         let b = Backdrop {
             chunk_size: spec.chunk_size.unwrap_or(d.chunk_size),
             ceiling_cut_z: match spec.ceiling_cut_z {
@@ -487,6 +764,29 @@ impl Backdrop {
             lower_level_contrast: spec.lower_level_contrast.unwrap_or(d.lower_level_contrast),
             lower_level_ceiling: spec.lower_level_ceiling.unwrap_or(d.lower_level_ceiling),
             lower_level_cool: spec.lower_level_cool.unwrap_or(d.lower_level_cool),
+            floor_mode: spec.floor_mode.unwrap_or(d.floor_mode),
+            floorplate: {
+                let keys = spec.floorplate_keys()?;
+                Floorplate {
+                    edge_strength: keys.edge_strength.unwrap_or(d.floorplate.edge_strength),
+                    edge_width_px: keys.edge_width_px.unwrap_or(d.floorplate.edge_width_px),
+                    threshold_strength: keys
+                        .threshold_strength
+                        .unwrap_or(d.floorplate.threshold_strength),
+                }
+            },
+            structure: StructureFilter {
+                on: spec.structure_filter.unwrap_or(d.structure.on),
+                doorway_z: spec.doorway_z.unwrap_or(d.structure.doorway_z),
+                stilt_min_slenderness: spec
+                    .stilt_min_slenderness
+                    .unwrap_or(d.structure.stilt_min_slenderness),
+                stilt_max_base_area: spec
+                    .stilt_max_base_area
+                    .unwrap_or(d.structure.stilt_max_base_area),
+            },
+            under_floor_tile_cap: spec.under_floor_tile_cap.unwrap_or(d.under_floor_tile_cap),
+            underfloor_plane: spec.underfloor_plane.unwrap_or(d.underfloor_plane),
         };
         b.validate()?;
         Ok(b)
@@ -536,6 +836,54 @@ impl Backdrop {
                 "above 0 and at most 1 (1 = off)",
             );
         }
+        let plate = self.floorplate;
+        for (key, value) in [
+            ("edge_strength", plate.edge_strength),
+            ("threshold_strength", plate.threshold_strength),
+        ] {
+            if !(value.is_finite() && (0.0..=1.0).contains(&value)) {
+                return bad(key, value, "0 to 1");
+            }
+        }
+        if !(1..=MAX_EDGE_WIDTH_PX).contains(&plate.edge_width_px) {
+            return Err(format!(
+                "[backdrop] edge_width_px = {}: expected 1 to {MAX_EDGE_WIDTH_PX} pixels",
+                plate.edge_width_px
+            ));
+        }
+        let st = self.structure;
+        if !(st.doorway_z.is_finite() && st.doorway_z > 0.0 && st.doorway_z <= 2_000.0) {
+            return bad(
+                "doorway_z",
+                st.doorway_z,
+                "above 0 and at most 2000 source units",
+            );
+        }
+        if !(st.stilt_min_slenderness.is_finite()
+            && (1.0..=100.0).contains(&st.stilt_min_slenderness))
+        {
+            return bad(
+                "stilt_min_slenderness",
+                st.stilt_min_slenderness,
+                "1 to 100 (height over base width)",
+            );
+        }
+        if !(st.stilt_max_base_area.is_finite()
+            && st.stilt_max_base_area > 0.0
+            && st.stilt_max_base_area <= 1_000_000.0)
+        {
+            return bad(
+                "stilt_max_base_area",
+                st.stilt_max_base_area,
+                "above 0 and at most 1000000 source units squared",
+            );
+        }
+        if self.under_floor_tile_cap > MAX_UNDER_FLOOR_TILE_CAP {
+            return Err(format!(
+                "[backdrop] under_floor_tile_cap = {}: expected 0 to {MAX_UNDER_FLOOR_TILE_CAP} tiles",
+                self.under_floor_tile_cap
+            ));
+        }
         Ok(())
     }
 
@@ -547,7 +895,7 @@ impl Backdrop {
     /// The report's lines (`## Target B`), for the pipeline stage that
     /// reports it.
     pub fn lines(&self) -> Vec<String> {
-        vec![
+        let mut lines = vec![
             format!(
                 "backdrop: chunk_size {}, ceiling_cut_z {}, fade {} (kerb {} units)",
                 self.chunk_size,
@@ -574,7 +922,25 @@ impl Backdrop {
                 self.lower_level_ceiling,
                 self.lower_level_cool
             ),
-        ]
+        ];
+        {
+            lines.push(format!(
+                "backdrop: floor_mode {}, floorplate edge_strength {} edge_width_px {} threshold_strength {}, \
+                 structure_filter {} (doorway_z {}, stilt_min_slenderness {}, stilt_max_base_area {}), \
+                 under_floor_tile_cap {}, underfloor_plane {}",
+                self.floor_mode.as_str(),
+                self.floorplate.edge_strength,
+                self.floorplate.edge_width_px,
+                self.floorplate.threshold_strength,
+                self.structure.on,
+                self.structure.doorway_z,
+                self.structure.stilt_min_slenderness,
+                self.structure.stilt_max_base_area,
+                self.under_floor_tile_cap,
+                self.underfloor_plane
+            ));
+        }
+        lines
     }
 }
 
@@ -716,9 +1082,15 @@ impl Default for Routes {
 impl Routes {
     /// The defaults with the table's keys laid over them, validated.
     pub fn from_spec(spec: &RoutesSpec) -> Result<Self, String> {
+        Self::from_spec_for(spec, false)
+    }
+
+    /// [`Routes::from_spec`] with `coherent_routes` defaulting to `on`
+    /// (the backdrop profile's default).
+    pub fn from_spec_for(spec: &RoutesSpec, on: bool) -> Result<Self, String> {
         let d = Routes::default();
         let r = Routes {
-            coherent_routes: spec.coherent_routes.unwrap_or(d.coherent_routes),
+            coherent_routes: spec.coherent_routes.unwrap_or(on),
             widen_hexes: spec.widen_hexes.unwrap_or(d.widen_hexes),
             max_crossings: spec.max_crossings.unwrap_or(d.max_crossings),
             min_crossing_spacing_hexes: spec
@@ -1052,9 +1424,10 @@ impl Resolved {
             (slice, _) => Some(slice.clone().unwrap_or_default().over(&inputs.backdrop_cli)),
         };
         let backdrop = match (render_target, table) {
-            (RenderTarget::Backdrop, table) => {
-                Some(Backdrop::from_spec(&table.unwrap_or_default())?)
-            }
+            (RenderTarget::Backdrop, table) => Some(Backdrop::from_spec_for(
+                &table.unwrap_or_default(),
+                inputs.slice.is_interior(),
+            )?),
             (RenderTarget::Tiles, Some(_)) => {
                 return Err(
                     "a [backdrop] table (or --backdrop) needs render_target = \"backdrop\" \
@@ -1068,7 +1441,12 @@ impl Resolved {
             render_target,
             backdrop,
             districts: Districts::from_slice(&inputs.slice)?,
-            routes: Routes::from_spec(&inputs.slice.routes.clone().unwrap_or_default())?,
+            // The backdrop profile plans coherent routes unless the table
+            // turns them off; the tile target keeps them off by default.
+            routes: Routes::from_spec_for(
+                &inputs.slice.routes.clone().unwrap_or_default(),
+                render_target == RenderTarget::Backdrop,
+            )?,
         })
     }
 
@@ -1085,7 +1463,7 @@ impl Resolved {
 /// while the target is `tiles` and the map has no districts, else every
 /// effective value in a fixed order.
 pub fn key_text(resolved: &Resolved) -> Option<String> {
-    (!resolved.is_default()).then(|| format!("target-b-3 {resolved:?}"))
+    (!resolved.is_default()).then(|| format!("target-b-4 {resolved:?}"))
 }
 
 /// Resolves and validates this run's slice's Target B settings (every
@@ -1146,9 +1524,10 @@ mod tests {
         assert_eq!(b.fade_kerb_z, 60.0);
         assert_eq!(b.lower_level_dim, 0.55);
         assert_eq!(b.lower_level_desaturate, 0.25);
+        // The backdrop profile's lighting.
         assert_eq!(
             (b.ambient_lift, b.shadow_floor, b.floor_calm),
-            (0.0, 0.0, 0.0)
+            (0.35, 0.2, 0.15)
         );
         assert!(b.clean_descriptions && b.extended_art);
         assert!(b.under_floor && b.local_floor_cut);
@@ -1157,9 +1536,21 @@ mod tests {
             format!("{b:?}"),
             "Backdrop { chunk_size: 256, ceiling_cut_z: Some(180.0), fade: true, \
              fade_kerb_z: 60.0, lower_level_dim: 0.55, lower_level_desaturate: 0.25, \
-             ambient_lift: 0.0, shadow_floor: 0.0, floor_calm: 0.0, \
+             ambient_lift: 0.35, shadow_floor: 0.2, floor_calm: 0.15, \
              clean_descriptions: true, extended_art: true }"
         );
+        // An interior's profile: the interior lower-level tone.
+        let i = Backdrop::from_spec_for(&BackdropSpec::default(), true).unwrap();
+        assert_eq!(
+            (
+                i.lower_level_desaturate,
+                i.lower_level_ceiling,
+                i.lower_level_contrast,
+                i.lower_level_cool
+            ),
+            (0.35, 0.5, 0.1, 0.3)
+        );
+        assert_eq!(i, Backdrop::interior());
         assert_eq!((b.lower_level_contrast, b.lower_level_ceiling), (0.0, 1.0));
         let plain = inputs(slice("").unwrap());
         let resolved = plain.target_b().unwrap();
@@ -1311,6 +1702,169 @@ mod tests {
                 .unwrap_err()
                 .contains("chunk_size")
         );
+    }
+
+    #[test]
+    fn floor_structure_and_under_floor_keys_parse_validate_and_key_only_when_set() {
+        let d = Backdrop::default();
+        assert_eq!(d.floor_mode, FloorMode::NavmeshFlat);
+        assert_eq!(
+            (
+                d.floorplate.edge_strength,
+                d.floorplate.edge_width_px,
+                d.floorplate.threshold_strength
+            ),
+            (0.32, 6, 0.22)
+        );
+        assert!(d.structure.on);
+        assert_eq!(
+            (
+                d.structure.doorway_z,
+                d.structure.stilt_min_slenderness,
+                d.structure.stilt_max_base_area
+            ),
+            (220.0, 3.0, 22_500.0)
+        );
+        assert_eq!(d.under_floor_tile_cap, 3000);
+        assert!(!d.underfloor_plane);
+        // The defaults add nothing to the key text; the report prints them.
+        assert!(!format!("{d:?}").contains("floor_mode"));
+        assert_eq!(d.lines().len(), 4);
+
+        let read = |text: &str| -> Result<Backdrop, String> {
+            let spec: BackdropSpec = toml::from_str(text).map_err(|e| e.to_string())?;
+            Backdrop::from_spec(&spec)
+        };
+        let b = read(
+            "floor_mode = \"navmesh_flat\"\nstructure_filter = true\ndoorway_z = 100\n\
+             stilt_min_slenderness = 6\nstilt_max_base_area = 2500\nunder_floor_tile_cap = 1200\n\
+             underfloor_plane = true\n[floorplate]\nedge_strength = 0.5\nedge_width_px = 2\n\
+             threshold_strength = 0.1\n",
+        )
+        .unwrap();
+        assert_eq!(b.floor_mode, FloorMode::NavmeshFlat);
+        assert_eq!(
+            b.floorplate,
+            Floorplate {
+                edge_strength: 0.5,
+                edge_width_px: 2,
+                threshold_strength: 0.1
+            }
+        );
+        assert_eq!(
+            b.structure,
+            StructureFilter {
+                on: true,
+                doorway_z: 100.0,
+                stilt_min_slenderness: 6.0,
+                stilt_max_base_area: 2500.0
+            }
+        );
+        assert_eq!((b.under_floor_tile_cap, b.underfloor_plane), (1200, true));
+        assert_eq!(b.lines().len(), 4);
+        assert!(b.lines()[3].contains("navmesh_flat"), "{:?}", b.lines());
+        // The plate's keys may stand in [backdrop] itself, not in both.
+        let flat = read("edge_strength = 0.6\nedge_width_px = 4\n").unwrap();
+        assert_eq!(
+            (flat.floorplate.edge_strength, flat.floorplate.edge_width_px),
+            (0.6, 4)
+        );
+        let twice = read("edge_strength = 0.6\n[floorplate]\nedge_strength = 0.4\n").unwrap_err();
+        assert!(
+            twice.contains("edge_strength") && twice.contains("keep one"),
+            "{twice}"
+        );
+        // The command line takes plain and dotted keys, merged key by key.
+        let cli = BackdropSpec::parse_assignment("floorplate.edge_width_px=5").unwrap();
+        let file: BackdropSpec = toml::from_str("[floorplate]\nedge_strength = 0.2\n").unwrap();
+        let both = Backdrop::from_spec(&file.over(&cli)).unwrap();
+        assert_eq!(
+            (both.floorplate.edge_strength, both.floorplate.edge_width_px),
+            (0.2, 5)
+        );
+        assert_eq!(
+            BackdropSpec::parse_assignment("floor_mode=navmesh_flat")
+                .unwrap()
+                .floor_mode,
+            Some(FloorMode::NavmeshFlat)
+        );
+        assert!(BackdropSpec::parse_assignment("floor_mode=flat").is_err());
+        assert!(BackdropSpec::parse_assignment(".edge_strength=1").is_err());
+        assert!(BackdropSpec::parse_assignment("floorplate.colour=1").is_err());
+        // Ranges.
+        let on = |text: &str| {
+            Backdrop::from_spec(&BackdropSpec::parse_assignment(text).unwrap()).map(|_| ())
+        };
+        for good in [
+            "edge_strength=0",
+            "edge_strength=1",
+            "edge_width_px=1",
+            "edge_width_px=16",
+            "threshold_strength=1",
+            "doorway_z=1",
+            "stilt_min_slenderness=1",
+            "stilt_max_base_area=1",
+            "under_floor_tile_cap=0",
+            "under_floor_tile_cap=16383",
+            "structure_filter=true",
+            "underfloor_plane=true",
+        ] {
+            assert!(on(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "edge_strength=1.5",
+            "edge_width_px=0",
+            "edge_width_px=17",
+            "threshold_strength=-0.1",
+            "doorway_z=0",
+            "doorway_z=3000",
+            "stilt_min_slenderness=0.5",
+            "stilt_max_base_area=0",
+            "under_floor_tile_cap=20000",
+        ] {
+            let error = on(bad).expect_err(bad);
+            assert!(error.starts_with("[backdrop] "), "{bad}: {error}");
+            assert!(
+                error.contains(bad.split('=').next().unwrap()),
+                "{bad}: {error} names the key"
+            );
+        }
+        // Each key changes the map stage's key; restating a default does not.
+        let key = |extra: &str| {
+            let r = inputs(
+                slice(&format!(
+                    "render_target = \"backdrop\"\n[backdrop]\n{extra}\n"
+                ))
+                .unwrap(),
+            )
+            .target_b()
+            .unwrap();
+            key_text(&r).expect("backdrop is hashed")
+        };
+        let base = key("");
+        assert_eq!(
+            base,
+            key(
+                "floor_mode = \"navmesh_flat\"\nedge_strength = 0.32\nedge_width_px = 6\n\
+                 threshold_strength = 0.22\nstructure_filter = true\ndoorway_z = 220\n\
+                 stilt_min_slenderness = 3\nstilt_max_base_area = 22500\n\
+                 under_floor_tile_cap = 3000\nunderfloor_plane = false"
+            )
+        );
+        for changed in [
+            "floor_mode = \"as_built\"",
+            "edge_strength = 0.4",
+            "edge_width_px = 4",
+            "threshold_strength = 0.3",
+            "structure_filter = false",
+            "doorway_z = 100",
+            "stilt_min_slenderness = 5",
+            "stilt_max_base_area = 1000",
+            "under_floor_tile_cap = 2000",
+            "underfloor_plane = true",
+        ] {
+            assert_ne!(base, key(changed), "{changed}");
+        }
     }
 
     #[test]
@@ -1498,12 +2052,15 @@ mod tests {
                 .unwrap();
             key_text(&r).expect("backdrop is hashed")
         };
-        let base = on("");
-        // Off: every other key is inert and the key text is empty.
+        // The backdrop profile plans routes: off by the table, every other
+        // key is inert and the key text the same.
+        let base = on("[routes]\ncoherent_routes = false\n");
+        let inert = "[routes]\ncoherent_routes = false\nwiden_hexes = 3\nmax_crossings = 2\n\
+                     clearance_cut_z = \"off\"\nprune_dead_ends = false\nroute_floor_lift = 0.2\n";
+        assert_eq!(base, on(inert));
+        assert_eq!(on(""), on("[routes]\ncoherent_routes = true\n"));
         let inert = "[routes]\nwiden_hexes = 3\nmax_crossings = 2\nclearance_cut_z = \"off\"\n\
                      prune_dead_ends = false\nroute_floor_lift = 0.2\n";
-        assert_eq!(base, on(inert));
-        assert_eq!(base, on("[routes]\ncoherent_routes = false\n"));
         let r = inputs(slice(inert).unwrap()).target_b().unwrap().routes;
         assert_eq!(r.key_text(), "");
         // On: it hashes, and each key changes the text.

@@ -172,95 +172,96 @@ fn the_defaults_change_no_key_and_no_byte_and_the_backdrop_builds() {
     assert!(error.contains("--render-target backdrop"), "{error}");
 }
 
-/// The layer files `scripts/target-b.sh` builds: Target B over the existing
-/// slice files, with the settings the comparison names.
+/// The layer files `scripts/target-b.sh` builds. The three of the third
+/// pass carry no Target B setting of their own: the backdrop profile's
+/// defaults (contracts 12.5), and they differ only in names, cells and the
+/// world's turn. The split Megaton layer keeps its own settings.
 #[test]
 fn the_target_b_layer_files_carry_the_comparison_settings() {
     use mojave_convert::layer::LayerSpec;
     use mojave_convert::readability::Readability;
-    use mojave_convert::target_b::{Backdrop, Cuts, Districts, Routes};
+    use mojave_convert::target_b::{Backdrop, Cuts, Districts};
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../slices/fo3");
     let load = |name: &str| LayerSpec::load(&dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
-    // (file, maps, units per hex, yaw, districts of the first map)
-    let cases: [(&str, usize, f64, f64, &[&str]); 3] = [
-        ("megaton-b.layer.toml", 4, 67.0, 90.0, &[]),
-        (
-            "megaton-b-split.layer.toml",
-            4,
-            56.0,
-            90.0,
-            &["megaton", "megaton2"],
-        ),
-        ("super-duper-mart-b.layer.toml", 2, 56.0, 0.0, &[]),
+    let profile = [
+        ("megaton-b.layer.toml", 4, 90.0),
+        ("super-duper-mart-b.layer.toml", 2, 0.0),
+        ("rivet-city-b.layer.toml", 4, 90.0),
     ];
-    for (file, maps, units, yaw, districts) in cases {
+    for (file, maps, yaw) in profile {
         let layer = load(file);
         assert_eq!(layer.maps.len(), maps, "{file}");
         for map in &layer.maps {
             let slice = &map.slice;
             assert_eq!(slice.render_target, Some(RenderTarget::Backdrop), "{file}");
-            let backdrop = Backdrop::from_spec(slice.backdrop.as_ref().expect("a table")).unwrap();
-            assert!(
-                backdrop.fade && backdrop.ceiling_cut_z == Some(180.0),
-                "{file}"
-            );
-            assert_eq!(backdrop.lower_level_dim, 0.55, "{file}");
-            assert!(backdrop.ambient_lift > 0.0, "{file}");
-            // Coherent routes: Megaton's single map only; every other key
-            // of [routes] stays at its default.
-            let routes =
-                Routes::from_spec(&slice.routes.clone().unwrap_or_default()).expect("routes");
-            assert_eq!(
-                routes.coherent_routes,
-                file == "megaton-b.layer.toml",
-                "{file}"
-            );
-            assert_eq!(
-                Routes {
-                    coherent_routes: false,
-                    ..routes
-                },
-                Routes::default(),
-                "{file}"
-            );
+            assert!(slice.backdrop.is_none() && slice.routes.is_none(), "{file}");
+            assert!(slice.entrance.is_none(), "{file}: the default entrance");
             let dials = Readability::from_spec(slice.readability.as_ref().unwrap()).unwrap();
-            // The Mart's car park keeps today's window (70 units per hex,
-            // not moved for the view border: its references all placed);
-            // the store is spread as the layer says.
-            let units = if slice.map_stem() == "sdmart" {
-                70.0
+            assert_eq!(dials.world_yaw_deg, yaw, "{file}");
+            assert!(dials.fit_view_border, "{file}");
+            let spec = slice.readability.as_ref().unwrap();
+            if slice.is_interior() {
+                // The profile's interior keys.
+                assert_eq!(spec.units_per_hex, Some(56.0), "{file}");
+                assert_eq!(slice.footprints, Some(true), "{file}");
+                assert_eq!(
+                    slice.navmesh_coverage.as_deref(),
+                    Some("share:0.5"),
+                    "{file}"
+                );
+                assert_eq!(
+                    Backdrop::from_spec_for(&BackdropSpec::default(), true).unwrap(),
+                    Backdrop::interior()
+                );
             } else {
-                units
-            };
-            assert_eq!(
-                (dials.units_per_hex, dials.world_yaw_deg),
-                (units, yaw),
-                "{file}"
-            );
-            if slice.map_stem() == "sdmart" {
-                assert!(!dials.fit_view_border, "{file}");
+                // An exterior is fitted to its focus area in the map stage.
+                assert_eq!(spec.units_per_hex, None, "{file}");
+                assert_eq!(slice.levels.as_deref(), Some("auto"), "{file}");
             }
-        }
-        let split = Districts::from_slice(&layer.maps[0].slice).unwrap();
-        match (districts.is_empty(), split) {
-            (true, None) => {}
-            (false, Some(split)) => {
-                assert_eq!(split.cuts, Cuts::Polygons, "{file}");
-                let stems: Vec<&str> = split.districts.iter().map(|d| d.map.as_str()).collect();
-                assert_eq!(stems, districts, "{file}");
-            }
-            (_, other) => panic!("{file}: districts {other:?}"),
-        }
-        for map in &layer.maps[1..] {
-            assert!(map.slice.districts.is_none(), "{file}");
+            assert!(slice.districts.is_none(), "{file}");
         }
     }
-    // Target A's layers carry none of it.
-    for file in ["megaton.layer.toml", "super-duper-mart.layer.toml"] {
-        for map in &load(file).maps {
-            assert!(map.slice.render_target.is_none() && map.slice.backdrop.is_none());
-            assert!(map.slice.readability.is_none(), "{file}");
+    // The files differ only in names, cells and the turn (and Megaton's
+    // optional [sim_options]).
+    let shape = |name: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let mut out = Vec::new();
+        for line in text.lines() {
+            if line.starts_with('#') || line.starts_with("[sim_options]") {
+                if line.starts_with("[sim_options]") {
+                    break;
+                }
+                continue;
+            }
+            let key = line.split('=').next().unwrap_or("").trim();
+            if ["slice", "interior"].contains(&key) {
+                out.push("source = ...".to_owned());
+            } else if ["name", "start", "map", "world_yaw_deg"].contains(&key) {
+                out.push(format!("{key} = ..."));
+            } else {
+                out.push(line.to_owned());
+            }
         }
-    }
+        while out.last().is_some_and(|l| l.trim().is_empty()) {
+            out.pop();
+        }
+        out
+    };
+    let megaton = shape("megaton-b.layer.toml");
+    assert_eq!(megaton, shape("rivet-city-b.layer.toml"));
+    // The Mart has two maps where the others have four: the same lines,
+    // two map entries fewer.
+    let mart = shape("super-duper-mart-b.layer.toml");
+    assert_eq!(megaton[..mart.len()], mart[..]);
+
+    // The split layer keeps its own settings and its districts.
+    let split = load("megaton-b-split.layer.toml");
+    let first = &split.maps[0].slice;
+    let districts = Districts::from_slice(first).unwrap().expect("districts");
+    assert_eq!(districts.cuts, Cuts::Polygons);
+    let stems: Vec<&str> = districts.districts.iter().map(|d| d.map.as_str()).collect();
+    assert_eq!(stems, ["megaton", "megaton2"]);
+    let dials = Readability::from_spec(first.readability.as_ref().unwrap()).unwrap();
+    assert_eq!((dials.units_per_hex, dials.world_yaw_deg), (56.0, 90.0));
 }

@@ -222,6 +222,9 @@ pub(crate) struct ElevationFootprints {
     pub hexes: BTreeSet<i32>,
     pub used: BTreeSet<String>,
     pub empty: BTreeSet<String>,
+    /// The hexes of each reference's own footprint (doors' hexes left
+    /// out), for its own approach (Target B).
+    pub by_reference: BTreeMap<String, BTreeSet<i32>>,
 }
 
 /// The footprints that apply to `placements` (doors' own hexes excepted).
@@ -234,6 +237,7 @@ pub(crate) fn elevation_footprints(
         hexes: BTreeSet::new(),
         used: BTreeSet::new(),
         empty: BTreeSet::new(),
+        by_reference: BTreeMap::new(),
     };
     if footprints.is_empty() {
         return out;
@@ -257,8 +261,9 @@ pub(crate) fn elevation_footprints(
         if hexes.is_empty() {
             out.empty.insert(reference.clone());
         }
-        out.hexes
-            .extend(hexes.into_iter().filter(|h| !doors.contains(h)));
+        let own: BTreeSet<i32> = hexes.into_iter().filter(|h| !doors.contains(h)).collect();
+        out.hexes.extend(own.iter().copied());
+        out.by_reference.insert(reference.clone(), own);
     }
     out
 }

@@ -8,7 +8,7 @@
 #   scripts/target-b.sh [--only NAME]... [--skip-engine] [--skip-frame-time]
 #                       [--base DIR] [--force] [--dry-run] [--out-root DIR]
 #                       [--engine FILE] [--quick]
-#                       [--v2] [--conf FILE] [--before-root DIR]
+#                       [--v2 | --v3] [--conf FILE] [--before-root DIR]
 #                       [--skip-interact] [--skip-sheets]
 #
 #   --only NAME        build only this variant (repeatable); default: all
@@ -30,12 +30,17 @@
 #                      definitions of scripts/tb/variants-v2.conf (the two
 #                      single-map layers only), out root out/target-b-v2,
 #                      before root out/target-b
+#   --v3               the third pass (see "The v3 pass" below): the v2 pass
+#                      over scripts/tb/variants-v3.conf (Megaton, the Mart and
+#                      Rivet City), out root out/target-b-v3, before root
+#                      out/target-b-v2
 #   --conf FILE        the definitions file (default scripts/tb/variants.conf;
-#                      --v2 sets variants-v2.conf)
-#   --before-root DIR  --v2: where the previous pass's builds are (default
-#                      out/target-b); the "before" column of the sheets
-#   --skip-interact    --v2: no scripted interaction scenarios
-#   --skip-sheets      --v2: no before/after frames and sheets
+#                      --v2 sets variants-v2.conf, --v3 variants-v3.conf)
+#   --before-root DIR  --v2, --v3: where the previous pass's builds are
+#                      (default out/target-b, with --v3 out/target-b-v2); the
+#                      "before" column of the sheets
+#   --skip-interact    --v2, --v3: no scripted interaction scenarios
+#   --skip-sheets      --v2, --v3: no before/after frames and sheets
 #
 # Per variant (never two at once):
 #   1. copy the warm base into <out-root>/<variant>: cache/ hard-linked
@@ -81,6 +86,23 @@
 #   scripts/target-b.sh --v2 --only mart-target-b --skip-engine
 #   scripts/target-b.sh --v2 --dry-run          # print every command
 #
+# The v3 pass (--v3) is the v2 pass over three layers: megaton-target-b-single,
+# mart-target-b and rivet-city-b, into out/target-b-v3, with out/target-b-v2 as
+# the "before" root. Rivet City has no earlier build: its sheet has one column,
+# and its warm base is out/target-b-v3/work-rivet (a Target B build made by hand
+# for the layer; a missing base builds cold, from nothing, which takes long).
+# It writes megaton-v3.png, mart-v3.png and rivet-city-v3.png (rows: the `shot`
+# lines of variants-v3.conf) and summary.md: the v2 summary and, per layer, the
+# floor mode and structure filter lines of map-report.md, the under-floor tiles
+# against the cap, the interaction report counts and the play commands of all
+# three layers (the classic static camera). The summary's provenance line is
+# computed when the summary is written; after committing, rewrite only that line:
+#
+#   scripts/target-b.sh --v3                        # the whole pass
+#   scripts/target-b.sh --v3 --only rivet-city-b    # one layer
+#   scripts/target-b.sh --v3 --dry-run              # print every command
+#   python3 -I scripts/tb/summarise.py --refresh-provenance --root out/target-b-v3
+#
 # Install paths: the environment, else the git-ignored gate.env at the repo
 # root (one KEY=value per line, no quoting needed):
 #   FO3_DIR    a Fallout 3 install (required, except with --dry-run)
@@ -106,7 +128,9 @@ out_root_given=0
 engine_arg=
 conf_arg=
 before_root=out/target-b
+before_given=0
 v2=0
+v3=0
 skip_interact=0
 skip_sheets=0
 
@@ -121,17 +145,22 @@ while [ "$#" -gt 0 ]; do
         --quick) quick=1; shift ;;
         --out-root) [ "$#" -ge 2 ] || { echo "error: --out-root needs a directory" >&2; exit 2; }; out_root=$2; out_root_given=1; shift 2 ;;
         --v2) v2=1; shift ;;
+        --v3) v3=1; v2=1; shift ;;
         --conf) [ "$#" -ge 2 ] || { echo "error: --conf needs a file" >&2; exit 2; }; conf_arg=$2; shift 2 ;;
-        --before-root) [ "$#" -ge 2 ] || { echo "error: --before-root needs a directory" >&2; exit 2; }; before_root=$2; shift 2 ;;
+        --before-root) [ "$#" -ge 2 ] || { echo "error: --before-root needs a directory" >&2; exit 2; }; before_root=$2; before_given=1; shift 2 ;;
         --skip-interact) skip_interact=1; shift ;;
         --skip-sheets) skip_sheets=1; shift ;;
         --engine) [ "$#" -ge 2 ] || { echo "error: --engine needs a file" >&2; exit 2; }; engine_arg=$2; shift 2 ;;
-        -h | --help) sed -n '2,95p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,113p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "error: unknown option $1 (try --help)" >&2; exit 2 ;;
     esac
 done
 
-if [ "$v2" = 1 ]; then
+if [ "$v3" = 1 ]; then
+    [ -n "$conf_arg" ] || conf_arg=scripts/tb/variants-v3.conf
+    [ "$out_root_given" = 1 ] || out_root=out/target-b-v3
+    [ "$before_given" = 1 ] || before_root=out/target-b-v2
+elif [ "$v2" = 1 ]; then
     [ -n "$conf_arg" ] || conf_arg=scripts/tb/variants-v2.conf
     [ "$out_root_given" = 1 ] || out_root=out/target-b-v2
 fi
@@ -207,10 +236,12 @@ fi
 now() { date +%s.%N; }
 
 # v2: what this run is built from, taken before anything is built.
-if [ "$v2" = 1 ]; then
+if [ "$v2" = 1 ] && [ "$v3" = 0 ]; then
     run python3 -I "$TB/v2.py" provenance --out "$out_root/tb-provenance.json" --converter "$AB_BIN"
 fi
 
+v3_words=()
+if [ "$v3" = 1 ]; then v3_words=(--v3 --converter "$AB_BIN"); fi
 ft_flags=()
 if [ "$quick" = 1 ]; then ft_flags=(--cuts 2 --reps 1 --paths reference); fi
 
@@ -221,7 +252,18 @@ while IFS=$'\t' read -r name group layer base target args; do
     selected "$name" || continue
     dir="$out_root/$name"
     [ -n "$base_override" ] && base=$base_override
-    base=$(abs "$base")
+    # base "-": no warm base (a cold build); with --v3 a base that is not
+    # there is built cold too.
+    cold=0
+    if [ "$base" = "-" ]; then
+        cold=1
+    else
+        base=$(abs "$base")
+        if [ "$v3" = 1 ] && [ ! -d "$base" ]; then
+            echo "note: $name: base ${base#"$ROOT"/} is not there: a cold build (every stage runs)" >&2
+            cold=1
+        fi
+    fi
     layer_file=$(abs "$layer")
     groups_touched+=("$group")
     extra=()
@@ -244,14 +286,16 @@ while IFS=$'\t' read -r name group layer base target args; do
 
     # 1. The warm copy. A half-made copy (no tb-copied) is thrown away.
     if [ "$force" = 1 ] || [ ! -f "$dir/tb-copied" ]; then
-        if [ ! -d "$base" ] && [ "$dry" = 0 ]; then
+        if [ "$cold" = 0 ] && [ ! -d "$base" ] && [ "$dry" = 0 ]; then
             echo "warning: $name: base ${base#"$ROOT"/} is not a directory (run the plain conversion there first): skipped" >&2
             failed+=("$name (no base)")
             continue
         fi
         run rm -rf "$dir"
         run mkdir -p "$dir"
-        if [ "$dry" = 1 ]; then
+        if [ "$cold" = 1 ]; then
+            say "$name: no warm base: a cold build"
+        elif [ "$dry" = 1 ]; then
             printf '+ copy %q into %q (cache/ hard-linked, map key unlinked)\n' "$base" "$dir"
         else
             for entry in "$base"/*; do
@@ -329,13 +373,15 @@ if [ "$v2" = 1 ]; then
     if [ "$skip_engine" = 0 ] && [ "$skip_sheets" = 0 ]; then
         only_words=()
         for name in ${only[@]+"${only[@]}"}; do only_words+=(--only "$name"); done
-        run python3 -I "$TB/v2.py" shots --root "$out_root" --before-root "$before_root" --converter "$AB_BIN" --engine "$ENGINE" ${only_words[@]+"${only_words[@]}"} || failed+=("before/after frames")
-        run python3 -I "$TB/v2.py" sheets --root "$out_root" --converter "$AB_BIN" || failed+=("before/after sheets")
+        run python3 -I "$TB/v2.py" shots ${conf_words[@]+"${conf_words[@]}"} --root "$out_root" --before-root "$before_root" --converter "$AB_BIN" --engine "$ENGINE" ${only_words[@]+"${only_words[@]}"} || failed+=("before/after frames")
+        run python3 -I "$TB/v2.py" sheets ${conf_words[@]+"${conf_words[@]}"} --root "$out_root" --converter "$AB_BIN" || failed+=("before/after sheets")
     fi
     if [ "$dry" = 0 ]; then
-        python3 -I "$TB/summarise.py" --conf "$conf_arg" --v2 --before-root "$before_root" --root "$out_root" --engine "$ENGINE" --f2 "$F2_DIR"
+        python3 -I "$TB/summarise.py" --conf "$conf_arg" --v2 ${v3_words[@]+"${v3_words[@]}"} --before-root "$before_root" --root "$out_root" --engine "$ENGINE" --f2 "$F2_DIR"
     else
-        printf '+ python3 -I %q --conf %q --v2 --before-root %q --root %q --engine %q --f2 %q\n' "$TB/summarise.py" "$conf_arg" "$before_root" "$out_root" "$ENGINE" "$F2_DIR"
+        printf '+ python3 -I %q --conf %q --v2' "$TB/summarise.py" "$conf_arg"
+        printf ' %q' ${v3_words[@]+"${v3_words[@]}"} --before-root "$before_root" --root "$out_root" --engine "$ENGINE" --f2 "$F2_DIR"
+        printf '\n'
     fi
 else
     for group in $(printf '%s\n' ${groups_touched[@]+"${groups_touched[@]}"} | sort -u); do

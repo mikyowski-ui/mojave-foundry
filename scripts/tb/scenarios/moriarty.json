@@ -13,9 +13,9 @@
       "wait": 2
     },
     {
-      "name": "recentre beside the bar",
+      "name": "recentre beside Colin Moriarty at the bar",
       "do": "recentre",
-      "hex": 18899
+      "near": "editor:ColinMoriartyRef"
     },
     {
       "name": "talk to Colin Moriarty (click)",

@@ -403,6 +403,7 @@ pub(crate) fn build(input: &BuildInput) -> Result<Built, BuildError> {
         catalogue: options.catalogue.clone(),
         close_unreached: options.close_unreached,
         prune_dead_end_stairs: false,
+        ..LayerOptions::default()
     };
     let layer = LayerInput {
         layer_id: input.layer_id,
@@ -827,6 +828,12 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 .collect()
         })
         .collect();
+    // Each distinct one (not a ground tile) with the squares that draw it,
+    // first seen first, and the stem of the map that names it first; then
+    // the layer-wide cap (crate::under_cap).
+    let mut fresh: Vec<(&[u8], usize)> = Vec::new();
+    let mut fresh_stem: Vec<&str> = Vec::new();
+    let mut fresh_at: BTreeMap<&[u8], usize> = BTreeMap::new();
     for (m, plan) in plans.iter().enumerate() {
         for (e, elevation) in plan.elevations.iter().enumerate() {
             let (Some(used), Some(under)) = (
@@ -839,17 +846,49 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             ) else {
                 continue;
             };
-            for (tile, used) in under.tiles.iter().zip(used) {
-                if *used && seen_tiles.insert(tile.as_slice()) {
-                    tile_labels.push(if several_maps {
-                        format!("{} under-floor tiles", plan.stem)
-                    } else {
-                        "under-floor tiles".to_owned()
-                    });
+            let mut squares = vec![0usize; under.tiles.len()];
+            for (square, value) in under.squares.iter().enumerate() {
+                if elevation.blank_squares.as_ref().is_some_and(|b| b[square]) {
+                    continue;
+                }
+                if let Some(tile) = under.tile_of(*value).filter(|t| *t < squares.len()) {
+                    squares[tile] += 1;
+                }
+            }
+            for ((tile, used), n) in under.tiles.iter().zip(used).zip(squares) {
+                if !*used || seen_tiles.contains(tile.as_slice()) {
+                    continue;
+                }
+                match fresh_at.get(tile.as_slice()) {
+                    Some(&k) => fresh[k].1 += n,
+                    None => {
+                        fresh_at.insert(tile.as_slice(), fresh.len());
+                        fresh.push((tile.as_slice(), n));
+                        fresh_stem.push(plan.stem.as_str());
+                    }
                 }
             }
         }
     }
+    let any_under = under_used.iter().flatten().any(Option::is_some);
+    let under_free = FID_INDEX_CAP
+        .saturating_sub(builder.lists.art_base[&ART_TILES] + tile_pad + tile_labels.len());
+    let capped = crate::under_cap::cap_tiles(
+        &fresh,
+        options.under_floor_tile_cap,
+        under_free,
+        options.under_floor_palette.as_deref(),
+    );
+    for tile in &capped.kept {
+        seen_tiles.insert(tile);
+        let stem = fresh_stem[fresh_at[tile]];
+        tile_labels.push(if several_maps {
+            format!("{stem} under-floor tiles")
+        } else {
+            "under-floor tiles".to_owned()
+        });
+    }
+    let under_cap_report = any_under.then(|| capped.report.clone());
     tile_labels.extend(std::iter::repeat_n("ground tiles".to_owned(), tile_pad));
     new_labels.entry(ART_TILES).or_default().extend(tile_labels);
     new_labels
@@ -918,7 +957,9 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 .as_ref()
                 .and_then(|b| b.under_floor.as_ref());
             per.push(match (under, &under_used[m][e]) {
-                (Some(under), Some(used)) => Some(builder.add_under_tiles(&under.tiles, used)?),
+                (Some(under), Some(used)) => {
+                    Some(builder.add_under_tiles(&under.tiles, used, &capped.remap)?)
+                }
                 _ => None,
             });
         }
@@ -1923,6 +1964,26 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 skipped_on_objects: plan.elevations.iter().map(|e| e.walls_on_objects).sum(),
                 opened_for_approach: plan.elevations.iter().map(|e| e.opened_for_approach).sum(),
                 unreachable: unreachable_after_links(plan, reach.as_ref().map(|r| &r[m][..])),
+                moved_for_reach: plan
+                    .elevations
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(e, el)| {
+                        el.moved_for_reach.iter().map(move |(r, from, to)| {
+                            format!("{r} on elevation {e} hex {from} to {to}")
+                        })
+                    })
+                    .collect(),
+                reached_elsewhere: plan
+                    .elevations
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(e, el)| {
+                        el.reached_elsewhere
+                            .iter()
+                            .map(move |(r, h)| format!("{r} on elevation {e} hex {h}"))
+                    })
+                    .collect(),
                 elevations: plan
                     .elevations
                     .iter()
@@ -1945,6 +2006,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     .len(),
                 under_floor_new: under_index[m].iter().flatten().map(|(_, new)| new).sum(),
                 under_floor_squares: under_squares,
+                under_floor_cap: under_cap_report.clone(),
             });
         }
         let district = plan

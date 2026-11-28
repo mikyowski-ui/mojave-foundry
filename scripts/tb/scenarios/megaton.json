@@ -6,6 +6,11 @@
   "pause_at_start": true,
   "steps": [
     {
+      "name": "go beside Lucas Simms (setup: the entrance is the town's default one, by the crater)",
+      "do": "recentre",
+      "near": "editor:LucasSimmsRef"
+    },
+    {
       "name": "talk to Lucas Simms (click)",
       "do": "click",
       "target": "editor:LucasSimmsRef",

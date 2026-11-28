@@ -39,6 +39,12 @@
 //! map screen space ([`GroundImage`]) instead of deduplicating: the ground
 //! of a painted backdrop (`docs/contracts.md` section 12).
 //!
+//! **Painted extras.** [`build_ground_image_painted`] takes everything a
+//! painted backdrop's ground needs ([`GroundPaint`]): the walkway tone, the
+//! land flattened against the elevation's floor reference (the slicer's
+//! `NavmeshFlat` mode), and the floorplate's kerbs, the same shade the
+//! painted statics give their floor.
+//!
 //! **Routes and fade floors.** [`build_ground_image_routed`] lays the
 //! coherent routes' walkway tone ([`GroundRoute`], `foundry_render::Walkway`)
 //! over the ground image, the same tone the painted statics give their
@@ -100,7 +106,7 @@ mod tests;
 
 use std::time::{Duration, Instant};
 
-use foundry_render::{Calibration, Projection, Tone};
+use foundry_render::{Calibration, FloorReference, Floorplate, FloorplateShade, Projection, Tone};
 use mir::{GroundSampler, MapWindow, Mir};
 use quantize::{Dither, PaletteMap};
 use vault_formats::geometry::HexGrid;
@@ -144,6 +150,35 @@ impl GroundRoute<'_> {
         Ok(())
     }
 }
+
+/// What a painted backdrop's ground image takes on besides the land
+/// ([`build_ground_image_painted`]), as plain data. The default changes
+/// nothing: [`build_ground_image_from`] exactly.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GroundPaint<'a> {
+    /// The coherent routes' walkway tone ([`GroundRoute`]).
+    pub route: Option<&'a GroundRoute<'a>>,
+    /// Flattened floorplates (`map_slicer::FloorMode::NavmeshFlat`): the
+    /// elevation's floor reference, the same one the slicer was given. Each
+    /// pixel then shows the land point that the oblique projection puts
+    /// there once the land is lowered by the reference under it: where the
+    /// land is the walkable floor (the reference follows it) that is the
+    /// point on the plane under the pixel, as without it; where the land
+    /// lies below the reference (under a deck) it sinks down the screen,
+    /// behind the painted floor; above it (a hill beyond the navmesh's
+    /// reach, when the reference has no far field) it rises. Found by
+    /// fixed-point iteration from the plane point ([`FLATTEN_ITERATIONS`]
+    /// steps at most, stopping once a step moves under a quarter unit).
+    /// The relief keeps the land's own normal.
+    pub flatten: Option<&'a FloorReference>,
+    /// The floorplate's kerbs and threshold frames
+    /// (`foundry_render::FloorplateShade`), on every drawn pixel after the
+    /// walkway tone: the same shade the painted statics give their floor.
+    pub floorplate: Option<&'a Floorplate>,
+}
+
+/// Most fixed-point steps of [`GroundPaint::flatten`] per pixel.
+pub const FLATTEN_ITERATIONS: usize = 6;
 
 /// Width of a floor tile in pixels.
 pub const TILE_WIDTH: u32 = 80;
@@ -660,7 +695,7 @@ pub fn build_ground_from(
         map,
         overlays,
         options,
-        None,
+        &GroundPaint::default(),
     )?;
     let Evaluated {
         land,
@@ -837,6 +872,38 @@ pub fn build_ground_image_routed(
     options: &TerrainOptions,
     route: Option<&GroundRoute>,
 ) -> Result<GroundImage, TerrainError> {
+    build_ground_image_painted(
+        source,
+        window,
+        sampler,
+        projection,
+        calibration,
+        map,
+        overlays,
+        options,
+        &GroundPaint {
+            route,
+            ..GroundPaint::default()
+        },
+    )
+}
+
+/// [`build_ground_image_from`] with everything a painted backdrop's ground
+/// takes on ([`GroundPaint`]): the walkway tone, the flattened land and the
+/// floorplate. `GroundPaint::default()` is [`build_ground_image_from`]
+/// exactly.
+#[allow(clippy::too_many_arguments)]
+pub fn build_ground_image_painted(
+    source: &dyn LandSource,
+    window: &MapWindow,
+    sampler: &GroundSampler,
+    projection: &Projection,
+    calibration: &Calibration,
+    map: &PaletteMap,
+    overlays: &[Overlay],
+    options: &TerrainOptions,
+    paint: &GroundPaint,
+) -> Result<GroundImage, TerrainError> {
     let evaluated = evaluate(
         source,
         window,
@@ -846,7 +913,7 @@ pub fn build_ground_image_routed(
         map,
         overlays,
         options,
-        route,
+        paint,
     )?;
     let (origin, width, height) = Ground::bounds();
     let (w, h) = (i64::from(width), i64::from(height));
@@ -937,9 +1004,35 @@ fn evaluate(
     map: &PaletteMap,
     overlays: &[Overlay],
     options: &TerrainOptions,
-    route: Option<&GroundRoute>,
+    paint: &GroundPaint,
 ) -> Result<Evaluated, TerrainError> {
     options.validate()?;
+    let route = paint.route;
+    if let Some(reference) = paint.flatten {
+        reference
+            .validate()
+            .map_err(|reason| TerrainError::InvalidOption {
+                key: "flatten",
+                reason,
+            })?;
+    }
+    if let Some(plate) = paint.floorplate {
+        plate
+            .validate()
+            .map_err(|reason| TerrainError::InvalidOption {
+                key: "floorplate",
+                reason,
+            })?;
+    }
+    let plate = paint
+        .floorplate
+        .filter(|p| !p.is_identity())
+        .map(FloorplateShade::new);
+    let flatten = paint.flatten.map(|reference| Flatten {
+        reference,
+        up: projection.screen_vectors()[2].map(f64::from),
+        storey: f64::from(projection.storey_units()),
+    });
     for (index, overlay) in overlays.iter().enumerate() {
         let expected = u64::from(overlay.width) * u64::from(overlay.height) * 4;
         if overlay.rgba.len() as u64 != expected {
@@ -1004,6 +1097,8 @@ fn evaluate(
                 options.blank_without_land,
                 options.tone.filter(|t| !t.is_identity()),
                 walkway.as_ref(),
+                flatten.as_ref(),
+                plate.as_ref(),
             )
         },
     );
@@ -1036,6 +1131,44 @@ fn evaluate(
         load_time,
         evaluate_time,
     })
+}
+
+/// The flattened land of [`GroundPaint::flatten`].
+struct Flatten<'a> {
+    reference: &'a FloorReference,
+    /// The screen vector of one storey up.
+    up: [f64; 2],
+    storey: f64,
+}
+
+impl Flatten<'_> {
+    /// The land point a pixel centre `q` shows: the point `p` with
+    /// `screen(p) + e(p) · up = q`, `e` its land height above the
+    /// reference in storeys (crate notes on [`GroundPaint::flatten`]).
+    fn land_point(
+        &self,
+        geometry: &terrain::Geometry,
+        sampler: &GroundSampler,
+        q: [f64; 2],
+    ) -> [f64; 2] {
+        let mut p = geometry.source(q);
+        for _ in 0..FLATTEN_ITERATIONS {
+            let Some(h) = sampler.height(p[0] as f32, p[1] as f32) else {
+                break;
+            };
+            let e = (f64::from(h) - self.reference.height_f64(p[0], p[1])) / self.storey;
+            let next = geometry.source([q[0] - e * self.up[0], q[1] - e * self.up[1]]);
+            let moved = ((next[0] - p[0]).powi(2) + (next[1] - p[1]).powi(2)).sqrt();
+            if !(next[0].is_finite() && next[1].is_finite()) {
+                break;
+            }
+            p = next;
+            if moved < 0.25 {
+                break;
+            }
+        }
+        p
+    }
 }
 
 /// Points every blank square at the library's all-zero tile, adding it
@@ -1078,6 +1211,8 @@ fn evaluate_square(
     blank_without_land: bool,
     tone: Option<Tone>,
     walkway: Option<&foundry_render::Walkway>,
+    flatten: Option<&Flatten>,
+    plate: Option<&FloorplateShade>,
 ) -> Result<SquareTile, TerrainError> {
     let corner = grid
         .square_corner(square, false)
@@ -1110,7 +1245,11 @@ fn evaluate_square(
             if grid.pick_square(point, false) != Some(square) {
                 continue;
             }
-            let [x, y] = geometry.source([f64::from(point[0]) + 0.5, f64::from(point[1]) + 0.5]);
+            let centre = [f64::from(point[0]) + 0.5, f64::from(point[1]) + 0.5];
+            let [x, y] = match flatten {
+                Some(f) => f.land_point(geometry, sampler, centre),
+                None => geometry.source(centre),
+            };
             let sample = land.ground(scratch, sampler, geometry, shading, x, y);
             fallback += u64::from(sample.fallback);
             missing += u64::from(sample.missing);
@@ -1177,6 +1316,13 @@ fn evaluate_square(
             let ground = geometry.source([f64::from(point[0]) + 0.5, f64::from(point[1]) + 0.5]);
             if let Some(toned) = w.apply_rgb(rgb8, w.weight(own, ground)) {
                 rgba[at..at + 3].copy_from_slice(&toned);
+            }
+        }
+        if let Some(shade) = plate {
+            let rgb8 = [rgba[at], rgba[at + 1], rgba[at + 2]];
+            let q = [f64::from(point[0]) + 0.5, f64::from(point[1]) + 0.5];
+            if let Some(shaded) = shade.apply_rgb(rgb8, q) {
+                rgba[at..at + 3].copy_from_slice(&shaded);
             }
         }
     }

@@ -979,6 +979,21 @@ fn run_once(
         sampler
     };
     let floor_z = interior.map(|i| i.floor_z);
+    // Target B's flattened floor: an object stands on the floor reference
+    // under its own `(x, y)` (the `flat` module, "Objects").
+    let flat_floor = config
+        .backdrop
+        .as_ref()
+        .and_then(|b| b.floor_mode.reference());
+    let floor_of = |r: &Reference| -> Option<f32> {
+        match flat_floor {
+            Some(f) => {
+                let [x, y, _] = r.transform.position;
+                Some(f.height(x, y))
+            }
+            None => floor_z,
+        }
+    };
     let mut indoor = interior.map(InteriorStats::new);
     // The declutter pass (the `declutter` module), when it is on.
     let decision = config.declutter.as_ref().zip(prepared.decision.as_ref());
@@ -1233,7 +1248,7 @@ fn run_once(
                     if floor_index.is_none() {
                         skip(skipped, r, SkipReason::AboveCut);
                         demote(report, classes[i].kind());
-                    } else if standing_on(projection, window, sampler, floor_z, r).is_none() {
+                    } else if standing_on(projection, window, sampler, floor_of(r), r).is_none() {
                         skip(skipped, r, SkipReason::OutsideMap);
                         demote(report, classes[i].kind());
                     } else {
@@ -1361,7 +1376,7 @@ fn run_once(
                 let model = model_of(r);
                 let vertical = key.stretch.map(|_| key.vertical(config));
                 let Some((ground, offset, ground_z)) =
-                    standing_scaled(projection, window, sampler, floor_z, r, vertical)
+                    standing_scaled(projection, window, sampler, floor_of(r), r, vertical)
                 else {
                     skip(&mut skipped, r, SkipReason::OutsideMap);
                     demote(&mut report, class.kind());

@@ -1872,3 +1872,148 @@ fn a_fade_floor_over_the_cap_merges_and_reports_the_error() {
         Err(TerrainError::LibraryCap(0))
     ));
 }
+
+fn build_painted(world: &World, options: &TerrainOptions, paint: &GroundPaint) -> GroundImage {
+    build_ground_image_painted(
+        &world.land,
+        &window(),
+        &world.sampler,
+        &projection(),
+        &Calibration::default(),
+        &palette_map(),
+        &[],
+        options,
+        paint,
+    )
+    .expect("painted image")
+}
+
+#[test]
+fn the_flattened_ground_follows_the_land_s_height_above_the_reference() {
+    let world = gradient_world();
+    let undithered = TerrainOptions {
+        dither_strength: 0.0,
+        relief: 0.0,
+        ..options()
+    };
+    let plain = build_image(&world, &[], &undithered);
+    // Nothing to paint: the plain image; a reference on the land: too.
+    assert_eq!(
+        build_painted(&world, &undithered, &GroundPaint::default()).indexed,
+        plain.indexed
+    );
+    let on_land = foundry_render::FloorReference::constant(0.0);
+    let level = build_painted(
+        &world,
+        &undithered,
+        &GroundPaint {
+            flatten: Some(&on_land),
+            ..GroundPaint::default()
+        },
+    );
+    assert_eq!(level.indexed, plain.indexed);
+    // The land one storey above the reference rises 96 pixels: pixel q of
+    // the flattened image shows what pixel q + 96 down shows on the plane.
+    let below = foundry_render::FloorReference::constant(-projection().storey_units());
+    let raised = build_painted(
+        &world,
+        &undithered,
+        &GroundPaint {
+            flatten: Some(&below),
+            ..GroundPaint::default()
+        },
+    );
+    let index = |image: &GroundImage, x: i64, y: i64| {
+        let i = (y - i64::from(image.origin[1])) * i64::from(image.width)
+            + (x - i64::from(image.origin[0]));
+        image.indexed[i as usize]
+    };
+    let centre = HexGrid::default().hex_center(100 * 200 + 100).unwrap();
+    let (mut same, mut total) = (0, 0);
+    for dy in (-200..200).step_by(7) {
+        for dx in (-300..300).step_by(11) {
+            let (x, y) = (centre[0] + dx, centre[1] + dy);
+            total += 1;
+            same += usize::from(index(&raised, x, y) == index(&plain, x, y + 96));
+        }
+    }
+    assert!(same * 100 >= total * 95, "{same} of {total}");
+    assert_ne!(raised.indexed, plain.indexed);
+}
+
+#[test]
+fn the_ground_image_takes_the_floorplate_s_kerbs() {
+    let world = flat_world([120, 110, 100]);
+    let plain = build_image(&world, &[], &options());
+    let grid = HexGrid::default();
+    // A block of walkable hexes around the map's middle.
+    let walkable: Vec<i32> = (90..110)
+        .flat_map(|r| (90..110).map(move |c| r * 200 + c))
+        .collect();
+    let plate = foundry_render::Floorplate {
+        walkable_hexes: walkable,
+        ..foundry_render::Floorplate::default()
+    };
+    let plated = build_painted(
+        &world,
+        &options(),
+        &GroundPaint {
+            floorplate: Some(&plate),
+            ..GroundPaint::default()
+        },
+    );
+    let palette = Palette::parse(&quantize::fixture::synthetic_palette()).unwrap();
+    let rgba = palette.rgba8();
+    let luma = |i: u8| {
+        let [r, g, b, _] = rgba[usize::from(i)];
+        0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)
+    };
+    let mean = |image: &GroundImage, hex: i32, dx0: i64| {
+        let c = grid.hex_center(hex).unwrap();
+        let (mut sum, mut n) = (0.0, 0.0);
+        for dy in -3..=3 {
+            for dx in dx0 - 3..=dx0 + 3 {
+                let i = (c[1] + dy - i64::from(image.origin[1])) * i64::from(image.width)
+                    + (c[0] + dx - i64::from(image.origin[0]));
+                sum += luma(image.indexed[i as usize]);
+                n += 1.0;
+            }
+        }
+        sum / n
+    };
+    // Deep inside and far outside: untouched.
+    assert_eq!(
+        mean(&plated, 100 * 200 + 100, 0),
+        mean(&plain, 100 * 200 + 100, 0)
+    );
+    assert_eq!(
+        mean(&plated, 150 * 200 + 150, 0),
+        mean(&plain, 150 * 200 + 150, 0)
+    );
+    // The last walkable row: darker towards its outer edge (row 110 lies
+    // 16 to 32 pixels east on screen).
+    let edge = 109 * 200 + 100;
+    assert!(mean(&plated, edge, 14) < mean(&plain, edge, 14) - 3.0);
+    // Bad dials are refused.
+    let bad = foundry_render::Floorplate {
+        edge_width_px: 0.0,
+        ..plate.clone()
+    };
+    assert!(
+        build_ground_image_painted(
+            &world.land,
+            &window(),
+            &world.sampler,
+            &projection(),
+            &Calibration::default(),
+            &palette_map(),
+            &[],
+            &options(),
+            &GroundPaint {
+                floorplate: Some(&bad),
+                ..GroundPaint::default()
+            },
+        )
+        .is_err()
+    );
+}

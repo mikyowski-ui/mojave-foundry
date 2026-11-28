@@ -194,6 +194,39 @@ pub fn decorative_items(
         .collect()
 }
 
+/// The references of `references` (form keys) a decorative-item rule would
+/// prune that are part of the game after all, and so stay: the reference
+/// itself or its base is named by the logic of what the map places
+/// (`named`: [`mir::NamingFacts::named_by_present`] over the map's
+/// references and their bases), or its base is flagged a quest item
+/// (`quest_items`: [`mir::Records::quest_item_forms`]). A base that only
+/// some unrelated script names (a workbench elsewhere, a far-off line)
+/// keeps nothing.
+pub fn kept_by_present_logic(
+    items: &BTreeSet<String>,
+    references: &[mir::Reference],
+    named: &BTreeSet<mir::FormKey>,
+    quest_items: &BTreeSet<mir::FormKey>,
+) -> BTreeSet<String> {
+    references
+        .iter()
+        .filter(|r| items.contains(&r.form.to_string()))
+        .filter(|r| {
+            named.contains(&r.form) || named.contains(&r.base) || quest_items.contains(&r.base)
+        })
+        .map(|r| r.form.to_string())
+        .collect()
+}
+
+/// The forms a map's references stand for in [`kept_by_present_logic`]:
+/// each reference and its base.
+pub fn present_forms(references: &[mir::Reference]) -> BTreeSet<mir::FormKey> {
+    references
+        .iter()
+        .flat_map(|r| [r.form.clone(), r.base.clone()])
+        .collect()
+}
+
 /// One class's tone curve in `[tone]`; unset fields keep the profile's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -743,6 +776,41 @@ mod tests {
         let refs = vec![cup.clone(), misc(0x12, "MISC"), misc(0x13, "WEAP")];
         let set = decorative_items(&rule, &refs, &referenced, |_| facts(0, 0.1));
         assert_eq!(set, ["fallout3.esm:000012".to_owned()].into());
+    }
+
+    #[test]
+    fn only_the_present_logic_or_a_quest_flag_keeps_a_cheap_item() {
+        let can = misc(0x20, "MISC");
+        let mut id = misc(0x21, "MISC");
+        id.base = mir::FormKey::new("fallout3.esm", 0x9001);
+        let mut flagged = misc(0x22, "MISC");
+        flagged.base = mir::FormKey::new("fallout3.esm", 0x9002);
+        let named_ref = misc(0x23, "MISC");
+        let refs = vec![can.clone(), id.clone(), flagged.clone(), named_ref.clone()];
+        let items: BTreeSet<String> = refs.iter().map(|r| r.form.to_string()).collect();
+        // The ID's base is named by something present, the fourth
+        // reference itself is, the third base is a quest item; the can's
+        // base (the same as the fourth's) is named by nothing present.
+        let named: BTreeSet<mir::FormKey> = [id.base.clone(), named_ref.form.clone()].into();
+        let quest: BTreeSet<mir::FormKey> = [flagged.base.clone()].into();
+        let kept = kept_by_present_logic(&items, &refs, &named, &quest);
+        assert_eq!(
+            kept,
+            [
+                id.form.to_string(),
+                flagged.form.to_string(),
+                named_ref.form.to_string()
+            ]
+            .into()
+        );
+        assert!(!kept.contains(&can.form.to_string()));
+        // Nothing named, nothing flagged: nothing kept.
+        assert!(
+            kept_by_present_logic(&items, &refs, &BTreeSet::new(), &BTreeSet::new()).is_empty()
+        );
+        // Present forms are each reference and its base.
+        let present = present_forms(&[id.clone()]);
+        assert_eq!(present, [id.form.clone(), id.base.clone()].into());
     }
 
     #[test]

@@ -55,6 +55,90 @@ pub(crate) fn slicer_config(
     }
 }
 
+/// The floor reference of one painted elevation (`[backdrop] floor_mode =
+/// "navmesh_flat"`, contracts 12.4 "Flattened floors"): the smooth field of
+/// its walkable navmesh triangles (`foundry_render::FloorReference`), the
+/// band's floor (`fallback`) far from them; on an exterior's ground level
+/// the terrain (`far`) is the far height instead.
+pub(crate) fn floor_reference(
+    triangles: &[[[f32; 3]; 3]],
+    fallback: Option<f32>,
+    far: Option<&mir::GroundSampler>,
+) -> map_slicer::FloorReference {
+    let options = map_slicer::FloorReferenceOptions {
+        fallback,
+        ..map_slicer::FloorReferenceOptions::default()
+    };
+    match far {
+        Some(sampler) => {
+            map_slicer::FloorReference::from_triangles_with(triangles, &options, &|x, y| {
+                sampler.height(x, y)
+            })
+        }
+        None => map_slicer::FloorReference::from_triangles(triangles, &options),
+    }
+}
+
+/// The structural filter of one painted elevation (`[backdrop]
+/// structure_filter`, contracts 12.4): the table's dials over the
+/// slicer's defaults, `upper` the floor fields of the elevations above.
+/// `None` with the filter off.
+pub(crate) fn structure(
+    settings: &Backdrop,
+    upper: Vec<map_slicer::FloorField>,
+) -> Option<map_slicer::StructureFilter> {
+    let st = settings.structure;
+    st.on.then(|| map_slicer::StructureFilter {
+        doorway_z: st.doorway_z as f32,
+        min_slenderness: st.stilt_min_slenderness as f32,
+        max_base_area: st.stilt_max_base_area as f32,
+        upper_floor_fields: upper,
+        ..map_slicer::StructureFilter::default()
+    })
+}
+
+/// The floorplate of one painted elevation (`[backdrop.floorplate]`,
+/// contracts 12.4): its walkable hexes and thresholds with the table's
+/// dials. `None` when every strength is 0.
+pub(crate) fn floorplate(
+    settings: &Backdrop,
+    walkable_hexes: Vec<i32>,
+    threshold_hexes: Vec<i32>,
+) -> Option<map_slicer::Floorplate> {
+    let f = settings.floorplate;
+    (f.edge_strength > 0.0 || f.threshold_strength > 0.0).then(|| map_slicer::Floorplate {
+        walkable_hexes,
+        threshold_hexes,
+        edge_strength: (f.edge_strength as f32).min(0.8),
+        edge_width_px: f.edge_width_px as f32,
+        threshold_strength: (f.threshold_strength as f32).min(0.8),
+    })
+}
+
+/// The references a quest or a script makes the player activate or names
+/// (`mir::RefReason::QuestTarget` and `Script`): an activator, talking
+/// activator or furniture named only by a package or by ownership is not
+/// among them (contracts 12.4, "Interaction").
+pub(crate) fn activation_named(mir: &mir::Mir) -> BTreeSet<mir::FormKey> {
+    let Ok(records) = mir.records() else {
+        return BTreeSet::new();
+    };
+    records
+        .ref_referrals()
+        .map(|all| {
+            all.into_iter()
+                .filter(|r| {
+                    matches!(
+                        r.reason,
+                        mir::RefReason::QuestTarget | mir::RefReason::Script
+                    )
+                })
+                .map(|r| r.reference)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Cell side (source units) of the local floor field ([`floor_field`]).
 pub(crate) const FLOOR_FIELD_CELL: f32 = 64.0;
 
@@ -269,14 +353,19 @@ pub(crate) const SCRIPTED_KINDS: [&str; 3] = ["ACTI", "TACT", "FURN"];
 /// 12.4, "Interaction"). `interactive` is the builder's set so far (the
 /// declutter pass's protected references, `BuildOptions::interactive`);
 /// the result adds every reference of `references` whose base kind is in
-/// [`INTERACTIVE_KINDS`], or in [`SCRIPTED_KINDS`] with a base script or
-/// already in `interactive`. `usable` is the references of the result that
-/// are placed as scenery and can be used: terminals, and the scripted or
-/// named activators, talking activators and furniture.
+/// [`INTERACTIVE_KINDS`], or in [`SCRIPTED_KINDS`] with a base script (one
+/// the sim attaches to the written object) or named by a quest or a script
+/// (`activation`, [`activation_named`]). An activator, talking activator or
+/// furniture without either is painted, even when the declutter pass kept
+/// it for a package or an owner (a bed or chair an AI package names).
+/// `usable` is the references of the result that are placed as scenery and
+/// can be used: terminals, and the kept activators, talking activators and
+/// furniture.
 pub(crate) fn interaction(
     mir: &mir::Mir,
     references: &[mir::Reference],
     interactive: &BTreeSet<String>,
+    activation: &BTreeSet<mir::FormKey>,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>), ConvertError> {
     let records = mir.records().map_err(stage)?;
     let mut all = interactive.clone();
@@ -284,7 +373,10 @@ pub(crate) fn interaction(
     for r in references {
         let key = r.form.to_string();
         let kind = r.base_kind.as_deref().unwrap_or("");
-        let named = interactive.contains(&key);
+        let named = activation.contains(&r.form);
+        if SCRIPTED_KINDS.contains(&kind) {
+            all.remove(&key);
+        }
         let scripted = || {
             records
                 .base_object(&r.base)
@@ -364,6 +456,8 @@ pub(crate) fn options(settings: &Backdrop) -> backdrop::Options {
         lower_ceiling: settings.lower_level_ceiling as f32,
         lower_contrast: settings.lower_level_contrast as f32,
         lower_cool: settings.lower_level_cool as f32,
+        // Plane bit 3: off unless asked for (the pinned engine refuses it).
+        underfloor_plane: settings.underfloor_plane,
         ..backdrop::Options::default()
     }
 }
@@ -707,6 +801,54 @@ pub(crate) struct Painted {
     pub(crate) elevation: u8,
     pub(crate) ground: Option<backdrop::Planes>,
     pub(crate) statics: Option<backdrop::Planes>,
+    /// What lies under the statics (`backdrop::ElevationInput::under_floor`):
+    /// [`under_floor_planes`].
+    pub(crate) under_floor: Option<backdrop::Planes>,
+}
+
+/// The under-floor plane of one painted elevation (contracts 12.4, "The
+/// under-floor plane"): on the statics' canvas, the slicer's floor-only
+/// plane where it paints, the ground image elsewhere; depth and fade 0.
+/// `None` without a floor-only plane. The composer keeps it under upright
+/// pixels only, and writes it only with `underfloor_plane` on.
+pub(crate) fn under_floor_planes(
+    ground: Option<&map_terrain::GroundImage>,
+    statics: &map_slicer::BackdropStatics,
+) -> Option<backdrop::Planes> {
+    let under = statics.under_floor.as_ref()?;
+    let (w, h) = (statics.width as i64, statics.height as i64);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut colour = vec![0u8; (w * h) as usize];
+    let sample = |origin: [i32; 2], width: u32, height: u32, pixels: &[u8], x: i64, y: i64| {
+        let (u, v) = (x - i64::from(origin[0]), y - i64::from(origin[1]));
+        (u >= 0 && v >= 0 && u < i64::from(width) && v < i64::from(height))
+            .then(|| pixels[(v * i64::from(width) + u) as usize])
+            .filter(|c| *c != 0)
+    };
+    for row in 0..h {
+        for col in 0..w {
+            let (x, y) = (
+                i64::from(statics.origin[0]) + col,
+                i64::from(statics.origin[1]) + row,
+            );
+            let c = sample(under.origin, under.width, under.height, &under.colour, x, y)
+                .or_else(|| {
+                    ground.and_then(|g| sample(g.origin, g.width, g.height, &g.indexed, x, y))
+                })
+                .unwrap_or(0);
+            colour[(row * w + col) as usize] = c;
+        }
+    }
+    colour.iter().any(|c| *c != 0).then(|| backdrop::Planes {
+        origin: statics.origin,
+        width: statics.width,
+        height: statics.height,
+        colour,
+        depth: Vec::new(),
+        fade: Vec::new(),
+    })
 }
 
 /// The finished planes of a map's elevations, by elevation (`None` where
@@ -750,6 +892,7 @@ pub(crate) fn compose(
             ground: e.ground.as_ref(),
             statics: e.statics.as_ref(),
             lower,
+            under_floor: e.under_floor.as_ref(),
         };
         let done = backdrop::compose(&input, table.as_ref(), &options)
             .map_err(|err| stage(format!("{stem}: {err}")))?;
@@ -767,6 +910,7 @@ pub(crate) fn compose(
             ground: e.ground.as_ref(),
             statics: e.statics.as_ref(),
             lower,
+            under_floor: e.under_floor.as_ref(),
         });
     }
     let report = backdrop::compose_and_write(layer, stem, palette_file, &inputs, &options)

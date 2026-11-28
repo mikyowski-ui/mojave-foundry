@@ -502,6 +502,31 @@ enum Probe {
         #[arg(long)]
         from: Option<i32>,
     },
+    /// Decode a written map's backdrop and dump each elevation's planes
+    /// (colour, depth, fade) as raw files into DUMP, for pixel checks.
+    Backdrop {
+        /// The mod layer directory (the one holding vault-mod.toml).
+        layer: PathBuf,
+        /// The map's file name under maps/.
+        map: String,
+        /// Where the planes go.
+        dump: PathBuf,
+        /// A color.pal: also write the display palette and the tables.
+        #[arg(long)]
+        palette: Option<PathBuf>,
+        /// A lower-level tone `dim,desaturate,ceiling,contrast,cool` to
+        /// write the composer's table of (repeatable; needs --palette).
+        #[arg(long)]
+        tone: Vec<String>,
+    },
+    /// The decorative-item rule's keep decisions on a finished output
+    /// directory (its MIR and map-placements.json): per map, the cheap
+    /// items kept by the earlier rule (any script names the base) and by
+    /// the present rule (the logic of what the map places names it).
+    Items {
+        /// The output directory (holding mir/ and map-placements.json).
+        out: PathBuf,
+    },
     /// Read a map of a written mod layer and report what a walker can
     /// reach from its entry hex, with waypoints to every exit.
     Walk {
@@ -777,6 +802,14 @@ fn run(cli: Cli) -> Result<(), String> {
             json,
             from,
         }) => mojave_convert::picks::picks(&f2, &layer, &map, json, from),
+        Command::Probe(Probe::Items { out }) => probe::items(&out),
+        Command::Probe(Probe::Backdrop {
+            layer,
+            map,
+            dump,
+            palette,
+            tone,
+        }) => probe::backdrop(&layer, &map, &dump, palette.as_deref(), &tone),
         Command::Probe(Probe::Walk {
             layer,
             map,

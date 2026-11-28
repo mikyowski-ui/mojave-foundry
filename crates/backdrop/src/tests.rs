@@ -58,6 +58,7 @@ fn ground_statics_and_lower_context_compose_in_order() {
         ground: Some(&g),
         statics: Some(&s),
         lower: Some(&lower),
+        under_floor: None,
     };
     let done = compose(&input, Some(&table), &Options::default())
         .unwrap()
@@ -103,6 +104,7 @@ fn nothing_painted_is_no_backdrop_even_with_context() {
         ground: Some(&empty),
         statics: None,
         lower: Some(&lower),
+        under_floor: None,
     };
     assert_eq!(
         compose(&input, Some(&table), &Options::default()).unwrap(),
@@ -159,6 +161,7 @@ fn the_dim_table_keeps_reserved_entries_and_never_targets_them() {
         ground: Some(&g),
         statics: None,
         lower: None,
+        under_floor: None,
     };
     assert!(compose(&input, None, &options).is_err());
     let options = Options {
@@ -227,6 +230,7 @@ fn written_elevations_read_back_as_composed() {
         ground: Some(&g0),
         statics: Some(&s0),
         lower: None,
+        under_floor: None,
     };
     let e0 = compose(&base, None, &Options::default()).unwrap().unwrap();
     let s1 = rect([150, 380], 100, 60, 120, 16000, 1);
@@ -235,6 +239,7 @@ fn written_elevations_read_back_as_composed() {
         ground: None,
         statics: Some(&s1),
         lower: Some(&e0.planes),
+        under_floor: None,
     };
     let e1 = compose(&upper, Some(&table), &Options::default())
         .unwrap()
@@ -320,6 +325,7 @@ fn map_screen_space_maps_to_the_record_origin_exactly() {
         ground: Some(&g),
         statics: Some(&statics),
         lower: None,
+        under_floor: None,
     };
     let mut layer = layer();
     let report = compose_and_write(
@@ -379,6 +385,7 @@ fn bad_input_is_refused() {
         ground: Some(&good),
         statics: None,
         lower: None,
+        under_floor: None,
     };
     let mut layer = layer();
     let options = Options::default();
@@ -412,6 +419,7 @@ fn bad_input_is_refused() {
             ground,
             statics,
             lower: None,
+            under_floor: None,
         };
         assert!(matches!(
             compose_and_write(&mut layer, "m", &palette_file, &[input], &options),
@@ -426,6 +434,7 @@ fn bad_input_is_refused() {
         ground: Some(&left),
         statics: Some(&right),
         lower: None,
+        under_floor: None,
     };
     assert!(compose_and_write(&mut layer, "m", &palette_file, &[input], &options).is_err());
     assert!(layer.files().is_empty());
@@ -436,12 +445,14 @@ fn bad_input_is_refused() {
         ground: Some(&empty),
         statics: None,
         lower: None,
+        under_floor: None,
     };
     let good_input = ElevationInput {
         elevation: 0,
         ground: Some(&good),
         statics: None,
         lower: None,
+        under_floor: None,
     };
     let report = compose_and_write(
         &mut layer,
@@ -556,10 +567,137 @@ fn a_lightness_ceiling_presses_bright_greys_down_and_keeps_dark_ones() {
         ground: Some(&g),
         statics: None,
         lower: None,
+        under_floor: None,
     };
     let options = Options {
         lower_ceiling: 1.2,
         ..Options::default()
     };
     assert!(compose(&input, None, &options).is_err());
+}
+
+/// The under-floor plane (module notes): composed under upright pixels
+/// only, cropped with the rest; with the option off nothing of it is
+/// written and the files are today's; with it on, plane bit 3 reads back.
+#[test]
+fn the_under_floor_plane_is_composed_under_upright_pixels_and_written_only_on_request() {
+    let table = lower_table(&palette(), 0.55, 0.25).unwrap();
+    let g = ground([100, 100], 40, 20, 40);
+    // A wall over the right half of the ground (fades), one past it.
+    let s = rect([120, 100], 30, 20, 50, 20101, 1);
+    let lower = ground([90, 100], 70, 30, 60);
+    // The floor under the wall, wider than everything.
+    let under = ground([80, 90], 100, 50, 33);
+    let input = ElevationInput {
+        elevation: 1,
+        ground: Some(&g),
+        statics: Some(&s),
+        lower: Some(&lower),
+        under_floor: Some(&under),
+    };
+    let done = compose(&input, Some(&table), &Options::default())
+        .unwrap()
+        .unwrap();
+    let p = &done.planes;
+    // The crop is that of the planes, not of the under-floor input.
+    assert_eq!(p.origin, [90, 100]);
+    assert_eq!((p.width, p.height), (70, 30));
+    assert_eq!(done.under_floor.len(), p.colour.len());
+    let under_at = |q: [i32; 2]| {
+        let i = (q[1] - p.origin[1]) as usize * p.width as usize + (q[0] - p.origin[0]) as usize;
+        done.under_floor[i]
+    };
+    // Under the wall: the floor colour; under the ground (depth 0), the
+    // lower context and nothing: 0.
+    assert_eq!(under_at([125, 105]), 33);
+    assert_eq!(under_at([145, 119]), 33);
+    assert_eq!(under_at([105, 105]), 0);
+    assert_eq!(under_at([95, 125]), 0);
+    assert_eq!(done.under_floor_pixels, 30 * 20);
+    // Without the input: empty, everything else equal.
+    let plain = compose(
+        &ElevationInput {
+            under_floor: None,
+            ..input
+        },
+        Some(&table),
+        &Options::default(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(plain.under_floor.is_empty());
+    assert_eq!(plain.planes, done.planes);
+    // Depth or fade on the under-floor input is refused.
+    let mut bad = under.clone();
+    bad.depth = vec![1; bad.colour.len()];
+    assert!(
+        compose(
+            &ElevationInput {
+                under_floor: Some(&bad),
+                ..input
+            },
+            Some(&table),
+            &Options::default()
+        )
+        .is_err()
+    );
+
+    // Written: off (default) gives exactly the bytes of no under-floor.
+    let palette_file = synthetic_palette();
+    let write = |under: Option<&Planes>, options: &Options| {
+        let mut layer = layer();
+        let report = compose_and_write(
+            &mut layer,
+            "Room",
+            &palette_file,
+            &[ElevationInput {
+                elevation: 0,
+                ground: Some(&g),
+                statics: Some(&s),
+                lower: None,
+                under_floor: under,
+            }],
+            options,
+        )
+        .unwrap();
+        (layer, report)
+    };
+    let (today, today_report) = write(None, &Options::default());
+    let (off, off_report) = write(Some(&under), &Options::default());
+    assert_eq!(off.files(), today.files());
+    assert!(!off_report.elevations[0].under_floor_written);
+    assert_eq!(off_report.elevations[0].under_floor_pixels, 600);
+    assert_eq!(off_report.elevations[0].under_floor_bytes, 0);
+    assert!(off_report.to_markdown().contains("not written"));
+    assert!(!today_report.to_markdown().contains("under-floor"));
+    // On: plane bit 3, read back with emit's own decoder.
+    let on_options = Options {
+        underfloor_plane: true,
+        ..Options::default()
+    };
+    let (on, on_report) = write(Some(&under), &on_options);
+    let e = &on_report.elevations[0];
+    assert!(e.under_floor_written);
+    assert_eq!(e.under_floor_written_pixels, 600);
+    assert!(e.under_floor_bytes > 0);
+    let files = on.files();
+    assert!(BackdropIndex::parse(&files["maps/room.bkd"]).is_err());
+    let read = emit::backdrop::parse_index(&files["maps/room.bkd"]).unwrap();
+    assert_eq!(read.under_floor, vec![0]);
+    let record = read.index.elevation(0).unwrap();
+    let mut seen = 0;
+    for row in 0..record.chunks[1] {
+        for column in 0..record.chunks[0] {
+            if let Some(bytes) = files.get(&chunk_path("room", 0, column, row)) {
+                let chunk = emit::backdrop::parse_chunk(bytes, &read, 0).unwrap();
+                seen += chunk
+                    .under_floor
+                    .unwrap()
+                    .iter()
+                    .filter(|u| **u == 33)
+                    .count();
+            }
+        }
+    }
+    assert_eq!(seen, 600);
 }

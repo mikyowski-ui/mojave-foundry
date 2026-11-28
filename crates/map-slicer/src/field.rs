@@ -41,7 +41,8 @@ pub struct FloorField {
     pub heights: Vec<f32>,
     /// How far outside the walkable triangles (source units) the nearest
     /// walkable height still holds. Informational once built: the fill is
-    /// done by [`FloorField::from_triangles`] and [`FloorField::with_reach`].
+    /// done by [`FloorField::from_triangles`] and
+    /// [`FloorField::from_triangles_with_reach`].
     pub reach: f32,
     /// The height beyond `reach` and off the grid: the elevation band's
     /// floor Z. `None`: no field there (the reference's own ground).

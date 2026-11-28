@@ -325,12 +325,15 @@ def run_shots(conf, root, before_root, only, converter, engine, runner=None):
     """Every shot of the conf in both columns; JSON of what exists."""
     frames = os.path.join(root, "sheet-frames")
     results = []
+    columns_of = {x["name"]: x.get("columns", COLUMNS) for x in conf.sheets}
     scratch = tempfile.mkdtemp(prefix="tb-shot-", dir=os.environ.get("TMPDIR") or None)
     try:
         for shot in conf.shots:
             if only and shot["variant"] not in only:
                 continue
             for column, base in (("before", before_root), ("after", root)):
+                if column not in columns_of.get(shot["sheet"], COLUMNS):
+                    continue
                 destination = os.path.join(frames, shot["sheet"], "%s-%s.png" % (shot["id"], column))
                 if os.path.exists(destination):
                     os.remove(destination)
@@ -389,9 +392,9 @@ def contact_arguments(conf, sheet, root, results):
     for shot in conf.shots:
         if shot["sheet"] != sheet["name"]:
             continue
-        for column in COLUMNS:
+        for column in sheet.get("columns", COLUMNS):
             found = by.get((sheet["name"], shot["id"], column))
-            label = "%s | %s" % (column, shot["label"])
+            label = "%s | %s" % (column, shot["label"]) if len(sheet.get("columns", COLUMNS)) > 1 else shot["label"]
             if found and found["file"] and os.path.isfile(os.path.join(root, found["file"])):
                 path = os.path.join(root, found["file"])
             else:
@@ -416,10 +419,11 @@ def run_sheets(conf, root, converter, runner=None):
         if not pictures:
             continue
         output = os.path.join(root, sheet["file"])
-        command = [converter, "contact", "--out", output, "--title", title, "--columns", "2",
+        width = len(sheet.get("columns", COLUMNS))
+        command = [converter, "contact", "--out", output, "--title", title, "--columns", str(width),
                    "--cell", "640x480"] + pictures
         done = runner(command)[0] if runner else subprocess.call(command)
-        print("sheets: %s (%d rows x 2 columns, exit %d)" % (sheet["file"], len(pictures) // 2, done))
+        print("sheets: %s (%d rows x %d columns, exit %d)" % (sheet["file"], len(pictures) // width, width, done))
         code = code or done
     return code
 

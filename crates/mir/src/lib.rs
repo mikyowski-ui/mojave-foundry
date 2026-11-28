@@ -101,6 +101,7 @@ mod index;
 mod landscape;
 mod logic;
 mod model;
+mod naming;
 mod paths;
 mod reader;
 mod report;
@@ -134,6 +135,10 @@ pub use model::{
     NavDoorLinkDoc, NavExternalLinkDoc, NavTriangleDoc, NavmeshDoc, PartRole, PluginEntry,
     PrimitiveDoc, PrimitiveShape, RECORDS_REVISION, RawStore, RefFlags, RefGroup, RefKind,
     Reference, SCHEMA_VERSION, SkeletonInfo, Slice, TeleportDoc, TextureInfo, Transform, cell_of,
+};
+pub use naming::{
+    GET_IS_ID, GET_IS_REFERENCE, NamingCondition, NamingFacts, PresentNames, QUEST_ITEM_FLAG,
+    QUEST_ITEM_KINDS,
 };
 pub use paths::{
     FormKey, MESH_ROOT, TEXTURE_ROOT, creature_model_path, form_file_stem, normalize_mesh_path,

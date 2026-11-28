@@ -31,6 +31,8 @@
 mod calibration;
 mod cpu;
 mod error;
+mod floor_reference;
+mod floorplate;
 mod gpu;
 mod lighting;
 mod prepare;
@@ -43,6 +45,8 @@ mod walkway;
 pub use calibration::Calibration;
 pub use cpu::CpuRenderer;
 pub use error::RenderError;
+pub use floor_reference::{FloorReference, FloorReferenceOptions, MAX_REFERENCE_NODES};
+pub use floorplate::{Floorplate, FloorplateEffect, FloorplateShade, KERNEL_SPACINGS};
 pub use gpu::{GPU_TOLERANCE, GpuRenderer, GpuTolerance};
 pub use lighting::{Lighting, Surface};
 pub use prepare::{MAX_SAMPLES, MAX_WINDOW_SIDE};

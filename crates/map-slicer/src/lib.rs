@@ -217,6 +217,7 @@ mod declutter;
 pub mod engine_view;
 mod error;
 mod field;
+mod flat;
 mod floor;
 mod furniture;
 mod hex;
@@ -228,14 +229,15 @@ mod render;
 mod report;
 mod slice;
 mod strips;
+mod structure;
 
 #[cfg(test)]
 mod tests;
 
 pub use classify::{Class, ClassKind, Footprint, MeshFacts, SkipReason, classify, masked_share};
 pub use config::{
-    BackdropConfig, Budget, BudgetLadder, FLAT_FILL_SPAN, SlicerConfig, WireRule, adds,
-    blends_onto_scene, fills_flat, is_bare_shape, multiplies,
+    BackdropConfig, Budget, BudgetLadder, FLAT_FILL_SPAN, SKIRT_MAX_RGB, SlicerConfig, WireRule,
+    adds, blends_onto_scene, fills_flat, is_bare_shape, is_shadow_skirt, multiplies,
 };
 pub use declutter::{
     ClutterRules, Cutaway, DecalMode, DeclutterProfile, DensityRule, DoorStub, OverhangRule,
@@ -243,6 +245,8 @@ pub use declutter::{
 };
 pub use error::SliceError;
 pub use field::{FloorField, MAX_FIELD_CELLS, RouteTone};
+pub use flat::FloorMode;
+pub use foundry_render::{FloorReference, FloorReferenceOptions, Floorplate};
 pub use furniture::{FurnitureChoice, FurnitureRule, FurnitureStats};
 pub use interior::InteriorSlice;
 pub use render::{Assets, MirAssets};
@@ -252,6 +256,7 @@ pub use report::{
     LandmarkStats, Spread, StripStats,
 };
 pub use slice::{estimate, estimate_with, slice_statics, slice_with};
+pub use structure::{StructureClass, StructureFilter, StructureStats};
 
 /// The art lists the slicer fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -463,6 +468,10 @@ pub struct BackdropStats {
     /// Bare shapes left out ([`BackdropConfig::drop_bare_shapes`]), once
     /// per painted reference that held one.
     pub bare_shapes: usize,
+    /// Shadow skirts left out ([`BackdropConfig::drop_shadow_skirts`]):
+    /// painted references that held one, and the shapes.
+    pub shadow_skirt_references: usize,
+    pub shadow_skirts: usize,
     /// Triangles split for the local floor's cut
     /// ([`BackdropConfig::floor_field`], the corridor clearance).
     pub field_splits: usize,
@@ -471,4 +480,21 @@ pub struct BackdropStats {
     pub corridor_faded_pixels: u64,
     /// Floor pixels the route tone touched (lifted or calmed).
     pub route_toned_pixels: u64,
+    /// [`BackdropConfig::floor_mode`] `NavmeshFlat`: references painted
+    /// flattened, and triangles split along the floor reference's lattice
+    /// so the warp is exact on each part.
+    pub flattened_references: usize,
+    pub warp_splits: usize,
+    /// [`BackdropConfig::floorplate`]: floor-scene pixels over walkable
+    /// hexes standing above the plane (raised to upright geometry) and
+    /// paint sunk below it (dropped: the floorplate is opaque).
+    pub raised_floor_pixels: u64,
+    pub sunk_pixels: u64,
+    /// Flattened: visible pixels more than `FLAT_SINK_Z` under the plane
+    /// anywhere, dropped (a fascia or a wall foot over lower ground).
+    pub below_plane_pixels: u64,
+    /// Floor pixels the kerb or the threshold frame changed.
+    pub kerb_pixels: u64,
+    /// [`BackdropConfig::structure`]: what the structural filter did.
+    pub structure: Option<StructureStats>,
 }

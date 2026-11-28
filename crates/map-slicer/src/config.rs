@@ -348,6 +348,27 @@ pub struct BackdropConfig {
     /// opens the shell. On by default (a Target B fix: the white kerb strip
     /// along a shop front); Target A never reads it.
     pub drop_bare_shapes: bool,
+    /// Leave out shadow skirts ([`is_shadow_skirt`]) from the painted
+    /// statics and the floor-only plane (on by default: drawn, they are an
+    /// opaque black band where the game shows a soft contact shadow).
+    pub drop_shadow_skirts: bool,
+    /// How the elevation's floor is laid on the hex plane
+    /// ([`crate::FloorMode`]). [`crate::FloorMode::AsBuilt`] (the default):
+    /// as before, every reference on its own ground.
+    /// [`crate::FloorMode::NavmeshFlat`]: every painted vertex is lowered by
+    /// the floor reference under it before the projection (the `flat`
+    /// module), so every walkable surface lies on the one hex plane.
+    pub floor_mode: crate::FloorMode,
+    /// The authoritative floorplate ([`crate::Floorplate`]): its walkable
+    /// hexes are the ground truth for floor (nothing but floor paints depth
+    /// 0 over them), and their boundary gets the contact-shadow kerb and
+    /// threshold frame of `foundry_render::FloorplateShade`. `None` (the
+    /// default): as before.
+    pub floorplate: Option<crate::Floorplate>,
+    /// Structural filtering of overhead decks and their supports
+    /// ([`crate::StructureFilter`], the `structure` module). `None` (the
+    /// default): every painted reference is kept whole.
+    pub structure: Option<crate::StructureFilter>,
 }
 
 /// A shape [`BackdropConfig::drop_bare_shapes`] leaves out: every texture
@@ -375,6 +396,10 @@ impl Default for BackdropConfig {
             floor_field: None,
             routes: None,
             drop_bare_shapes: true,
+            drop_shadow_skirts: true,
+            floor_mode: crate::FloorMode::AsBuilt,
+            floorplate: None,
+            structure: None,
         }
     }
 }
@@ -402,7 +427,59 @@ impl BackdropConfig {
         if let Some(routes) = &self.routes {
             routes.validate()?;
         }
+        if let crate::FloorMode::NavmeshFlat(reference) = &self.floor_mode {
+            reference.validate()?;
+        }
+        if let Some(plate) = &self.floorplate {
+            plate.validate()?;
+        }
+        if let Some(structure) = &self.structure {
+            structure.validate()?;
+        }
         self.lighting.validate().map_err(|e| e.to_string())
+    }
+}
+
+/// The brightest vertex colour channel (0 to 1) of a shadow skirt
+/// ([`is_shadow_skirt`]).
+pub const SKIRT_MAX_RGB: f32 = 0.12;
+
+/// A *shadow skirt*: a soft contact shadow baked as geometry under a prop
+/// (shelves, cases, freezers, columns). Alpha-blended (the blend mode or the
+/// alpha property's blending bit), vertex colours on every vertex no
+/// brighter than [`SKIRT_MAX_RGB`] in any channel, and no texture: every
+/// slot empty, or the first one a single texel or all white (at least 250
+/// in every channel) in `textures`. The game blends it over the floor as a
+/// darkening that fades out; this renderer alpha-tests blended shapes, so
+/// it would paint an opaque black band. Under Target B it is left out of
+/// the painted statics and the floor-only plane
+/// ([`BackdropConfig::drop_shadow_skirts`]); the floorplate's kerbs and the
+/// lighting carry contact shadow instead.
+pub fn is_shadow_skirt(
+    primitive: &nif::Primitive,
+    textures: &dyn foundry_render::TextureSource,
+) -> bool {
+    let m = &primitive.material;
+    let blended = m.alpha == nif::AlphaMode::Blend || m.alpha_flags.is_some_and(|f| f & 1 != 0);
+    if !blended {
+        return false;
+    }
+    let Some(colors) = primitive.colors.as_ref().filter(|c| !c.is_empty()) else {
+        return false;
+    };
+    if !colors
+        .iter()
+        .all(|c| c[..3].iter().all(|v| v.is_finite() && *v <= SKIRT_MAX_RGB))
+    {
+        return false;
+    }
+    match m.textures.iter().find(|t| !t.is_empty()) {
+        None => true,
+        Some(_) if m.textures.first().is_none_or(String::is_empty) => false,
+        Some(path) => textures.texture(path).is_some_and(|t| {
+            (t.width == 1 && t.height == 1)
+                || t.rgba.chunks(4).all(|px| px[..3].iter().all(|v| *v >= 250))
+        }),
     }
 }
 

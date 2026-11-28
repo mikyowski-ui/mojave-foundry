@@ -52,6 +52,23 @@
 //!   A light, cool cast reads as "further away"; proportional to the
 //!   lightness, so near-black entries do not turn blue.
 //!
+//! # The under-floor plane
+//!
+//! [`ElevationInput::under_floor`] is what lies under the statics (the
+//! slicer's floor-only plane over the ground): the floor a wall the engine
+//! fades around the player should show. It is composed with the rest, on
+//! the same canvas and cropped with it, into [`Composed::under_floor`]: its
+//! colour where the composed pixel stands upright (depth 1 or more), 0
+//! everywhere else, since under a floor pixel it is the floor itself and
+//! the dimmed context from below is floor too. Zeros compress to nothing.
+//!
+//! With [`Options::underfloor_plane`] (an engine that reads plane bit 3,
+//! `docs/vault-engine-briefs/backdrop-underfloor-plane.md`) the writer
+//! ships it as plane bit 3, keeping only the pixels under faded paint.
+//! Without it (the default, and the pinned engine) nothing of it is
+//! written and every byte is as before, but [`compose`] still returns it,
+//! so the caller can cut fallback floor tiles from it.
+//!
 //! # Placement: map screen space to the `.bkd` record
 //!
 //! The engine (`vault_render::map::backdrop`, `canvas_offset`) draws image
@@ -207,6 +224,10 @@ pub struct ElevationInput<'a> {
     /// The finished elevation below (its colour only is read), for context
     /// where nothing is painted.
     pub lower: Option<&'a Planes>,
+    /// What lies under the statics (its colour only; depth and fade must be
+    /// 0 everywhere): the floor a faded wall shows (module notes, "The
+    /// under-floor plane"). `None`: no under-floor plane, as before.
+    pub under_floor: Option<&'a Planes>,
 }
 
 /// Composer options.
@@ -229,6 +250,13 @@ pub struct Options {
     pub lower_contrast: f32,
     /// The cool shift of lower-elevation context, 0 to 1.
     pub lower_cool: f32,
+    /// Write each elevation's composed under-floor plane as plane bit 3
+    /// (`emit::backdrop::WriteOptions::underfloor_plane`). **Requires an
+    /// engine that reads plane bit 3 (Engine Wave 2A.5); the pinned engine
+    /// refuses the file.** Default off: [`compose`] still composes the
+    /// under-floor plane ([`Composed::under_floor`]) and nothing of it is
+    /// written.
+    pub underfloor_plane: bool,
 }
 
 /// The contrast pivot of [`Options::lower_contrast`]: an Oklab lightness
@@ -330,6 +358,7 @@ impl Default for Options {
             lower_ceiling: 1.0,
             lower_contrast: 0.0,
             lower_cool: 0.0,
+            underfloor_plane: false,
         }
     }
 }
@@ -361,6 +390,12 @@ pub struct Composed {
     pub depth_pixels: u64,
     /// Pixels with the fade bit set (depth 1 or more).
     pub fade_pixels: u64,
+    /// The under-floor colour per pixel of `planes` (module notes): the
+    /// input's colour where the composed pixel stands upright (depth 1 or
+    /// more), 0 elsewhere. Empty without [`ElevationInput::under_floor`].
+    pub under_floor: Vec<u8>,
+    /// Nonzero pixels of `under_floor`.
+    pub under_floor_pixels: u64,
 }
 
 /// One written elevation in the [`Report`].
@@ -383,6 +418,14 @@ pub struct ElevationReport {
     pub context_pixels: u64,
     pub depth_pixels: u64,
     pub fade_pixels: u64,
+    /// Nonzero pixels of the composed under-floor plane
+    /// ([`Composed::under_floor_pixels`]), whether plane bit 3 was written
+    /// ([`Options::underfloor_plane`]), the nonzero pixels written (only
+    /// under a foreground pixel) and the plane's decoded bytes.
+    pub under_floor_pixels: u64,
+    pub under_floor_written: bool,
+    pub under_floor_written_pixels: u64,
+    pub under_floor_bytes: u64,
 }
 
 /// What [`compose_and_write`] wrote.
@@ -447,6 +490,24 @@ impl Report {
             "\nTotal written: {} bytes of chunks.",
             self.written_bytes()
         );
+        // Only with an under-floor plane, so that a report without one is
+        // what it was.
+        for e in self.elevations.iter().filter(|e| e.under_floor_pixels > 0) {
+            let _ = writeln!(
+                out,
+                "Elevation {}: under-floor plane {} pixels composed; {}.",
+                e.elevation,
+                e.under_floor_pixels,
+                if e.under_floor_written {
+                    format!(
+                        "written as plane bit 3 ({} pixels under faded paint, {} bytes decoded)",
+                        e.under_floor_written_pixels, e.under_floor_bytes
+                    )
+                } else {
+                    "not written (underfloor_plane off)".to_owned()
+                }
+            );
+        }
         if !self.skipped.is_empty() {
             let list: Vec<String> = self.skipped.iter().map(u8::to_string).collect();
             let _ = writeln!(
@@ -570,6 +631,15 @@ pub fn compose(
     if let Some(lower) = input.lower {
         lower.check(&name("lower"))?;
     }
+    if let Some(under) = input.under_floor {
+        under.check(&name("under-floor"))?;
+        if under.depth.iter().any(|d| *d != 0) || under.fade.iter().any(|f| *f != 0) {
+            return Err(Error::Input(format!(
+                "{}: the under-floor plane is depth 0 and fade 0 everywhere",
+                name("under-floor")
+            )));
+        }
+    }
     let own = union(
         input.ground.and_then(Planes::painted_box),
         input.statics.and_then(Planes::painted_box),
@@ -630,6 +700,18 @@ pub fn compose(
             }
         });
     }
+    // The under-floor colour under upright pixels only: under a floor pixel
+    // it is the floor itself, and context from below is floor too.
+    let mut under_floor = Vec::new();
+    if let Some(under) = input.under_floor {
+        under_floor = vec![0u8; out.colour.len()];
+        each_overlap(under, canvas, |c, s| {
+            if out.depth[c] >= 1 {
+                under_floor[c] = under.colour[s];
+            }
+        });
+    }
+    let under_floor_pixels = under_floor.iter().filter(|u| **u != 0).count() as u64;
     let depth_pixels = out.depth.iter().filter(|d| **d >= 1).count() as u64;
     let fade_pixels = out.fade.iter().filter(|f| **f != 0).count() as u64;
     if !out.fade.iter().any(|f| *f != 0) {
@@ -645,6 +727,8 @@ pub fn compose(
         context_pixels,
         depth_pixels,
         fade_pixels,
+        under_floor,
+        under_floor_pixels,
     }))
 }
 
@@ -708,9 +792,23 @@ pub fn compose_and_write(
             depth: &c.planes.depth,
             fade: &c.planes.fade,
             suppress: options.suppression.clone(),
+            under_floor: if options.underfloor_plane {
+                &c.under_floor
+            } else {
+                &[]
+            },
         })
         .collect();
-    let stats = emit::backdrop::write(layer, map_stem, options.chunk_size, palette_file, &planes)?;
+    let stats = emit::backdrop::write_with(
+        layer,
+        map_stem,
+        options.chunk_size,
+        palette_file,
+        &planes,
+        &emit::backdrop::WriteOptions {
+            underfloor_plane: options.underfloor_plane,
+        },
+    )?;
     let elevations = composed
         .iter()
         .zip(&stats.elevations)
@@ -728,6 +826,10 @@ pub fn compose_and_write(
             context_pixels: c.context_pixels,
             depth_pixels: c.depth_pixels,
             fade_pixels: c.fade_pixels,
+            under_floor_pixels: c.under_floor_pixels,
+            under_floor_written: s.under_floor,
+            under_floor_written_pixels: s.under_floor_pixels,
+            under_floor_bytes: s.under_floor_bytes,
         })
         .collect();
     Ok(Report {

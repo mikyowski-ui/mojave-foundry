@@ -238,6 +238,150 @@ def interaction_lines(results):
     return out + [""] + detail
 
 
+FLOOR_WORDS = ("floor mode", "structure filter", "structural filter", "flattened", "under-floor budget", "under-floor tile cap", "focus fit", "default entrance", "excluded", "overhead", "support", "contributor",
+               "edge-kerb", "edge kerb", "floorplate", "floor plate", "floor-plate")
+
+
+def floor_lines(report):
+    """[(heading, lines)] of the lines of `map-report.md` that tell the floor
+    mode and the structure filter (excluded overhead and support, top
+    contributors, edge-kerb and floorplate lines): a bullet with one of
+    FLOOR_WORDS in it, with the indented lines under it, under the nearest
+    heading above it (the map's section). Empty when the converter writes
+    none."""
+    out = []
+    heading, block, keep = "", [], False
+
+    def flush():
+        nonlocal block
+        if block:
+            out.append((heading, block[:40] + (["... (%d more lines)" % (len(block) - 40)] if len(block) > 40 else [])))
+        block = []
+
+    for line in report.splitlines():
+        if line.startswith("#"):
+            flush()
+            heading, keep = line.lstrip("#").strip(), False
+            continue
+        if line.startswith(("- ", "* ")):
+            keep = any(w in line.lower() for w in FLOOR_WORDS)
+            if keep:
+                block.append(line)
+        elif keep and line.startswith(("  ", "\t")) and line.strip():
+            block.append(line)
+        else:
+            keep = False
+    flush()
+    return out
+
+
+CAP_LINE = re.compile(r"^- elevation (\d+): fade floor: .*?, (\d+) tiles .*\(cap (\d+)\)")
+USED_LINE = re.compile(r"^- under-floor tiles: (\d+) squares drawn with (\d+) tiles(?: \((\d+) new to the tile list\))?")
+MAP_HEADING = re.compile(r"^### Map `(.*)`")
+
+
+def under_floor(report):
+    """[(map, [(elevation, fade-floor tiles, cap)], (squares, tiles, new) or
+    None)] of the Target B sections of one map-report.md: the under-floor
+    tiles used, against the cap of the fade floor's merge."""
+    out, current = [], None
+    for line in report.splitlines():
+        match = MAP_HEADING.match(line)
+        if match:
+            current = [match.group(1), [], None]
+            out.append(current)
+            continue
+        if line.startswith("#"):
+            current = None
+            continue
+        if current is None:
+            continue
+        match = CAP_LINE.match(line)
+        if match:
+            current[1].append((int(match.group(1)), int(match.group(2)), int(match.group(3))))
+        match = USED_LINE.match(line)
+        if match:
+            current[2] = (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+    return [tuple(x) for x in out if x[1] or x[2]]
+
+
+INTERACTION_COUNTS = (
+    ("shown interactive objects", re.compile(r"^- interaction: (\d+) shown interactive objects")),
+    ("pick clearance: objects lowered", re.compile(r"lowered \d+ painted pixels over (\d+) of them")),
+    ("still partly covered", re.compile(r"; (\d+) still partly covered")),
+    ("at least half hidden", re.compile(r"^- interaction: (\d+) objects at least half hidden")),
+    ("interaction check problems", re.compile(r"^- \*\*interaction check: (\d+) problems?\*\*")),
+    ("wall hexes opened for an approach", re.compile(r"opened for an approach (\d+)")),
+)
+
+
+def interaction_counts(report):
+    """{label: total over the report's maps} of the interaction lines."""
+    totals = {}
+    for line in report.splitlines():
+        for label, pattern in INTERACTION_COUNTS:
+            match = pattern.search(line)
+            if match:
+                totals[label] = totals.get(label, 0) + int(match.group(1))
+    return totals
+
+
+def v3_sections(found, out):
+    """The third pass's parts of the summary, appended to `out`: per layer the
+    floor mode and structure filter, the under-floor tiles against the cap and
+    the interaction report counts."""
+    out.append("## Floor mode and structure filter")
+    out.append("")
+    out.append("Copied from `map-report.md` as the converter wrote it: the floor mode, the structure filter's excluded overhead and support counts, its top contributors, the edge-kerb and floorplate lines.")
+    out.append("")
+    for variant, folder in found:
+        report = read_text(os.path.join(folder, "map-report.md"))
+        out.append("### %s" % variant["name"])
+        out.append("")
+        if report is None:
+            out.append("No map-report.md.")
+            out.append("")
+            continue
+        blocks = floor_lines(report)
+        if not blocks:
+            out.append("Not present in `map-report.md` (this converter does not write a floor mode or structure filter section).")
+            out.append("")
+            continue
+        for heading, lines in blocks:
+            out.append("#### %s" % heading)
+            out.append("")
+            out.extend(lines)
+            out.append("")
+    out.append("## Under-floor tiles against the cap")
+    out.append("")
+    out.append("The fade floor's tiles per elevation against the cap its merge was held to, and the under-floor tiles drawn (squares, tiles used, tiles new to the tile list), per map.")
+    out.append("")
+    out.append("| variant | map | fade-floor tiles / cap per elevation | under-floor squares | under-floor tiles | new to the list |")
+    out.append("|---|---|---|---:|---:|---:|")
+    for variant, folder in found:
+        report = read_text(os.path.join(folder, "map-report.md"))
+        rows = under_floor(report) if report is not None else []
+        if not rows:
+            out.append("| %s | - | none in map-report.md | - | - | - |" % variant["name"])
+        for name, caps, used in rows:
+            out.append("| %s | %s | %s | %s | %s | %s |" % (
+                variant["name"], name, "; ".join("e%d %d / %d" % c for c in caps) or "-",
+                *(("%d" % used[0], "%d" % used[1], "%d" % used[2]) if used else ("-", "-", "-"))))
+    out.append("")
+    out.append("## Interaction report counts")
+    out.append("")
+    out.append("Totals over each layer's maps, from the `interaction` lines of `map-report.md` (the lines themselves are under \"Interaction report\").")
+    out.append("")
+    labels = [label for label, _ in INTERACTION_COUNTS]
+    out.append("| variant | " + " | ".join(labels) + " |")
+    out.append("|---|" + "---:|" * len(labels))
+    for variant, folder in found:
+        report = read_text(os.path.join(folder, "map-report.md"))
+        counts = interaction_counts(report) if report is not None else {}
+        out.append("| %s | %s |" % (variant["name"], " | ".join(str(counts[l]) if l in counts else "-" for l in labels)))
+    out.append("")
+
+
 def maps_of(folder):
     """The layer's map stems, in manifest order (the start map first)."""
     text = read_text(os.path.join(folder, "mods", "mojave", "vault-mod.toml")) or ""
@@ -255,7 +399,9 @@ def build(conf, root, engine, f2, play_f2, repo=None, home=None, v2=None):
         folder = os.path.join(root, variant["name"])
         if os.path.isdir(folder):
             found.append((variant, folder))
-    out = ["# Target B comparison: summary" if v2 is None else "# Target B, second pass: summary", ""]
+    third = bool(v2 and v2.get("v3"))
+    out = ["# Target B comparison: summary" if v2 is None else
+           ("# Target B, third pass: summary" if third else "# Target B, second pass: summary"), ""]
     if v2 is not None:
         out.append(v2provenance(v2.get("provenance")))
         out.append("")
@@ -401,6 +547,9 @@ def build(conf, root, engine, f2, play_f2, repo=None, home=None, v2=None):
                     out.append(body)
                     out.append("")
 
+    if third:
+        v3_sections(found, out)
+
     out.append("## Engine checks")
     out.append("")
     out.append("`scripts/layer-check.sh`: every map loads headless, every elevation is walked, a 2,000-tick autoplay and a `--chaos-doors-c4` autoplay run from the start map.")
@@ -465,11 +614,12 @@ def build(conf, root, engine, f2, play_f2, repo=None, home=None, v2=None):
         for sheet in conf.sheets:
             path = os.path.join(root, sheet["file"])
             rows = [x for x in conf.shots if x["sheet"] == sheet["name"]]
-            out.append("- `%s` (%s): %d rows, columns before / after" % (
-                sheet["file"], "made" if os.path.isfile(path) else "NOT MADE", len(rows)))
+            columns = sheet.get("columns", tbv2.COLUMNS)
+            out.append("- `%s` (%s): %d rows, columns %s" % (
+                sheet["file"], "made" if os.path.isfile(path) else "NOT MADE", len(rows), " / ".join(columns)))
             for shot in rows:
                 cells = []
-                for column in tbv2.COLUMNS:
+                for column in columns:
                     found_shot = [r for r in shots if (r["sheet"], r["id"], r["column"]) == (sheet["name"], shot["id"], column)]
                     if not found_shot:
                         cells.append("%s: not taken" % column)
@@ -554,6 +704,36 @@ def read_json(path):
         return None
 
 
+PROVENANCE_PREFIX = "Built from commit "
+
+
+def converter_path(option):
+    """The converter binary: --converter, AB_BIN, gate.env's AB_BIN, else the
+    debug binary."""
+    value = option or os.environ.get("AB_BIN") or tbv2.gate_env().get("AB_BIN") or "target/debug/mojave-convert"
+    return tbv2.absolute(value)
+
+
+def refresh_provenance(path, converter):
+    """Rewrites only the provenance line of a written summary: the one that
+    starts `Built from commit`. Nothing else in the file changes."""
+    text = read_text(path)
+    if text is None:
+        print("summarise: %s is not there" % path, file=sys.stderr)
+        return 1
+    lines = text.split("\n")
+    where = [i for i, line in enumerate(lines) if line.startswith(PROVENANCE_PREFIX)]
+    if not where:
+        print("summarise: no provenance line in %s" % path, file=sys.stderr)
+        return 1
+    line = scrub(tbv2.provenance_line(tbv2.provenance(tbconf.ROOT, converter_path(converter))))
+    lines[where[0]] = line
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines))
+    print("summarise: %s: %s" % (path, line))
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--conf", default=tbconf.DEFAULT_CONF)
@@ -563,7 +743,12 @@ def main(argv):
     parser.add_argument("--output")
     parser.add_argument("--v2", action="store_true", help="the second pass's summary (see build)")
     parser.add_argument("--before-root", help="--v2: the previous pass's output root")
+    parser.add_argument("--v3", action="store_true", help="with --v2: the third pass's summary (the floor mode, under-floor and interaction sections; the provenance line computed now)")
+    parser.add_argument("--converter", help="the mojave-convert whose age the provenance line compares with the commit (default AB_BIN, gate.env, target/debug/mojave-convert)")
+    parser.add_argument("--refresh-provenance", action="store_true", help="rewrite only the provenance line of <root>/summary.md (or --output) for the commit and the tree as they are now")
     args = parser.parse_args(argv[1:])
+    if args.refresh_provenance:
+        return refresh_provenance(args.output or os.path.join(args.root, "summary.md"), args.converter)
     conf = tbconf.parse(args.conf)
     play_f2 = '"$F2_DIR"'
     if args.f2:
@@ -577,7 +762,12 @@ def main(argv):
                   "interact": read_json(os.path.join(root, "tb-interact.json")) or [],
                   "shots": read_json(os.path.join(root, "sheet-frames", "shots.json")) or [],
                   "before_root": os.path.abspath(args.before_root) if args.before_root else None}
-        if extras["provenance"] is None:
+        if args.v3:
+            # Computed now, as the summary is written (not at the start of
+            # the run), and again by --refresh-provenance after a commit.
+            extras["v3"] = True
+            extras["provenance"] = tbv2.provenance(tbconf.ROOT, converter_path(args.converter))
+        elif extras["provenance"] is None:
             extras["provenance"] = tbv2.provenance(tbconf.ROOT, os.path.join(tbconf.ROOT, "target/debug/mojave-convert"))
     text = build(conf, os.path.abspath(args.root), args.engine, args.f2, play_f2, v2=extras)
     path = args.output or os.path.join(args.root, "summary.md")

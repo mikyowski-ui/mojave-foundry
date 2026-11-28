@@ -352,6 +352,15 @@ fn terminals_notes_and_packages_read_back() {
     let named = records.script_named_forms().unwrap();
     assert!(named.contains(&r.town.script_target), "{named:?}");
     assert!(named.contains(&r.town.terminal_target), "{named:?}");
+    // Only what present logic names: the terminal placed, its menu's
+    // target is named; nothing placed, nothing named.
+    let facts = records.naming_facts().unwrap();
+    let present: BTreeSet<_> = [r.town.terminal.clone()].into();
+    let names = facts.named_by_present(&present);
+    assert!(names.forms.contains(&r.town.terminal_target), "{names:?}");
+    assert!(!names.forms.contains(&r.town.script_target), "{names:?}");
+    assert!(facts.named_by_present(&BTreeSet::new()).forms.is_empty());
+    assert!(records.quest_item_forms().unwrap().is_empty());
 }
 
 #[test]

@@ -2458,6 +2458,135 @@ scenery sprites too (stilts, posts); stub map indexes count on over maps
 whose stems share their first four letters (`names::next_stub_index`), so
 two districts' stubs never collide; `verify_layer` reads backdrop files.
 
+### 12.5 The backdrop profile (third pass, 2026-11-27)
+
+`render_target = "backdrop"` now carries one profile of defaults, so a
+layer file names only its maps, their stems, the world's turn (`[readability]
+world_yaw_deg`), `sim`, the shared `[all_maps]` block and optional
+`[sim_options]`. `target_b::Backdrop::profile(interior)` holds them (a key
+of the table still wins; `map-report.md` prints the effective settings per
+map under `## Target B`):
+
+- **Lighting** `ambient_lift 0.35`, `shadow_floor 0.2`, `floor_calm 0.15`;
+  **lower-level tone** `lower_level_dim 0.55`, `lower_level_desaturate 0.25`
+  outdoors, and indoors `0.35`, `lower_level_ceiling 0.5`,
+  `lower_level_contrast 0.1`, `lower_level_cool 0.3`.
+- **Routes** `coherent_routes` on (`Routes::from_spec_for(.., true)`); the
+  tile target keeps it off.
+- **Map keys** (`layer::backdrop_map_defaults`, laid under a `[[maps]]`
+  entry whose target is `backdrop`): an interior `footprints = true`,
+  `navmesh_coverage = "share:0.5"`, `cut_height = 150`, `[readability]
+  units_per_hex = 56`; an exterior `levels = "auto"`; both
+  `fit_view_border = true`.
+- **Flattened floors** `floor_mode = "navmesh_flat"`: per painted elevation
+  `backdrop_stage::floor_reference`, a `foundry_render::FloorReference` of
+  the run's walkable triangles (`run_triangles`), the band floor as
+  `fallback` (a level above the ground, a storey), the terrain as far field
+  on an exterior's ground level (`from_triangles_with(.., sampler.height)`).
+  It goes to `BackdropConfig::floor_mode = FloorMode::NavmeshFlat(r)` and to
+  the ground image (`build_ground_image_painted`, `GroundPaint::flatten`),
+  the same field. The slicer bakes every painted reference lowered by it
+  (`map_slicer::flat`); interactive objects stand at their height above
+  `z_ref`. A visible pixel more than `map_slicer::FLAT_SINK_Z` (48 units)
+  under the plane is dropped anywhere (`BackdropStats::below_plane_pixels`):
+  fascias, wall feet and stilts reaching down past the floor reference no
+  longer hang down the screen as dark curtains.
+- **Floorplate** `[backdrop.floorplate]` `edge_strength 0.32`,
+  `edge_width_px 6`, `threshold_strength 0.22` (`foundry_render`'s own):
+  `layer::apply_floorplate` after the routes gives every painted run
+  `BackdropConfig::floorplate` with the walk pass's walkable hexes (the
+  run's `landmark_walkers`, else its open hexes, less the routes' closed
+  pockets and, on a map closed to its camera box, the hexes outside it) and
+  thresholds the door hexes and kept landings (`Run::thresholds`). The
+  painted walls are known only after slicing, so the plate is the walk set
+  before them; `map-report.md` compares it with the build's final walkable
+  set (`floorplate against the build`). The ground image takes the same
+  plate (`GroundPaint::floorplate`).
+- **Structural filter** `structure_filter` on, `doorway_z 220`,
+  `stilt_min_slenderness 3`, `stilt_max_base_area 22500` (the slicer's
+  defaults, kept on the three real layers; the option defaults of the
+  first draft, 128, 4 and 4096, are gone): `backdrop_stage::structure`
+  with `upper_floor_fields` the `FloorField`s of the triangles of every
+  elevation above. `StructureStats::to_markdown()` goes to `map-report.md`.
+- **Shadow skirts** (`BackdropConfig::drop_shadow_skirts`, on): left out,
+  counted per elevation.
+- **Under-floor tiles**: one layer budget, `min(under_floor_tile_cap 3000,
+  free - UNDER_FLOOR_TILE_RESERVE (64) - Target A ground tiles)`
+  (`layer::under_floor_budget`), split over the painted runs by their fade
+  pixels in ground order, what a run leaves passed on, fed as `library_cap`
+  to `build_fade_floor`; `LayerOptions::under_floor_tile_cap` is the
+  option and `under_floor_palette` the palette's colours; the report prints
+  the budget and `UnderFloorCap::to_line()`.
+- **The under-floor plane**: `backdrop_stage::under_floor_planes` (the
+  floor-only plane over the ground image, on the statics' canvas) is
+  `ElevationInput::under_floor` of every painted elevation; `[backdrop]
+  underfloor_plane` (default off) is `backdrop::Options::underfloor_plane`.
+  The pinned engine refuses plane bit 3, so it stays off
+  (`docs/running.md`, "Switching on the under-floor plane").
+- **Per-map spacing** (`layer::focus_fit`, on an exterior whose
+  `units_per_hex` nothing sets): a probe plan at the spacing at which its
+  whole navmesh fits the camera box (56 to 280); the focus area is the
+  destinations `route_lists` keeps with the focus filter (teleport doors
+  into the layer's other maps, named people, terminals, quest objects; no
+  container), anchored on the teleport doors into the layer (all of them
+  when there is none): the others join nearest the anchors' centre first,
+  each only while the area still fits the camera box at the readable
+  maximum (the count left out is reported), then the coherent routes'
+  centre lines between them, each point with `FOCUS_MARGIN_UNITS` (280)
+  around it; the spacing is the smallest whole
+  value at or above 56 at which that area fits the camera box
+  (`view_fit::fit`), capped at `BACKDROP_MAX_UNITS_PER_HEX` (76); the
+  window is centred on it, and `BuildOptions::view_box_only` closes every
+  hex outside the camera box (`map_builder::inside_view_border`): off the
+  grid, painted as context, the count in the map's notes. Interiors are at
+  56. The sim converts at each map's own spacing:
+  `<out>/sim-options.toml` gets `units_per_hex_maps` (stem to units;
+  `transpile::ir::SimConfig::units_per_hex_on`, used for package radii);
+  `GetDistance` still converts at the start map's `units_per_hex`.
+- **Default entrance** (`layer::default_entrance`, the start map with no
+  `entrance`): the lowest elevation holding a teleport door, a person or a
+  terminal; the point of its largest walkable component (inside the camera
+  box) nearest the focus area's centre as `entrance_near`, with
+  `BuildOptions::entrance_in_main`: the builder seeks the entrance in the
+  largest component as built (painted walls and closed pockets change the
+  walk pass's), at its hex nearest that point, never in the component of
+  the nearest walkable hex (a perch).
+- **Doors join their sides** (`plan.rs`, Target B): the source's navmesh
+  often stops either side of a door (a door link joins the floors), so the
+  room behind an interior door is an island. For each door, walkable
+  ground of two components within `DOOR_JOIN_REACH` (5) steps is joined by
+  the shortest way of at most `DOOR_JOIN_MAX` (6) hexes through ground
+  nothing blocks, then also through painted wall hexes and, within two
+  steps of the door, the slicer's wall-outline blocks; no footprint, no
+  object, nothing off the grid. The count is in the map's notes.
+- **Interior routes** take the storey entrance (`InteriorBuild::entrance_near`)
+  as the routes' entrance; before, an interior planned its routes with
+  none and listed every destination as unreachable.
+- **Approach rules**: an `ACTI TACT FURN` reference is interactive only
+  with a base script (one the sim attaches) or when a quest or script names
+  it (`backdrop_stage::activation_named`: `RefReason::QuestTarget` and
+  `Script`); one named only by a package or an owner is painted. An
+  interactive reference other than a door is kept only on its own
+  elevation (`reference_elevation`: indoors the highest storey at or under
+  it whose walkable hexes lie within two steps of it, else the storey whose
+  floor is nearest under it, so a box on a high shelf of the lower storey
+  stays on that storey); the copies on other storeys and
+  levels are left out of those runs. `BuildOptions::approach_facing` holds,
+  for each teleport door, the hex direction towards its partner's arrival
+  point; on the real Megaton the doors' arrival sides split 9 to 10
+  between the models' local +Y and -Y, so no other object gets a facing
+  from its rotation.
+- **Item keep rule**: a decorative item the declutter pass would prune
+  stays when it or its base is named by the logic of what the map places
+  (`mir::NamingFacts::named_by_present`) or its base is a quest item
+  (`Records::quest_item_forms`); a base only an unrelated script names
+  keeps nothing. **Creature lift** (`critters`, key `creatures-2`): a
+  creature's luma is lifted and its channels scaled together
+  (`lift_keeping_colour`), so a coloured hide keeps its hue; a texture the
+  renderer cannot find is drawn mid-grey and noted in the set.
+
+The key text is `target-b-4`.
+
 **Not done.** `extended_art` is parsed and keyed but not acted on: the art
 lists stay plain (no spill), which the three Target B layers do not need.
 (The black egg behind a faded wall is fixed by the under-floor tiles.)

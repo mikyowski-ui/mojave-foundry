@@ -303,6 +303,12 @@ pub struct SimConfig {
     /// convert at it. `None` (the default, left out of the table): 70.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub units_per_hex: Option<f64>,
+    /// Source units per hex of each map that has its own (a layer whose
+    /// maps are spread differently, by map stem): a package's radius on that
+    /// map converts at it. Maps not listed take [`SimConfig::units_per_hex`].
+    /// Default empty (left out of the table).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub units_per_hex_maps: BTreeMap<String, f64>,
 }
 
 impl SimConfig {
@@ -311,6 +317,17 @@ impl SimConfig {
         self.units_per_hex
             .filter(|u| u.is_finite() && *u > 0.0)
             .unwrap_or(f64::from(crate::packages::UNITS_PER_HEX))
+    }
+
+    /// The units per hex of map `stem`: its own
+    /// ([`SimConfig::units_per_hex_maps`]), else
+    /// [`SimConfig::units_per_hex_or_default`].
+    pub fn units_per_hex_on(&self, stem: &str) -> f64 {
+        self.units_per_hex_maps
+            .get(stem)
+            .copied()
+            .filter(|u| u.is_finite() && *u > 0.0)
+            .unwrap_or_else(|| self.units_per_hex_or_default())
     }
 }
 
@@ -322,6 +339,7 @@ impl Default for SimConfig {
             quest_depth: 1,
             team_factions: Vec::new(),
             units_per_hex: None,
+            units_per_hex_maps: BTreeMap::new(),
         }
     }
 }
@@ -355,4 +373,21 @@ pub struct Lowered {
     pub files: BTreeMap<String, Vec<u8>>,
     /// What the lowering found.
     pub diagnostics: Vec<Diag>,
+}
+
+#[cfg(test)]
+mod spacing_tests {
+    use super::*;
+
+    #[test]
+    fn a_map_with_its_own_spacing_converts_at_it() {
+        let mut config = SimConfig {
+            units_per_hex: Some(64.0),
+            ..SimConfig::default()
+        };
+        config.units_per_hex_maps.insert("store".into(), 56.0);
+        assert_eq!(config.units_per_hex_on("store"), 56.0);
+        assert_eq!(config.units_per_hex_on("park"), 64.0);
+        assert_eq!(SimConfig::default().units_per_hex_on("any"), 70.0);
+    }
 }

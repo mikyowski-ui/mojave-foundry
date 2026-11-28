@@ -1,0 +1,172 @@
+{
+  "variant": "rivet-city-b",
+  "layer": "out/target-b-v3/rivet-city-b",
+  "map": "upperdk.map",
+  "elevation": 1,
+  "settle": 0,
+  "pause_at_start": true,
+  "steps": [
+    {
+      "name": "go beside Bannon (setup)",
+      "do": "recentre",
+      "near": "editor:BannonRef"
+    },
+    {
+      "name": "talk to Bannon (click)",
+      "do": "click",
+      "target": "editor:BannonRef",
+      "pause": true,
+      "wait": 400,
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "leave Bannon's dialogue",
+      "do": "key",
+      "key": "Escape",
+      "expect": [
+        {
+          "screen": "map"
+        }
+      ]
+    },
+    {
+      "name": "go beside Doctor Preston (setup)",
+      "do": "recentre",
+      "near": "editor:DoctorPrestonRef"
+    },
+    {
+      "name": "talk to Doctor Preston (click)",
+      "do": "click",
+      "target": "editor:DoctorPrestonRef",
+      "pause": true,
+      "wait": 400,
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "leave Doctor Preston's dialogue",
+      "do": "key",
+      "key": "Escape",
+      "expect": [
+        {
+          "screen": "map"
+        }
+      ]
+    },
+    {
+      "name": "go beside Zimmer (setup)",
+      "do": "recentre",
+      "near": "editor:ZimmerRef"
+    },
+    {
+      "name": "talk to Zimmer (click)",
+      "do": "click",
+      "target": "editor:ZimmerRef",
+      "pause": true,
+      "wait": 400,
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "leave Zimmer's dialogue",
+      "do": "key",
+      "key": "Escape",
+      "expect": [
+        {
+          "screen": "map"
+        }
+      ]
+    },
+    {
+      "name": "go beside Mister Buckingham (setup)",
+      "do": "recentre",
+      "near": "editor:MisterBuckinghamRef"
+    },
+    {
+      "name": "talk to Mister Buckingham (click)",
+      "do": "click",
+      "target": "editor:MisterBuckinghamRef",
+      "pause": true,
+      "wait": 400,
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "leave Mister Buckingham's dialogue",
+      "do": "key",
+      "key": "Escape",
+      "expect": [
+        {
+          "screen": "map"
+        }
+      ]
+    },
+    {
+      "name": "go beside Victoria Watts (setup)",
+      "do": "recentre",
+      "near": "editor:VictoriaWattsRef"
+    },
+    {
+      "name": "talk to Victoria Watts (click)",
+      "do": "click",
+      "target": "editor:VictoriaWattsRef",
+      "pause": true,
+      "wait": 400,
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "leave Victoria Watts's dialogue",
+      "do": "key",
+      "key": "Escape",
+      "expect": [
+        {
+          "screen": "map"
+        }
+      ]
+    },
+    {
+      "name": "go beside Henry Young (setup)",
+      "do": "recentre",
+      "near": "editor:HenryYoungRef"
+    },
+    {
+      "name": "talk to Henry Young (click)",
+      "do": "click",
+      "target": "editor:HenryYoungRef",
+      "pause": true,
+      "wait": 400,
+      "expect": [
+        {
+          "screen": "dialog"
+        }
+      ]
+    },
+    {
+      "name": "leave Henry Young's dialogue",
+      "do": "key",
+      "key": "Escape",
+      "expect": [
+        {
+          "screen": "map"
+        }
+      ]
+    }
+  ]
+}

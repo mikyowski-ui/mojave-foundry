@@ -72,6 +72,7 @@ fn check_sim_options(table: &toml::Table) -> Result<(), String> {
     // The defaults' table, and the optional fields it leaves out.
     let probe = transpile::ir::SimConfig {
         units_per_hex: Some(70.0),
+        units_per_hex_maps: [("map".to_owned(), 70.0)].into_iter().collect(),
         ..transpile::ir::SimConfig::default()
     };
     let known = toml::Table::try_from(probe).map_err(|e| format!("sim_options: {e}"))?;
@@ -394,6 +395,7 @@ impl LayerSpec {
             if table.contains_key("interior") && !table.contains_key("storeys") {
                 table.insert("storeys".into(), toml::Value::String("auto".into()));
             }
+            backdrop_map_defaults(&mut table);
             let slice = parse_slice(&table).map_err(context)?;
             maps.push(LayerMap {
                 slice,
@@ -589,6 +591,7 @@ impl LayerSpec {
                 table
                     .entry("storeys")
                     .or_insert_with(|| toml::Value::String("auto".into()));
+                backdrop_map_defaults(&mut table);
                 let slice =
                     parse_slice(&table).map_err(|e| stage(format!("interior {id}: {e}")))?;
                 maps.push(LayerMap {
@@ -607,6 +610,59 @@ impl LayerSpec {
             maps.insert(0, map);
         }
         Ok(maps)
+    }
+}
+
+/// The interior spacing of the backdrop profile, source units per hex
+/// (contracts 12.4, "Per-map spacing"); also the least an exterior's focus
+/// fit takes.
+pub const BACKDROP_INTERIOR_UNITS_PER_HEX: f64 = 56.0;
+/// The most units per hex an exterior's focus fit takes: past it a person
+/// is drawn too small against the ground to read.
+pub const BACKDROP_MAX_UNITS_PER_HEX: f64 = 76.0;
+/// The backdrop profile's interior cut and coverage (the keys the Megaton
+/// and Super-Duper Mart layers set by hand before): footprints on, a hex
+/// walkable when half of it is navmesh, the cut 150 units over the floor.
+pub const BACKDROP_INTERIOR_CUT_HEIGHT: f64 = 150.0;
+pub const BACKDROP_INTERIOR_COVERAGE: &str = "share:0.5";
+
+/// The backdrop profile's map keys (contracts 12.4, "The backdrop
+/// profile"), laid under a `[[maps]]` entry whose `render_target` is
+/// `backdrop`: an interior gets `footprints`, `navmesh_coverage`,
+/// `cut_height` and `units_per_hex` 56; an exterior `levels = "auto"`;
+/// both `fit_view_border`. A key the entry sets wins; an exterior's
+/// spacing is left to the focus fit (`focus_fit`).
+fn backdrop_map_defaults(table: &mut toml::Table) {
+    if table.get("render_target").and_then(|v| v.as_str()) != Some("backdrop") {
+        return;
+    }
+    let interior = table.contains_key("interior");
+    let mut put = |key: &str, value: toml::Value| {
+        table.entry(key).or_insert(value);
+    };
+    if interior {
+        put("footprints", toml::Value::Boolean(true));
+        put(
+            "navmesh_coverage",
+            toml::Value::String(BACKDROP_INTERIOR_COVERAGE.into()),
+        );
+        put(
+            "cut_height",
+            toml::Value::Float(BACKDROP_INTERIOR_CUT_HEIGHT),
+        );
+    } else {
+        put("levels", toml::Value::String("auto".into()));
+    }
+    let readability = table
+        .entry("readability")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    if let Some(r) = readability.as_table_mut() {
+        r.entry("fit_view_border")
+            .or_insert(toml::Value::Boolean(true));
+        if interior {
+            r.entry("units_per_hex")
+                .or_insert(toml::Value::Float(BACKDROP_INTERIOR_UNITS_PER_HEX));
+        }
     }
 }
 
@@ -1147,7 +1203,427 @@ fn plan_exterior(
     map_index: usize,
     stairs: &mut Vec<map_builder::StairLink>,
 ) -> Result<MapRun, ConvertError> {
-    plan_exterior_with(inputs, mir, map_index, stairs, None).map(|(run, _)| run)
+    plan_exterior_with(inputs, mir, map_index, stairs, None, None).map(|(run, _)| run)
+}
+
+/// Whether an exterior map takes the focus fit (contracts 12.4, "Per-map
+/// spacing"): its target is `backdrop` and nothing sets its
+/// `units_per_hex`.
+fn needs_focus_fit(inputs: &Inputs) -> Result<bool, ConvertError> {
+    Ok(
+        inputs.render_target()? == crate::target_b::RenderTarget::Backdrop
+            && inputs
+                .slice
+                .readability
+                .as_ref()
+                .and_then(|r| r.units_per_hex)
+                .is_none()
+            && inputs.readability_cli.units_per_hex.is_none(),
+    )
+}
+
+/// What the focus fit chose for one exterior.
+struct FocusFit {
+    /// The map's inputs at the chosen spacing.
+    inputs: Inputs,
+    /// The window, centred on the focus area.
+    window: MapWindow,
+    /// The focus area's centre (turned source space).
+    centre: [f64; 2],
+    lines: Vec<String>,
+}
+
+/// Source units of walkable margin kept around each focus point.
+const FOCUS_MARGIN_UNITS: f64 = 5.0 * BACKDROP_INTERIOR_UNITS_PER_HEX;
+
+/// The focus fit of one exterior under the backdrop profile (contracts
+/// 12.4, "Per-map spacing"): the map is planned once at the spacing at
+/// which its whole navmesh fits the camera box (at least 56, at most 280:
+/// the probe); its focus area is the layer's destinations on it
+/// (`route_lists` with the focus filter: teleport doors into the layer's
+/// other maps, named people, terminals, quest objects) and the coherent
+/// routes' centre lines between them, each point with
+/// [`FOCUS_MARGIN_UNITS`] around it; the spacing is the smallest at or above
+/// [`BACKDROP_INTERIOR_UNITS_PER_HEX`] at which that area fits the camera box
+/// (`view_fit::fit`), capped at [`BACKDROP_MAX_UNITS_PER_HEX`]; the window
+/// is centred on the area. The build then closes walkable ground outside
+/// the camera box (`BuildOptions::view_box_only`).
+fn focus_fit(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<FocusFit, ConvertError> {
+    let at = |units: f64| {
+        let mut slice = inputs.slice.clone();
+        let mut spec = slice.readability.clone().unwrap_or_default();
+        spec.units_per_hex = Some(units);
+        slice.readability = Some(spec);
+        Inputs {
+            slice,
+            ..inputs.clone()
+        }
+    };
+    // The probe: the whole navmesh in the camera box.
+    let mut units = BACKDROP_INTERIOR_UNITS_PER_HEX;
+    for _ in 0..3 {
+        let probe = at(units);
+        let readability = probe.readability()?;
+        let calibration = readability.map_calibration(&probe.calibration);
+        let projection = Projection::new(&calibration).map_err(stage)?;
+        let yaw = readability.yaw(probe.slice.center(), &probe.calibration);
+        let (_, fit) = map::placed_window(&probe, mir, &readability, &projection, &yaw)?;
+        let needed = fit.map_or(units, |f| f.smallest_units_per_hex.ceil());
+        let next = needed.clamp(BACKDROP_INTERIOR_UNITS_PER_HEX, 280.0);
+        if next <= units {
+            break;
+        }
+        units = next;
+    }
+    let probe_inputs = at(units);
+    let mut stairs = Vec::new();
+    let (probe, _) = plan_exterior_with(&probe_inputs, mir, 0, &mut stairs, None, None)?;
+    let frame = map_builder::walk::Frame::new(&probe.window, &probe.projection).map_err(stage)?;
+    // The layer's other maps, by their cells' editor ids.
+    let cells: BTreeSet<String> = maps
+        .iter()
+        .filter_map(|m| m.slice.interior.as_deref())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let records = mir.records().map_err(stage)?;
+    let (referenced, _) = crate::placements::referenced_of(mir);
+    let (all_destinations, occupied, _) =
+        route_lists(&probe, &records, &referenced, &frame, Some(&cells));
+    let source_of = |hex: i32| frame.hex_centre_tile(hex).map(|t| frame.source_of_tile(t));
+    let mut points: Vec<[f64; 2]> = Vec::new();
+    let push = |hex: i32, points: &mut Vec<[f64; 2]>| {
+        if let Some(p) = source_of(hex) {
+            points.push(p);
+        }
+    };
+    // The anchors: the teleport doors into the layer's other maps (all the
+    // destinations when there is none). The others join nearest the
+    // anchors' centre first, each while the area still fits the camera box
+    // at the readable maximum: a far camp's quest objects do not spread the
+    // map the layer is about.
+    let probe_border = {
+        let calibration = probe_inputs
+            .readability()?
+            .map_calibration(&probe_inputs.calibration);
+        let projection = Projection::new(&calibration).map_err(stage)?;
+        let window = MapWindow::from_center(inputs.slice.center(), projection.tile_units());
+        crate::view_fit::border_box(&window, &projection)
+            .map(|b| [(b[1][0] - b[0][0]) / units, (b[1][1] - b[0][1]) / units])
+            .unwrap_or([110.0, 110.0])
+    };
+    let needs = |pts: &[[f64; 2]]| {
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in pts {
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k] - FOCUS_MARGIN_UNITS);
+                hi[k] = hi[k].max(p[k] + FOCUS_MARGIN_UNITS);
+            }
+        }
+        ((hi[0] - lo[0]) / probe_border[0]).max((hi[1] - lo[1]) / probe_border[1])
+    };
+    let is_anchor = |d: &map_builder::routes::RouteDestination| {
+        d.kind == map_builder::routes::DestinationKind::TeleportDoor
+    };
+    let mut destinations: Vec<map_builder::routes::RouteDestination> =
+        if all_destinations.iter().any(is_anchor) {
+            all_destinations
+                .iter()
+                .filter(|d| is_anchor(d))
+                .cloned()
+                .collect()
+        } else {
+            all_destinations.clone()
+        };
+    let mut anchor_points: Vec<[f64; 2]> = destinations
+        .iter()
+        .filter_map(|d| source_of(d.hex))
+        .collect();
+    if let Some([x, y]) = inputs.slice.entrance {
+        let [x, y] = probe.yaw.apply_xy(x, y);
+        anchor_points.push([f64::from(x), f64::from(y)]);
+    }
+    let centre = {
+        let n = anchor_points.len().max(1) as f64;
+        let sum = anchor_points
+            .iter()
+            .fold([0.0, 0.0], |a, p| [a[0] + p[0], a[1] + p[1]]);
+        [sum[0] / n, sum[1] / n]
+    };
+    let mut rest: Vec<&map_builder::routes::RouteDestination> = all_destinations
+        .iter()
+        .filter(|d| !destinations.contains(d))
+        .collect();
+    rest.sort_by(|a, b| {
+        let d = |x: &map_builder::routes::RouteDestination| {
+            source_of(x.hex).map_or(f64::INFINITY, |p| {
+                (p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2)
+            })
+        };
+        d(a).total_cmp(&d(b))
+            .then((a.elevation, a.hex).cmp(&(b.elevation, b.hex)))
+    });
+    let mut chosen = anchor_points.clone();
+    let mut left_out = 0usize;
+    for d in rest {
+        let Some(p) = source_of(d.hex) else { continue };
+        chosen.push(p);
+        if needs(&chosen) <= BACKDROP_MAX_UNITS_PER_HEX {
+            destinations.push(d.clone());
+        } else {
+            chosen.pop();
+            left_out += 1;
+        }
+    }
+    for p in &anchor_points {
+        points.push(*p);
+    }
+    for d in &destinations {
+        push(d.hex, &mut points);
+    }
+    let mut route_hexes = 0usize;
+    if !destinations.is_empty() {
+        let elevations = probe
+            .runs
+            .iter()
+            .map(|r| usize::from(r.elevation) + 1)
+            .max()
+            .unwrap_or(1);
+        let mut walkable = vec![vec![false; 40_000]; elevations];
+        for run in &probe.runs {
+            let hexes: Vec<i32> = match &run.slicer_config.landmark_walkers {
+                Some(w) => w.iter().copied().collect(),
+                None => run.slicer_config.open_hexes.iter().copied().collect(),
+            };
+            walkable[usize::from(run.elevation)] = map_builder::routes::mask(&hexes);
+        }
+        let entrances: Vec<(u8, i32)> = match probe
+            .build_options
+            .entrance_near
+            .filter(|_| inputs.slice.entrance.is_some())
+            .and_then(|[x, y]| frame.hex_of_source(f64::from(x), f64::from(y)))
+        {
+            Some(hex) => vec![(probe.entrance_elevation.unwrap_or(0), hex)],
+            None => {
+                let mut sorted = destinations.clone();
+                sorted.sort_by_key(|d| (d.elevation, d.hex));
+                vec![(sorted[0].elevation, sorted[0].hex)]
+            }
+        };
+        let input = map_builder::routes::RouteInput {
+            map: 0,
+            frame: &frame,
+            walkable: &walkable,
+            stairs: &stairs,
+            entrances,
+            destinations: destinations.clone(),
+            occupied,
+            options: map_builder::routes::RouteOptions::default(),
+        };
+        if let Ok(routes) = map_builder::routes::plan_routes(&input) {
+            for e in &routes.elevations {
+                for &h in &e.path {
+                    push(h, &mut points);
+                    route_hexes += 1;
+                }
+            }
+        }
+    }
+    let readability = probe_inputs.readability()?;
+    let yaw = readability.yaw(inputs.slice.center(), &inputs.calibration);
+    let lines_head = format!(
+        "focus fit: probe at {units} units per hex (the whole navmesh in the camera box); focus \
+         area: {} destinations ({}; {left_out} more left out, beyond what fits the camera box \
+         at the readable maximum) and {route_hexes} route hexes between them, {:.0} units \
+         around each",
+        destinations.len(),
+        {
+            let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+            for d in &destinations {
+                *kinds.entry(format!("{:?}", d.kind)).or_default() += 1;
+            }
+            kinds
+                .iter()
+                .map(|(k, n)| format!("{n} {k}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        },
+        FOCUS_MARGIN_UNITS
+    );
+    if points.is_empty() {
+        // Nothing to focus on: the probe's own fit.
+        return Ok(FocusFit {
+            window: probe.window,
+            centre: [
+                f64::from(probe.window.x_west + probe.window.size * 0.5),
+                f64::from(probe.window.y_north - probe.window.size * 0.5),
+            ],
+            inputs: probe_inputs,
+            lines: vec![
+                lines_head,
+                "focus fit: no destination on the map; the probe's spacing and window kept"
+                    .to_owned(),
+            ],
+        });
+    }
+    let m = FOCUS_MARGIN_UNITS;
+    let padded: Vec<[f64; 2]> = points
+        .iter()
+        .flat_map(|p| {
+            [
+                [p[0] - m, p[1] - m],
+                [p[0] + m, p[1] - m],
+                [p[0] - m, p[1] + m],
+                [p[0] + m, p[1] + m],
+            ]
+        })
+        .collect();
+    let probe_calibration = readability.map_calibration(&probe_inputs.calibration);
+    let probe_projection = Projection::new(&probe_calibration).map_err(stage)?;
+    let window0 = MapWindow::from_center(inputs.slice.center(), probe_projection.tile_units());
+    let smallest = crate::view_fit::fit(
+        &window0,
+        &probe_projection,
+        &padded,
+        yaw.centre(),
+        readability.world_yaw_deg,
+        units,
+    )
+    .map_or(BACKDROP_INTERIOR_UNITS_PER_HEX, |f| {
+        f.smallest_units_per_hex
+    });
+    let chosen = smallest
+        .ceil()
+        .clamp(BACKDROP_INTERIOR_UNITS_PER_HEX, BACKDROP_MAX_UNITS_PER_HEX);
+    let fitted = at(chosen);
+    let r = fitted.readability()?;
+    let calibration = r.map_calibration(&fitted.calibration);
+    let projection = Projection::new(&calibration).map_err(stage)?;
+    let window = MapWindow::from_center(inputs.slice.center(), projection.tile_units());
+    let fit = crate::view_fit::fit(
+        &window,
+        &projection,
+        &padded,
+        yaw.centre(),
+        r.world_yaw_deg,
+        chosen,
+    )
+    .ok_or_else(|| stage("focus fit: no border box"))?;
+    let window = MapWindow::from_center(fit.centre_after, projection.tile_units());
+    let (lo, hi) = (fit.extent[0], fit.extent[1]);
+    Ok(FocusFit {
+        inputs: fitted,
+        window,
+        centre: [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0],
+        lines: vec![
+            lines_head,
+            format!(
+                "focus fit: the area is {:.0} by {:.0} units; it fits the camera box from {:.1} \
+                 units per hex; spacing {chosen} (at least {}, at most {}){}; window centred on \
+                 it at ({:.0}, {:.0})",
+                hi[0] - lo[0],
+                hi[1] - lo[1],
+                smallest,
+                BACKDROP_INTERIOR_UNITS_PER_HEX,
+                BACKDROP_MAX_UNITS_PER_HEX,
+                if smallest > BACKDROP_MAX_UNITS_PER_HEX {
+                    format!(
+                        ", capped: {:.1} hexes of the area lie past the box on each side across and {:.1} along",
+                        fit.overflow[0], fit.overflow[2]
+                    )
+                } else {
+                    String::new()
+                },
+                fit.centre_after[0],
+                fit.centre_after[1]
+            ),
+        ],
+    })
+}
+
+/// The default entrance of a layer's start map (contracts 12.4, "Default
+/// entrance"), when no `entrance` key gives one: the lowest elevation that
+/// holds a focus destination (else the lowest), within it the largest
+/// walkable component (inside the camera box), and in it the hex nearest
+/// the focus area's centre; never a perch (a small separate component).
+fn default_entrance(map: &mut MapRun, centre: &[f64; 2]) {
+    let Ok(frame) = map_builder::walk::Frame::new(&map.window, &map.projection) else {
+        return;
+    };
+    let mut chosen: Option<(u8, i32, usize)> = None;
+    let mut elevations: Vec<u8> = map.runs.iter().map(|r| r.elevation).collect();
+    elevations.sort_unstable();
+    let holds: BTreeSet<u8> = map
+        .references
+        .iter()
+        .filter(|r| r.teleport.is_some() || matches!(r.base_kind.as_deref(), Some("NPC_" | "TERM")))
+        .map(|r| reference_elevation(map, r))
+        .collect();
+    let lowest = elevations
+        .iter()
+        .copied()
+        .find(|e| holds.contains(e))
+        .or_else(|| elevations.first().copied());
+    let Some(e) = lowest else { return };
+    let Some(run) = map.runs.iter().find(|r| r.elevation == e) else {
+        return;
+    };
+    let walkers: BTreeSet<i32> = match &run.slicer_config.landmark_walkers {
+        Some(w) => w.iter().copied().collect(),
+        None => run.slicer_config.open_hexes.iter().copied().collect(),
+    };
+    let inside: BTreeSet<i32> = walkers
+        .into_iter()
+        .filter(|h| map_builder::inside_view_border(*h))
+        .collect();
+    // The largest component.
+    let mut seen: BTreeSet<i32> = BTreeSet::new();
+    let mut best: Vec<i32> = Vec::new();
+    for &start in &inside {
+        if !seen.insert(start) {
+            continue;
+        }
+        let mut component = vec![start];
+        let mut at = 0;
+        while at < component.len() {
+            let h = component[at];
+            at += 1;
+            for n in map_builder::walk::neighbours(h) {
+                if inside.contains(&n) && seen.insert(n) {
+                    component.push(n);
+                }
+            }
+        }
+        if component.len() > best.len() {
+            best = component;
+        }
+    }
+    for &h in &best {
+        let Some(tile) = frame.hex_centre_tile(h) else {
+            continue;
+        };
+        let p = frame.source_of_tile(tile);
+        let d = ((p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2)) as usize;
+        if chosen.is_none_or(|(_, ch, cd)| (d, h) < (cd, ch)) {
+            chosen = Some((e, h, d));
+        }
+    }
+    let Some((e, hex, _)) = chosen else { return };
+    let Some(tile) = frame.hex_centre_tile(hex) else {
+        return;
+    };
+    let p = frame.source_of_tile(tile);
+    map.build_options.entrance_near = Some([p[0] as f32, p[1] as f32]);
+    // The largest component as the build finds it (painted walls and
+    // closed pockets change the walk pass's), nearest that point.
+    map.build_options.entrance_in_main = true;
+    map.entrance_elevation = Some(e);
+    map.split_lines.push(format!(
+        "default entrance: elevation {e} (the lowest holding a destination), hex {hex} of its \
+         largest walkable component ({} hexes), nearest the focus centre ({:.0}, {:.0})",
+        best.len(),
+        centre[0],
+        centre[1]
+    ));
 }
 
 /// [`plan_exterior`], for a district of a split source when `district` is
@@ -1160,8 +1636,9 @@ fn plan_exterior_with(
     map_index: usize,
     stairs: &mut Vec<map_builder::StairLink>,
     district: Option<&DistrictInput>,
+    window: Option<MapWindow>,
 ) -> Result<(MapRun, Option<map_builder::levels::LevelSplit>), ConvertError> {
-    let mut scene = map::scene_in(inputs, mir, district.map(|d| d.window))?;
+    let mut scene = map::scene_in(inputs, mir, district.map(|d| d.window).or(window))?;
     if district.is_some() {
         // A district's window is fitted to its own ground: a door of
         // another district outside it is that district's to place.
@@ -1850,6 +2327,22 @@ fn plan(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<Plan, ConvertEr
             plan.maps.extend(runs);
         } else if let Some(districts) = one.districts()? {
             plan_districts(&one, mir, index, &districts, &mut plan)?;
+        } else if needs_focus_fit(&one)? {
+            let fitted = focus_fit(&one, mir, maps)?;
+            let (mut run, _) = plan_exterior_with(
+                &fitted.inputs,
+                mir,
+                index,
+                &mut plan.stairs,
+                None,
+                Some(fitted.window),
+            )?;
+            run.build_options.view_box_only = true;
+            run.split_lines.extend(fitted.lines);
+            if index == 0 && one.slice.entrance.is_none() {
+                default_entrance(&mut run, &fitted.centre);
+            }
+            plan.maps.push(run);
         } else {
             let run = plan_exterior(&one, mir, index, &mut plan.stairs)?;
             plan.maps.push(run);
@@ -1857,7 +2350,72 @@ fn plan(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<Plan, ConvertEr
     }
     apply_backdrop(&mut plan, mir)?;
     apply_routes(&mut plan, mir)?;
+    apply_floorplate(&mut plan);
     Ok(plan)
+}
+
+/// Target B's floorplate on every painted elevation (contracts 12.4,
+/// "Floorplate"): its walkable hexes are the walk pass's (the run's walkable
+/// mask, `landmark_walkers` else its open hexes, the navmesh's before
+/// anything blocks), less the pockets the coherent routes close and, on a
+/// map closed to its camera box, the hexes outside it; its thresholds are
+/// the door hexes and the landings of the crossings kept (`Run::thresholds`,
+/// else the door hexes). The painted walls are not known before slicing: a
+/// wall hex the plate counts walkable gets its floor raised to upright
+/// geometry by the slicer and its blocker from the build, as before.
+fn apply_floorplate(plan: &mut Plan) {
+    for map in &mut plan.maps {
+        let Some(settings) = map.backdrop.clone() else {
+            continue;
+        };
+        let frame = map_builder::walk::Frame::new(&map.window, &map.projection).ok();
+        let mut doors: BTreeMap<u8, Vec<i32>> = BTreeMap::new();
+        if let Some(frame) = &frame {
+            for r in &map.references {
+                if r.base_kind.as_deref() != Some("DOOR") || r.flags.deleted {
+                    continue;
+                }
+                let [x, y, _] = r.transform.position;
+                if let Some(h) = frame.hex_of_source(f64::from(x), f64::from(y)) {
+                    doors
+                        .entry(reference_elevation(map, r))
+                        .or_default()
+                        .push(h);
+                }
+            }
+        }
+        let boxed = map.build_options.view_box_only;
+        for run in &mut map.runs {
+            let e = run.elevation;
+            let closed: BTreeSet<i32> = map
+                .build_options
+                .routes
+                .as_ref()
+                .and_then(|p| p.elevations.get(usize::from(e)))
+                .map(|r| r.closed.iter().copied().collect())
+                .unwrap_or_default();
+            let mask: Vec<i32> = match &run.slicer_config.landmark_walkers {
+                Some(w) => w.iter().copied().collect(),
+                None => run.slicer_config.open_hexes.iter().copied().collect(),
+            };
+            let walkable: Vec<i32> = mask
+                .into_iter()
+                .filter(|h| !closed.contains(h))
+                .filter(|h| !boxed || map_builder::inside_view_border(*h))
+                .collect();
+            let mut thresholds = if run.thresholds.is_empty() {
+                doors.get(&e).cloned().unwrap_or_default()
+            } else {
+                run.thresholds.clone()
+            };
+            thresholds.sort_unstable();
+            thresholds.dedup();
+            if let Some(config) = run.slicer_config.backdrop.as_mut() {
+                config.floorplate =
+                    crate::backdrop_stage::floorplate(&settings, walkable, thresholds);
+            }
+        }
+    }
 }
 
 /// Target B on every map whose target is `backdrop`: each run's slicer
@@ -1866,17 +2424,22 @@ fn plan(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<Plan, ConvertEr
 /// context comes from the composer (the finished elevation below), not
 /// from floor tiles. Nothing changes on a map of the tile target.
 fn apply_backdrop(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
+    let mut activation: Option<BTreeSet<mir::FormKey>> = None;
     for map in &mut plan.maps {
         map.backdrop = map.inputs.backdrop()?;
-        let Some(settings) = &map.backdrop else {
+        let Some(settings) = map.backdrop.clone() else {
             continue;
         };
+        let settings = &settings;
+        let activation =
+            activation.get_or_insert_with(|| crate::backdrop_stage::activation_named(mir));
         // Every interactive reference stays an object (contracts 12.4,
         // "Interaction"); terminals and scripted activators are usable.
         let (all, usable) = crate::backdrop_stage::interaction(
             mir,
             &map.references,
             &map.build_options.interactive,
+            activation,
         )?;
         map.build_options.interactive = all;
         map.build_options.interaction = Some(map_builder::Interaction {
@@ -1891,7 +2454,46 @@ fn apply_backdrop(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
             .cloned()
             .collect();
         let indoors = map.interior.is_some();
+        // An interactive reference is an object on its own elevation only
+        // (contracts 12.4, "Interaction"): a storey's or a level's copy of
+        // a container, item, terminal or activator that stands on another
+        // is neither placed nor painted there. Doors keep their own rule
+        // (`Run::doors`: drawn as scenery on the other elevations).
+        let own: BTreeMap<String, u8> = map
+            .references
+            .iter()
+            .filter(|r| {
+                let key = r.form.to_string();
+                map.build_options.interactive.contains(&key)
+                    && r.base_kind.as_deref() != Some("DOOR")
+            })
+            .map(|r| (r.form.to_string(), reference_elevation(map, r)))
+            .collect();
+        let mut copies_dropped = 0usize;
         for run in &mut map.runs {
+            let e = run.elevation;
+            let before = run.references.len();
+            run.references
+                .retain(|r| own.get(&r.form.to_string()).is_none_or(|home| *home == e));
+            copies_dropped += before - run.references.len();
+        }
+        if copies_dropped > 0 {
+            map.split_lines.push(format!(
+                "Target B: {copies_dropped} copies of interactive references on elevations \
+                 they do not stand on left out (each is an object on its own elevation only)"
+            ));
+        }
+        // The approach side of each interactive object: its front, from
+        // its rotation (contracts 12.4, "Interaction").
+        let (facing, line) = approach_facing(map);
+        map.build_options.approach_facing = facing;
+        map.split_lines.push(line);
+        let fields: Vec<(u8, Vec<[[f32; 3]; 3]>)> = map
+            .runs
+            .iter()
+            .map(|run| (run.elevation, run_triangles(run, &map.cells)))
+            .collect();
+        for (r, run) in map.runs.iter_mut().enumerate() {
             // Indoors the storey's floor; outdoors each reference's own
             // ground (the terrain under it, or on a level above the
             // ground its origin: one height cannot serve a level whose
@@ -1902,8 +2504,36 @@ fn apply_backdrop(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
             };
             let mut config =
                 crate::backdrop_stage::slicer_config(settings, interactive.clone(), floor_z);
+            let triangles = &fields[r].1;
+            // Flattened floors: one floor reference per painted elevation,
+            // the band's floor far from the navmesh, the terrain on an
+            // exterior's ground level.
+            if settings.floor_mode == crate::target_b::FloorMode::NavmeshFlat {
+                let reference = match run.terrain {
+                    Terrain::Land => {
+                        crate::backdrop_stage::floor_reference(triangles, None, Some(&map.sampler))
+                    }
+                    Terrain::Blank(z) => {
+                        crate::backdrop_stage::floor_reference(triangles, Some(z), None)
+                    }
+                };
+                config.floor_mode = map_slicer::FloorMode::NavmeshFlat(reference);
+            }
+            // The structural filter: decks and their supports against the
+            // floors of the elevations above.
+            let upper: Vec<map_slicer::FloorField> = fields
+                .iter()
+                .filter(|(e, t)| *e > run.elevation && !t.is_empty())
+                .map(|(_, t)| {
+                    map_slicer::FloorField::from_triangles(
+                        t,
+                        crate::backdrop_stage::FLOOR_FIELD_CELL,
+                    )
+                })
+                .collect();
+            config.structure = crate::backdrop_stage::structure(settings, upper);
             if settings.local_floor_cut {
-                let triangles = run_triangles(run, &map.cells);
+                let triangles = triangles.clone();
                 config.floor_field = match run.terrain {
                     // The ground level: the navmesh near it, the terrain
                     // elsewhere (stilts stand on the terrain).
@@ -1922,6 +2552,83 @@ fn apply_backdrop(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
         }
     }
     Ok(())
+}
+
+/// The approach side of every interactive object of `map`, as a hex
+/// direction by reference (`BuildOptions::approach_facing`), and the
+/// report's line on how it was found.
+///
+/// A door with a teleport faces where a traveller arriving through it
+/// stands (its partner door's arrival point, on this side). Each door's
+/// arrival direction is also compared with its own local `+Y` and `-Y`
+/// axes (`walk::Frame::orientation_of_yaw` reads `+Y` at the reference's
+/// yaw) and the count reported: on real data the two split about evenly,
+/// so no other object gets a facing from its rotation.
+fn approach_facing(map: &MapRun) -> (BTreeMap<String, u8>, String) {
+    let mut out = BTreeMap::new();
+    let Ok(frame) = map_builder::walk::Frame::new(&map.window, &map.projection) else {
+        return (out, "approach facing: no frame".to_owned());
+    };
+    let own: BTreeSet<String> = map
+        .cells
+        .iter()
+        .flat_map(|c| c.references.iter().map(|r| r.form.to_string()))
+        .collect();
+    let partners: BTreeMap<String, [f32; 3]> = map
+        .builder_cells
+        .iter()
+        .flat_map(|c| c.references.iter())
+        .filter(|d| !own.contains(&d.form.to_string()))
+        .filter_map(|d| {
+            d.teleport
+                .as_ref()
+                .map(|t| (d.form.to_string(), t.position))
+        })
+        .collect();
+    let facing_of = |dx: f64, dy: f64| frame.orientation_of_yaw(dx.atan2(dy) as f32);
+    let (mut plus, mut minus) = (0usize, 0usize);
+    let mut doors = BTreeMap::new();
+    for r in &map.references {
+        let Some(t) = &r.teleport else { continue };
+        let Some(arrival) = partners.get(&t.door.to_string()) else {
+            continue;
+        };
+        let [ax, ay] = map.yaw.apply_xy(arrival[0], arrival[1]);
+        let [x, y, _] = r.transform.position;
+        let (dx, dy) = (f64::from(ax - x), f64::from(ay - y));
+        if dx.hypot(dy) < 1.0 {
+            continue;
+        }
+        let yaw = f64::from(r.transform.rotation[2]);
+        let along = dx * yaw.sin() + dy * yaw.cos();
+        if along > 0.0 {
+            plus += 1;
+        } else {
+            minus += 1;
+        }
+        if let Some(f) = facing_of(dx, dy) {
+            doors.insert(r.form.to_string(), f);
+        }
+    }
+    // The models' front axis is not one: on the real Megaton the teleport
+    // doors split about evenly between local +Y and -Y, so a rotation tells
+    // nothing about which side of a terminal or container is its front.
+    // Only the doors' arrival sides are used; every other object keeps the
+    // shortest way from any side.
+    for (key, f) in &doors {
+        if map.build_options.interactive.contains(key) {
+            out.insert(key.clone(), *f);
+        }
+    }
+    (
+        out.clone(),
+        format!(
+            "approach facing: {} teleport doors face their arrival point; of them {plus} have it \
+             along local +Y and {minus} along -Y, so a rotation does not tell a model's front: \
+             the other objects get no facing",
+            out.len()
+        ),
+    )
 }
 
 /// The walkable navmesh triangles of one run's elevation (in the scene's
@@ -1956,6 +2663,37 @@ fn run_triangles(run: &Run, cells: &[CellDoc]) -> Vec<[[f32; 3]; 3]> {
 fn reference_elevation(map: &MapRun, reference: &mir::Reference) -> u8 {
     if map.interior.is_some() {
         let z = reference.transform.position[2];
+        // The highest storey at or under it whose walkable floor lies under
+        // it (its hex or one within two steps walkable there): a box on a
+        // high shelf of the lower storey stands on that storey, not on the
+        // storey above whose floor height is nearer.
+        if let Ok(frame) = map_builder::walk::Frame::new(&map.window, &map.projection)
+            && let Some(hex) = frame.hex_of_source(
+                f64::from(reference.transform.position[0]),
+                f64::from(reference.transform.position[1]),
+            )
+        {
+            let near: Vec<i32> = std::iter::once(hex)
+                .chain(map_builder::walk::neighbours(hex))
+                .flat_map(|h| std::iter::once(h).chain(map_builder::walk::neighbours(h)))
+                .collect();
+            let mut best: Option<(f32, u8)> = None;
+            for run in &map.runs {
+                let (Some(i), Some(walkers)) = (&run.interior, &run.slicer_config.landmark_walkers)
+                else {
+                    continue;
+                };
+                if z < i.floor_z - i.below || !near.iter().any(|h| walkers.contains(h)) {
+                    continue;
+                }
+                if best.is_none_or(|(f, _)| i.floor_z > f) {
+                    best = Some((i.floor_z, run.elevation));
+                }
+            }
+            if let Some((_, e)) = best {
+                return e;
+            }
+        }
         let mut best: Option<(f32, u8)> = None;
         for run in &map.runs {
             let Some(i) = &run.interior else { continue };
@@ -2012,73 +2750,25 @@ fn apply_routes(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
             };
             walkable[usize::from(run.elevation)] = map_builder::routes::mask(&hexes);
         }
-        let hex_of = |r: &mir::Reference| {
-            let [x, y, _] = r.transform.position;
-            frame.hex_of_source(f64::from(x), f64::from(y))
-        };
-        let label = |r: &mir::Reference| {
-            r.editor_id
-                .clone()
-                .or_else(|| r.base_editor_id.clone())
-                .unwrap_or_else(|| r.form.to_string())
-        };
-        let mut destinations = Vec::new();
-        let mut occupied = Vec::new();
-        let mut doors: Vec<(u8, i32)> = Vec::new();
-        for r in &map.references {
-            if r.flags.deleted {
-                continue;
-            }
-            let Some(hex) = hex_of(r) else { continue };
-            let elevation = reference_elevation(map, r);
-            let kind = r.base_kind.as_deref().unwrap_or("");
-            let base = records.base_object(&r.base).ok().flatten();
-            let scripted = base.as_ref().is_some_and(|b| b.script.is_some());
-            let named = base
+        let (destinations, occupied, doors) = route_lists(map, &records, &referenced, &frame, None);
+        // The exterior's entrance point, else an interior storey's (the
+        // storey that holds the entrance, `InteriorBuild::entrance_near`).
+        let interior_entrance = map.runs.iter().find_map(|r| {
+            r.interior
                 .as_ref()
-                .and_then(|b| b.name.clone())
-                .filter(|n| !n.trim().is_empty());
-            if crate::backdrop_stage::INTERACTIVE_KINDS.contains(&kind) {
-                occupied.push((elevation, hex));
-            }
-            if kind == "DOOR" {
-                doors.push((elevation, hex));
-            }
-            let destination = if kind == "NPC_" && !r.flags.initially_disabled && named.is_some() {
-                Some((map_builder::routes::DestinationKind::Npc, named.clone()))
-            } else if r.teleport.is_some() {
-                Some((map_builder::routes::DestinationKind::TeleportDoor, None))
-            } else if kind == "TERM" {
-                Some((map_builder::routes::DestinationKind::Terminal, None))
-            } else if kind == "CONT"
-                && (r.lock.is_some()
-                    || r.owner.is_some()
-                    || scripted
-                    || referenced.contains(&r.form))
-            {
-                Some((map_builder::routes::DestinationKind::Container, None))
-            } else if referenced.contains(&r.form)
-                && (crate::backdrop_stage::INTERACTIVE_KINDS.contains(&kind)
-                    || crate::backdrop_stage::SCRIPTED_KINDS.contains(&kind))
-            {
-                Some((map_builder::routes::DestinationKind::QuestObject, None))
-            } else {
-                None
-            };
-            if let Some((kind, name)) = destination {
-                destinations.push(map_builder::routes::RouteDestination {
-                    hex,
-                    elevation,
-                    kind,
-                    label: name.unwrap_or_else(|| label(r)),
-                });
-            }
-        }
+                .and_then(|i| i.entrance_near)
+                .map(|p| (r.elevation, p))
+        });
         let entrances: Vec<(u8, i32)> = map
             .build_options
             .entrance_near
-            .and_then(|[x, y]| frame.hex_of_source(f64::from(x), f64::from(y)))
-            .map(|hex| (map.entrance_elevation.unwrap_or(0), hex))
+            .map(|p| (map.entrance_elevation.unwrap_or(0), p))
+            .or(interior_entrance)
+            .and_then(|(e, [x, y])| {
+                frame
+                    .hex_of_source(f64::from(x), f64::from(y))
+                    .map(|h| (e, h))
+            })
             .into_iter()
             .collect();
         let input = map_builder::routes::RouteInput {
@@ -2146,6 +2836,99 @@ fn apply_routes(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
     Ok(())
 }
 
+/// [`route_lists`]: the destinations, the occupied hexes and the door
+/// hexes, each with its elevation.
+type RouteLists = (
+    Vec<map_builder::routes::RouteDestination>,
+    Vec<(u8, i32)>,
+    Vec<(u8, i32)>,
+);
+
+/// The coherent routes' lists of one planned map (contracts 12.4,
+/// "Routes"): its destinations, the hexes its interactive references
+/// occupy, and its door hexes, each with its elevation. With `focus` (the
+/// focus fit, `focus_fit`) only the destinations the layer is about:
+/// teleport doors into one of the layer's other maps (`focus` holds their
+/// cells' editor ids, lowercase), named people, terminals and the objects
+/// a quest or script names; no container.
+fn route_lists(
+    map: &MapRun,
+    records: &mir::Records,
+    referenced: &BTreeSet<mir::FormKey>,
+    frame: &map_builder::walk::Frame,
+    focus: Option<&BTreeSet<String>>,
+) -> RouteLists {
+    let hex_of = |r: &mir::Reference| {
+        let [x, y, _] = r.transform.position;
+        frame.hex_of_source(f64::from(x), f64::from(y))
+    };
+    let label = |r: &mir::Reference| {
+        r.editor_id
+            .clone()
+            .or_else(|| r.base_editor_id.clone())
+            .unwrap_or_else(|| r.form.to_string())
+    };
+    let mut destinations = Vec::new();
+    let mut occupied = Vec::new();
+    let mut doors: Vec<(u8, i32)> = Vec::new();
+    for r in &map.references {
+        if r.flags.deleted {
+            continue;
+        }
+        let Some(hex) = hex_of(r) else { continue };
+        let elevation = reference_elevation(map, r);
+        let kind = r.base_kind.as_deref().unwrap_or("");
+        let base = records.base_object(&r.base).ok().flatten();
+        let scripted = base.as_ref().is_some_and(|b| b.script.is_some());
+        let named = base
+            .as_ref()
+            .and_then(|b| b.name.clone())
+            .filter(|n| !n.trim().is_empty());
+        if crate::backdrop_stage::INTERACTIVE_KINDS.contains(&kind) {
+            occupied.push((elevation, hex));
+        }
+        if kind == "DOOR" {
+            doors.push((elevation, hex));
+        }
+        let into_layer = |t: &mir::TeleportDoc| {
+            focus.is_none_or(|cells| {
+                t.cell
+                    .as_ref()
+                    .and_then(|c| c.editor_id.as_deref())
+                    .is_some_and(|id| cells.contains(&id.to_ascii_lowercase()))
+            })
+        };
+        let destination = if kind == "NPC_" && !r.flags.initially_disabled && named.is_some() {
+            Some((map_builder::routes::DestinationKind::Npc, named.clone()))
+        } else if r.teleport.as_ref().is_some_and(into_layer) {
+            Some((map_builder::routes::DestinationKind::TeleportDoor, None))
+        } else if kind == "TERM" {
+            Some((map_builder::routes::DestinationKind::Terminal, None))
+        } else if kind == "CONT"
+            && focus.is_none()
+            && (r.lock.is_some() || r.owner.is_some() || scripted || referenced.contains(&r.form))
+        {
+            Some((map_builder::routes::DestinationKind::Container, None))
+        } else if referenced.contains(&r.form)
+            && (crate::backdrop_stage::INTERACTIVE_KINDS.contains(&kind)
+                || crate::backdrop_stage::SCRIPTED_KINDS.contains(&kind))
+        {
+            Some((map_builder::routes::DestinationKind::QuestObject, None))
+        } else {
+            None
+        };
+        if let Some((kind, name)) = destination {
+            destinations.push(map_builder::routes::RouteDestination {
+                hex,
+                elevation,
+                kind,
+                label: name.unwrap_or_else(|| label(r)),
+            });
+        }
+    }
+    (destinations, occupied, doors)
+}
+
 /// Target B: the ground of run `r` of `map` as one image
 /// (`map_terrain::build_ground_image`), with the same land, tone and
 /// overlays (the slicer's flat ground meshes and, indoors, its baked floor)
@@ -2208,7 +2991,15 @@ fn ground_image(
         }
         Terrain::Land => (&land, &map.sampler),
     };
-    let image = map_terrain::build_ground_image_routed(
+    // Flattened floors and the floorplate: the slicer's own, so that the
+    // ground and the painted floor meet without a seam.
+    let config = run.slicer_config.backdrop.as_ref();
+    let paint = map_terrain::GroundPaint {
+        route: route.as_ref(),
+        flatten: config.and_then(|c| c.floor_mode.reference()),
+        floorplate: config.and_then(|c| c.floorplate.as_ref()),
+    };
+    let image = map_terrain::build_ground_image_painted(
         source,
         &map.window,
         sampler,
@@ -2217,9 +3008,82 @@ fn ground_image(
         palette_map,
         &overlays,
         &options,
-        route.as_ref(),
+        &paint,
     );
     image.map_err(|e| stage(format!("{}: {e}", run.label)))
+}
+
+/// The layer's under-floor tile budget and its split (contracts 12.4,
+/// "Under-floor tiles").
+struct UnderBudget {
+    /// The option (`under_floor_tile_cap`, the smallest of the painted
+    /// maps'), what the tile list has free, the Target A ground tiles
+    /// reserved, and the budget: `min(option, free - reserve - target_a)`.
+    option: usize,
+    free: usize,
+    target_a: usize,
+    budget: usize,
+    /// Each painted run's share, by (map, run).
+    shares: BTreeMap<(usize, usize), usize>,
+}
+
+impl UnderBudget {
+    fn line(&self) -> String {
+        format!(
+            "under-floor budget (layer): {} tiles = min(option {}, {} free in the tile list - {} \
+             reserve - {} Target A ground tiles), split over {} painted elevations by fade pixels",
+            self.budget,
+            self.option,
+            self.free,
+            map_builder::UNDER_FLOOR_TILE_RESERVE,
+            self.target_a,
+            self.shares.len()
+        )
+    }
+}
+
+fn under_floor_budget(plan: &Plan, order: &[(usize, usize)], free: usize) -> UnderBudget {
+    let option = plan
+        .maps
+        .iter()
+        .filter_map(|m| m.backdrop.as_ref())
+        .map(|b| b.under_floor_tile_cap as usize)
+        .min()
+        .unwrap_or(map_builder::UNDER_FLOOR_TILE_CAP);
+    let target_a: usize = plan
+        .maps
+        .iter()
+        .filter(|m| m.backdrop.is_none())
+        .flat_map(|m| m.runs.iter().map(|r| r.tile_cap))
+        .sum();
+    let budget = option.min(free.saturating_sub(map_builder::UNDER_FLOOR_TILE_RESERVE + target_a));
+    let mut keys = Vec::new();
+    let mut weights = Vec::new();
+    for &(m, r) in order {
+        let map = &plan.maps[m];
+        if !map.backdrop.as_ref().is_some_and(|b| b.under_floor) {
+            continue;
+        }
+        let fade = map.runs[r]
+            .sliced
+            .as_ref()
+            .and_then(|s| s.backdrop.as_ref())
+            .map_or(0, |b| b.fade.iter().filter(|f| **f != 0).count());
+        keys.push((m, r));
+        weights.push(fade);
+    }
+    let split = if weights.iter().sum::<usize>() == 0 {
+        vec![0; keys.len()]
+    } else {
+        shares(budget, &weights)
+    };
+    UnderBudget {
+        option,
+        free,
+        target_a,
+        budget,
+        shares: keys.into_iter().zip(split).collect(),
+    }
 }
 
 /// Plans the districts of one exterior map (contracts 12.3, the steps of
@@ -2237,7 +3101,7 @@ fn plan_districts(
     use map_builder::districts as d;
     let stem = inputs.slice.map_stem();
     let mut whole_stairs = Vec::new();
-    let (whole, levels) = plan_exterior_with(inputs, mir, first, &mut whole_stairs, None)?;
+    let (whole, levels) = plan_exterior_with(inputs, mir, first, &mut whole_stairs, None, None)?;
     let frame = map_builder::walk::Frame::new(&whole.window, &whole.projection).map_err(stage)?;
     let masks: Vec<Vec<bool>> = whole
         .runs
@@ -2307,6 +3171,7 @@ fn plan_districts(
                 window: fitted.window,
                 levels: levels.as_ref(),
             }),
+            None,
         )?;
         if one.slice.entrance.is_none() {
             run.build_options.entrance_near = None;
@@ -2865,6 +3730,7 @@ fn write_sim_options(
     out: &Path,
     layer: &LayerSpec,
     units_per_hex: Option<f64>,
+    per_map: &BTreeMap<String, f64>,
 ) -> Result<(), ConvertError> {
     let path = out.join(SIM_OPTIONS_FILE);
     let mut options = layer.sim_options.clone();
@@ -2873,6 +3739,16 @@ fn write_sim_options(
             .get_or_insert_with(toml::Table::new)
             .entry("units_per_hex")
             .or_insert(toml::Value::Float(units));
+    }
+    if !per_map.is_empty() {
+        let table: toml::Table = per_map
+            .iter()
+            .map(|(k, v)| (k.clone(), toml::Value::Float(*v)))
+            .collect();
+        options
+            .get_or_insert_with(toml::Table::new)
+            .entry("units_per_hex_maps")
+            .or_insert(toml::Value::Table(table));
     }
     match &options {
         Some(table) => {
@@ -2905,7 +3781,18 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         .transpose()?
         .map(|r| r.units_per_hex)
         .filter(|u| *u != crate::readability::Readability::default().units_per_hex);
-    write_sim_options(&inputs.out, layer, start_units)?;
+    // A layer of the backdrop target spreads each map its own way (the
+    // focus fit): its sim options are written once the plan has the
+    // spacings (below); a cached build keeps the file it wrote.
+    let any_backdrop = maps.iter().any(|m| {
+        inputs
+            .for_map(&m.slice)
+            .render_target()
+            .is_ok_and(|t| t == crate::target_b::RenderTarget::Backdrop)
+    });
+    if !any_backdrop {
+        write_sim_options(&inputs.out, layer, start_units, &BTreeMap::new())?;
+    }
     let (key, per_map_keys) = layer_key(inputs, layer, &maps, &palette_bytes, &base)?;
     let cache_dir = inputs.out.join("cache");
     let key_path = cache_dir.join("map.key");
@@ -2933,6 +3820,19 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     );
     let plan_time = crate::timings::span("plan the layer");
     let mut plan = plan(inputs, &mir, &maps)?;
+    if any_backdrop {
+        let per_map: BTreeMap<String, f64> = plan
+            .maps
+            .iter()
+            .map(|m| (m.stem.clone(), m.readability.units_per_hex))
+            .collect();
+        let start = plan
+            .maps
+            .first()
+            .map(|m| m.readability.units_per_hex)
+            .filter(|u| *u != crate::readability::Readability::default().units_per_hex);
+        write_sim_options(&inputs.out, layer, start, &per_map)?;
+    }
     let redirected = normalise_teleports(&mut plan);
     check_clips(&plan)?;
     turn_teleports(&mut plan);
@@ -3076,6 +3976,12 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         std::array::from_fn(|i| [rgba[i][0], rgba[i][1], rgba[i][2]])
     };
     let mut tile_carry = 0usize;
+    // Under-floor tiles (contracts 12.4, "Under-floor tiles"): one budget
+    // for the layer, the option capped by what the tile list has free less
+    // the reserve and the Target A ground tiles, split over the painted
+    // runs by their fade pixels; what a run leaves passes on.
+    let under = under_floor_budget(&plan, &order, budgets.tile_cap);
+    let mut under_carry = 0usize;
     for (m, r) in order {
         if plan.maps[m].backdrop.is_some() {
             // Target B: the ground is one image under the painted
@@ -3084,9 +3990,9 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             let image = ground_image(inputs, &mir, &palette_map, map, r)?;
             // With `under_floor`: real floor tiles under the fade pixels,
             // from what the layer's tile list still has for this run.
-            let cap = map.runs[r].tile_cap + tile_carry;
-            tile_carry = cap;
-            let wants = map.backdrop.as_ref().is_some_and(|b| b.under_floor);
+            let cap = under.shares.get(&(m, r)).copied().unwrap_or(0) + under_carry;
+            under_carry = cap;
+            let wants = map.backdrop.as_ref().is_some_and(|b| b.under_floor) && cap > 0;
             if wants
                 && let Some(statics) = map.runs[r]
                     .sliced
@@ -3115,11 +4021,12 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 )
                 .map_err(|e| stage(format!("{}: {e}", map.runs[r].label)))?
                 {
-                    tile_carry = cap.saturating_sub(report.tiles_used);
+                    under_carry = cap.saturating_sub(report.tiles_used);
                     map.runs[r].under_floor = Some(under);
                     map.runs[r].fade_floor = Some(report);
                 }
             }
+            map.runs[r].tile_cap = cap;
             map.runs[r].ground_image = Some(image);
             map.runs[r].squares = vec![map_builder::BLANK_SQUARE; 10_000];
             continue;
@@ -3392,6 +4299,11 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         // With any readability dial set, stairs into dead-end pockets go
         // (a turned or spread-out town breaks decks into such pockets).
         prune_dead_end_stairs: plan.maps.iter().any(|m| !m.readability.is_default()),
+        // The layer's under-floor budget (`under_floor_budget`) is already
+        // split over the runs; the writer's cap is the option, its nearest-
+        // tile merge by display colour.
+        under_floor_tile_cap: under.option,
+        under_floor_palette: Some(std::sync::Arc::new(palette_rgb)),
         ..map_builder::LayerOptions::default()
     };
     let build_time = crate::timings::span("build the layer");
@@ -3496,8 +4408,19 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     .as_ref()
                     .and_then(|s| s.backdrop.as_ref())
                     .and_then(crate::backdrop_stage::statics_planes);
+                let mut under_floor = run
+                    .sliced
+                    .as_ref()
+                    .and_then(|s| s.backdrop.as_ref())
+                    .and_then(|b| {
+                        crate::backdrop_stage::under_floor_planes(run.ground_image.as_ref(), b)
+                    });
                 if let Some(keep) = &keep {
-                    for planes in ground.iter_mut().chain(statics.iter_mut()) {
+                    for planes in ground
+                        .iter_mut()
+                        .chain(statics.iter_mut())
+                        .chain(under_floor.iter_mut())
+                    {
                         crate::backdrop_stage::keep_context(planes, keep);
                     }
                 }
@@ -3505,6 +4428,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     elevation: run.elevation,
                     ground,
                     statics,
+                    under_floor,
                 });
             }
             let stem = built.maps[m]
@@ -3819,7 +4743,14 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         started.elapsed().as_secs_f64(),
     );
     let mut report = report;
-    target_b_section(&mut report, &plan, &built, &backdrops, &interaction);
+    target_b_section(
+        &mut report,
+        &plan,
+        &built,
+        &backdrops,
+        &interaction,
+        &under.line(),
+    );
     let problems: usize = interaction
         .iter()
         .zip(&built.maps)
@@ -3908,6 +4839,7 @@ fn target_b_section(
     built: &map_builder::BuiltLayer,
     backdrops: &[Option<backdrop::Report>],
     interaction: &[Option<crate::backdrop_stage::InteractionReport>],
+    under_line: &str,
 ) {
     if plan
         .maps
@@ -3917,6 +4849,17 @@ fn target_b_section(
         return;
     }
     let _ = writeln!(text, "\n## Target B\n");
+    if plan.maps.iter().any(|m| m.backdrop.is_some()) {
+        let _ = writeln!(text, "- {under_line}");
+        if let Some(cap) = built
+            .maps
+            .iter()
+            .find_map(|m| m.backdrop.as_ref().and_then(|b| b.under_floor_cap.as_ref()))
+        {
+            let _ = writeln!(text, "- {}", cap.to_line());
+        }
+        let _ = writeln!(text);
+    }
     for (m, map) in plan.maps.iter().enumerate() {
         if map.backdrop.is_none() && map.district.is_none() {
             continue;
@@ -3966,6 +4909,65 @@ fn target_b_section(
                     f.to_line(),
                     run.tile_cap
                 );
+            }
+            let config = run.slicer_config.backdrop.as_ref();
+            let _ = writeln!(
+                text,
+                "- elevation {}: floor {}: {} references flattened, {} triangles split along the \
+                 reference's lattice, {} pixels under the plane dropped; floorplate {}: {} floor \
+                 pixels raised over walkable hexes, {} sunk pixels dropped, {} kerb or threshold pixels; {} shadow skirts left out \
+                 ({} references)",
+                run.elevation,
+                if config.is_some_and(|c| c.floor_mode.reference().is_some()) {
+                    "navmesh_flat"
+                } else {
+                    "as built"
+                },
+                st.flattened_references,
+                st.warp_splits,
+                st.below_plane_pixels,
+                config.and_then(|c| c.floorplate.as_ref()).map_or_else(
+                    || "off".to_owned(),
+                    |f| format!(
+                        "{} walkable and {} threshold hexes",
+                        f.walkable_hexes.len(),
+                        f.threshold_hexes.len()
+                    )
+                ),
+                st.raised_floor_pixels,
+                st.sunk_pixels,
+                st.kerb_pixels,
+                st.shadow_skirts,
+                st.shadow_skirt_references
+            );
+            // The floorplate's walkable set against the builder's final one.
+            if let (Some(f), Some(walkable)) = (
+                config.and_then(|c| c.floorplate.as_ref()),
+                built_map.walkable.get(usize::from(run.elevation)),
+            ) {
+                let plate: BTreeSet<i32> = f.walkable_hexes.iter().copied().collect();
+                let blocked = plate
+                    .iter()
+                    .filter(|h| !walkable.get(**h as usize).copied().unwrap_or(false))
+                    .count();
+                let extra = walkable
+                    .iter()
+                    .enumerate()
+                    .filter(|(h, w)| **w && !plate.contains(&(*h as i32)))
+                    .count();
+                let _ = writeln!(
+                    text,
+                    "- elevation {}: floorplate against the build: {blocked} plate hexes the build \
+                     does not walk (painted walls, furniture, closed pockets), {extra} walkable \
+                     hexes outside the plate (approaches opened)",
+                    run.elevation
+                );
+            }
+            if let Some(structure) = &st.structure {
+                let _ = writeln!(text, "- elevation {}: structural filter:", run.elevation);
+                for line in structure.to_markdown().lines() {
+                    let _ = writeln!(text, "  {line}");
+                }
             }
         }
         for (e, walkable) in built_map.walkable.iter().enumerate() {
