@@ -223,20 +223,109 @@ pub(crate) struct DoorGrid {
     pub kind: DoorKind,
 }
 
+/// Largest angle between a door's outward ray and the direction to one of
+/// its neighbours that still stands in front of the door leaf, degrees
+/// ([`front_of_door`]).
+pub const DOOR_FRONT_MAX_DEG: f64 = 45.0;
+
+/// The walkable neighbours of a door standing in front of its leaf (crate
+/// notes, "Door links", hub maps): within [`DOOR_FRONT_MAX_DEG`] of the
+/// outward ray, else the one nearest the ray; without a ray every walkable
+/// neighbour. Then, when the grid would be the only way between walkable
+/// hexes on its two sides (a through path past the door), it shrinks to
+/// the one hex nearest the ray; the second value says whether a through
+/// path still crosses it.
+pub(crate) fn front_of_door(
+    frame: &Frame,
+    door_hex: i32,
+    outward: Option<[f64; 2]>,
+    walkable: &[bool],
+    all: Vec<i32>,
+) -> (Vec<i32>, bool) {
+    let (Some(u), Some(door)) = (outward, frame.hex_centre_tile(door_hex)) else {
+        let cut = splits(walkable, &all);
+        return (all, cut);
+    };
+    let cosine = |hex: i32| -> f64 {
+        frame.hex_centre_tile(hex).map_or(-2.0, |c| {
+            let d = [c[0] - door[0], c[1] - door[1]];
+            (d[0] * u[0] + d[1] * u[1]) / d[0].hypot(d[1]).max(1e-9)
+        })
+    };
+    let limit = DOOR_FRONT_MAX_DEG.to_radians().cos();
+    let best = all
+        .iter()
+        .copied()
+        .max_by(|a, b| cosine(*a).total_cmp(&cosine(*b)).then(b.cmp(a)));
+    let mut front: Vec<i32> = all
+        .iter()
+        .copied()
+        .filter(|h| cosine(*h) >= limit)
+        .collect();
+    if front.is_empty() {
+        front.extend(best);
+    }
+    if front.len() > 1 && splits(walkable, &front) {
+        front = best.into_iter().collect();
+    }
+    let cut = splits(walkable, &front);
+    (front, cut)
+}
+
+/// Whether taking `grid` out of `walkable` parts walkable hexes that are
+/// joined through it: its walkable neighbours outside it fall into more
+/// than one component of the rest (a local flood within 12 steps).
+fn splits(walkable: &[bool], grid: &[i32]) -> bool {
+    let inside: BTreeSet<i32> = grid.iter().copied().collect();
+    let mut sides: Vec<i32> = grid
+        .iter()
+        .flat_map(|h| neighbours(*h))
+        .filter(|n| !inside.contains(n) && walkable.get(*n as usize).copied().unwrap_or(false))
+        .collect();
+    sides.sort_unstable();
+    sides.dedup();
+    let Some(&first) = sides.first() else {
+        return false;
+    };
+    let Some(&centre) = grid.first() else {
+        return false;
+    };
+    let mut seen: BTreeSet<i32> = BTreeSet::from([first]);
+    let mut queue = std::collections::VecDeque::from([first]);
+    while let Some(h) = queue.pop_front() {
+        for n in neighbours(h) {
+            if inside.contains(&n)
+                || !walkable.get(n as usize).copied().unwrap_or(false)
+                || HexGrid::lattice_distance(centre, n).unwrap_or(i32::MAX) > 12
+                || !seen.insert(n)
+            {
+                continue;
+            }
+            queue.push_back(n);
+        }
+    }
+    sides.iter().any(|s| !seen.contains(s))
+}
+
 /// The exit grids of every teleporting door among `placements` (module
 /// notes): `classify` decides, from the destination cell, what each door
 /// becomes or why it is skipped; `back` finds the partner door's arrival
-/// point here. Skips come in placement order; the count of door
-/// placements whose reference the cells do not hold is returned too.
+/// point here. With `front_only` (hub maps) a door next to the walk takes
+/// only the hexes in front of its leaf ([`front_of_door`]); a door whose
+/// grid still stands on a through path is listed in the third value.
+/// Skips come in placement order; the count of door placements whose
+/// reference the cells do not hold is returned too.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn door_grids(
     frame: &Frame,
     placements: &[Placement],
     cells: &[CellDoc],
     verdicts: &[Verdict],
     reach: i32,
+    front_only: bool,
     classify: impl Fn(&Placement, &mir::CellRef) -> Result<DoorKind, String>,
     back: impl Fn(&mir::TeleportDoc, &mir::CellRef) -> Option<[f32; 3]>,
-) -> (Vec<DoorGrid>, Vec<SkippedTeleport>, usize) {
+) -> (Vec<DoorGrid>, Vec<SkippedTeleport>, usize, Vec<String>) {
     let walkable: Vec<bool> = verdicts.iter().map(|v| *v == Verdict::Walkable).collect();
     let mut references: BTreeMap<String, &Reference> = BTreeMap::new();
     for cell in cells {
@@ -249,6 +338,7 @@ pub(crate) fn door_grids(
     let mut skipped = Vec::new();
     let mut unknown = 0;
     let mut doors = Vec::new();
+    let mut through = Vec::new();
     for (index, placement) in placements.iter().enumerate() {
         if placement.role != Role::Door {
             continue;
@@ -283,16 +373,24 @@ pub(crate) fn door_grids(
             .collect();
         grid.sort_unstable();
         let mut steps = 1;
+        let outward = back
+            .filter(|p| p.iter().all(|v| v.is_finite()))
+            .and_then(|p| {
+                let to = frame.tile_of_source(f64::from(p[0]), f64::from(p[1]));
+                let from = frame.hex_centre_tile(placement.hex)?;
+                let d = [to[0] - from[0], to[1] - from[1]];
+                let length = d[0].hypot(d[1]);
+                (length > 1e-6).then(|| [d[0] / length, d[1] / length])
+            });
+        if front_only && !grid.is_empty() {
+            let (front, cut) = front_of_door(frame, placement.hex, outward, &walkable, grid);
+            grid = front;
+            grid.sort_unstable();
+            if cut {
+                through.push(placement.reference.clone());
+            }
+        }
         if grid.is_empty() {
-            let outward = back
-                .filter(|p| p.iter().all(|v| v.is_finite()))
-                .and_then(|p| {
-                    let to = frame.tile_of_source(f64::from(p[0]), f64::from(p[1]));
-                    let from = frame.hex_centre_tile(placement.hex)?;
-                    let d = [to[0] - from[0], to[1] - from[1]];
-                    let length = d[0].hypot(d[1]);
-                    (length > 1e-6).then(|| [d[0] / length, d[1] / length])
-                });
             match far_doorstep(frame, placement.hex, outward, &walkable, reach) {
                 Some((far, at)) => {
                     grid = far;
@@ -325,7 +423,7 @@ pub(crate) fn door_grids(
             kind,
         });
     }
-    (doors, skipped, unknown)
+    (doors, skipped, unknown, through)
 }
 
 /// The return hex of a door on `door_hex` (module notes): the walkable hex
@@ -436,12 +534,13 @@ pub fn plan(
     verdicts: &[Verdict],
     reach: i32,
 ) -> (Vec<DoorExit>, Vec<SkippedTeleport>, usize) {
-    let (doors, mut skipped, unknown) = door_grids(
+    let (doors, mut skipped, unknown, _) = door_grids(
         frame,
         placements,
         cells,
         verdicts,
         reach,
+        false,
         |_, cell| {
             if cell.location == CellLocation::Interior {
                 Ok(DoorKind::Stub)
@@ -476,6 +575,47 @@ mod tests {
             n
         };
         assert_eq!(hexes_around(STUB_ENTRY, 1, true), ring);
+    }
+
+    fn frame() -> Frame {
+        let projection = foundry_render::Projection::new(&foundry_render::Calibration::default())
+            .expect("projection");
+        let window = mir::MapWindow::from_center([1300.0, 1300.0], projection.tile_units());
+        Frame::new(&window, &projection).expect("frame")
+    }
+
+    #[test]
+    fn a_door_s_grid_stands_in_front_of_its_leaf_and_off_a_through_walk() {
+        let frame = frame();
+        let door = STUB_ENTRY;
+        let mut walkable = vec![false; HEXES];
+        for h in hexes_around(door, 4, false) {
+            walkable[h as usize] = h != door;
+        }
+        let all: Vec<i32> = neighbours(door).collect();
+        // Outward towards one neighbour: that hex alone is in front.
+        let ahead = HexGrid::neighbor(door, 2).unwrap().unwrap();
+        let c = frame.hex_centre_tile(door).unwrap();
+        let a = frame.hex_centre_tile(ahead).unwrap();
+        let d = [a[0] - c[0], a[1] - c[1]];
+        let length = d[0].hypot(d[1]);
+        let outward = Some([d[0] / length, d[1] / length]);
+        let (front, cut) = front_of_door(&frame, door, outward, &walkable, all.clone());
+        assert_eq!(front, vec![ahead]);
+        assert!(!cut, "open ground all round: a walker passes beside it");
+        // Without a ray every walkable neighbour stays.
+        let (every, _) = front_of_door(&frame, door, None, &walkable, all.clone());
+        assert_eq!(every.len(), 6);
+        // A one-hex corridor through the hex in front: it is a through walk.
+        let mut corridor = vec![false; HEXES];
+        let behind = HexGrid::neighbor(ahead, 1).unwrap().unwrap();
+        let beyond = HexGrid::neighbor(ahead, 3).unwrap().unwrap();
+        for h in [ahead, behind, beyond] {
+            corridor[h as usize] = true;
+        }
+        let (front, cut) = front_of_door(&frame, door, outward, &corridor, vec![ahead]);
+        assert_eq!(front, vec![ahead]);
+        assert!(cut);
     }
 
     #[test]

@@ -136,8 +136,11 @@ use crate::walk::HEXES;
 pub const TOWN_MAP: i32 = -1;
 /// The engine's entrance limit per city.
 pub const MAX_ENTRANCES: usize = 32;
-/// The most crossings between one pair of pockets that get town-map exits.
-pub const MAX_CROSSING_EXITS: usize = 2;
+/// The most crossings between one pair of pockets that get town-map exits:
+/// no cap (owner decision 2026-11-30: wherever the pocket's ground ends at a
+/// way up there is a visible exit; a crossing's patch stands at the pocket's
+/// edge, turned towards the other level).
+pub const MAX_CROSSING_EXITS: usize = usize::MAX;
 /// The widest label the town map shows, in pixels of its label font.
 pub const LABEL_PIXELS: u32 = 164;
 /// A content reference is reached on the samples when a reached sample

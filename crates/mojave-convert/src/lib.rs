@@ -13,6 +13,7 @@ pub mod dressing;
 pub mod gallery;
 pub mod layer;
 pub mod map;
+pub mod overhead;
 pub mod picks;
 pub mod pipeline;
 pub mod placements;

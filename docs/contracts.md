@@ -2614,7 +2614,8 @@ map under `## Target B`):
   renderer cannot find is drawn mid-grey and noted in the set.
 
 The key text is `target-b-6` (`-5` when the under-floor plane became the
-default, `-6` with the slope dressing rule of 12.6; `target-b-4` before).
+default, `-6` with the slope dressing rule of 12.6, `-7` with the below-deck
+picture, whole buildings and the fill beyond the land; `target-b-4` before).
 
 **Not done.** `extended_art` is parsed and keyed but not acted on: the art
 lists stay plain (no spill), which the three Target B layers do not need.
@@ -2665,16 +2666,156 @@ window and spacing, is kept as the pocket's **context run**
 (`backdrop_stage::compose_alone`) and passed to `backdrop_stage::compose` as
 the elevation's dimmed `lower` context; never built. Interiors take
 `BuildOptions::hub = plan.interior_build(stem)`. The pockets come first in
-the plan (the lowest is the start map); the interiors' stairs are renumbered
-behind them. No stair joins two pockets.
+the plan; the interiors' stairs are renumbered
+behind them; the start map is the start level's pocket (`hub::start_level`:
+the level of the way out, a teleport door out of the town's cells, else the
+most open level of at least `START_MIN_SAMPLE_SHARE` (0.1) of the largest
+level's walkable samples, the one with the smallest overhead share, then the
+most samples, then the lowest), the others after it in level order
+(`hub-report.md`: `start: the pocket of level N`). No stair joins two
+pockets.
 
 **Slicer settings** (`hub::configure`, after the backdrop, routes and
 floorplate passes): every painted run of a hub map takes
-`BackdropConfig::cut_caps` and `exit_door_twins`; a pocket's run the sealed
-`map_slicer::Pocket` of its walkable hexes (false ramps, stairs and decks
-leading to a level the map does not hold are left out). The context run
-takes its own floor reference, floor field and structural filter (the
-pocket's level above it), no floorplate, routes or pocket rule.
+`BackdropConfig::cut_caps` and `exit_door_twins`; a pocket's run the
+counting `map_slicer::Pocket` of its walkable hexes and no structural filter
+(the whole-piece overhead rule below replaces it on every pocket run: no
+piece is cut into parts, no stump is left). The context run takes its own
+floor reference, floor field and structural filter (the pocket's level above
+it), no floorplate, routes or pocket rule.
+
+**Hub options** (`[hub_options]` in the layer file, `hub::HubOptions`):
+`upper_levels = "auto"` (default, owner decision 2026-12-01), `"relocate"`
+or `"pockets"`; `below_deck = "picture"` (default) or `"none"` (pockets
+only).
+
+**Upper levels, `auto`** (`hub::choose_upper_levels`, in `hub::plan_maps`
+before `plan_hub`): relocate when the ground level (`hub::ground_level`) is
+the start level (`hub::start_level`: it holds the way out, or with no door
+out of the town it is the most open level) and at most
+`AUTO_MAX_OVERHEAD_SHARE` (0.3) of its walkable samples lie under another
+level's walk (`hub::overhead_share`: a sample of a higher level within one
+sample spacing in plan); else pockets. `hub-report.md` prints the choice with
+the ground and start levels, the way out and the share (Megaton: relocate,
+way out on level 0, 22.8 % of 3,928 samples covered; Rivet City: pockets, no
+door out of the town, start on level 1, the flight deck: the top deck by the
+bridge has too few samples).
+
+**Option 2, `upper_levels = "relocate"`** (`hub::relocate_input`, in
+`hub::plan_maps` before `plan_hub`). The hub input keeps only its ground
+level (`hub::ground_level`: the level of its way out, else the lowest level
+with walkable ground), so the plan builds one pocket and no context run, and
+`hub::joins` (ladders, people under perches) does not run. Every person and
+quest- or script-referenced object of an upper level (creatures excepted) is
+owned by the ground level instead: the ground pocket places a person on the
+nearest free walkable hex to its position (the builder's critter rule) and an
+object at its place projected down (the ground run draws every reference;
+the builder opens an approach). Purely decorative references are not moved
+(the ground run paints them as scenery). Doors of upper levels are not built
+(listed); an interior whose doors were all on upper levels keeps its
+town-map entrance and its doors out open the town map; an interior with a
+ground-level door keeps that door both ways. Crossings to upper levels have
+no exit (they lead to no built pocket); the way-out exits stay.
+`hub-report.md` lists what moved (reference, name, kind, from level, to hex,
+how far) and the doors not built.
+
+**Overhead pieces** (`crate::overhead`, `layer::apply_overhead`, every hub
+pocket run; owner decision 2026-12-01): buildings stay whole, except a
+removable static (not interactive or hidden) whose plan box's sample points
+(every `OVERHEAD_STEP`, 32 units) lie at least `OVERHEAD_SHARE` (0.3) over
+the walk (a walkable hex inside the camera box on the run's own walkable
+navmesh, `FloorReference::on_mesh_near`), whose bottom is more than
+`OVERHEAD_CLEARANCE` (64 units) and top more than the ceiling cut height
+above the highest **walk surface** under it (the run's floor reference, not
+the terrain: a ground piece or a raised walkway carrying the walk has its
+bottom at or under it and stays; measured from the terrain, Megaton lost
+the crater floor's ground pieces, 191 removals against 77 now, and showed
+the land's flat fill there). Then the **assembly**: transitively, a
+removable piece touching a removed one (boxes within `ASSEMBLY_TOUCH`, 24)
+goes when it hangs or rests on it (its bottom more than the clearance above
+the lowest floor under it) or supports it (its top between the removed
+piece's underside and top, no plan side over `ASSEMBLY_MAX_SIDE`, 256), and
+it touches no kept piece but poles other than one wholly under its foot.
+**Poles**: a slender piece (height at least `POLE_MIN_SLENDERNESS`, 3, times
+the root of its foot, foot at most 150 by 150) that touched a removed piece
+and whose top touches no kept piece but poles goes. **Way out**: a structure
+holding a portal door (`hub::holders`) is never removed (the gate is
+painted whole, the exit stamped in its opening). `map-report.md`: `overhead:
+N pieces ... with A pieces that only held them up or hung from them and P
+poles left carrying nothing; W structures holding a way out kept whole`.
+
+**Upright structures keep their shape** (`overhead::carries_walk`,
+`layer::apply_rigid`, `BackdropConfig::rigid`; every flattened hub pocket
+run). Flattened, a reference that is no walk piece is lowered as one piece
+by the floor reference at its own position instead of vertex by vertex. A
+walk piece has at least `WALK_ON_MIN` (3) and `WALK_ON_SHARE` (0.25) of the
+walkable navmesh vertices inside its box on its upward-facing triangles
+(within `WALK_ON_UNITS`, 24) and at least `WALK_PIECE_MIN_UP_SHARE` (0.4) of
+its surface area facing up (a ground piece, deck, ramp or stair). Traced
+cause of the stretched bus and houses at the frame edges: every vertex was
+lowered by the floor reference under it, which bends where the navmesh ends
+and the field falls to the terrain, so a rigid body standing across the
+bend was sheared. `map-report.md`: `flattened floors of <run>: W walk
+pieces flattened vertex by vertex, U upright pieces lowered as one piece`
+(Megaton 34 and 409). With the set empty (the default, every non-hub map)
+nothing changes.
+
+**Below the deck** (`below_deck = "picture"`, owner decision 2026-11-30). An
+upper pocket's context run (the level below at the pocket's window and
+spacing) is sliced uncut and unfiltered (no ceiling cut, no structural
+filter, no fade, no cut caps) and never thinned by the slope dressing;
+composed alone, it is laid flat (`hub::below_deck_picture`: no depth plane,
+no fade: nothing below a walkway can hide a walker on it), the deck's drop
+shadow darkens it `DECK_SHADOW_STRENGTH` (0.45) for `DECK_SHADOW_PX` (10)
+pixels under every pixel the pocket paints, and the composer draws it as the
+pocket's `lower` context where the pocket paints nothing, dimmed at
+`BELOW_DECK_DIM` (0.3) instead of `lower_level_dim`. The pocket's own deck
+keeps its cut, floorplate kerb and fade. Walkability, exits, objects and
+scripts do not change (checked: every map's walkable set identical with
+`below_deck` on and off). Traced cause of the flat grey: the lower context
+did reach the composer (14.2 of 15.4 million pixels drawn from below on
+`megaton1`); the grey was the ground builder's fill where the worldspace has
+no land, and the crater itself was the cut, filtered, darkly dimmed level 0.
+
+**Whole buildings** (owner decision 2026-11-30). On a pocket's terrain run
+(the ground pocket) no ceiling cut and no cut caps: interiors are their own
+maps, so outdoors a building keeps its walls and roof and the fade reveals a
+walker behind it (a person behind a house is clicked once the player stands
+near enough for the fade: checked with Lucas Simms, 959 of his 990 pixels
+under faded paint). The structural filter is off on pocket runs; the
+overhead rule above removes whole pieces. The pocket rule only counts
+(`sealed = false`): a way up stays painted and its foot is an exit.
+
+**No background** (`hub::fill_beyond_land`). A hub pocket's terrain ground
+image, and its context run's (drawn from the land even under an upper level,
+`ground_image_of(.., land = true)`), has every pixel that shows no land
+(`map_terrain::GroundImage::no_land`: the land's fallback colour under no
+overlay, or nothing drawn) filled with the land mirrored across the nearest
+land pixel, reflected again up to `FILL_REFLECTIONS` (6) times while the
+reflection falls on no land, else that pixel; the seam is feathered (the
+pixels within `FILL_FEATHER_PX`, 3, of the land's edge on both sides take
+their 5 by 5 mean colour). Traced cause of the flat tan areas: the
+coverage test read the sampler's height at the hex centre, but the
+flattened ground image samples the land at a point displaced by the land's
+height below the floor reference (`map_terrain` `Flatten::land_point`), off
+the worldspace's land wherever a deck's walk stands far above the terrain;
+those pixels kept the fallback colour, lifted to tan on the walkway corridor
+and lined by the floorplate's kerbs. **Check**: `map-report.md` prints per
+elevation of every pocket `flat fill inside the camera box: N pixels (0
+expected)` (`hub::flat_fill_pixels`: colour 0, or floor over a ground pixel
+with no land, inside `hub::camera_box`: the hex centres inside the view
+border grown by half a 1138 by 507 view, `CAMERA_HALF_VIEW`).
+
+**Door grids in front of the leaf** (`map_builder::exits::front_of_door`,
+hub maps only, `door_grids(.., front_only)`). A door next to the walk takes
+only the walkable neighbours within `DOOR_FRONT_MAX_DEG` (45) of its outward
+ray (towards the partner door's arrival point; without one every walkable
+neighbour), else the one nearest the ray; when that grid would be the only
+way between walkable hexes on its sides (a local flood, 12 steps) it shrinks
+to that one hex, and a door whose grid still stands on the only walk past it
+is noted (`door X: its exit grid stands on the only walk past the door`; one
+on Rivet City, none on Megaton). The clinic door's grid no longer lies on
+the walk to leaking pipe 02.
 
 **Slope dressing** (`crate::dressing`, `layer::apply_dressing`, at the end
 of `layer::plan`; owner decision 2026-11-30). On every painted exterior map
@@ -2696,7 +2837,7 @@ Interiors and Target A are untouched (the gate's two baselines). Boxes are
 the meshes' boxes placed by each reference's transform. `map-report.md`
 prints `slope dressing on <run>: N ... not painted, K kept` with the bases
 under each map's level split. The town picture draws every reference as
-before. The Target B key text is `target-b-6`.
+before. The Target B key text is `target-b-7` (with the hub options' rules).
 `MF_DRESSING_DEBUG=<text,...>` prints every reference whose base editor id
 holds one of the texts as the rule reads it (a probe; no output changes).
 
@@ -2744,7 +2885,7 @@ grids before slicing.
 **Finish** (`hub::finish`, after the backdrops are composed, before the layer
 is written): `plan.finish(&built.maps)`; the entrances' labels made unique
 and set as `lookup_name`s (`emit::maps_table::{unique_lookup_names,
-set_lookup_names}`); the start map (the lowest pocket) must be an
+set_lookup_names}`); the start map (the start level's pocket) must be an
 entrance's map, else the build fails (the engine would start in area 0); the
 town picture; `emit::city::write_city` over the base `data/city.txt` the
 engine mounts (`Inputs::f2_file`: a loose file, then `patch000.dat`, then
@@ -2783,10 +2924,11 @@ half (`CUT_ALPHA` 0.5, was 0.05 with both faces): on Megaton the back faces of
 cut roofs, lit with their normal turned to the sky, painted large white
 wedges over the crater.
 
-**Library rules changed while wiring** (`map_builder::hub`): of the
-crossings between two pockets only the `MAX_CROSSING_EXITS` (2) with the
-most contact points get town-map exits (Megaton's ground pocket had 21, and
-a walk across the crater crossed one); a pocket's
+**Library rules changed while wiring** (`map_builder::hub`): every
+crossing between two pockets gets town-map exits (`MAX_CROSSING_EXITS` has
+no cap since the owner's decision of 2026-11-30: wherever the ground ends at
+a way up there is a visible exit at the pocket's edge; a cap of 2 was tried
+and left ways up without exits); a pocket's
 marker anchor is its arrival target (pockets stacked over one crater share
 their focus); a pocket arrived at through its portal is labelled `"<hub>
 Entrance"`; a pocket's `"by <interior>"` feature names only an interior no

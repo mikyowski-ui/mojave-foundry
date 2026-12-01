@@ -1,0 +1,60 @@
+{
+  "layer": "out/hub-v1/megaton-hub",
+  "map": "megaton",
+  "preset": "enhanced",
+  "enhanced": {
+    "viewport_mode": "fixed_640x480",
+    "default_zoom": 0.75,
+    "smooth_camera": false,
+    "roof_peek": "vanilla",
+    "ui_scale": null,
+    "camera_follow": "step"
+  },
+  "steps": [
+    {
+      "name": "new game: Megaton, arriving at its gate",
+      "do": "new_game",
+      "wait": 300,
+      "frame": "01-new-game"
+    },
+    {
+      "do": "on_map",
+      "map": "megaton",
+      "hex": "start",
+      "wait": 0
+    },
+    {
+      "name": "walk onto the gate exit",
+      "do": "walk_exit",
+      "from": "fallout3.esm:003b2c",
+      "wait": 400,
+      "frame": "02-town-map-from-gate"
+    },
+    {
+      "name": "choose Megaton Upper",
+      "do": "entrance",
+      "label": "Megaton Upper",
+      "wait": 300
+    },
+    {
+      "do": "on_map",
+      "map": "megaton1",
+      "hex": "entrance",
+      "wait": 0
+    },
+    {
+      "name": "Alt+V: the unlocked widescreen view (zoom 0.75)",
+      "do": "combo",
+      "keys": [
+        "AltLeft",
+        "KeyV"
+      ],
+      "wait": 60,
+      "frame": "upper-wide"
+    }
+  ],
+  "surface": [
+    1280,
+    720
+  ]
+}

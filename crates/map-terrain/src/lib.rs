@@ -707,6 +707,7 @@ pub fn build_ground_from(
         phase_period,
         grid,
         tiles,
+        no_land: _,
         fallback_pixels,
         missing_texture_pixels,
         defaulted_texture_pixels,
@@ -795,6 +796,9 @@ pub struct GroundImage {
     pub height: u32,
     /// `width * height` palette indexes.
     pub indexed: Vec<u8>,
+    /// Per pixel: it shows no land (the land's fallback colour,
+    /// [`TerrainOptions::fallback_rgb`], under no overlay).
+    pub no_land: Vec<bool>,
     /// The land's tallies, as [`build_ground`] reports them. Nothing is
     /// deduplicated: `distinct_tiles`, `tiles_after` and `tiles_before` are
     /// the 10,000 squares, and the substitution figures are 0.
@@ -956,6 +960,7 @@ pub fn build_ground_image_with_exits(
     let (origin, width, height) = Ground::bounds();
     let (w, h) = (i64::from(width), i64::from(height));
     let mut indexed = vec![0u8; (w * h) as usize];
+    let mut no_land = vec![false; (w * h) as usize];
     for (q, tile) in evaluated.tiles.iter().enumerate() {
         let Some(corner) = evaluated.grid.square_corner(q as i32, false) else {
             continue;
@@ -969,9 +974,11 @@ pub fn build_ground_image_with_exits(
             }
             for px in 0..i64::from(TILE_WIDTH) {
                 let x = x0 + px;
-                let index = tile[(py * i64::from(TILE_WIDTH) + px) as usize];
+                let at = (py * i64::from(TILE_WIDTH) + px) as usize;
+                let index = tile[at];
                 if index != 0 && (0..w).contains(&x) {
                     indexed[(y * w + x) as usize] = index;
+                    no_land[(y * w + x) as usize] = evaluated.no_land[q][at];
                 }
             }
         }
@@ -1009,6 +1016,7 @@ pub fn build_ground_image_with_exits(
         width,
         height,
         indexed,
+        no_land,
         stats,
     })
 }
@@ -1119,6 +1127,8 @@ struct Evaluated {
     grid: HexGrid,
     /// One tile per square, numbered as `HexGrid` does.
     tiles: Vec<Vec<u8>>,
+    /// Per square, [`SquareTile::no_land`].
+    no_land: Vec<Vec<bool>>,
     fallback_pixels: u64,
     missing_texture_pixels: u64,
     defaulted_texture_pixels: u64,
@@ -1240,6 +1250,7 @@ fn evaluate(
         },
     );
     let mut tiles = Vec::with_capacity(SQUARES);
+    let mut no_land = Vec::with_capacity(SQUARES);
     let mut fallback_pixels = 0;
     let mut missing_texture_pixels = 0;
     let mut defaulted_texture_pixels = 0;
@@ -1250,6 +1261,7 @@ fn evaluate(
         missing_texture_pixels += square.missing;
         defaulted_texture_pixels += square.defaulted;
         tiles.push(square.indexed);
+        no_land.push(square.no_land);
         if options.blank_without_land {
             blank_squares.push(square.blank);
         }
@@ -1261,6 +1273,7 @@ fn evaluate(
         phase_period,
         grid,
         tiles,
+        no_land,
         fallback_pixels,
         missing_texture_pixels,
         defaulted_texture_pixels,
@@ -1326,6 +1339,9 @@ fn settle_blank_tile(tiles: &mut Vec<Vec<u8>>, squares: &mut [u16], blank: &[boo
 
 struct SquareTile {
     indexed: Vec<u8>,
+    /// Per tile pixel: the land colour is the fallback (no land) and no
+    /// overlay covers it.
+    no_land: Vec<bool>,
     fallback: u64,
     missing: u64,
     defaulted: u64,
@@ -1371,6 +1387,7 @@ fn evaluate_square(
         })
         .collect();
     let mut rgba = vec![0u8; TILE_PIXELS * 4];
+    let mut no_land = vec![false; TILE_PIXELS];
     let mut fallback = 0;
     let mut missing = 0;
     let mut defaulted = 0;
@@ -1390,6 +1407,7 @@ fn evaluate_square(
             };
             let sample = land.ground(scratch, sampler, geometry, shading, x, y);
             fallback += u64::from(sample.fallback);
+            no_land[(py * tw + px) as usize] = sample.fallback;
             missing += u64::from(sample.missing);
             defaulted += u64::from(sample.defaulted);
             let blank = blank_without_land && sample.fallback;
@@ -1438,6 +1456,9 @@ fn evaluate_square(
                 rgb[k] += (f32::from(px[k]) - rgb[k]) * alpha;
             }
         }
+        if covered {
+            no_land[(py * tw + px) as usize] = false;
+        }
         if blank && !covered {
             // Not drawn: index 0.
             continue;
@@ -1473,6 +1494,7 @@ fn evaluate_square(
     let indexed = quantize::quantize_at(&rgba, TILE_WIDTH, TILE_HEIGHT, map, dither, corner)?;
     Ok(SquareTile {
         indexed,
+        no_land,
         fallback,
         missing,
         defaulted,

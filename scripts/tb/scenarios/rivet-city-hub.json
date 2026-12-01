@@ -1,6 +1,6 @@
 {
   "layer": "out/hub-v1/rivet-city-hub",
-  "map": "rivet",
+  "map": "rivet1",
   "preset": "enhanced",
   "enhanced": {
     "viewport_mode": "fixed_640x480",
@@ -12,35 +12,28 @@
   },
   "steps": [
     {
-      "name": "new game: Rivet City",
+      "name": "new game: Rivet City, on the flight deck",
       "do": "new_game",
       "wait": 300,
       "frame": "rv01-start"
     },
     {
       "do": "on_map",
-      "map": "rivet",
+      "map": "rivet1",
       "hex": "start",
       "wait": 0
     },
     {
-      "name": "walk onto the exit levels 0-1 #1 of rivet",
+      "name": "walk onto the deck's town-map exit (crossing levels 0-1 #1)",
       "do": "walk_exit",
       "from": "levels 0-1 #1",
       "teleport_if_far": true,
       "elevation": 0,
       "wait": 400,
-      "frame": "rv02-town-map"
+      "frame": "rv01b-town-map-from-deck"
     },
     {
-      "name": "point at the market",
-      "do": "hover_entrance",
-      "label": "Rivet City Market",
-      "wait": 10,
-      "frame": "rv03-hover-market"
-    },
-    {
-      "name": "choose the market",
+      "name": "choose the Market",
       "do": "entrance",
       "label": "Rivet City Market",
       "wait": 300
@@ -58,49 +51,15 @@
       "from": "fallout3.esm:029080",
       "teleport_if_far": true,
       "elevation": 1,
-      "wait": 400
+      "wait": 400,
+      "frame": "rv02-town-map"
     },
     {
-      "name": "choose Rivet City Upper",
-      "do": "entrance",
-      "label": "Rivet City Upper",
-      "wait": 300
-    },
-    {
-      "do": "on_map",
-      "map": "rivet1",
-      "hex": "entrance",
-      "wait": 0,
-      "frame": "rv05-upper"
-    },
-    {
-      "name": "walk onto the exit levels 1-2 #1 of rivet1",
-      "do": "walk_exit",
-      "from": "levels 1-2 #1",
-      "teleport_if_far": true,
-      "elevation": 0,
-      "wait": 400
-    },
-    {
-      "name": "choose Rivet City Top",
-      "do": "entrance",
-      "label": "Rivet City Top",
-      "wait": 300
-    },
-    {
-      "do": "on_map",
-      "map": "rivet2",
-      "hex": "entrance",
-      "wait": 0,
-      "frame": "rv06-top"
-    },
-    {
-      "name": "walk onto the exit levels 1-2 #1 of rivet2",
-      "do": "walk_exit",
-      "from": "levels 1-2 #1",
-      "teleport_if_far": true,
-      "elevation": 0,
-      "wait": 400
+      "name": "point at the Broken Bow",
+      "do": "hover_entrance",
+      "label": "Broken Bow",
+      "wait": 10,
+      "frame": "rv03-hover"
     },
     {
       "name": "choose the Broken Bow",

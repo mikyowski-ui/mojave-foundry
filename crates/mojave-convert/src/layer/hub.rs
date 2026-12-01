@@ -57,6 +57,186 @@ use super::{
     focus_probe, plan_exterior_with, plan_one, stage,
 };
 
+/// What an upper pocket shows beneath its deck (`[hub_options]
+/// below_deck`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BelowDeck {
+    /// Everything under the pocket's level as one dimmed depth-0 picture,
+    /// uncut and unfiltered (the default).
+    #[default]
+    Picture,
+    /// No world below: the level below as before (cut, filtered, sorted).
+    None,
+}
+
+/// What a hub does with the levels above its ground (`[hub_options]
+/// upper_levels`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpperLevels {
+    /// Per hub (the default): [`UpperLevels::Relocate`] when the ground
+    /// level holds the way out and little of it lies under another level,
+    /// else [`UpperLevels::Pockets`] ([`choose_upper_levels`]).
+    #[default]
+    Auto,
+    /// One pocket per active level; the start is the level holding the way
+    /// out, else the most open one ([`start_level`]).
+    Pockets,
+    /// No upper pockets: the ground pocket alone, the town map straight into
+    /// each interior, and the upper levels' people and scripted or quest
+    /// objects moved down to the ground pocket ([`relocate_input`]).
+    Relocate,
+}
+
+/// `upper_levels = "auto"`: the largest share of the ground level's
+/// walkable samples lying under another level's walk ([`overhead_share`])
+/// that still relocates.
+pub(super) const AUTO_MAX_OVERHEAD_SHARE: f64 = 0.3;
+
+/// The share of `level`'s walkable samples that lie under the walk of a
+/// higher level: a sample of a higher level within `spacing` in plan.
+pub(super) fn overhead_share(input: &HubInput, level: u8, spacing: f64) -> f64 {
+    let Some(own) = input.levels.iter().find(|l| l.level == level) else {
+        return 0.0;
+    };
+    if own.samples.is_empty() {
+        return 0.0;
+    }
+    let spacing = spacing.max(1.0);
+    let cell = |p: &[f64; 2]| {
+        (
+            (p[0] / spacing).floor() as i64,
+            (p[1] / spacing).floor() as i64,
+        )
+    };
+    let mut above: BTreeMap<(i64, i64), Vec<[f64; 2]>> = BTreeMap::new();
+    for l in input.levels.iter().filter(|l| l.level > level) {
+        for p in &l.samples {
+            above.entry(cell(p)).or_default().push(*p);
+        }
+    }
+    let covered = own
+        .samples
+        .iter()
+        .filter(|p| {
+            let (cx, cy) = cell(p);
+            (cx - 1..=cx + 1).any(|x| {
+                (cy - 1..=cy + 1).any(|y| {
+                    above.get(&(x, y)).is_some_and(|ps| {
+                        ps.iter()
+                            .any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) <= spacing)
+                    })
+                })
+            })
+        })
+        .count();
+    covered as f64 / own.samples.len() as f64
+}
+
+/// The level of a hub's way out: a teleport door out of the exterior's
+/// cells (the lowest such level), `None` without one.
+pub(super) fn way_out_level(input: &HubInput) -> Option<u8> {
+    input
+        .doors
+        .iter()
+        .filter(|d| !d.target_interior && !input.exterior_cells.contains(&d.target_cell))
+        .map(|d| d.level)
+        .min()
+}
+
+/// The start level of a hub: the level of its way out, else the most open
+/// level large enough to be the town's ground (at least
+/// [`START_MIN_SAMPLE_SHARE`] of the largest level's walkable samples; the
+/// smallest [`overhead_share`], then the most samples, then the lowest).
+pub(super) fn start_level(input: &HubInput, spacing: f64) -> u8 {
+    if let Some(l) = way_out_level(input) {
+        return l;
+    }
+    let largest = input
+        .levels
+        .iter()
+        .map(|l| l.samples.len())
+        .max()
+        .unwrap_or(0);
+    input
+        .levels
+        .iter()
+        .filter(|l| {
+            !l.samples.is_empty()
+                && l.samples.len() as f64 >= START_MIN_SAMPLE_SHARE * largest as f64
+        })
+        .map(|l| {
+            (
+                overhead_share(input, l.level, spacing),
+                l.samples.len(),
+                l.level,
+            )
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)))
+        .map_or_else(|| ground_level(input), |(_, _, level)| level)
+}
+
+/// The least share of the largest level's walkable samples a level needs to
+/// be a hub's start without a way out (a landing or a perch is not the
+/// town's ground).
+pub(super) const START_MIN_SAMPLE_SHARE: f64 = 0.1;
+
+/// `upper_levels = "auto"` decided (contracts 12.6, "Upper levels"):
+/// relocate when the ground level ([`ground_level`]) is the start level
+/// ([`start_level`]: it holds the way out, or is the most open) and at most
+/// [`AUTO_MAX_OVERHEAD_SHARE`] of its walkable samples lie under another
+/// level, else pockets. Returns the choice and the line saying why.
+pub(super) fn choose_upper_levels(input: &HubInput, spacing: f64) -> (UpperLevels, String) {
+    let ground = ground_level(input);
+    let start = start_level(input, spacing);
+    let share = overhead_share(input, ground, spacing);
+    let samples = input
+        .levels
+        .iter()
+        .find(|l| l.level == ground)
+        .map_or(0, |l| l.samples.len());
+    let way = match way_out_level(input) {
+        Some(l) => format!("the way out (a door out of the town) is on level {l}"),
+        None => format!("no door leads out of the town; level {start} is the most open"),
+    };
+    let choice = if start == ground && share <= AUTO_MAX_OVERHEAD_SHARE {
+        UpperLevels::Relocate
+    } else {
+        UpperLevels::Pockets
+    };
+    let line = format!(
+        "upper levels: auto chose {}: ground level {ground}, start level {start} ({way}); \
+         {:.1} % of the ground level's {samples} walkable samples lie under another level's \
+         walk (relocate at most {:.0} %)",
+        match choice {
+            UpperLevels::Relocate => "relocate",
+            _ => "pockets",
+        },
+        100.0 * share,
+        100.0 * AUTO_MAX_OVERHEAD_SHARE
+    );
+    (choice, line)
+}
+
+/// `[hub_options]` of a hub layer file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubOptions {
+    #[serde(default)]
+    pub below_deck: BelowDeck,
+    #[serde(default)]
+    pub upper_levels: UpperLevels,
+}
+
+/// The dim of the picture beneath an upper pocket's deck (the lower-level
+/// tone's dim, lighter than the profile's 0.55 so the world below reads).
+pub(super) const BELOW_DECK_DIM: f64 = 0.3;
+/// Pixels down the screen the deck's drop shadow falls on the picture below.
+pub(super) const DECK_SHADOW_PX: usize = 10;
+/// How dark the deck's shadow makes the picture (0 to 1).
+pub(super) const DECK_SHADOW_STRENGTH: f32 = 0.45;
+
 /// What makes a map of the plan part of a hub.
 #[derive(Debug, Clone)]
 pub(super) struct HubOf {
@@ -85,6 +265,9 @@ impl HubOf {
 /// The hub's plan and the facts its town picture is drawn from.
 pub(super) struct HubState {
     pub(super) plan: HubPlan,
+    pub(super) options: HubOptions,
+    /// `UpperLevels::Relocate`: what moved down, with its source level.
+    pub(super) relocated: Vec<Relocated>,
     pub(super) name: String,
     pub(super) stem: String,
     /// The whole exterior at the probe spacing (turned source space).
@@ -122,6 +305,7 @@ pub(super) fn plan_maps(
     inputs: &Inputs,
     mir: &Mir,
     maps: &[LayerMap],
+    options: &HubOptions,
     plan: &mut Plan,
 ) -> Result<(), ConvertError> {
     let fail = |m: String| stage(format!("hub: {m}"));
@@ -150,7 +334,20 @@ pub(super) fn plan_maps(
     for map in &maps[1..] {
         plan_one(inputs, mir, maps, map, plan)?;
     }
-    let (input, levels) = facts(inputs, mir, &whole, &split, &plan.maps)?;
+    let (mut input, mut levels) = facts(inputs, mir, &whole, &split, &plan.maps)?;
+    let mut options = *options;
+    let mut why = None;
+    if options.upper_levels == UpperLevels::Auto {
+        let (choice, line) = choose_upper_levels(&input, input.spacing);
+        options.upper_levels = choice;
+        why = Some(line);
+    }
+    let start = start_level(&input, input.spacing);
+    let relocated = if options.upper_levels == UpperLevels::Relocate {
+        relocate_input(&mut input, &mut levels)
+    } else {
+        Vec::new()
+    };
     let font = inputs.f2_file(emit::townmap::LABEL_FONT_FILE)?;
     let measure = |text: &str| emit::townmap::label_width(&font, text).unwrap_or(u32::MAX);
     let hub_plan = map_builder::hub::plan_hub(&input, &measure).map_err(stage)?;
@@ -168,6 +365,7 @@ pub(super) fn plan_maps(
         hub_plan.interiors.len(),
         hub_plan.entrances.len()
     )];
+    lines.extend(why);
     let levels = Arc::new(levels);
     let of = hub_plan.pockets.len();
     let lowest = hub_plan.pockets.first().map_or(0, |p| p.level);
@@ -287,7 +485,17 @@ pub(super) fn plan_maps(
             });
         }
     }
-    // Pockets first: the start map is the lowest pocket.
+    // Pockets first: the start map is the start level's pocket (the way
+    // out's, else the most open), the others after it in level order.
+    if let Some(at) = hub_plan.pockets.iter().position(|p| p.level == start)
+        && at > 0
+    {
+        pockets[..=at].rotate_right(1);
+        lines.push(format!(
+            "start: the pocket of level {start} (`{}`)",
+            hub_plan.pockets[at].stem
+        ));
+    }
     let n = pockets.len();
     for stair in &mut plan.stairs {
         for end in &mut stair.ends {
@@ -315,6 +523,8 @@ pub(super) fn plan_maps(
         .map(|l| (l.level, l.samples.clone()))
         .collect();
     plan.hub = Some(HubState {
+        relocated,
+        options,
         name: hub_plan.name.clone(),
         stem: input.stem.clone(),
         plan: hub_plan,
@@ -332,6 +542,65 @@ pub(super) fn plan_maps(
         lines,
     });
     Ok(())
+}
+
+/// One reference moved down to the ground pocket.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Relocated {
+    pub(super) reference: String,
+    pub(super) name: String,
+    pub(super) kind: ContentKind,
+    pub(super) from_level: u8,
+    pub(super) position: [f32; 3],
+}
+
+/// The ground level of a hub: the level of its way out (a teleport door
+/// out of the exterior's cells), else the lowest level with walkable
+/// samples.
+pub(super) fn ground_level(input: &HubInput) -> u8 {
+    way_out_level(input)
+        .or_else(|| {
+            input
+                .levels
+                .iter()
+                .filter(|l| !l.samples.is_empty())
+                .map(|l| l.level)
+                .min()
+        })
+        .unwrap_or(0)
+}
+
+/// `UpperLevels::Relocate` (contracts 12.6, "Option 2"): the hub input
+/// keeps its ground level alone, so the plan builds one pocket and every
+/// crossing to an upper level is a sealed edge; every person and every
+/// quest- or script-referenced object of an upper level (creatures are not
+/// moved) is owned by the ground level instead, so the ground pocket places
+/// it (a person on the nearest free walkable hex, an object at its place
+/// projected down with an approach opened); doors of upper levels are not
+/// built (their interiors keep their own town-map entrances). Returns what
+/// moved.
+pub(super) fn relocate_input(
+    input: &mut HubInput,
+    levels: &mut BTreeMap<String, u8>,
+) -> Vec<Relocated> {
+    let ground = ground_level(input);
+    input.levels.retain(|l| l.level == ground);
+    let mut moved = Vec::new();
+    for c in &mut input.content {
+        if c.level == ground || c.kind == ContentKind::Creature {
+            continue;
+        }
+        moved.push(Relocated {
+            reference: c.reference.clone(),
+            name: c.name.clone(),
+            kind: c.kind,
+            from_level: c.level,
+            position: c.position,
+        });
+        c.level = ground;
+        levels.insert(c.reference.clone(), ground);
+    }
+    moved
 }
 
 /// The hub's display name: the name most of the exterior's cells carry,
@@ -632,6 +901,10 @@ fn reserved_labels(inputs: &Inputs) -> BTreeSet<String> {
 /// Module notes, step 2: the slicer's hub settings on every painted run of
 /// a hub map, and the context runs' own backdrop settings.
 pub(super) fn configure(plan: &mut Plan) -> Result<(), ConvertError> {
+    let below_deck = plan
+        .hub
+        .as_ref()
+        .map_or(BelowDeck::Picture, |h| h.options.below_deck);
     for map in &mut plan.maps {
         let Some(h) = &map.hub else { continue };
         let pocket = h.level.is_some();
@@ -647,9 +920,24 @@ pub(super) fn configure(plan: &mut Plan) -> Result<(), ConvertError> {
                 config.cut_caps = true;
                 config.exit_door_twins = true;
                 if pocket {
+                    // The ground pocket's buildings painted whole (contracts
+                    // 12.6, "Whole buildings"): interiors are their own maps,
+                    // so on the terrain no ceiling cut; the fade reveals a
+                    // walker behind a building. Overhead pieces go whole with
+                    // what only holds them up (`crate::overhead`, every
+                    // pocket run), so the part-wise structural filter is off:
+                    // no piece is cut into parts, no stump is left. An upper
+                    // pocket keeps its cut above the deck (its world below is
+                    // the picture). The pocket rule only counts: a way up
+                    // stays painted, its foot an exit.
+                    config.structure = None;
+                    if matches!(run.terrain, Terrain::Land) {
+                        config.ceiling_cut_z = None;
+                        config.cut_caps = false;
+                    }
                     config.pocket = Some(map_slicer::Pocket {
                         walkable_hexes: walkers,
-                        sealed: true,
+                        sealed: false,
                         ..map_slicer::Pocket::default()
                     });
                 }
@@ -705,6 +993,14 @@ pub(super) fn configure(plan: &mut Plan) -> Result<(), ConvertError> {
                         crate::backdrop_stage::floor_field(&settings, &triangles, Some(z))
                     }
                 };
+            }
+            if below_deck == BelowDeck::Picture {
+                // The world below as one picture: uncut, unfiltered, no
+                // fade (it is all floor to the composer).
+                config.ceiling_cut_z = None;
+                config.structure = None;
+                config.fade = false;
+                config.cut_caps = false;
             }
             c.slicer_config.backdrop = Some(config);
         }
@@ -1096,6 +1392,264 @@ pub(super) fn apply_moves(plan: &mut Plan, moved: &[(String, u8)]) {
             map.build_options.hub = state.plan.pocket_build(level);
         }
     }
+}
+
+/// The picture beneath an upper pocket's deck (`BelowDeck::Picture`):
+/// `below` (the level below composed alone) laid flat, every pixel depth
+/// 0 and no fade, so nothing below a walkway can hide a walker on it, with
+/// the deck's drop shadow: a pixel of `below` within [`DECK_SHADOW_PX`]
+/// under a pixel the pocket paints itself (`own`, its ground and statics
+/// over one canvas) is darkened by [`DECK_SHADOW_STRENGTH`].
+pub(super) fn below_deck_picture(
+    below: &mut backdrop::Planes,
+    own: &[&backdrop::Planes],
+    palette: &PaletteMap,
+) {
+    let (w, h) = (below.width as usize, below.height as usize);
+    below.depth = Vec::new();
+    below.fade = Vec::new();
+    // The pocket's own painted pixels on `below`'s canvas.
+    let mut deck = vec![false; w * h];
+    for p in own {
+        for (at, c) in p.colour.iter().enumerate() {
+            if *c == 0 {
+                continue;
+            }
+            let x = i64::from(p.origin[0]) + (at % p.width as usize) as i64
+                - i64::from(below.origin[0]);
+            let y = i64::from(p.origin[1]) + (at / p.width as usize) as i64
+                - i64::from(below.origin[1]);
+            if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                deck[y as usize * w + x as usize] = true;
+            }
+        }
+    }
+    let mut memo: BTreeMap<u8, u8> = BTreeMap::new();
+    for x in 0..w {
+        let mut since = usize::MAX;
+        for y in 0..h {
+            let at = y * w + x;
+            if deck[at] {
+                since = 0;
+                continue;
+            }
+            since = since.saturating_add(1);
+            let c = below.colour[at];
+            if c == 0 || since > DECK_SHADOW_PX {
+                continue;
+            }
+            below.colour[at] = *memo.entry(c).or_insert_with(|| {
+                let k = 1.0 - DECK_SHADOW_STRENGTH;
+                let rgb = palette.colour(c).map(|v| (f32::from(v) * k).round() as u8);
+                let n = palette.nearest(rgb);
+                if n == 0 { c } else { n }
+            });
+        }
+    }
+}
+
+/// Fills the pixels of `image` (a ground image) that no land covers with
+/// the land mirrored across the nearest covered pixel (reflected again,
+/// up to [`FILL_REFLECTIONS`] times, while the reflection still falls on
+/// no land), else that pixel's colour, and softens the seam: the pixels
+/// within [`FILL_FEATHER_PX`] of the land's edge, on both sides, take the
+/// mean colour of their 5 by 5 neighbourhood (contracts 12.6, "No
+/// background"). The canvas of a pocket shows no flat fill where the
+/// worldspace's land ends or where the flattened view looks past it.
+/// `covered` says which pixels hold land. Returns the pixels left unfilled
+/// (none when any pixel is covered).
+pub(super) fn fill_beyond_land(
+    image: &mut [u8],
+    covered: &[bool],
+    width: usize,
+    palette: &quantize::PaletteMap,
+) -> usize {
+    if width == 0 {
+        return 0;
+    }
+    let height = image.len() / width;
+    let len = image.len();
+    // Two-pass nearest propagation (chamfer 1, 1): each pixel takes the
+    // source of its nearest pixel of the other kind (the covered for an
+    // uncovered pixel, the uncovered for a covered one), and its distance.
+    let nearest = |of: &dyn Fn(usize) -> bool| -> Vec<Option<(usize, u32)>> {
+        let mut src: Vec<Option<(usize, u32)>> =
+            (0..len).map(|at| of(at).then_some((at, 0))).collect();
+        let relax = |src: &mut Vec<Option<(usize, u32)>>, at: usize, from: usize| {
+            if let Some((s, d)) = src[from]
+                && src[at].is_none_or(|(_, e)| d + 1 < e)
+            {
+                src[at] = Some((s, d + 1));
+            }
+        };
+        for y in 0..height {
+            for x in 0..width {
+                let at = y * width + x;
+                if x > 0 {
+                    relax(&mut src, at, at - 1);
+                }
+                if y > 0 {
+                    relax(&mut src, at, at - width);
+                }
+            }
+        }
+        for y in (0..height).rev() {
+            for x in (0..width).rev() {
+                let at = y * width + x;
+                if x + 1 < width {
+                    relax(&mut src, at, at + 1);
+                }
+                if y + 1 < height {
+                    relax(&mut src, at, at + width);
+                }
+            }
+        }
+        src
+    };
+    let land = nearest(&|at| covered[at]);
+    let source = image.to_vec();
+    let mut unfilled = 0usize;
+    for at in 0..image.len() {
+        if covered[at] {
+            continue;
+        }
+        let Some((first, _)) = land[at] else {
+            unfilled += 1;
+            continue;
+        };
+        // Reflect across the nearest land until the reflection is land.
+        let mut q = at;
+        let mut found = None;
+        for _ in 0..FILL_REFLECTIONS {
+            let Some((s, _)) = land[q] else { break };
+            let (px, py) = ((q % width) as i64, (q / width) as i64);
+            let (sx, sy) = ((s % width) as i64, (s / width) as i64);
+            let (rx, ry) = (2 * sx - px, 2 * sy - py);
+            if rx < 0 || ry < 0 || rx as usize >= width || ry as usize >= height {
+                break;
+            }
+            let r = ry as usize * width + rx as usize;
+            if covered[r] {
+                found = Some(r);
+                break;
+            }
+            if r == q {
+                break;
+            }
+            q = r;
+        }
+        image[at] = source[found.unwrap_or(first)];
+    }
+    // The seam, feathered.
+    if FILL_FEATHER_PX > 0 && unfilled < image.len() {
+        let edge = nearest(&|at| !covered[at]);
+        let filled = image.to_vec();
+        let band = |at: usize| -> bool {
+            let d = if covered[at] { edge[at] } else { land[at] };
+            d.is_some_and(|(_, d)| (1..=FILL_FEATHER_PX).contains(&d))
+        };
+        for (at, pixel) in image.iter_mut().enumerate() {
+            if !band(at) {
+                continue;
+            }
+            let (x, y) = ((at % width) as i64, (at / width) as i64);
+            let (mut sum, mut n) = ([0u32; 3], 0u32);
+            for dy in -2..=2i64 {
+                for dx in -2..=2i64 {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx < 0 || ny < 0 || nx as usize >= width || ny as usize >= height {
+                        continue;
+                    }
+                    let c = palette.colour(filled[ny as usize * width + nx as usize]);
+                    for k in 0..3 {
+                        sum[k] += u32::from(c[k]);
+                    }
+                    n += 1;
+                }
+            }
+            let mean = sum.map(|v| ((v + n / 2) / n) as u8);
+            let index = palette.nearest(mean);
+            if index != 0 {
+                *pixel = index;
+            }
+        }
+    }
+    unfilled
+}
+
+/// [`fill_beyond_land`]: most reflections tried for one pixel, and the
+/// seam's half width in pixels.
+pub(super) const FILL_REFLECTIONS: usize = 6;
+pub(super) const FILL_FEATHER_PX: u32 = 3;
+
+/// The camera box in map screen pixels `[x0, y0, x1, y1]` (end
+/// exclusive): the hex centres inside the view border (the camera's
+/// limits), grown by [`CAMERA_HALF_VIEW`].
+pub(super) fn camera_box() -> [i64; 4] {
+    let grid = vault_formats::HexGrid::default();
+    let mut b = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+    for hex in 0..map_builder::walk::HEXES as i32 {
+        if !map_builder::inside_view_border(hex) {
+            continue;
+        }
+        if let Ok(c) = grid.hex_center(hex) {
+            b = [
+                b[0].min(c[0]),
+                b[1].min(c[1]),
+                b[2].max(c[0]),
+                b[3].max(c[1]),
+            ];
+        }
+    }
+    [
+        b[0] - CAMERA_HALF_VIEW[0],
+        b[1] - CAMERA_HALF_VIEW[1],
+        b[2] + CAMERA_HALF_VIEW[0] + 1,
+        b[3] + CAMERA_HALF_VIEW[1] + 1,
+    ]
+}
+
+/// Half the widest view a player sees around the camera (a 1138 by 507
+/// widescreen world view), pixels.
+pub(super) const CAMERA_HALF_VIEW: [i64; 2] = [569, 254];
+
+/// The flat-fill pixels of a finished elevation inside `inside` (a
+/// [`camera_box`]): painted nothing (colour 0), or floor (depth 0) over a
+/// ground pixel that shows no land (the fallback colour). 0 expected on a
+/// hub pocket.
+pub(super) fn flat_fill_pixels(
+    planes: &backdrop::Planes,
+    ground: Option<&map_terrain::GroundImage>,
+    inside: &[i64; 4],
+) -> usize {
+    let w = planes.width as i64;
+    let mut n = 0usize;
+    for (at, &colour) in planes.colour.iter().enumerate() {
+        let p = [
+            i64::from(planes.origin[0]) + at as i64 % w,
+            i64::from(planes.origin[1]) + at as i64 / w,
+        ];
+        if p[0] < inside[0] || p[1] < inside[1] || p[0] >= inside[2] || p[1] >= inside[3] {
+            continue;
+        }
+        if colour == 0 {
+            n += 1;
+            continue;
+        }
+        if planes.depth.get(at).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        let bare = ground.is_some_and(|g| {
+            let (gx, gy) = (p[0] - i64::from(g.origin[0]), p[1] - i64::from(g.origin[1]));
+            gx >= 0
+                && gy >= 0
+                && gx < i64::from(g.width)
+                && gy < i64::from(g.height)
+                && g.no_land[(gy * i64::from(g.width) + gx) as usize]
+        });
+        n += usize::from(bare);
+    }
+    n
 }
 
 /// Every exit grid of a built map by elevation (module notes, step 3):
@@ -1737,6 +2291,56 @@ pub(super) fn report_text(
         }
         out.push('\n');
     }
+    if let Some(state) = plan.hub.as_ref().filter(|h| !h.relocated.is_empty()) {
+        out.push_str("## Moved down to the ground pocket (upper_levels = \"relocate\")\n\n");
+        out.push_str("| Reference | Name | Kind | From level | To hex | Moved (about, hexes) |\n|---|---|---|---:|---:|---:|\n");
+        let frame = plan
+            .maps
+            .first()
+            .and_then(|m| map_builder::walk::Frame::new(&m.window, &m.projection).ok());
+        let grid = vault_formats::HexGrid::default();
+        for r in &state.relocated {
+            let at = done
+                .report
+                .reach
+                .iter()
+                .find(|x| x.reference == r.reference)
+                .and_then(|x| x.at);
+            let from = frame
+                .as_ref()
+                .and_then(|f| f.hex_of_source(f64::from(r.position[0]), f64::from(r.position[1])));
+            let moved = match (from, at) {
+                (Some(a), Some((_, b))) => match (grid.hex_center(a), grid.hex_center(b)) {
+                    (Ok(p), Ok(q)) => format!(
+                        "{:.0}",
+                        ((p[0] - q[0]) as f64).hypot(2.0 * (p[1] - q[1]) as f64) / 32.0
+                    ),
+                    _ => "-".into(),
+                },
+                _ => "-".into(),
+            };
+            out.push_str(&format!(
+                "| `{}` | {} | {:?} | {} | {} | {moved} |\n",
+                r.reference,
+                r.name,
+                r.kind,
+                r.from_level,
+                at.map_or("not placed".to_owned(), |(_, h)| h.to_string())
+            ));
+        }
+        let dropped: Vec<&str> = state
+            .plan
+            .doors
+            .iter()
+            .filter(|d| d.fate == map_builder::hub::DoorFate::LevelSkipped)
+            .map(|d| d.reference.as_str())
+            .collect();
+        out.push_str(&format!(
+            "\nDoors of upper levels not built ({}): {}\n\n",
+            dropped.len(),
+            dropped.join(", ")
+        ));
+    }
     out.push_str("## Town picture and city\n\n");
     for line in done
         .lines
@@ -1906,6 +2510,250 @@ mod tests {
             "Old Port"
         );
         assert_eq!(display_name(&[], &[], &["Bridge"], "port"), "Port");
+    }
+
+    #[test]
+    fn the_picture_below_a_deck_is_flat_and_the_deck_casts_a_shadow() {
+        let palette =
+            vault_formats::Palette::parse(&quantize::fixture::synthetic_palette()).unwrap();
+        let map = PaletteMap::try_new(&palette).unwrap();
+        let (w, h) = (40u32, 40u32);
+        let n = (w * h) as usize;
+        // The level below: upright everywhere (a shack, a bomb), faded.
+        let mut below = backdrop::Planes {
+            origin: [0, 0],
+            width: w,
+            height: h,
+            colour: vec![200; n],
+            depth: vec![500; n],
+            fade: vec![1; n],
+        };
+        // The deck: rows 0 to 9.
+        let deck = backdrop::Planes {
+            origin: [0, 0],
+            width: w,
+            height: 10,
+            colour: vec![30; (w * 10) as usize],
+            depth: Vec::new(),
+            fade: Vec::new(),
+        };
+        below_deck_picture(&mut below, &[&deck], &map);
+        // Depth 0 everywhere below the deck, no fade: nothing hides a walker.
+        assert!(below.depth.is_empty() && below.fade.is_empty());
+        // The shadow: the rows just under the deck are darker, then not.
+        let at = |x: usize, y: usize| below.colour[y * w as usize + x];
+        let lum = |c: u8| map.colour(c).iter().map(|v| u32::from(*v)).sum::<u32>();
+        assert!(lum(at(5, 11)) < lum(200));
+        assert_eq!(at(5, 10 + DECK_SHADOW_PX + 2), 200);
+        // The composer draws the picture only where the pocket paints
+        // nothing: the deck's pixels stay on top (`backdrop::compose`'s
+        // lower rule), and walkability never reads the picture.
+    }
+
+    #[test]
+    fn the_canvas_beyond_the_land_takes_the_nearest_land() {
+        let palette =
+            vault_formats::Palette::parse(&quantize::fixture::synthetic_palette()).unwrap();
+        let map = quantize::PaletteMap::new(&palette);
+        // 12 by 2: land in the first two columns, the flat fill (99) beyond.
+        let w = 12;
+        let mut image: Vec<u8> = (0..2 * w)
+            .map(|at| match at % w {
+                0 => 7,
+                1 => 8,
+                _ => 99,
+            })
+            .collect();
+        let covered: Vec<bool> = (0..2 * w).map(|at| at % w < 2).collect();
+        assert_eq!(fill_beyond_land(&mut image, &covered, w, &map), 0);
+        // Past the feathered seam every pixel is the land, reflected.
+        let far = FILL_FEATHER_PX as usize + 2;
+        for at in 0..2 * w {
+            if at % w >= far {
+                assert!(matches!(image[at], 7 | 8), "{at}: {image:?}");
+            }
+        }
+        // Nothing covered: all left; all covered: no change.
+        let mut none = vec![99, 99, 99];
+        assert_eq!(fill_beyond_land(&mut none, &[false; 3], 3, &map), 3);
+        let mut same = vec![1, 2, 3];
+        assert_eq!(fill_beyond_land(&mut same, &[true, true, true], 3, &map), 0);
+        assert_eq!(same, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn flat_fill_counts_unpainted_and_bare_floor_pixels_in_the_box() {
+        // 4 by 1 planes at (10, 0): painted, nothing, floor over no land,
+        // upright over no land.
+        let planes = backdrop::Planes {
+            origin: [10, 0],
+            width: 4,
+            height: 1,
+            colour: vec![5, 0, 6, 7],
+            depth: vec![0, 0, 0, 3],
+            fade: Vec::new(),
+        };
+        let mut ground = map_terrain::GroundImage {
+            origin: [10, 0],
+            width: 4,
+            height: 1,
+            indexed: vec![1; 4],
+            no_land: vec![false, false, true, true],
+            stats: map_terrain::GroundStats::default(),
+        };
+        let all = [0, 0, 100, 100];
+        assert_eq!(flat_fill_pixels(&planes, Some(&ground), &all), 2);
+        // Outside the box nothing counts.
+        assert_eq!(flat_fill_pixels(&planes, Some(&ground), &[12, 0, 13, 1]), 1);
+        assert_eq!(flat_fill_pixels(&planes, Some(&ground), &[0, 5, 100, 6]), 0);
+        // Filled from the land: only the unpainted pixel is left.
+        let mut indexed = ground.indexed.clone();
+        let covered: Vec<bool> = ground.no_land.iter().map(|b| !b).collect();
+        let palette =
+            vault_formats::Palette::parse(&quantize::fixture::synthetic_palette()).unwrap();
+        let map = quantize::PaletteMap::new(&palette);
+        assert_eq!(fill_beyond_land(&mut indexed, &covered, 4, &map), 0);
+        ground.no_land = vec![false; 4];
+        assert_eq!(flat_fill_pixels(&planes, Some(&ground), &all), 1);
+        // The camera box holds the view border's hexes and half a view.
+        let b = camera_box();
+        assert!(b[0] < b[2] && b[1] < b[3]);
+    }
+
+    #[test]
+    fn relocate_keeps_the_ground_level_and_moves_upper_content_down() {
+        use map_builder::hub::{HubContent, HubDoor, HubLevel};
+        let level = |l: u8| HubLevel {
+            level: l,
+            samples: vec![[0.0, 0.0]],
+            height: 0.0,
+        };
+        let content = |r: &str, kind: ContentKind, l: u8| HubContent {
+            reference: r.into(),
+            name: r.into(),
+            kind,
+            level: l,
+            position: [0.0, 0.0, 100.0 * f32::from(l)],
+        };
+        let mut input = HubInput {
+            levels: vec![level(0), level(1)],
+            exterior_cells: BTreeSet::from(["town".to_owned()]),
+            doors: vec![HubDoor {
+                reference: "gate".into(),
+                level: 0,
+                position: [0.0; 3],
+                target_cell: "world".into(),
+                target_interior: false,
+                partner: None,
+            }],
+            content: vec![
+                content("guard", ContentKind::Person, 1),
+                content("leak", ContentKind::Script, 1),
+                content("rat", ContentKind::Creature, 1),
+                content("sheriff", ContentKind::Person, 0),
+            ],
+            ..HubInput::default()
+        };
+        let mut levels = BTreeMap::from([("guard".to_owned(), 1u8), ("rat".to_owned(), 1)]);
+        assert_eq!(ground_level(&input), 0);
+        let moved = relocate_input(&mut input, &mut levels);
+        // One level left: the planner builds one pocket.
+        assert_eq!(input.levels.len(), 1);
+        let names: Vec<&str> = moved.iter().map(|m| m.reference.as_str()).collect();
+        assert_eq!(
+            names,
+            ["guard", "leak"],
+            "creatures stay, ground content is not moved"
+        );
+        assert!(
+            input
+                .content
+                .iter()
+                .filter(|c| c.reference != "rat")
+                .all(|c| c.level == 0)
+        );
+        assert_eq!(levels["guard"], 0);
+        assert_eq!(levels["rat"], 1);
+    }
+
+    #[test]
+    fn auto_relocates_an_open_ground_with_the_way_out_and_keeps_pockets_under_a_deck() {
+        use map_builder::hub::{HubDoor, HubLevel};
+        // A row of samples 64 apart from x0 to x1 at height h.
+        let row = |l: u8, x0: f64, x1: f64| HubLevel {
+            level: l,
+            samples: (0..)
+                .map(|i| x0 + 64.0 * f64::from(i))
+                .take_while(|x| *x <= x1)
+                .map(|x| [x, 0.0])
+                .collect(),
+            height: 100.0 * f32::from(l),
+        };
+        let gate = |l: u8| HubDoor {
+            reference: "gate".into(),
+            level: l,
+            position: [0.0; 3],
+            target_cell: "world".into(),
+            target_interior: false,
+            partner: None,
+        };
+        // A town on open ground with a gate at ground level and a small
+        // deck over one end: relocate.
+        let town = HubInput {
+            levels: vec![row(0, 0.0, 6400.0), row(1, 0.0, 640.0)],
+            exterior_cells: BTreeSet::from(["town".to_owned()]),
+            doors: vec![gate(0)],
+            ..HubInput::default()
+        };
+        let share = overhead_share(&town, 0, 64.0);
+        assert!(share > 0.0 && share <= AUTO_MAX_OVERHEAD_SHARE, "{share}");
+        let (choice, line) = choose_upper_levels(&town, 64.0);
+        assert_eq!(choice, UpperLevels::Relocate, "{line}");
+        assert_eq!(start_level(&town, 64.0), 0);
+        // A ship: a walkway at the water under a deck that covers it, no
+        // door out of the town: pockets, starting on the open deck.
+        let ship = HubInput {
+            levels: vec![row(0, 0.0, 1280.0), row(1, -640.0, 3200.0)],
+            exterior_cells: BTreeSet::from(["town".to_owned()]),
+            ..HubInput::default()
+        };
+        assert!(overhead_share(&ship, 0, 64.0) > AUTO_MAX_OVERHEAD_SHARE);
+        assert_eq!(overhead_share(&ship, 1, 64.0), 0.0);
+        let (choice, line) = choose_upper_levels(&ship, 64.0);
+        assert_eq!(choice, UpperLevels::Pockets, "{line}");
+        assert_eq!(start_level(&ship, 64.0), 1);
+        // A small landing above the deck (under a tenth of the largest
+        // level) is never the start, though nothing covers it.
+        let landed = HubInput {
+            levels: vec![
+                row(0, 0.0, 1280.0),
+                row(1, -640.0, 3200.0),
+                row(2, 0.0, 192.0),
+            ],
+            ..ship.clone()
+        };
+        assert_eq!(overhead_share(&landed, 2, 64.0), 0.0);
+        assert_eq!(start_level(&landed, 64.0), 1);
+        // The same ship with its way out at the water: pockets still (the
+        // walkway is covered), the start at the way out.
+        let moored = HubInput {
+            doors: vec![gate(0)],
+            ..ship.clone()
+        };
+        assert_eq!(choose_upper_levels(&moored, 64.0).0, UpperLevels::Pockets);
+        assert_eq!(start_level(&moored, 64.0), 0);
+    }
+
+    #[test]
+    fn hub_options_read_and_default() {
+        let o: HubOptions = toml::from_str("").unwrap();
+        assert_eq!(o.below_deck, BelowDeck::Picture);
+        assert_eq!(o.upper_levels, UpperLevels::Auto);
+        let o: HubOptions = toml::from_str("upper_levels = \"pockets\"").unwrap();
+        assert_eq!(o.upper_levels, UpperLevels::Pockets);
+        let o: HubOptions = toml::from_str("below_deck = \"none\"").unwrap();
+        assert_eq!(o.below_deck, BelowDeck::None);
+        assert!(toml::from_str::<HubOptions>("below = 1").is_err());
     }
 
     #[test]

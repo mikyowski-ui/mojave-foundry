@@ -1,13 +1,15 @@
 # mojave-foundry: agent instructions
 
-mojave-foundry converts a user's own Fallout: New Vegas install into a
-Fallout 2 format mod layer that `vault-engine` can load. It is an offline
-tool. It ships no game data.
+mojave-foundry converts a user's own Fallout 3 or Fallout: New Vegas
+install into a Fallout 2 format mod layer that `vault-engine` can load.
+Both games are supported targets: New Vegas slices live in `slices/`,
+Fallout 3 slices in `slices/fo3/`, and a change for one must not break the
+other. It is an offline tool. It ships no game data.
 
 ## Asset hygiene
 
-- No game asset ever enters git: nothing from a New Vegas install, nothing
-  from a Fallout 2 install, nothing extracted from either, and no converted
+- No game asset ever enters git: nothing from a Fallout 3 or New Vegas install,
+  nothing from a Fallout 2 install, nothing extracted from either, and no converted
   output. `.gitignore` blocks the file types and output directories; do not
   work around it with `git add -f`.
 - Every unit and integration test runs on synthetic fixtures built in memory
@@ -45,8 +47,8 @@ Three rules still hold here, for licensing rather than clean-room reasons:
   add a dependency in the other direction.
 - When this pipeline needs something `vault-engine` lacks, write an owner
   brief under `docs/vault-engine-briefs/`. A brief describes Fallout 1 and 2
-  engine behaviour and file layouts in generic terms. It never mentions New
-  Vegas, its file formats, this pipeline's internals, or `fnv_decomp`.
+  engine behaviour and file layouts in generic terms. It never mentions Fallout 3,
+  New Vegas, their file formats, this pipeline's internals, or `fnv_decomp`.
 - **Briefs are clean-room.** They change the engine's code, so the
   `vault-engine` wall applies to them in full: a brief is derived only from
   `vault-engine`'s own source and approved specs at the pinned revision.
@@ -59,7 +61,7 @@ Three rules still hold here, for licensing rather than clean-room reasons:
 
 ## Engineering rules
 
-- Edition 2024, `rust-version` 1.88, `unsafe_code = "forbid"`, clippy `all`
+- Edition 2024, `rust-version` 1.89, `unsafe_code = "forbid"`, clippy `all`
   at `-D warnings`. These match `vault-engine`.
 - Determinism: identical inputs produce byte-identical outputs. Iterate in
   sorted order (`BTreeMap`, sorted `Vec`), never in hash order. No
@@ -73,13 +75,19 @@ Three rules still hold here, for licensing rather than clean-room reasons:
 
 ## Gates
 
-A milestone is done when all three pass:
+A milestone is done when the full gate passes:
 
 ```
-cargo check --workspace --all-targets
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+./scripts/gate.sh
 ```
+
+It runs `cargo fmt --check`, clippy at `-D warnings`, every test, the brief
+linter, and the byte-identity check of the Goodsprings and Prospector
+Saloon baselines against the owner's installs (paths in the git-ignored
+`gate.env`). `./scripts/gate.sh --fast` skips the byte-identity check and
+needs no install; `./scripts/gate.sh briefs` runs the brief linter alone.
+A baseline is refreshed only on the owner's explicit decision, after a
+recorded diff audit.
 
 ## Working with several agents
 
@@ -93,12 +101,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 - In a sandbox where `~/.cargo/registry` is read-only, set
   `CARGO_HOME=$PWD/target/cargo-home`.
 
-## Milestones
+## Where things stand
 
-- M0 to M3 are done: extraction to MIR, the sprite foundry, native
-  Fallout 2 emission, and the Goodsprings exterior map. `docs/handoff-pass-1.md`
-  says what was verified, what is deferred, and what comes next.
-- M4's first wave is done: actor documents, skeletons, animations and the
-  `critters` stage (`docs/contracts.md` section 10, handoff section 7).
-- `crates/ragdoll` (M4, death art) and `crates/transpile` (M5) are still
-  placeholders. Do not add code to them before that work starts.
+- `docs/contracts.md` is the reference for every stage and file layout,
+  and `docs/running.md` for how to build and play a layer.
+- Two render targets exist: tiles and wall strips (the default, used by
+  the baselines) and painted backdrops (`render_target = "backdrop"`,
+  contracts section 12). Town-map hubs (`hub = true`) build on the
+  backdrop target.
+- `crates/transpile` holds the script, dialogue, quest and package
+  lowering and is under active development. `crates/ragdoll` holds death
+  art.
+- Layer files for different towns share one profile: a rule is general
+  and data-driven, never keyed to one town's names or identifiers.

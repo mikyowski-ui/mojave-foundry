@@ -1,0 +1,47 @@
+{
+  "layer": "out/hub-v1/megaton-hub",
+  "map": "megaton",
+  "preset": "enhanced",
+  "enhanced": {
+    "viewport_mode": "fixed_640x480",
+    "default_zoom": 0.75,
+    "smooth_camera": false,
+    "roof_peek": "vanilla",
+    "ui_scale": null,
+    "camera_follow": "step"
+  },
+  "steps": [
+    {
+      "name": "new game: Megaton, arriving at its gate",
+      "do": "new_game",
+      "wait": 300,
+      "frame": "01-new-game"
+    },
+    {
+      "do": "on_map",
+      "map": "megaton",
+      "hex": "start",
+      "wait": 0
+    },
+    {
+      "name": "by the bomb in the crater (camera)",
+      "do": "teleport",
+      "near": "fallout3.esm:014bc8",
+      "wait": 30
+    },
+    {
+      "name": "Alt+V: the unlocked widescreen view (zoom 0.75)",
+      "do": "combo",
+      "keys": [
+        "AltLeft",
+        "KeyV"
+      ],
+      "wait": 60,
+      "frame": "ground-wide"
+    }
+  ],
+  "surface": [
+    1280,
+    720
+  ]
+}

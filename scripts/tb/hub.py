@@ -50,6 +50,7 @@ Every step is real input unless marked NOT A CLICK:
   {"do": "ui", "at": [X, Y]}            a left click at interface point (X, Y)
   {"do": "hover", "at": [X, Y]}         the pointer moved to interface (X, Y)
   {"do": "key", "key": "KeyA"}
+  {"do": "combo", "keys": ["AltLeft", "KeyV"]}   keys held together
   {"do": "teleport", "hex": H} or {"do": "teleport", "near": REF}
         NOT A CLICK: a debug teleport of the player (to H, or to an open hex
         2 to 4 steps from REF), then the Home key; the camera is there after
@@ -70,6 +71,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import interact as I  # noqa: E402
 
 ROOT = I.ROOT
+# How near the player must stand to click a person whom painted geometry
+# mostly covers (the fade around the player uncovers the figure).
+TALK_NEAR_STEPS = 5
 
 
 def city_entrances(mod):
@@ -123,7 +127,7 @@ class Run:
         self.surface = spec.get("surface", [640, 480])
         enhanced = spec.get("enhanced") or {}
         # Map clicks: the harness knows the fixed 640 by 480 view only.
-        self.vanilla = self.surface == [640, 480] and enhanced.get("viewport_mode", "fixed_640x480") == "fixed_640x480"
+        self.vanilla = enhanced.get("viewport_mode", "fixed_640x480") == "fixed_640x480"
         self.enhanced = "enhanced" in spec
         self.scale = self.surface[1] / 480.0
         self.offset = (self.surface[0] - 640 * self.scale) / 2.0
@@ -174,7 +178,10 @@ class Run:
         if not self.vanilla and not self.spec.get("wide_map_clicks"):
             raise SystemExit("map clicks need the fixed 640 by 480 view (or wide_map_clicks)")
         x, y = self.map_point(h)
-        if not self.vanilla:
+        if self.vanilla and self.surface != [640, 480]:
+            # The fixed view's frame fitted to the window.
+            x, y = (round(v) for v in self.ui(x, y))
+        if not self.vanilla or self.surface != [640, 480]:
             self.s.set_mode("move")
             self.s.move(x, y)
             self.s.ticks(2)
@@ -272,6 +279,26 @@ class Run:
                 # The middle of a standing figure over its hex.
                 hx, hy = I.hex_screen(obj["hex"], s.camera)
                 x, y = hx, hy - int(step.get("lift", 30))
+            # A click that cannot reach the person stops the run here, so
+            # that no later key (Escape to leave the dialogue) lands on the
+            # map instead (where Escape opens the quit dialog): the person
+            # must be in view, and when painted geometry covers most of the
+            # figure the player must stand near enough for the fade around
+            # the player to uncover it (the engine picks through faded
+            # pixels only while they are faded, SPEC-022 3.17.7 revision 6).
+            if not self.in_view(obj["hex"]):
+                raise LookupError(f"talk {step['target']}: hex {obj['hex']} is not in view from {s.camera}")
+            if not (0 <= x < I.VIEW[0] and 0 <= y < I.VIEW[1] - 100):
+                raise LookupError(f"talk {step['target']}: click ({x}, {y}) is off the world view")
+            px, covered = obj.get("opaque", 0), obj.get("covered", 0)
+            ax, ay = I.hex_ref(obj["hex"])
+            bx, by = I.hex_ref(s.camera)
+            steps = ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5 / 32.0
+            if px and covered * 2 > px and steps > TALK_NEAR_STEPS:
+                raise LookupError(
+                    f"talk {step['target']}: {covered} of {px} pixels covered by painted geometry and the "
+                    f"player {steps:.0f} steps away (more than {TALK_NEAR_STEPS}): walk near first"
+                )
             if step.get("pause"):
                 # The world held while the pointer is aimed (people stand
                 # where the map put them); no state changes.
@@ -301,6 +328,15 @@ class Run:
             if kind == "ui":
                 self.press()
             self.notes.append(f"{label}: real {'click' if kind == 'ui' else 'pointer move'} at interface {tuple(step['at'])}")
+        elif kind == "combo":
+            # Keys held together (a modifier first), such as Alt+V, which
+            # toggles the fixed and the unlocked view in play.
+            for k in step["keys"]:
+                s.push({"kind": "key", "physical_key": k, "pressed": True, "repeat": False})
+            for k in reversed(step["keys"]):
+                s.push({"kind": "key", "physical_key": k, "pressed": False, "repeat": False})
+            s.ticks(1)
+            self.notes.append(f"{label}: keys {'+'.join(step['keys'])}")
         elif kind == "key":
             s.key(step["key"])
             s.ticks(1)

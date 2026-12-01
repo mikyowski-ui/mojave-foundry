@@ -1,0 +1,45 @@
+{
+  "layer": "out/hub-v1/megaton-hub",
+  "map": "megaton",
+  "preset": "enhanced",
+  "surface": [
+    1280,
+    720
+  ],
+  "enhanced": {
+    "viewport_mode": "unlocked_widescreen",
+    "default_zoom": 0.75,
+    "smooth_camera": false,
+    "roof_peek": "vanilla",
+    "ui_scale": null,
+    "camera_follow": "step"
+  },
+  "steps": [
+    {
+      "name": "new game: Megaton",
+      "do": "new_game",
+      "wait": 300,
+      "frame": "gate-wide"
+    },
+    {
+      "do": "on_map",
+      "map": "megaton",
+      "hex": "start",
+      "wait": 0
+    },
+    {
+      "name": "by the bomb (camera)",
+      "do": "teleport",
+      "near": "fallout3.esm:014bc8",
+      "wait": 30,
+      "frame": "bomb-wide"
+    },
+    {
+      "name": "by the clinic door, the owner's spot (camera)",
+      "do": "teleport",
+      "near": "fallout3.esm:003a26",
+      "wait": 30,
+      "frame": "owner-spot-wide"
+    }
+  ]
+}

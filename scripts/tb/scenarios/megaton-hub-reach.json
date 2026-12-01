@@ -54,7 +54,8 @@
       "do": "walk_near",
       "target": "fallout3.esm:01942f",
       "wait": 120,
-      "frame": "r1-stockholm"
+      "frame": "r1-stockholm",
+      "wait_per_hop": 180
     },
     {
       "name": "back at the gate (camera)",
@@ -67,7 +68,8 @@
       "do": "walk_near",
       "target": "editor:MegatonLeakingPipe01REF",
       "wait": 200,
-      "frame": "r2-pipe01"
+      "frame": "r2-pipe01",
+      "wait_per_hop": 180
     },
     {
       "name": "back at the gate (camera)",
@@ -80,7 +82,8 @@
       "do": "walk_near",
       "target": "editor:MegatonLeakingPipe03REF",
       "wait": 200,
-      "frame": "r4-pipe03"
+      "frame": "r4-pipe03",
+      "wait_per_hop": 180
     },
     {
       "name": "back at the gate (camera)",
@@ -93,7 +96,8 @@
       "do": "walk_near",
       "target": "editor:MegatonLeakingPipe02REF",
       "wait": 200,
-      "frame": "r3-pipe02"
+      "frame": "r3-pipe02",
+      "wait_per_hop": 180
     }
   ]
 }

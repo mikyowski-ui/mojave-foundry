@@ -1354,7 +1354,7 @@ pub(crate) fn plan_map<'a>(
             DoorMode::Stubs => !interior_map,
             DoorMode::Linked => true,
         };
-        let (doors, skipped, unknown_doors) = if convert {
+        let (doors, skipped, unknown_doors, through_doors) = if convert {
             let back = |teleport: &mir::TeleportDoc, cell: &mir::CellRef| {
                 if mode == DoorMode::Linked {
                     references
@@ -1372,6 +1372,7 @@ pub(crate) fn plan_map<'a>(
                 input.cells,
                 &verdicts,
                 options.door_reach,
+                hub.is_some(),
                 |placement, cell| match hub {
                     Some(h)
                         if h.town_doors.contains(&placement.reference)
@@ -1384,8 +1385,14 @@ pub(crate) fn plan_map<'a>(
                 back,
             )
         } else {
-            (Vec::new(), Vec::new(), 0)
+            (Vec::new(), Vec::new(), 0, Vec::new())
         };
+        for door in &through_doors {
+            notes.push(format!(
+                "{prefix}door {door}: its exit grid stands on the only walk past the door (no way \
+                 around it)"
+            ));
+        }
         if unknown_doors > 0 {
             notes.push(format!(
                 "{prefix}{unknown_doors} door placements name references the cells do not hold; \

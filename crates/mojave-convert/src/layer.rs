@@ -192,6 +192,8 @@ pub struct LayerSpec {
     /// added to `data/city.txt` with a town picture, and every exit into
     /// them opens the town map. Default off: nothing changes.
     pub hub: bool,
+    /// `[hub]` options of a hub layer (`hub::HubOptions`).
+    pub hub_options: hub::HubOptions,
     pub maps: Vec<LayerMap>,
     /// The first exterior's slice as a table, and the `[all_maps]` keys:
     /// what an automatic interior is made from.
@@ -224,6 +226,9 @@ struct LayerFile {
     sim_options: Option<toml::Table>,
     #[serde(default)]
     hub: bool,
+    /// `[hub]`: the hub's options (`hub::HubOptions`).
+    #[serde(default, rename = "hub_options")]
+    hub_table: Option<hub::HubOptions>,
     #[serde(default)]
     all_maps: toml::Table,
     #[serde(default)]
@@ -426,6 +431,7 @@ impl LayerSpec {
             sim: file.sim,
             sim_options: file.sim_options,
             hub: file.hub,
+            hub_options: file.hub_table.unwrap_or_default(),
             maps,
             base,
             all_maps: file.all_maps,
@@ -446,6 +452,7 @@ impl LayerSpec {
             sim: slice.sim.unwrap_or(false),
             sim_options: None,
             hub: false,
+            hub_options: hub::HubOptions::default(),
             maps: vec![LayerMap {
                 slice: slice.clone(),
                 automatic: false,
@@ -467,6 +474,7 @@ impl LayerSpec {
             sim: slice.sim.unwrap_or(false),
             sim_options: None,
             hub: false,
+            hub_options: hub::HubOptions::default(),
             maps: vec![LayerMap {
                 slice: slice.clone(),
                 automatic: false,
@@ -2381,16 +2389,21 @@ fn storey_of(storeys: &[Storey], floor: usize) -> Option<usize> {
 }
 
 /// Plans every map of the layer, in order.
-fn plan(inputs: &Inputs, mir: &Mir, maps: &[LayerMap], hub: bool) -> Result<Plan, ConvertError> {
+fn plan(
+    inputs: &Inputs,
+    mir: &Mir,
+    maps: &[LayerMap],
+    hub: Option<&hub::HubOptions>,
+) -> Result<Plan, ConvertError> {
     let mut plan = Plan {
         maps: Vec::new(),
         stairs: Vec::new(),
         hub: None,
     };
-    if hub {
+    if let Some(options) = hub {
         // A town-map hub (contracts 12.6): the start exterior's pockets
         // first, then the layer's other maps.
-        hub::plan_maps(inputs, mir, maps, &mut plan)?;
+        hub::plan_maps(inputs, mir, maps, options, &mut plan)?;
     } else {
         for map in maps {
             plan_one(inputs, mir, maps, map, &mut plan)?;
@@ -2399,11 +2412,254 @@ fn plan(inputs: &Inputs, mir: &Mir, maps: &[LayerMap], hub: bool) -> Result<Plan
     apply_backdrop(&mut plan, mir)?;
     apply_routes(&mut plan, mir)?;
     apply_floorplate(&mut plan);
-    if hub {
+    if hub.is_some() {
         hub::configure(&mut plan)?;
     }
     apply_dressing(&mut plan, mir)?;
+    if hub.is_some() {
+        apply_overhead(&mut plan, mir)?;
+        apply_rigid(&mut plan, mir)?;
+    }
     Ok(plan)
+}
+
+/// Overhead pieces of every hub pocket run (`crate::overhead`, contracts
+/// 12.6, "Whole buildings"): a piece standing over the pocket's walk goes
+/// whole, with what only holds it up or hangs from it; a structure holding
+/// a way out of the town (a portal door) stays whole. Heights are measured
+/// from the run's own walkable surface. `map-report.md` gets the counts.
+fn apply_overhead(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
+    let portals: Vec<[f32; 3]> = plan
+        .hub
+        .as_ref()
+        .map(|h| h.plan.portals.iter().map(|p| p.position).collect())
+        .unwrap_or_default();
+    let mut boxes: BTreeMap<String, Option<[[f32; 3]; 2]>> = BTreeMap::new();
+    for map in plan.maps.iter_mut() {
+        if !map.hub.as_ref().is_some_and(|h| h.level.is_some()) {
+            continue;
+        }
+        let Some(cut) = map
+            .backdrop
+            .as_ref()
+            .and_then(|b| b.ceiling_cut_z)
+            .map(|z| z as f32)
+        else {
+            continue;
+        };
+        let frame = map_builder::walk::Frame::new(&map.window, &map.projection).map_err(stage)?;
+        let keep: BTreeSet<String> = map
+            .build_options
+            .interactive
+            .iter()
+            .chain(map.build_options.hidden.iter())
+            .cloned()
+            .collect();
+        let MapRun {
+            runs,
+            sampler,
+            split_lines,
+            cells,
+            ..
+        } = map;
+        let cells: &[CellDoc] = cells;
+        for run in runs.iter_mut() {
+            let walk: BTreeSet<i32> = run
+                .slicer_config
+                .landmark_walkers
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|h| map_builder::inside_view_border(*h))
+                .collect();
+            let triangles = run_triangles(run, cells);
+            if walk.is_empty() || triangles.is_empty() {
+                continue;
+            }
+            let reference = match run.terrain {
+                Terrain::Land => {
+                    crate::backdrop_stage::floor_reference(&triangles, None, Some(&*sampler))
+                }
+                Terrain::Blank(z) => {
+                    crate::backdrop_stage::floor_reference(&triangles, Some(z), None)
+                }
+            };
+            struct Walk<'a> {
+                frame: &'a map_builder::walk::Frame,
+                walk: &'a BTreeSet<i32>,
+                reference: &'a map_slicer::FloorReference,
+            }
+            impl crate::overhead::Ground for Walk<'_> {
+                fn walk(&self, x: f32, y: f32) -> Option<f32> {
+                    (self
+                        .frame
+                        .hex_of_source(f64::from(x), f64::from(y))
+                        .is_some_and(|h| self.walk.contains(&h))
+                        && self.reference.on_mesh_near(x, y))
+                    .then(|| self.reference.height(x, y))
+                }
+                fn floor(&self, x: f32, y: f32) -> f32 {
+                    self.reference.height(x, y)
+                }
+            }
+            let ground = Walk {
+                frame: &frame,
+                walk: &walk,
+                reference: &reference,
+            };
+            let mut pieces = Vec::new();
+            for r in &run.references {
+                let Some(hash) = r.mesh.as_ref() else {
+                    continue;
+                };
+                let local = *boxes
+                    .entry(hash.clone())
+                    .or_insert_with(|| mir.mesh(hash).ok().and_then(|m| mesh_box(&m)));
+                let Some(local) = local else { continue };
+                let b = placed_box(local, &r.transform.matrix());
+                let key = r.form.to_string();
+                let plan_box = [b[0][0], b[0][1], b[1][0], b[1][1]];
+                let whole = portals
+                    .iter()
+                    .any(|p| !hub::holders(&[(plan_box, b[1][2] - b[0][2], 0)], *p).is_empty());
+                pieces.push(crate::overhead::Piece {
+                    removable: !keep.contains(&key)
+                        && matches!(r.base_kind.as_deref(), Some("STAT" | "SCOL" | "MSTT")),
+                    key,
+                    bounds: b,
+                    whole,
+                });
+            }
+            let decision = crate::overhead::decide(&pieces, &ground, cut);
+            let out = decision.removed();
+            if !out.is_empty() || !decision.kept_whole.is_empty() {
+                run.references
+                    .retain(|r| !out.contains(&r.form.to_string()));
+                split_lines.push(format!(
+                    "overhead: {} pieces standing over the walk of {} left out whole, with {} \
+                     pieces that only held them up or hung from them and {} poles left carrying \
+                     nothing; {} structures holding a way out kept whole",
+                    decision.overhead.len(),
+                    run.label,
+                    decision.assembly.len(),
+                    decision.poles.len(),
+                    decision.kept_whole.len()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Upright structures keep their shape on every flattened hub pocket run
+/// (`crate::overhead::carries_walk`, contracts 12.6, "Whole buildings"): a
+/// piece that carries none of the run's walk is lowered as one piece
+/// (`map_slicer::BackdropConfig::rigid`); ground pieces, decks and ramps
+/// are flattened vertex by vertex as before.
+fn apply_rigid(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
+    let mut meshes: BTreeMap<String, Option<Vec<[[f32; 3]; 3]>>> = BTreeMap::new();
+    for map in plan.maps.iter_mut() {
+        if !map.hub.as_ref().is_some_and(|h| h.level.is_some()) {
+            continue;
+        }
+        let MapRun {
+            runs,
+            cells,
+            split_lines,
+            ..
+        } = map;
+        let cells: &[CellDoc] = cells;
+        for run in runs.iter_mut() {
+            let flat = run
+                .slicer_config
+                .backdrop
+                .as_ref()
+                .is_some_and(|b| matches!(b.floor_mode, map_slicer::FloorMode::NavmeshFlat(_)));
+            if !flat {
+                continue;
+            }
+            // The run's walkable navmesh vertices, by 64-unit cell.
+            let mut walk: BTreeMap<(i32, i32), Vec<[f32; 3]>> = BTreeMap::new();
+            for t in run_triangles(run, cells) {
+                for v in t {
+                    walk.entry(((v[0] / 64.0).floor() as i32, (v[1] / 64.0).floor() as i32))
+                        .or_default()
+                        .push(v);
+                }
+            }
+            let mut rigid = BTreeSet::new();
+            let mut walk_pieces = 0usize;
+            for r in &run.references {
+                let Some(hash) = r.mesh.as_ref() else {
+                    continue;
+                };
+                let local = meshes.entry(hash.clone()).or_insert_with(|| {
+                    mir.mesh(hash).ok().map(|m| {
+                        m.primitives
+                            .iter()
+                            .flat_map(|p| {
+                                p.indices.as_chunks::<3>().0.iter().filter_map(|t| {
+                                    let at = |i: u32| p.positions.get(i as usize).copied();
+                                    Some([at(t[0])?, at(t[1])?, at(t[2])?])
+                                })
+                            })
+                            .collect()
+                    })
+                });
+                let Some(local) = local.as_ref() else {
+                    continue;
+                };
+                let m = r.transform.matrix();
+                let place = |v: [f32; 3]| {
+                    [0, 1, 2].map(|k| m[k][0] * v[0] + m[k][1] * v[1] + m[k][2] * v[2] + m[k][3])
+                };
+                let placed: Vec<[[f32; 3]; 3]> = local
+                    .iter()
+                    .map(|t| [place(t[0]), place(t[1]), place(t[2])])
+                    .collect();
+                let mut b = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
+                for v in placed.iter().flatten() {
+                    for k in 0..3 {
+                        b[0][k] = b[0][k].min(v[k]);
+                        b[1][k] = b[1][k].max(v[k]);
+                    }
+                }
+                if !b[0][0].is_finite() {
+                    continue;
+                }
+                let t = crate::overhead::WALK_ON_UNITS;
+                let mut inside = Vec::new();
+                for x in
+                    ((b[0][0] - t) / 64.0).floor() as i32..=((b[1][0] + t) / 64.0).floor() as i32
+                {
+                    for y in ((b[0][1] - t) / 64.0).floor() as i32
+                        ..=((b[1][1] + t) / 64.0).floor() as i32
+                    {
+                        if let Some(vs) = walk.get(&(x, y)) {
+                            inside.extend(vs.iter().filter(|v| {
+                                (0..3).all(|k| v[k] >= b[0][k] - t && v[k] <= b[1][k] + t)
+                            }));
+                        }
+                    }
+                }
+                if crate::overhead::carries_walk(&placed, &inside) {
+                    walk_pieces += 1;
+                } else {
+                    rigid.insert(r.form.to_string());
+                }
+            }
+            split_lines.push(format!(
+                "flattened floors of {}: {walk_pieces} walk pieces flattened vertex by vertex, {} \
+                 upright pieces lowered as one piece (their true shape kept)",
+                run.label,
+                rigid.len()
+            ));
+            if let Some(config) = run.slicer_config.backdrop.as_mut() {
+                config.rigid = rigid;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Slope dressing (`crate::dressing`, contracts 12.6) on every painted map
@@ -2429,6 +2685,10 @@ fn apply_dressing(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
         .iter()
         .map(ToString::to_string)
         .collect();
+    let picture = plan
+        .hub
+        .as_ref()
+        .is_some_and(|h| h.options.below_deck == hub::BelowDeck::Picture);
     let mut boxes: BTreeMap<String, Option<[[f32; 3]; 2]>> = BTreeMap::new();
     for map in plan.maps.iter_mut().filter(|m| flat(m)) {
         let mut own = anchors.clone();
@@ -2457,7 +2717,9 @@ fn apply_dressing(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
         let cells: &[CellDoc] = cells;
         let sampler: &GroundSampler = sampler;
         let mut lines = Vec::new();
-        let runs = runs.iter_mut().chain(context_run.as_deref_mut());
+        // The picture beneath a deck is never thinned (`BelowDeck::Picture`).
+        let context_run = context_run.as_deref_mut().filter(|_| !picture);
+        let runs = runs.iter_mut().chain(context_run);
         for run in runs {
             let land = matches!(run.terrain, Terrain::Land);
             // The run's walkable navmesh vertices, by 64-unit cell.
@@ -2590,6 +2852,27 @@ fn apply_dressing(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
         split_lines.extend(lines);
     }
     Ok(())
+}
+
+/// A hub pocket's ground image with every pixel that shows no land (beyond
+/// the worldspace's land, or where the flattened view looks past it)
+/// filled from the land (`hub::fill_beyond_land`, contracts 12.6, "No
+/// background"); the filled pixels then count as land. Returns the pixels
+/// left unfilled (none unless the image holds no land at all).
+fn fill_beyond_land(image: &mut map_terrain::GroundImage, palette: &PaletteMap) -> usize {
+    let w = image.width as usize;
+    let covered: Vec<bool> = image
+        .indexed
+        .iter()
+        .zip(&image.no_land)
+        .map(|(&i, &bare)| i != 0 && !bare)
+        .collect();
+    if !covered.iter().any(|c| *c) {
+        return covered.len();
+    }
+    let unfilled = hub::fill_beyond_land(&mut image.indexed, &covered, w, palette);
+    image.no_land.iter_mut().for_each(|bare| *bare = false);
+    unfilled
 }
 
 /// A mesh's box in its own space.
@@ -3265,17 +3548,22 @@ fn ground_image(
     map: &MapRun,
     r: usize,
 ) -> Result<map_terrain::GroundImage, ConvertError> {
-    ground_image_of(inputs, mir, palette_map, map, &map.runs[r])
+    ground_image_of(inputs, mir, palette_map, map, &map.runs[r], false)
 }
 
 /// [`ground_image`] of `run` (one of `map`'s runs or its context run).
+/// With `land`, the worldspace's land is drawn even under a level above the
+/// ground (a hub pocket's world below: no flat fill where nothing else
+/// paints).
 fn ground_image_of(
     inputs: &Inputs,
     mir: &Mir,
     palette_map: &PaletteMap,
     map: &MapRun,
     run: &Run,
+    land: bool,
 ) -> Result<map_terrain::GroundImage, ConvertError> {
+    let terrain = if land { Terrain::Land } else { run.terrain };
     let sliced = run.sliced.as_ref().expect("sliced above");
     let overlays: Vec<map_terrain::Overlay<'_>> = sliced
         .overlays
@@ -3292,7 +3580,7 @@ fn ground_image_of(
         library_cap: map_terrain::TerrainOptions::default().library_cap,
         jobs: inputs.jobs,
         texture_lod_bias: map::GROUND_LOD_BIAS,
-        blank_without_land: matches!(run.terrain, Terrain::Blank(_)),
+        blank_without_land: matches!(terrain, Terrain::Blank(_)),
         tone: map::terrain_tone(
             &map.inputs.slice,
             &run.slicer_config,
@@ -3319,7 +3607,7 @@ fn ground_image_of(
     };
     let blank = map_terrain::MemoryLand::default();
     let flat;
-    let (source, sampler): (&dyn map_terrain::LandSource, &GroundSampler) = match run.terrain {
+    let (source, sampler): (&dyn map_terrain::LandSource, &GroundSampler) = match terrain {
         Terrain::Blank(z) => {
             flat = GroundSampler::flat(z);
             (&blank, &flat)
@@ -3639,7 +3927,7 @@ pub fn estimate_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<String, Conv
     let base = map::base_files(inputs);
     let budgets = map::budgets(&base, inputs.standalone)?;
     let maps = layer.resolve(inputs, &mir)?;
-    let mut plan = plan(inputs, &mir, &maps, layer.hub)?;
+    let mut plan = plan(inputs, &mir, &maps, layer.hub.then_some(&layer.hub_options))?;
     let assets = map_slicer::MirAssets::new(&mir, 0);
     estimate_runs(&assets, &mut plan, &budgets)?;
     Ok(budget_text(&plan, &budgets))
@@ -4154,7 +4442,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         map_slicer::SlicerConfig::default().texture_cache_bytes,
     );
     let plan_time = crate::timings::span("plan the layer");
-    let mut plan = plan(inputs, &mir, &maps, layer.hub)?;
+    let mut plan = plan(inputs, &mir, &maps, layer.hub.then_some(&layer.hub_options))?;
     if any_backdrop {
         let per_map: BTreeMap<String, f64> = plan
             .maps
@@ -4364,7 +4652,12 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             // Target B: the ground is one image under the painted
             // statics (no tile library; every square is the blank tile).
             let map = &mut plan.maps[m];
-            let image = ground_image(inputs, &mir, &palette_map, map, r)?;
+            let mut image = ground_image(inputs, &mir, &palette_map, map, r)?;
+            if map.hub.as_ref().is_some_and(|h| h.level.is_some())
+                && matches!(map.runs[r].terrain, Terrain::Land)
+            {
+                fill_beyond_land(&mut image, &palette_map);
+            }
             // With `under_floor` and no under-floor plane: real floor tiles
             // under the fade pixels, from what the layer's tile list still
             // has for this run.
@@ -4551,9 +4844,14 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         run.ground = Some(ground);
     }
 
-    // A hub: ladders up to the perches its pockets hold, and people moved
-    // under the perches none reaches (contracts 12.6, "Joins").
-    if plan.hub.is_some() {
+    // A hub of pockets: ladders up to the perches its pockets hold, and
+    // people moved under the perches none reaches (contracts 12.6,
+    // "Joins"). Option 2 has one pocket and no ladders.
+    if plan
+        .hub
+        .as_ref()
+        .is_some_and(|h| h.options.upper_levels == hub::UpperLevels::Pockets)
+    {
         let joins = hub::joins(&plan)?;
         plan.stairs.extend(joins.stairs);
         hub::apply_moves(&mut plan, &joins.moved);
@@ -4567,7 +4865,9 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     for map in &mut plan.maps {
         let image = match map.context_run.as_deref() {
             Some(run) if map.backdrop.is_some() => {
-                Some(ground_image_of(inputs, &mir, &palette_map, map, run)?)
+                let mut image = ground_image_of(inputs, &mir, &palette_map, map, run, true)?;
+                fill_beyond_land(&mut image, &palette_map);
+                Some(image)
             }
             _ => None,
         };
@@ -4792,6 +5092,10 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     let mut interaction: Vec<Option<crate::backdrop_stage::InteractionReport>> = Vec::new();
     // Per painted map, the pixels each elevation's exit grids stamped.
     let mut exit_stamps: Vec<Vec<(u8, u64)>> = Vec::new();
+    let plan_picture = plan
+        .hub
+        .as_ref()
+        .is_some_and(|h| h.options.below_deck == hub::BelowDeck::Picture);
     {
         let _t = crate::timings::span("compose the backdrops");
         for (m, map) in plan.maps.iter_mut().enumerate() {
@@ -4865,6 +5169,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 }
             }
             // A hub pocket's context: the level below, composed alone.
+            let picture = plan_picture && map.context_run.is_some();
             let context = match map.context_run.as_deref() {
                 Some(run) => crate::backdrop_stage::compose_alone(
                     &crate::backdrop_stage::Painted {
@@ -4884,6 +5189,19 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 )?,
                 None => None,
             };
+            let mut context = context;
+            let mut settings = settings;
+            if picture && let Some(below) = context.as_mut() {
+                let own: Vec<&backdrop::Planes> = painted
+                    .iter()
+                    .flat_map(|p| p.ground.iter().chain(p.statics.iter()))
+                    .collect();
+                hub::below_deck_picture(below, &own, &palette_map);
+                settings.lower_level_dim = hub::BELOW_DECK_DIM;
+            }
+            if let Some(c) = map.context_run.as_deref_mut() {
+                c.painted = context.clone();
+            }
             exit_stamps.push(stamped);
             let stem = built.maps[m]
                 .file
@@ -5025,6 +5343,24 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             let path = gallery_dir.join(name);
             std::fs::write(&path, png).map_err(io(&path))?;
         }
+    }
+    // A hub pocket's world below, as composed (`map-<stem>-below.png`).
+    for map in &plan.maps {
+        let Some(run) = map.context_run.as_deref() else {
+            continue;
+        };
+        let Some(sliced) = run.sliced.as_ref() else {
+            continue;
+        };
+        let (indexed, width, height) =
+            crate::backdrop_stage::preview(run.painted.as_ref(), &sliced.art, &[]);
+        let path = gallery_dir.join(format!("map-{}-below.png", map.stem));
+        let png =
+            crate::cache::cached_png(&store, &indexed, width, height, &palette_bytes, || {
+                let rgba = quantize::to_rgba(&indexed, &palette);
+                foundry_gallery::encode_png(&rgba, width, height).map_err(stage)
+            })?;
+        std::fs::write(&path, png).map_err(io(&path))?;
     }
     drop(preview_time);
     if let Some(catalogue) = &catalogue {
@@ -5495,6 +5831,21 @@ fn target_b_section(
                 let _ = writeln!(text, "- elevation {}: structural filter:", run.elevation);
                 for line in structure.to_markdown().lines() {
                     let _ = writeln!(text, "  {line}");
+                }
+            }
+        }
+        // A hub pocket: no flat fill inside the camera box (contracts 12.6,
+        // "No background").
+        if map.hub.as_ref().is_some_and(|h| h.level.is_some()) {
+            let inside = hub::camera_box();
+            for run in &map.runs {
+                if let Some(planes) = &run.painted {
+                    let _ = writeln!(
+                        text,
+                        "- elevation {}: flat fill inside the camera box: {} pixels (0 expected)",
+                        run.elevation,
+                        hub::flat_fill_pixels(planes, run.ground_image.as_ref(), &inside)
+                    );
                 }
             }
         }

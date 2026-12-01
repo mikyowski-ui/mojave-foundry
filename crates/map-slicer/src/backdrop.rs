@@ -783,6 +783,11 @@ pub(crate) fn paint(
             let n = s.subdivided_triangles;
             (s, n, warped)
         };
+        // A rigid reference (`BackdropConfig::rigid`): lowered as one piece.
+        let rigid_ref = flat_ref
+            .filter(|_| settings.rigid.contains(&r.form.to_string()))
+            .map(|f| FloorReference::constant(f.height(x, y)));
+        let flat_ref = rigid_ref.as_ref().or(flat_ref);
         let per_reference = flat_ref.is_some() || keep_mask.is_some() || stump_mesh.is_some();
         let mut stump_part: Option<MeshAt> = None;
         let parts = if per_reference {

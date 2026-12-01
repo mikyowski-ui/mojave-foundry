@@ -359,6 +359,13 @@ pub struct BackdropConfig {
     /// the floor reference under it before the projection (the `flat`
     /// module), so every walkable surface lies on the one hex plane.
     pub floor_mode: crate::FloorMode,
+    /// Flattened ([`crate::FloorMode::NavmeshFlat`]), these references
+    /// (form keys as printed) are lowered as one piece by the floor
+    /// reference at their own `(x, y)` instead of vertex by vertex: an
+    /// upright structure that carries no walk keeps its true shape where
+    /// the floor reference bends under it; only the walk surfaces are
+    /// flattened. Empty (the default): nothing changes.
+    pub rigid: BTreeSet<String>,
     /// The authoritative floorplate ([`crate::Floorplate`]): its walkable
     /// hexes are the ground truth for floor (nothing but floor paints depth
     /// 0 over them), and their boundary gets the contact-shadow kerb and
@@ -414,6 +421,7 @@ impl Default for BackdropConfig {
             fade_kerb_z: 60.0,
             lighting: foundry_render::Lighting::IDENTITY,
             interactive: BTreeSet::new(),
+            rigid: BTreeSet::new(),
             interactive_kinds: strings(&["TERM"]),
             floor_z: None,
             dither_strength: quantize::Dither::DEFAULT_STRENGTH,

@@ -1471,7 +1471,7 @@ impl Resolved {
 /// while the target is `tiles` and the map has no districts, else every
 /// effective value in a fixed order.
 pub fn key_text(resolved: &Resolved) -> Option<String> {
-    (!resolved.is_default()).then(|| format!("target-b-6 {resolved:?}"))
+    (!resolved.is_default()).then(|| format!("target-b-7 {resolved:?}"))
 }
 
 /// Resolves and validates this run's slice's Target B settings (every

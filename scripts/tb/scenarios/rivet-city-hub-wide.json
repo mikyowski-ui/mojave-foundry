@@ -1,0 +1,25 @@
+{
+  "layer": "out/hub-v1/rivet-city-hub",
+  "map": "rivet1",
+  "preset": "enhanced",
+  "enhanced": {
+    "viewport_mode": "unlocked_widescreen",
+    "default_zoom": 0.75,
+    "smooth_camera": false,
+    "roof_peek": "vanilla",
+    "ui_scale": null,
+    "camera_follow": "step"
+  },
+  "surface": [
+    1280,
+    720
+  ],
+  "steps": [
+    {
+      "name": "new game: Rivet City on the flight deck (widescreen)",
+      "do": "new_game",
+      "wait": 300,
+      "frame": "rv-ground-wide"
+    }
+  ]
+}

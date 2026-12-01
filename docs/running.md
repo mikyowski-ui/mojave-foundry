@@ -860,7 +860,7 @@ too); `map_builder::verify_layer`, `emit::backdrop` and `probe picks` read
 every file with the engine's own parser; `underfloor_plane` is the profile's
 default; the fallback floor tiles are cut only with `underfloor_plane =
 false`; the layers write `written as plane bit 3`; `target_b::key_text` is
-`target-b-6` (with the slope dressing rule). Picking: since Wave 2A.5 a faded pixel no longer stops a click
+`target-b-7` (with the slope dressing rule and the hub options). Picking: since Wave 2A.5 a faded pixel no longer stops a click
 while it is faded around the player; the pick clearance (which lowers an
 object's own shelf or wall standing level with or behind it, pixels that
 cover it from any distance) stays (`docs/contracts.md` 12.4).
@@ -987,10 +987,11 @@ map = "crater"
 Build it as any layer (`mojave-convert all --standalone --fo3 .. --f2 ..
 --slice slices/fo3/megaton-hub.layer.toml --out out/<dir>`). The layer gets:
 
-- one map per pocket (`megaton`, `megaton1`, ...; the lowest is the start
-  map), each with its own window and spacing; the level below shows dimmed
-  under an upper pocket; ramps and decks that lead to a level the map does
-  not hold are not painted;
+- one map per pocket (`megaton`, `megaton1`, ...; the start map is the
+  pocket of the level holding the way out, else of the most open level),
+  each with its own window and spacing; the level below shows dimmed under
+  an upper pocket; ramps and decks that lead to a level the map does not
+  hold are not painted;
 - exits painted on the floor as red-brown hex patches: a former ramp to
   another pocket and every door out of an interior into the town open the
   town map; the way out of the town (its gate) does too; doors into the
@@ -1018,6 +1019,23 @@ Build it as any layer (`mojave-convert all --standalone --fo3 .. --f2 ..
   entrance, the ladders, and the town picture's numbers;
   `gallery/townmap-<stem>.png` and `-3x.png` (the markers drawn on it).
 
+**Hub options** (`[hub_options]` table of the layer file):
+
+| Key | Default | What |
+|---|---|---|
+| `upper_levels` | `"auto"` | Per hub: `"relocate"` when the ground level holds the way out and little of it lies under another level's walk (at most 30 % of its walkable samples), else `"pockets"`; `hub-report.md` says which and why (Megaton relocates; Rivet City, with no door out of the town and its walkway under the hull, keeps pockets and starts on the flight deck). `"relocate"`: the ground pocket alone: the town map leads to it and straight into each interior; the upper levels' people and scripted or quest objects stand on the ground pocket (`hub-report.md` lists them and the upper doors not built). `"pockets"`: one pocket per active level. |
+| `below_deck` | `"picture"` | With `"pockets"`: an upper pocket shows the world beneath its deck as one dimmed, uncut picture with the deck's drop shadow; `"none"`: the level below as before. |
+
+On the ground pocket buildings keep their roofs (no ceiling cut outdoors);
+on every pocket a piece standing over the walk, like a shack on stilts or a
+deck, goes whole with the poles and lanterns that only held it up or hung
+from it, while the structure holding the way out (the gate) stays whole;
+upright structures keep their true shape where the flattened floor bends;
+every pixel that would show no land is filled with mirrored land, its seam
+feathered (`map-report.md`: `flat fill inside the camera box: 0 pixels`);
+a door's exit patch lies only in front of the door leaf, off the walk past
+it.
+
 **Playing.** A hub needs a real new game (the town map and the world map
 exist only there; `--preview` sessions have no world state):
 
@@ -1040,4 +1058,9 @@ pipes; `rivet-city-hub.json`; `*-wide.json`: frames in the unlocked
 widescreen view). Its docstring lists the steps; the ones that are not real
 input (a debug teleport to put the camera where the harness knows it is, a
 person moved back to its written place, a debug pause while aiming) are
-marked so in its output.
+marked so in its output. A `talk` step stops the run with an error when
+its click cannot reach the person (out of view, or mostly covered by painted
+geometry with the player farther than `TALK_NEAR_STEPS`, 5): a person behind
+a whole building is picked only through the fade around a near player, and a
+missed click would let the next Escape open the quit dialog. Walk near
+first (`walk_near`), as `megaton-hub.json` does for Lucas Simms.

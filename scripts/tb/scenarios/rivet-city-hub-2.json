@@ -24,11 +24,26 @@
       "wait": 0
     },
     {
-      "name": "walk onto the exit levels 0-1 #1 of rivet",
+      "name": "walk onto the exit fallout3.esm:059503 of rivet",
       "do": "walk_exit",
-      "from": "levels 0-1 #1",
+      "from": "fallout3.esm:059503",
       "teleport_if_far": true,
       "elevation": 0,
+      "wait": 400
+    },
+    {
+      "do": "on_map",
+      "map": "market",
+      "hex": "link:rivet:fallout3.esm:059503",
+      "wait": 0,
+      "frame": "rv04-market"
+    },
+    {
+      "name": "walk onto the exit fallout3.esm:029080 of market",
+      "do": "walk_exit",
+      "from": "fallout3.esm:029080",
+      "teleport_if_far": true,
+      "elevation": 1,
       "wait": 400,
       "frame": "rv02-town-map"
     },
