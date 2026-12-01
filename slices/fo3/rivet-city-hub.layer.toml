@@ -1,0 +1,48 @@
+# Rivet City as a town-map hub: rivet-city-b.layer.toml's maps (the flight
+# deck, the marketplace, the mid and upper decks) plus the Broken Bow
+# (RCLowerDeckFore), whose two doors lead back to the flight deck's exterior
+# cell RivetCItyExterior06. The exterior's other doors lead to the
+# marketplace (RCHangar), the bridge tower (RCTower) and the stairwell
+# (RCStairwell); the tower and the stairwell are not built here. With
+# `hub = true` the layer gets a town picture and a city in data/city.txt
+# whose entrances are these maps' doors (docs/running.md "Target B and
+# districts" for the backdrop profile's defaults). Run with --standalone.
+name = "rivet-city-hub"
+start = "rivet"
+presence_copies = true
+sim = true
+hub = true
+render_target = "backdrop"
+
+[readability]
+world_yaw_deg = 90
+
+[all_maps]
+loot = true
+enable_groups = true
+animations = "combat"
+wire = true
+sight = "visible"
+
+[all_maps.declutter]
+profile = "readable"
+
+[[maps]]
+slice = "rivet-city.toml"
+map = "rivet"
+
+[[maps]]
+interior = "RCHangar"
+map = "market"
+
+[[maps]]
+interior = "RCHangarDeckMid"
+map = "middeck"
+
+[[maps]]
+interior = "RCUpperDeckMid"
+map = "upperdk"
+
+[[maps]]
+interior = "RCLowerDeckFore"
+map = "brokenbw"

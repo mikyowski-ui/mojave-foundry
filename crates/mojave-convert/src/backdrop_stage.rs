@@ -50,7 +50,9 @@ pub(crate) fn slicer_config(
         },
         interactive,
         floor_z,
-        under_floor: settings.under_floor,
+        // The floor-only plane: for the under-floor plane (plane bit 3) or
+        // the fallback tiles.
+        under_floor: settings.under_floor || settings.underfloor_plane,
         ..map_slicer::BackdropConfig::default()
     }
 }
@@ -456,7 +458,7 @@ pub(crate) fn options(settings: &Backdrop) -> backdrop::Options {
         lower_ceiling: settings.lower_level_ceiling as f32,
         lower_contrast: settings.lower_level_contrast as f32,
         lower_cool: settings.lower_level_cool as f32,
-        // Plane bit 3: off unless asked for (the pinned engine refuses it).
+        // Plane bit 3, the under-floor plane (on in the profile).
         underfloor_plane: settings.underfloor_plane,
         ..backdrop::Options::default()
     }
@@ -753,8 +755,9 @@ impl InteractionReport {
         if !hidden.is_empty() {
             lines.push(format!(
                 "- interaction: {} objects at least half hidden by painted geometry in front of \
-                 them; inside the fade circle the engine shows them but its pick test does not \
-                 take them there (`docs/vault-engine-briefs/backdrop-click-picking.md`):",
+                 them; where those pixels carry the fade bit the engine picks through them while \
+                 they are faded around the player (SPEC-022 3.17.7, revision 6), elsewhere they \
+                 cover as drawn:",
                 hidden.len()
             ));
             for h in hidden {
@@ -855,20 +858,43 @@ pub(crate) fn under_floor_planes(
 /// nothing was painted).
 pub(crate) type Finished = Vec<(u8, Option<backdrop::Planes>)>;
 
+/// One elevation composed on its own (no lower context, nothing written):
+/// a hub pocket's context run, the level below it (contracts 12.6).
+pub(crate) fn compose_alone(
+    painted: &Painted,
+    settings: &Backdrop,
+) -> Result<Option<backdrop::Planes>, ConvertError> {
+    let options = options(settings);
+    let input = backdrop::ElevationInput {
+        elevation: painted.elevation,
+        ground: painted.ground.as_ref(),
+        statics: painted.statics.as_ref(),
+        lower: None,
+        under_floor: painted.under_floor.as_ref(),
+    };
+    Ok(backdrop::compose(&input, None, &options)
+        .map_err(|err| stage(format!("context: {err}")))?
+        .map(|c| c.planes))
+}
+
 /// Composes and writes the backdrop of `stem` (`maps/<stem>.bkd` and its
 /// chunks): elevations lowest first, each finished one the lower context
-/// of the next when `lower_level_dim` is above 0. Returns the report and
-/// the finished planes by elevation (`None` where nothing was painted).
+/// of the next when `lower_level_dim` is above 0; `context` (a hub
+/// pocket's level below, [`compose_alone`]) is the lowest one's. Returns
+/// the report and the finished planes by elevation (`None` where nothing
+/// was painted).
 pub(crate) fn compose(
     layer: &mut emit::ModLayer,
     stem: &str,
     palette_file: &[u8],
     mut elevations: Vec<Painted>,
+    context: Option<&backdrop::Planes>,
     settings: &Backdrop,
 ) -> Result<(backdrop::Report, Finished), ConvertError> {
     let options = options(settings);
     elevations.sort_by_key(|e| e.elevation);
-    let with_context = settings.lower_level_dim > 0.0 && elevations.len() > 1;
+    let with_context =
+        settings.lower_level_dim > 0.0 && (elevations.len() > 1 || context.is_some());
     let table = if with_context {
         let palette = vault_formats::Palette::parse(palette_file).map_err(stage)?;
         Some(
@@ -883,7 +909,11 @@ pub(crate) fn compose(
     let mut finished: Finished = Vec::new();
     for e in &elevations {
         let lower = if with_context {
-            finished.iter().rev().find_map(|(_, p)| p.as_ref())
+            finished
+                .iter()
+                .rev()
+                .find_map(|(_, p)| p.as_ref())
+                .or(context)
         } else {
             None
         };
@@ -901,7 +931,11 @@ pub(crate) fn compose(
     let mut inputs = Vec::new();
     for (k, e) in elevations.iter().enumerate() {
         let lower = if with_context {
-            finished[..k].iter().rev().find_map(|(_, p)| p.as_ref())
+            finished[..k]
+                .iter()
+                .rev()
+                .find_map(|(_, p)| p.as_ref())
+                .or(context)
         } else {
             None
         };

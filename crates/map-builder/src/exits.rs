@@ -201,6 +201,9 @@ pub(crate) enum DoorKind {
     Stub,
     /// Exit grids into a map of the layer (crate notes, "Door links").
     Link,
+    /// Exit grids that open the town map (a hub map's door into the hub's
+    /// exterior, or out of the hub; [`crate::hub`]).
+    Town,
 }
 
 /// A teleport door's exit grids, before its destination hex is chosen.

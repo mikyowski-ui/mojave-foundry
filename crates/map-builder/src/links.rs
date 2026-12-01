@@ -36,7 +36,7 @@ use vault_formats::HexGrid;
 
 use crate::exits::{self, DoorKind, RETURN_RADIUS, hexes_around, orientation_towards};
 use crate::islands::{self, Components, on_border};
-use crate::plan::{CellIndex, MapPlan, PlannedLink};
+use crate::plan::{CellIndex, MapPlan, PlannedLink, PlannedTown};
 use crate::walk::{Frame, HEXES};
 use crate::{LayerInput, LinkKind, SkippedTeleport, StairLink};
 
@@ -336,6 +336,11 @@ pub(crate) fn resolve(
     if layer.options.prune_dead_end_stairs {
         prune_dead_end_stairs(plans, layer);
     }
+    // Town-map exits of hub maps (crate::hub), before the stub exits so
+    // that no return lands on them.
+    for plan in plans.iter_mut() {
+        town_exits(plan);
+    }
     // Stub exits, their returns avoiding every grid of the elevation.
     for plan in plans.iter_mut() {
         for elevation in &mut plan.elevations {
@@ -521,30 +526,42 @@ pub(crate) fn resolve(
             }
         }
     }
-    // Stairs links.
+    // Stairs links. A stair's grids on one elevation are found by its
+    // index; when both ends lie on the same elevation (a hub's ladder),
+    // the grid of an end is the one nearest its landing.
+    let grids_at = |m: usize, e: usize, s: usize, point: [f32; 3]| {
+        let plan = &plans[m];
+        let far = |g: &(usize, Vec<i32>, i32)| {
+            g.1.iter()
+                .filter_map(|h| plan.frame.hex_centre_tile(*h))
+                .map(|t| {
+                    let q = plan.frame.source_of_tile(t);
+                    (q[0] - f64::from(point[0])).powi(2) + (q[1] - f64::from(point[1])).powi(2)
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        plan.elevations[e]
+            .stair_grids
+            .iter()
+            .filter(|g| g.0 == s)
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+            .cloned()
+    };
     for (s, stair) in layer.stairs.iter().enumerate() {
         for i in 0..2 {
             let from = stair.ends[i];
             let to = stair.ends[1 - i];
             let (fm, fe) = (from.map, usize::from(from.elevation));
             let (tm, te) = (to.map, usize::from(to.elevation));
-            let Some((_, grid, steps)) = plans[fm].elevations[fe]
-                .stair_grids
-                .iter()
-                .find(|g| g.0 == s)
-                .cloned()
-            else {
+            let Some((_, grid, steps)) = grids_at(fm, fe, s, from.point) else {
                 continue;
             };
             let skip = |reason: String| SkippedTeleport {
                 door: format!("stairs {}", stair.label),
                 reason,
             };
-            let own: Vec<i32> = plans[tm].elevations[te]
-                .stair_grids
-                .iter()
-                .find(|g| g.0 == s)
-                .map(|g| g.1.clone())
+            let own: Vec<i32> = grids_at(tm, te, s, to.point)
+                .map(|g| g.1)
                 .unwrap_or_default();
             let landing = plans[tm]
                 .frame
@@ -598,6 +615,149 @@ pub(crate) fn resolve(
         }
     }
     Ok(())
+}
+
+/// The town-map exits of a hub map ([`crate::hub`] notes, "Exits"): the
+/// door grids of its doors that open the town map; on the entrance
+/// elevation, the landing grids of each crossing patch and of each portal
+/// without a door placement here (turned towards the window centre). What
+/// finds no walkable hex is noted on the elevation as a skipped teleport.
+fn town_exits(plan: &mut MapPlan) {
+    use crate::hub::TownExitKind;
+    let Some(hub) = plan.input.options.hub.as_ref() else {
+        return;
+    };
+    let reach = plan.input.options.door_reach.max(2);
+    let portal = |reference: &str| hub.portals.iter().any(|p| p.reference == reference);
+    for elevation in &mut plan.elevations {
+        let town: Vec<PlannedTown> = elevation
+            .doors
+            .iter()
+            .filter(|d| d.kind == DoorKind::Town)
+            .map(|d| PlannedTown {
+                kind: if portal(&d.door) || !hub.town_cells.contains(&d.cell.form.to_string()) {
+                    TownExitKind::Portal
+                } else {
+                    TownExitKind::Door
+                },
+                from: d.door.clone(),
+                door_hex: Some(d.door_hex),
+                grid: d.grid.clone(),
+            })
+            .collect();
+        elevation.town_exits = town;
+    }
+    let e = plan.entrance_elevation;
+    let centre = plan.window_centre;
+    let toward_centre = [centre[0] as f32, centre[1] as f32, 0.0];
+    let mut wanted: Vec<(TownExitKind, String, [f32; 3], [f32; 3])> = hub
+        .patches
+        .iter()
+        .map(|p| (TownExitKind::Crossing, p.label.clone(), p.point, p.toward))
+        .collect();
+    for p in &hub.portals {
+        let placed = plan.elevations.iter().any(|el| {
+            el.placements
+                .iter()
+                .any(|q| q.role == crate::Role::Door && q.reference == p.reference)
+        });
+        if !placed {
+            wanted.push((
+                TownExitKind::Portal,
+                p.reference.clone(),
+                p.point,
+                toward_centre,
+            ));
+        } else if !plan
+            .elevations
+            .iter()
+            .any(|el| el.town_exits.iter().any(|t| t.from == p.reference))
+        {
+            plan.elevations[e].skipped.push(SkippedTeleport {
+                door: p.reference.clone(),
+                reason: "a way out of the hub: no walkable hex in front of its door for a \
+                         town-map exit"
+                    .into(),
+            });
+        }
+    }
+    // A hub interior whose doors out all stand off its walkable ground (a
+    // wreck's partial navmesh) would be a trap: it gets a town-map exit at
+    // its entrance instead.
+    let none_out = plan.elevations.iter().all(|el| el.town_exits.is_empty());
+    // Where the entrance is sought: its hex when chosen, else the walkable
+    // hex of the entrance elevation nearest the point it is sought near.
+    let source_of = |h: i32| {
+        plan.frame
+            .hex_centre_tile(h)
+            .map(|t| plan.frame.source_of_tile(t))
+    };
+    let at_entrance = plan.entrance_hex().and_then(source_of).or_else(|| {
+        let (p, _) = plan.entrance_near?;
+        plan.elevations[e]
+            .walkable
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| **w)
+            .filter_map(|(h, _)| source_of(h as i32))
+            .min_by(|a, b| {
+                let d = |q: &[f64; 2]| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
+                d(a).total_cmp(&d(b))
+            })
+    });
+    if hub.pocket.is_none()
+        && !hub.town_doors.is_empty()
+        && none_out
+        && let Some(p) = at_entrance
+    {
+        wanted.push((
+            TownExitKind::Door,
+            "entrance".to_owned(),
+            [p[0] as f32, p[1] as f32, 0.0],
+            toward_centre,
+        ));
+    }
+    let entrance = plan.entrance_hex();
+    for (kind, from, point, toward) in wanted {
+        let elevation = &plan.elevations[e];
+        let mut exclude = elevation.candidate_grids();
+        // The entrance's fallback exit keeps off the arrival hex and its
+        // ring: the traveller arrives beside it, not on it.
+        if from == "entrance"
+            && let Some(h) = entrance
+        {
+            exclude.insert(h);
+            exclude.extend(crate::walk::neighbours(h));
+        }
+        let found = landing_grids(
+            &plan.frame,
+            &elevation.walkable,
+            point,
+            toward,
+            &exclude,
+            reach,
+        );
+        let elevation = &mut plan.elevations[e];
+        match found {
+            Some((grid, _)) => elevation.town_exits.push(PlannedTown {
+                kind,
+                from,
+                door_hex: None,
+                grid,
+            }),
+            None => elevation.skipped.push(SkippedTeleport {
+                door: match kind {
+                    TownExitKind::Crossing => format!("crossing {from}"),
+                    _ => from,
+                },
+                reason: format!(
+                    "no walkable hex for a town-map exit within {reach} steps of ({:.0}, {:.0}, \
+                     {:.0})",
+                    point[0], point[1], point[2]
+                ),
+            }),
+        }
+    }
 }
 
 /// The seam links of every district map (crate::districts notes): per
@@ -776,8 +936,11 @@ pub(crate) fn validate_stairs(
                 )));
             }
         }
+        // One elevation to itself is a ladder up to a perch, which only a
+        // hub pocket takes (the converter's join rule, contracts 12.6).
         if stair.ends[0].map == stair.ends[1].map
             && stair.ends[0].elevation == stair.ends[1].elevation
+            && maps[stair.ends[0].map].options.hub.is_none()
         {
             return Err(crate::BuildError::Input(format!(
                 "stairs {} join an elevation to itself",

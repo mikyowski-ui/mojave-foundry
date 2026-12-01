@@ -1321,3 +1321,419 @@ fn bare_shapes_are_left_out_of_the_painting() {
     let walls = mesh(&nif::fixture::box_mesh([10.0, 10.0, 10.0], WALL));
     assert!(walls.primitives.iter().all(|p| !crate::is_bare_shape(p)));
 }
+
+/// A ramp: a box whose top rises from the floor at its west end to `rise`
+/// at its east end.
+fn wedge(length: f32, width: f32, rise: f32) -> nif::StaticMesh {
+    let mut m = mesh(&nif::fixture::box_mesh([length, width, 4.0], WALL));
+    for p in &mut m.primitives {
+        for q in &mut p.positions {
+            if q[2] > 2.0 {
+                q[2] = 4.0 + rise * (q[0] + length / 2.0) / length;
+            }
+        }
+        p.normals = None;
+    }
+    m
+}
+
+#[test]
+fn a_pocket_leaves_out_a_ramp_to_nowhere() {
+    let ground = flat();
+    let refs = [
+        reference(
+            1,
+            "STAT",
+            "plaza.nif",
+            "plaza",
+            &ground,
+            [0.0, 0.0],
+            0.0,
+            0.0,
+        ),
+        reference(
+            2,
+            "STAT",
+            "ramp.nif",
+            "ramp",
+            &ground,
+            [-200.0, 300.0],
+            0.0,
+            0.0,
+        ),
+    ];
+    // The ramp's upper half stands over hexes this level does not walk.
+    let holes = hexes_in_box([-200.0, 200.0], [220.0, 380.0]);
+    let walkers: BTreeSet<i32> = hexes_in_box([-950.0, 950.0], [-950.0, 950.0])
+        .into_iter()
+        .filter(|h| !holes.contains(h))
+        .collect();
+    let extra = [("plaza", plaza()), ("ramp", wedge(800.0, 160.0, 340.0))];
+    let run_with = |pocket: Option<crate::Pocket>| {
+        painted_on(
+            &extra,
+            &refs,
+            &ground,
+            &SlicerConfig {
+                open_hexes: walkers.clone(),
+                ..config_with(
+                    walkers.clone(),
+                    BackdropConfig {
+                        pocket,
+                        ..BackdropConfig::default()
+                    },
+                )
+            },
+        )
+    };
+    let before = run_with(None);
+    let after = run_with(Some(crate::Pocket {
+        walkable_hexes: walkers.iter().copied().collect(),
+        ..crate::Pocket::default()
+    }));
+    let (b, a) = (before.backdrop.unwrap(), after.backdrop.unwrap());
+    let stats = a.stats.pocket.clone().expect("pocket stats");
+    assert_eq!(
+        (stats.ramps, stats.stairs, stats.dropped_references),
+        (1, 0, 1),
+        "{stats:?}"
+    );
+    assert!(
+        after
+            .skipped
+            .iter()
+            .any(|s| s.reason == SkipReason::FalseWayUp)
+    );
+    assert!(
+        !before
+            .skipped
+            .iter()
+            .any(|s| s.reason == SkipReason::FalseWayUp)
+    );
+    // No upright pixel is left where the ramp stood, and no stump: every
+    // pixel the ramp painted is floor (the plaza) or nothing now.
+    let differing = if (b.origin, b.width, b.height) == (a.origin, a.width, a.height) {
+        b.colour
+            .iter()
+            .zip(&a.colour)
+            .filter(|(x, y)| x != y)
+            .count()
+    } else {
+        usize::MAX
+    };
+    assert!(differing > 100, "{differing}");
+    // A clean edge: exactly the plaza alone, no stump of the ramp left.
+    let alone = painted_on(
+        &extra,
+        &refs[..1],
+        &ground,
+        &SlicerConfig {
+            open_hexes: walkers.clone(),
+            ..config_with(walkers.clone(), BackdropConfig::default())
+        },
+    )
+    .backdrop
+    .unwrap();
+    assert_eq!(
+        (a.origin, a.width, a.height),
+        (alone.origin, alone.width, alone.height)
+    );
+    assert!(a.colour == alone.colour && a.depth == alone.depth);
+    assert!(b.stats.pocket.is_none());
+}
+
+#[test]
+fn exit_grids_are_stamped_exactly_over_their_hexes() {
+    let ground = flat();
+    let refs = [reference(
+        1,
+        "STAT",
+        "plaza.nif",
+        "plaza",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.0,
+    )];
+    let walkers = hexes_in_box([-950.0, 950.0], [-950.0, 950.0]);
+    let exit: Vec<i32> = hexes_in_box([-120.0, 120.0], [-60.0, 60.0])
+        .into_iter()
+        .collect();
+    assert!(exit.len() >= 4);
+    let run_with = |marks: Vec<foundry_render::ExitMark>| {
+        painted_on(
+            &[("plaza", plaza())],
+            &refs,
+            &ground,
+            &SlicerConfig {
+                open_hexes: walkers.clone(),
+                ..config_with(
+                    walkers.clone(),
+                    BackdropConfig {
+                        exit_marks: marks,
+                        floorplate: Some(crate::Floorplate {
+                            walkable_hexes: walkers.iter().copied().collect(),
+                            threshold_hexes: exit.clone(),
+                            ..crate::Floorplate::default()
+                        }),
+                        ..BackdropConfig::default()
+                    },
+                )
+            },
+        )
+        .backdrop
+        .unwrap()
+    };
+    let plain = run_with(Vec::new());
+    let marked = run_with(vec![foundry_render::ExitMark {
+        hexes: exit.clone(),
+        kind: foundry_render::ExitKind::World,
+    }]);
+    assert_eq!((plain.origin, plain.width), (marked.origin, marked.width));
+    let grid = vault_formats::geometry::HexGrid::default();
+    let (mut changed, mut inside) = (0, 0);
+    for j in 0..plain.height as i32 {
+        for i in 0..plain.width as i32 {
+            let at = (j * plain.width as i32 + i) as usize;
+            let point = [plain.origin[0] + i, plain.origin[1] + j];
+            let in_exit = grid.pick_hex(point).is_some_and(|h| exit.contains(&h));
+            if plain.colour[at] != 0 && plain.depth[at] == 0 && in_exit {
+                inside += 1;
+            }
+            if plain.colour[at] != marked.colour[at] {
+                assert!(in_exit, "pixel {point:?} changed outside the exit hexes");
+                assert_eq!(marked.depth[at], 0, "only floor is stamped");
+                changed += 1;
+            }
+        }
+    }
+    assert!(
+        inside > 0 && changed * 10 >= inside * 9,
+        "{changed} of {inside}: {:?}",
+        marked.stats
+    );
+    assert_eq!(marked.stats.exit_pixels, inside as u64);
+    // The stamp reads red-brown: redder than green on the stamped pixels.
+    let palette = vault_formats::Palette::parse(&quantize::fixture::synthetic_palette()).unwrap();
+    let rgb = palette.rgba8();
+    let reddish = (0..marked.colour.len())
+        .filter(|&k| marked.colour[k] != plain.colour[k])
+        .filter(|&k| {
+            let c = rgb[marked.colour[k] as usize];
+            c[0] > c[1]
+        })
+        .count();
+    assert!(reddish * 2 > changed, "{reddish} of {changed}");
+}
+
+/// One small triangle: a door model that is only an activation surface.
+fn hit_plane() -> nif::StaticMesh {
+    let mut m = mesh(&nif::fixture::box_mesh([30.0, 2.0, 40.0], WALL));
+    for p in &mut m.primitives {
+        p.indices.truncate(3);
+    }
+    m
+}
+
+/// Two gate leaves, `leaf` wide each, either side of the origin.
+fn two_leaves(leaf: f32, height: f32) -> nif::StaticMesh {
+    let mut m = mesh(&nif::fixture::box_mesh([leaf, 20.0, height], WALL));
+    let mut right = m.primitives[0].clone();
+    for q in &mut m.primitives[0].positions {
+        q[0] -= leaf / 2.0 + 2.0;
+    }
+    for q in &mut right.positions {
+        q[0] += leaf / 2.0 + 2.0;
+    }
+    m.primitives.push(right);
+    m
+}
+
+#[test]
+fn a_bare_exit_door_is_drawn_with_its_twin_gate() {
+    let ground = flat();
+    let mut door = reference(
+        1,
+        "DOOR",
+        "gatedoor.nif",
+        "hit",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.3,
+    );
+    door.teleport = Some(mir::TeleportDoc {
+        door: mir::FormKey::new("test.esm", 0x77),
+        cell: None,
+        position: [0.0; 3],
+        rotation: [0.0; 3],
+    });
+    let gate = reference(
+        2,
+        "STAT",
+        "gates.nif",
+        "leaves",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.3,
+    );
+    let house = reference(
+        3,
+        "STAT",
+        "gatehouse.nif",
+        "house",
+        &ground,
+        [2.0, 1.0],
+        0.0,
+        0.3,
+    );
+    let elsewhere = reference(
+        4,
+        "STAT",
+        "gates.nif",
+        "leaves",
+        &ground,
+        [600.0, 0.0],
+        0.0,
+        0.3,
+    );
+    let refs = [door.clone(), gate, house, elsewhere];
+    let walkers = hexes_in_box([-900.0, 900.0], [-900.0, 900.0]);
+    let run_with = |twins: bool, leaf: f32| {
+        painted_on(
+            &[
+                ("hit", hit_plane()),
+                ("leaves", two_leaves(leaf, 260.0)),
+                (
+                    "house",
+                    mesh(&nif::fixture::box_mesh([1400.0, 300.0, 420.0], WALL)),
+                ),
+            ],
+            &refs,
+            &ground,
+            &config_with(
+                walkers.clone(),
+                BackdropConfig {
+                    exit_door_twins: twins,
+                    ..BackdropConfig::default()
+                },
+            ),
+        )
+    };
+    let door_key = door.form.to_string();
+    // Without the rule: the door renders empty and is skipped.
+    let off = run_with(false, 160.0);
+    assert!(
+        off.skipped
+            .iter()
+            .any(|s| s.reference == door_key && s.reason == SkipReason::EmptyRender)
+    );
+    assert!(off.backdrop.as_ref().unwrap().stats.door_twins.is_empty());
+    // With it: the door is a sprite of the leaves (the smaller twin), the
+    // leaves at the door are not painted again, the gatehouse is.
+    let on = run_with(true, 160.0);
+    let placed = on
+        .placements
+        .iter()
+        .find(|p| p.reference == door_key)
+        .expect("the door is placed");
+    assert_eq!(placed.role, Role::Door);
+    let art = &on.art[placed.art];
+    assert!(art.pixels.iter().filter(|&&i| i != 0).count() > 200);
+    let twins = &on.backdrop.as_ref().unwrap().stats.door_twins;
+    assert_eq!(twins.len(), 1);
+    assert_eq!(twins[0].outcome, crate::doors::DoorOutcome::Sprite);
+    assert_eq!(
+        twins[0].twin.as_deref(),
+        Some(refs[1].form.to_string().as_str())
+    );
+    assert!(on.skipped.iter().any(|s| s.reason == SkipReason::DoorTwin));
+    assert!(
+        !on.skipped
+            .iter()
+            .any(|s| s.reference == refs[2].form.to_string())
+    );
+    // Leaves too large for one object: painted, the door left as it was.
+    let wide = run_with(true, 2400.0);
+    let twins = &wide.backdrop.as_ref().unwrap().stats.door_twins;
+    assert_eq!(twins[0].outcome, crate::doors::DoorOutcome::Painted);
+    assert!(
+        !wide
+            .skipped
+            .iter()
+            .any(|s| s.reason == SkipReason::DoorTwin)
+    );
+}
+
+#[test]
+fn a_cut_wall_is_drawn_solid_with_a_capped_top() {
+    let ground = flat();
+    let wall = reference(
+        1,
+        "STAT",
+        "townwall.nif",
+        "townwall",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    let walkers: BTreeSet<i32> = hexes_in_box([-900.0, 900.0], [-900.0, 900.0])
+        .into_iter()
+        .filter(|h| {
+            let s = source_of(*h);
+            s[1].abs() > 80.0
+        })
+        .collect();
+    let run_with = |caps: bool| {
+        painted_on(
+            &[(
+                "townwall",
+                mesh(&nif::fixture::box_mesh([1200.0, 60.0, 500.0], WALL)),
+            )],
+            std::slice::from_ref(&wall),
+            &ground,
+            &config_with(
+                walkers.clone(),
+                BackdropConfig {
+                    ceiling_cut_z: Some(150.0),
+                    cut_caps: caps,
+                    ..BackdropConfig::default()
+                },
+            ),
+        )
+        .backdrop
+        .unwrap()
+    };
+    let plain = run_with(false);
+    let capped = run_with(true);
+    assert_eq!(plain.stats.capped_references, 0);
+    assert_eq!(plain.stats.cap_pixels, 0);
+    assert_eq!(capped.stats.capped_references, 1);
+    assert!(capped.stats.cap_pixels > 50, "{}", capped.stats.cap_pixels);
+    // Front faces only (the back faces of cut roofs lit white on real
+    // data): the cut adds no inner face, and takes none away.
+    assert!(
+        capped.stats.upright_pixels >= plain.stats.upright_pixels,
+        "{} vs {}",
+        capped.stats.upright_pixels,
+        plain.stats.upright_pixels
+    );
+    // The lip is lighter than the wall face under it.
+    let lumas = lumas();
+    let mut lifted = 0;
+    let (w, h) = (capped.width as usize, capped.height as usize);
+    for x in 0..w {
+        let top = (0..h).find(|&y| capped.depth[y * w + x] > 0);
+        if let Some(y) = top
+            && y + 8 < h
+            && capped.depth[(y + 8) * w + x] > 0
+        {
+            let a = lumas[capped.colour[y * w + x] as usize];
+            let b = lumas[capped.colour[(y + 8) * w + x] as usize];
+            lifted += usize::from(a > b);
+        }
+    }
+    assert!(lifted > 20, "{lifted}");
+}

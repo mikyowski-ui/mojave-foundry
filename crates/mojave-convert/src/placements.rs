@@ -188,6 +188,24 @@ pub struct MapEntry {
     /// triggers are listed on the district owning them only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub district: Option<DistrictTag>,
+    /// One pocket of a town-map hub (contracts 12.6); left out for a map
+    /// that is not one. A hub exterior's references are listed only on the
+    /// pocket owning their level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pocket: Option<PocketTag>,
+    /// The town-map hub an interior belongs to; left out for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<String>,
+}
+
+/// Which pocket of which town-map hub a map is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PocketTag {
+    /// The hub's display name.
+    pub hub: String,
+    /// The source level the pocket holds, and how many pockets there are.
+    pub level: u8,
+    pub of: usize,
 }
 
 /// Which district of which split a map is.
@@ -952,6 +970,8 @@ pub fn build(
             number: map.number,
             world_yaw_deg: None,
             district: None,
+            pocket: None,
+            hub: None,
         });
         let sources: BTreeMap<&str, &SourceRef> = map
             .references
@@ -1317,6 +1337,9 @@ pub struct StageMap<'a> {
     pub world_yaw_deg: f64,
     /// The district this map is of a split source; `None` for none.
     pub district: Option<DistrictTag>,
+    /// The hub pocket this map is, or the hub an interior belongs to.
+    pub pocket: Option<PocketTag>,
+    pub hub: Option<String>,
 }
 
 /// A slicer run's skips as [`StageMap::skipped`] takes them.
@@ -1847,6 +1870,8 @@ impl<'a> StageMap<'a> {
             items: BTreeMap::new(),
             world_yaw_deg: 0.0,
             district: None,
+            pocket: None,
+            hub: None,
         }
     }
 }
@@ -1985,6 +2010,15 @@ pub fn write_for_stage(
             entry.district = map.district.clone();
         }
     }
+    for map in maps
+        .iter()
+        .filter(|m| m.pocket.is_some() || m.hub.is_some())
+    {
+        for entry in index.maps.iter_mut().filter(|e| e.stem == map.stem) {
+            entry.pocket = map.pocket.clone();
+            entry.hub = map.hub.clone();
+        }
+    }
     // The layer's other maps (the stubs standing in for interiors outside
     // the build) are listed too: they place no source reference.
     let stubs: Vec<&WrittenMap> = written
@@ -1999,6 +2033,8 @@ pub fn write_for_stage(
                 number: stub.number,
                 world_yaw_deg: None,
                 district: None,
+                pocket: None,
+                hub: None,
             });
         }
         index.notes.push(format!(
@@ -2081,6 +2117,8 @@ pub fn reconstruct(
             number: map.number,
             world_yaw_deg: None,
             district: None,
+            pocket: None,
+            hub: None,
         });
         let people = out.map(|o| people_of(o, &map.stem)).unwrap_or_default();
         for object in &map.objects {

@@ -2404,7 +2404,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     };
     let mut fade_floor_report = None;
     if let Some(settings) = &backdrop_settings {
-        let under_floor = match (&sliced.backdrop, settings.under_floor) {
+        let under_floor = match (&sliced.backdrop, settings.fade_floor_tiles()) {
             (Some(statics), true) => crate::backdrop_stage::fade_floor(
                 ground_image.as_ref(),
                 statics,
@@ -2557,6 +2557,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
             &stem,
             &palette_bytes,
             vec![elevation],
+            None,
             settings,
         )?;
         let checked = crate::backdrop_stage::check_picks(&drawn, &built.objects, &finished);
@@ -2902,6 +2903,8 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
                 .collect(),
             items: crate::placements::item_pids_of(built.loot.as_ref()),
             district: None,
+            pocket: None,
+            hub: None,
         };
         crate::placements::write_for_stage(
             &inputs.out,

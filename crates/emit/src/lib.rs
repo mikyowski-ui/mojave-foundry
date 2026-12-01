@@ -39,6 +39,10 @@
 //!   [`ArtList::with_spill`] for lists past 4,096 rows.
 //! - [`backdrop`]: painted backdrops (`.bkd`, `.bkc`), `docs/contracts.md`
 //!   section 12; [`tile_remap`]: the `VTLX` sidecar.
+//! - Hub layers: [`city`] (`data/city.txt` with the base areas hidden and
+//!   the hub's area added), [`maps_table`] (`lookup_name`s on
+//!   `data/maps.txt` records), [`townmap`] (the town picture and marker
+//!   label widths), and [`ModLayer::set_hub`] for the write-time check.
 
 /// The pinned Fallout 2 format crate every adapter here targets.
 pub use vault_formats;
@@ -47,6 +51,7 @@ pub mod animation;
 pub mod append;
 pub mod art;
 pub mod backdrop;
+pub mod city;
 pub mod critter;
 mod deflate;
 mod error;
@@ -59,6 +64,7 @@ pub mod items;
 pub mod layer;
 pub mod lst;
 pub mod map;
+pub mod maps_table;
 pub mod msg;
 pub mod objects;
 mod overlay;
@@ -66,6 +72,7 @@ pub mod proto;
 pub mod rebalance;
 pub mod text;
 pub mod tile_remap;
+pub mod townmap;
 pub mod transit;
 mod writers;
 

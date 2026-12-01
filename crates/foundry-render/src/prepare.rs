@@ -54,6 +54,8 @@ pub(crate) struct Tri {
     /// Alpha test cutoff; negative for opaque.
     pub cutoff: f32,
     pub lit: bool,
+    /// Index of the instance the triangle came from.
+    pub instance: u32,
 }
 
 /// A window in output pixels.
@@ -226,7 +228,7 @@ pub(crate) fn prepare(
     // Bounds of the snapped vertices, in fixed-point steps.
     let mut bounds = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
 
-    for instance in &scene.instances {
+    for (instance_index, instance) in scene.instances.iter().enumerate() {
         let t = instance.transform.map(|row| row.map(f64::from));
         let triangle_count = |p: &Primitive| (p.indices.len() / 3) as u32;
         if t.iter().flatten().any(|v| !v.is_finite()) {
@@ -409,6 +411,7 @@ pub(crate) fn prepare(
                     level,
                     cutoff,
                     lit,
+                    instance: instance_index as u32,
                 });
             }
         }

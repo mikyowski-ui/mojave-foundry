@@ -18,6 +18,9 @@ use vault_formats::{
 
 use crate::BuildError;
 use crate::assemble::{EXIT_GRID_PID, MAPS_TXT};
+
+/// A hub layer's city table (written whole by the converter, [`crate::hub`]).
+pub const CITY_TXT: &str = "data/city.txt";
 use crate::islands;
 
 /// One map that parsed back.
@@ -302,6 +305,23 @@ pub fn verify_layer(
                 report.prototypes += 1;
             }
             Some("map") => map_paths.push(path.clone()),
+            // A hub layer's whole-file city table, read as the engine
+            // reads it (over the layer's map table).
+            Some("txt") if path == CITY_TXT => {
+                let maps = layer
+                    .files()
+                    .get(MAPS_TXT)
+                    .ok_or_else(|| BuildError::verify(path, "needs the layer's data/maps.txt"))?;
+                let maps = MapsTable::parse(maps, &mut Diagnostics::default())
+                    .map_err(|e| BuildError::verify(MAPS_TXT, e))?;
+                vault_formats::fallout2::city::CityTable::parse(
+                    bytes,
+                    &maps,
+                    [1400, 1500],
+                    &mut Diagnostics::default(),
+                )
+                .map_err(|e| BuildError::verify(path, e))?;
+            }
             Some("txt") if path == MAPS_TXT => {
                 let table = MapsTable::parse(bytes, &mut Diagnostics::default())
                     .map_err(|e| BuildError::verify(path, e))?;
@@ -319,11 +339,11 @@ pub fn verify_layer(
                 report.maps_txt = true;
             }
             // Target B (contracts 12): a map's backdrop index and its
-            // chunks, each read back with the engine's own parser (through
-            // `emit::backdrop`'s, which also reads the opt-in under-floor
-            // plane bit 3 and is the engine's without it).
+            // chunks, each read back with the engine's own parser (plane
+            // bit 3, the under-floor plane, included).
             Some("bkd") if path.starts_with("maps/") => {
-                emit::backdrop::parse_index(bytes).map_err(|e| BuildError::verify(path, e))?;
+                vault_formats::backdrop::BackdropIndex::parse(bytes)
+                    .map_err(|e| BuildError::verify(path, e))?;
             }
             Some("bkc") => verify_backdrop_chunk(layer, path, bytes)?,
             _ => return Err(BuildError::verify(path, "is not a file this layer writes")),
@@ -488,7 +508,12 @@ pub fn verify_layer(
                         "an exit grid with a non-exit-grid PID",
                     ));
                 }
-                if !u32::try_from(*to).is_ok_and(|to| numbers.contains(&to)) {
+                // Map -1 (the town map) and 0 (the world map) are the
+                // engine's own destinations (SPEC-013 3.22); hub maps
+                // (crate::hub) write -1.
+                if !(-1..=0).contains(to)
+                    && !u32::try_from(*to).is_ok_and(|to| numbers.contains(&to))
+                {
                     return Err(BuildError::verify(
                         path,
                         format!("exit grid {} leads to unregistered map {to}", object.id),
@@ -614,6 +639,22 @@ pub fn verify_clearance(
             let ring = crate::clearance::keep_clear([(link.kind, link.grid_hexes.as_slice())], []);
             around.entry(key).or_default().extend(ring);
         }
+        // Town-map exits of a hub map (crate::hub).
+        for town in map.hub.iter().flat_map(|h| h.town_exits.iter()) {
+            let key = (map.file.clone(), town.elevation);
+            exact
+                .entry(key.clone())
+                .or_default()
+                .extend(town.grid_hexes.iter().copied());
+            let ring = crate::clearance::keep_clear(
+                [(
+                    crate::clearance::town_kind(town.kind),
+                    town.grid_hexes.as_slice(),
+                )],
+                [],
+            );
+            around.entry(key).or_default().extend(ring);
+        }
     }
     if exact.is_empty() {
         return Ok(ClearanceCheck::default());
@@ -727,6 +768,10 @@ pub fn verify_links(
     let mut pairs: BTreeSet<(String, u8, String, u8)> = BTreeSet::new();
     for ((file, e), here) in &grids {
         for (at, (to, hex, elevation)) in here {
+            // The town map or the world map: no map of the layer to check.
+            if *to <= 0 {
+                continue;
+            }
             let place = format!("maps/{file}");
             let what = format!("the exit grid on hex {at}, elevation {e}");
             let to_file = u32::try_from(*to)
@@ -816,7 +861,7 @@ pub struct LootCheck {
 }
 
 /// Mount `layer` (and its manifest text) over `base_files`.
-pub(crate) fn mount(
+pub fn mount(
     layer: &emit::ModLayer,
     base_files: &BTreeMap<String, Vec<u8>>,
 ) -> Result<LayeredVfs, BuildError> {
@@ -1124,9 +1169,9 @@ fn verify_backdrop_chunk(
         .files()
         .get(&index_path)
         .ok_or_else(|| BuildError::verify(path, format!("has no {index_path}")))?;
-    let index =
-        emit::backdrop::parse_index(index_bytes).map_err(|e| BuildError::verify(&index_path, e))?;
-    emit::backdrop::parse_chunk(bytes, &index, elevation)
+    let index = vault_formats::backdrop::BackdropIndex::parse(index_bytes)
+        .map_err(|e| BuildError::verify(&index_path, e))?;
+    vault_formats::backdrop::BackdropChunk::parse(bytes, &index, elevation)
         .map_err(|e| BuildError::verify(path, e))?;
     Ok(())
 }

@@ -139,6 +139,75 @@ impl Projection {
         })
     }
 
+    /// A free orthographic view instead of the Fallout 2 screen matrix:
+    /// `right`, `down` and `forward` are source-space directions (`+x`
+    /// east, `+y` north, `+z` up) and `pixels_per_unit` the scale, so a
+    /// source offset `u` from the scene anchor lands at screen
+    /// `(k · right·u, k · down·u)` with depth `forward·u` (in metres, larger
+    /// farther). `right` and `down` need not be unit length or orthogonal
+    /// to each other, but together with `forward` they must span space.
+    /// The calibration's yaw is ignored (fold any turn into the vectors);
+    /// its lighting, supersampling and alpha settings apply as usual, and
+    /// the key light stays in map axes `(s, t, e)` = `(+x, -y, +z)`.
+    ///
+    /// Used by the town map renderer; nothing in the Fallout 2 map path
+    /// calls it.
+    pub fn orthographic(
+        calibration: &Calibration,
+        right: [f64; 3],
+        down: [f64; 3],
+        forward: [f64; 3],
+        pixels_per_unit: f64,
+    ) -> Result<Self, RenderError> {
+        calibration.validate()?;
+        let tile_metres = f64::from(calibration.tile_metres);
+        let units = f64::from(calibration.units_per_metre);
+        let tile_units = tile_metres * units;
+        // One storey: the calibration's storey, as the default grid gives
+        // it (96 pixels), so `storey_units` keeps its meaning.
+        let storey_metres = 96.0 / f64::from(calibration.pixels_per_metre_vertical);
+        let storey_units = storey_metres * units;
+        // Source offset u = (s · T, -t · T, e · S).
+        let to_tile = |v: [f64; 3]| [v[0] * tile_units, -v[1] * tile_units, v[2] * storey_units];
+        let k = pixels_per_unit;
+        let row_x = to_tile(right).map(|c| c * k);
+        let row_y = to_tile(down).map(|c| c * k);
+        let depth_row = to_tile(forward).map(|c| c / units);
+        let forward_rows = [row_x, row_y, depth_row];
+        if forward_rows.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(RenderError::Projection(
+                "orthographic view is not finite".into(),
+            ));
+        }
+        let inverse = invert(&forward_rows)
+            .ok_or_else(|| RenderError::Projection("orthographic view is degenerate".into()))?;
+        let mut view = cross(row_x, row_y);
+        let length = dot(view, view).sqrt();
+        if !(length.is_finite() && length > 0.0) {
+            return Err(RenderError::Projection(
+                "orthographic screen rows are parallel".into(),
+            ));
+        }
+        let sign = if dot(depth_row, view) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        view = view.map(|v| sign * v / length);
+        let vectors = [0, 1, 2].map(|i| [row_x[i], row_y[i]]);
+        Ok(Projection {
+            forward: forward_rows,
+            inverse,
+            vectors,
+            view,
+            tile_units,
+            storey_units,
+            storey_metres,
+            tile_metres,
+            yaw: 0,
+        })
+    }
+
     /// The screen vectors of one step in `s`, `t` and `e`.
     pub fn screen_vectors(&self) -> [[f32; 2]; 3] {
         self.vectors.map(|v| v.map(|c| c as f32))

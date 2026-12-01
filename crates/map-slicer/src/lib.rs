@@ -214,6 +214,7 @@ mod classify;
 mod config;
 mod cutaway;
 mod declutter;
+pub mod doors;
 pub mod engine_view;
 mod error;
 mod field;
@@ -230,6 +231,7 @@ mod report;
 mod slice;
 mod strips;
 mod structure;
+pub mod townmap;
 
 #[cfg(test)]
 mod tests;
@@ -246,6 +248,7 @@ pub use declutter::{
 pub use error::SliceError;
 pub use field::{FloorField, MAX_FIELD_CELLS, RouteTone};
 pub use flat::FloorMode;
+pub use foundry_render::{ExitKind, ExitMark};
 pub use foundry_render::{FloorReference, FloorReferenceOptions, Floorplate};
 pub use furniture::{FurnitureChoice, FurnitureRule, FurnitureStats};
 pub use interior::InteriorSlice;
@@ -256,7 +259,7 @@ pub use report::{
     LandmarkStats, Spread, StripStats,
 };
 pub use slice::{estimate, estimate_with, slice_statics, slice_with};
-pub use structure::{StructureClass, StructureFilter, StructureStats};
+pub use structure::{Pocket, PocketStats, StructureClass, StructureFilter, StructureStats};
 
 /// The art lists the slicer fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -497,4 +500,15 @@ pub struct BackdropStats {
     pub kerb_pixels: u64,
     /// [`BackdropConfig::structure`]: what the structural filter did.
     pub structure: Option<StructureStats>,
+    /// Floor pixels the exit grids stamped ([`BackdropConfig::exit_marks`]).
+    pub exit_pixels: u64,
+    /// [`BackdropConfig::pocket`]: what the pocket rule left out.
+    pub pocket: Option<PocketStats>,
+    /// [`BackdropConfig::exit_door_twins`]: the bare exit doors and what
+    /// became of each.
+    pub door_twins: Vec<doors::DoorTwin>,
+    /// [`BackdropConfig::cut_caps`]: references drawn solid because the cut
+    /// opened them, and the lip pixels.
+    pub capped_references: usize,
+    pub cap_pixels: u64,
 }

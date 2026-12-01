@@ -65,6 +65,11 @@ pub(crate) mod locals {
     /// The `L_FLAGS` bit of a line `Say` floated whose `SayToDone` blocks
     /// have not run yet.
     pub const SAY_DONE: i32 = 16;
+    /// The `L_FLAGS` bit of an actor gone through a hub exit on its home
+    /// map (hidden until its slot ends; `packages` notes, "Hubs").
+    pub const AWAY: i32 = 32;
+    /// The `L_FLAGS` bit of a presence copy shown at a hub arrival.
+    pub const HERE: i32 = 64;
     /// System and runner locals of a critter program.
     pub const CRITTER: u32 = 13;
 }

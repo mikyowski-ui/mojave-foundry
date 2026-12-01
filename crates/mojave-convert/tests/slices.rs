@@ -338,6 +338,14 @@ fn every_checked_in_layer_resolves() {
             // The Target B comparison's layers (`scripts/target-b.sh`): the
             // same maps, the same stems (a split map's districts are not
             // maps of the file).
+            // The town-map hub spike (`hub = true`): megaton-b's maps.
+            (
+                "megaton-hub".to_owned(),
+                vec!["megaton", "moriarty", "crater", "clinic"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            ),
             (
                 "megaton-b".to_owned(),
                 vec!["megaton", "moriarty", "crater", "clinic"]
@@ -355,6 +363,14 @@ fn every_checked_in_layer_resolves() {
             (
                 "rivet-city-b".to_owned(),
                 vec!["rivet", "market", "middeck", "upperdk"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            ),
+            // The Rivet City hub: rivet-city-b's maps and the Broken Bow.
+            (
+                "rivet-city-hub".to_owned(),
+                vec!["rivet", "market", "middeck", "upperdk", "brokenbw"]
                     .into_iter()
                     .map(String::from)
                     .collect()

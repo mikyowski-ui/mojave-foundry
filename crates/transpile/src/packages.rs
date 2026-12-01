@@ -46,6 +46,23 @@
 //!   split source are maps like any other: a place or target in another
 //!   district needs the map stage's presence copy there, and a package
 //!   target named by its base prefers a reference on the actor's own maps.
+//! - **Hubs** (contracts 12.6): the pockets and interiors of a town-map hub
+//!   are maps like any other, each reference on the pocket owning its
+//!   level. A town-map exit of a hub map is listed in
+//!   [`crate::ir::SimSlice::exits`] with a door key starting
+//!   [`HUB_EXIT_PREFIX`] (`hub:<crossing label or door reference>`), its
+//!   hex, and the map it crosses to. A slot that needs a place and has none
+//!   on a map the actor stands on, while one of its places is on a map
+//!   such an exit there leads to, gets a place on the actor's map at that
+//!   exit ([`hub_exit_places`], on the actor's home map only): the actor
+//!   walks up to the former ramp and, there, hides (`set_obj_visibility`)
+//!   until the slot ends; then it shows again on that exit and resumes its
+//!   routine. Its places on other maps get the exit there that leads back
+//!   home ([`crate::ir::Place::arrive`]): the map stage's presence copy
+//!   there (written hidden) moves to that hex and shows itself when the
+//!   slot starts on its map, walks its place as usual, and hides when the
+//!   slot ends. Without a copy the actor is simply away while the slot
+//!   holds. Teleport doors' entries (any other key) change no package.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -141,6 +158,86 @@ pub fn sample(anchor: u32, radius: u32, walkable: &BTreeSet<u32>) -> Vec<u32> {
         .collect()
 }
 
+/// The door key prefix of a hub's town-map exit in
+/// [`crate::ir::SimSlice::exits`] (module notes, "Hubs").
+pub const HUB_EXIT_PREFIX: &str = "hub:";
+
+/// The radius, in hexes, of a place at a hub's exit.
+pub const HUB_EXIT_RADIUS: u32 = 1;
+
+/// The hub exit hex of `map` leading to `to` nearest `from`, ties to the
+/// lower hex.
+fn hub_exit(
+    exits: &BTreeMap<String, Vec<(FormKey, HexAt, String)>>,
+    map: &str,
+    to: &str,
+    from: Option<u32>,
+) -> Option<HexAt> {
+    exits
+        .get(map)?
+        .iter()
+        .filter(|(door, _, dest)| door.0.starts_with(HUB_EXIT_PREFIX) && dest == to)
+        .min_by_key(|(_, at, _)| {
+            (
+                from.map_or(0, |f| {
+                    HexGrid::lattice_distance(f as i32, at.hex as i32).unwrap_or(i32::MAX)
+                }),
+                at.hex,
+            )
+        })
+        .map(|(_, at, _)| *at)
+}
+
+/// The vanish-at-the-exit rule (module notes, "Hubs"). On the actor's
+/// `home` map (where its own reference, not a presence copy, stands), a
+/// slot that needs a place and has none there, while one of its places is
+/// on a map a hub exit of home leads to, gets a place at that exit (the
+/// exit hex nearest the actor, ties to the lower hex, radius
+/// [`HUB_EXIT_RADIUS`], [`Place::exit_to`] the map): the actor walks there
+/// and hides. Each of the slot's places on another map then gets
+/// [`Place::arrive`], the hub exit there leading back home (nearest the
+/// place's own hex when it has a fixed one): a presence copy there shows
+/// itself on it. Returns how many exit places it added.
+fn hub_exit_places(
+    exits: &BTreeMap<String, Vec<(FormKey, HexAt, String)>>,
+    objects: &[PlacedObject],
+    slot: &mut RunSlot,
+) -> usize {
+    if !needs_place(slot.runner) || slot.places.is_empty() {
+        return 0;
+    }
+    let Some(home) = objects.iter().find(|o| !o.presence) else {
+        return 0;
+    };
+    if slot.places.iter().any(|p| p.map == home.map) {
+        return 0;
+    }
+    let Some((to, at)) = slot.places.iter().find_map(|place| {
+        hub_exit(exits, &home.map, &place.map, Some(home.hex)).map(|at| (place.map.clone(), at))
+    }) else {
+        return 0;
+    };
+    for place in &mut slot.places {
+        let fixed = match &place.anchor {
+            Anchor::Hex(h) => Some(h.hex),
+            _ => None,
+        };
+        place.arrive = hub_exit(exits, &place.map, &home.map, fixed);
+    }
+    slot.places.push(Place {
+        map: home.map.clone(),
+        anchor: Anchor::Hex(at),
+        radius: HUB_EXIT_RADIUS,
+        candidates: Vec::new(),
+        patrol: Vec::new(),
+        patrol_loop: 0,
+        exit_to: Some(to),
+        arrive: None,
+    });
+    slot.places.sort_by(|a, b| a.map.cmp(&b.map));
+    1
+}
+
 /// Adds the actors' runs, the teams and the presence copies.
 pub fn compile(pass: &mut Pass<'_>) {
     let dynamic = crate::dialogue::dynamic_factions(pass);
@@ -203,6 +300,24 @@ pub fn compile(pass: &mut Pass<'_>) {
                 &mut no_walk,
             );
             slots.push(slot);
+        }
+        // A place on another pocket of a town-map hub ends at the exit
+        // that crosses there (module notes, "Hubs").
+        for slot in &mut slots {
+            let added = hub_exit_places(&pass.slice.exits, &objects, slot);
+            if added > 0 {
+                pass.module.diagnostics.push(
+                    Diag::note(
+                        Category::LocationOutsideSlice,
+                        format!(
+                            "{added} place(s) on another pocket of the hub: the actor walks to \
+                             the exit that crosses there and vanishes until the package ends"
+                        ),
+                    )
+                    .owned_by(&slot.package)
+                    .about(actor.editor_id.clone().unwrap_or_default()),
+                );
+            }
         }
         // Places on a map with no copy of the actor.
         for slot in &mut slots {
@@ -529,6 +644,8 @@ fn slot(
                 candidates,
                 patrol: Vec::new(),
                 patrol_loop: 0,
+                exit_to: None,
+                arrive: None,
             });
         }
     }

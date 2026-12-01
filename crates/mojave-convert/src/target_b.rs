@@ -577,8 +577,9 @@ pub struct Backdrop {
     pub structure: StructureFilter,
     /// Most under-floor tiles a map may draw.
     pub under_floor_tile_cap: u32,
-    /// The under-floor plane in the backdrop file itself (plane bit 3),
-    /// which needs an engine that reads it.
+    /// The under-floor plane in the backdrop file itself (plane bit 3,
+    /// read by the engine since Engine Wave 2A.5). On by default; with it
+    /// no fallback floor tiles are cut ([`Backdrop::fade_floor_tiles`]).
     pub underfloor_plane: bool,
 }
 
@@ -704,12 +705,19 @@ impl Default for Backdrop {
             floorplate: Floorplate::default(),
             structure: StructureFilter::default(),
             under_floor_tile_cap: DEFAULT_UNDER_FLOOR_TILE_CAP,
-            underfloor_plane: false,
+            underfloor_plane: true,
         }
     }
 }
 
 impl Backdrop {
+    /// Whether fallback floor tiles are cut under faded paint: `under_floor`
+    /// on and the under-floor plane not written (`underfloor_plane =
+    /// false`); with the plane the engine shows the floor itself.
+    pub fn fade_floor_tiles(&self) -> bool {
+        self.under_floor && !self.underfloor_plane
+    }
+
     /// The defaults with the table's keys laid over them, validated.
     pub fn from_spec(spec: &BackdropSpec) -> Result<Self, String> {
         Self::from_spec_for(spec, false)
@@ -1463,7 +1471,7 @@ impl Resolved {
 /// while the target is `tiles` and the map has no districts, else every
 /// effective value in a fixed order.
 pub fn key_text(resolved: &Resolved) -> Option<String> {
-    (!resolved.is_default()).then(|| format!("target-b-4 {resolved:?}"))
+    (!resolved.is_default()).then(|| format!("target-b-6 {resolved:?}"))
 }
 
 /// Resolves and validates this run's slice's Target B settings (every
@@ -1726,7 +1734,7 @@ mod tests {
             (220.0, 3.0, 22_500.0)
         );
         assert_eq!(d.under_floor_tile_cap, 3000);
-        assert!(!d.underfloor_plane);
+        assert!(d.underfloor_plane && !d.fade_floor_tiles());
         // The defaults add nothing to the key text; the report prints them.
         assert!(!format!("{d:?}").contains("floor_mode"));
         assert_eq!(d.lines().len(), 4);
@@ -1848,7 +1856,7 @@ mod tests {
                 "floor_mode = \"navmesh_flat\"\nedge_strength = 0.32\nedge_width_px = 6\n\
                  threshold_strength = 0.22\nstructure_filter = true\ndoorway_z = 220\n\
                  stilt_min_slenderness = 3\nstilt_max_base_area = 22500\n\
-                 under_floor_tile_cap = 3000\nunderfloor_plane = false"
+                 under_floor_tile_cap = 3000\nunderfloor_plane = true"
             )
         );
         for changed in [
@@ -1861,7 +1869,7 @@ mod tests {
             "stilt_min_slenderness = 5",
             "stilt_max_base_area = 1000",
             "under_floor_tile_cap = 2000",
-            "underfloor_plane = true",
+            "underfloor_plane = false",
         ] {
             assert_ne!(base, key(changed), "{changed}");
         }

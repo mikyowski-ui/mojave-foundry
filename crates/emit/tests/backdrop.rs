@@ -138,7 +138,8 @@ fn planes_round_trip_through_the_engine_parsers() {
         record.planes,
         Planes {
             depth: true,
-            fade: true
+            fade: true,
+            under: false
         }
     );
     assert_eq!(record.suppress, Suppression::Walls);

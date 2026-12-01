@@ -59,6 +59,8 @@ use crate::map::{
     Person, PersonSkip, io, stage,
 };
 
+mod hub;
+
 /// A layer file's name ends so.
 pub const LAYER_SUFFIX: &str = ".layer.toml";
 
@@ -185,6 +187,11 @@ pub struct LayerSpec {
     /// where the `sim` stage reads it; it is not part of the map stage's
     /// key. `None`: no table.
     pub sim_options: Option<toml::Table>,
+    /// `hub = true` (the town-map hub spike, `hub`): the start map's
+    /// upper levels are sealed, their doors become entrances of a city
+    /// added to `data/city.txt` with a town picture, and every exit into
+    /// them opens the town map. Default off: nothing changes.
+    pub hub: bool,
     pub maps: Vec<LayerMap>,
     /// The first exterior's slice as a table, and the `[all_maps]` keys:
     /// what an automatic interior is made from.
@@ -215,6 +222,8 @@ struct LayerFile {
     sim: bool,
     #[serde(default)]
     sim_options: Option<toml::Table>,
+    #[serde(default)]
+    hub: bool,
     #[serde(default)]
     all_maps: toml::Table,
     #[serde(default)]
@@ -416,6 +425,7 @@ impl LayerSpec {
             presence_copies: file.presence_copies,
             sim: file.sim,
             sim_options: file.sim_options,
+            hub: file.hub,
             maps,
             base,
             all_maps: file.all_maps,
@@ -435,6 +445,7 @@ impl LayerSpec {
             presence_copies: false,
             sim: slice.sim.unwrap_or(false),
             sim_options: None,
+            hub: false,
             maps: vec![LayerMap {
                 slice: slice.clone(),
                 automatic: false,
@@ -455,6 +466,7 @@ impl LayerSpec {
             presence_copies: false,
             sim: slice.sim.unwrap_or(false),
             sim_options: None,
+            hub: false,
             maps: vec![LayerMap {
                 slice: slice.clone(),
                 automatic: false,
@@ -895,6 +907,12 @@ struct MapRun {
     /// The map's `[routes]` settings when `coherent_routes` is on (the
     /// plan itself is `build_options.routes`).
     routes: Option<crate::target_b::Routes>,
+    /// One map of a town-map hub (`hub = true`, contracts 12.6).
+    hub: Option<hub::HubOf>,
+    /// A hub pocket above another level: that level at this map's window
+    /// and spacing, sliced and painted only as the composer's dimmed
+    /// `lower` context; never built.
+    context_run: Option<Box<Run>>,
 }
 
 /// What makes a map of the plan one district of a split source.
@@ -914,6 +932,9 @@ struct DistrictOf {
 struct Plan {
     maps: Vec<MapRun>,
     stairs: Vec<map_builder::StairLink>,
+    /// The town-map hub (`hub = true`): its plan and the facts its town
+    /// picture is drawn from.
+    hub: Option<hub::HubState>,
 }
 
 /// The open hexes of a run from its standable set.
@@ -1249,16 +1270,28 @@ const FOCUS_MARGIN_UNITS: f64 = 5.0 * BACKDROP_INTERIOR_UNITS_PER_HEX;
 /// is centred on the area. The build then closes walkable ground outside
 /// the camera box (`BuildOptions::view_box_only`).
 fn focus_fit(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<FocusFit, ConvertError> {
-    let at = |units: f64| {
-        let mut slice = inputs.slice.clone();
-        let mut spec = slice.readability.clone().unwrap_or_default();
-        spec.units_per_hex = Some(units);
-        slice.readability = Some(spec);
-        Inputs {
-            slice,
-            ..inputs.clone()
-        }
-    };
+    let probe_inputs = focus_probe(inputs, mir)?;
+    let mut stairs = Vec::new();
+    let (probe, _) = plan_exterior_with(&probe_inputs, mir, 0, &mut stairs, None, None)?;
+    focus_fit_from(inputs, mir, maps, &probe_inputs, &probe, &stairs, None, &[])
+}
+
+/// `inputs` with `units_per_hex` set to `units`.
+fn inputs_at(inputs: &Inputs, units: f64) -> Inputs {
+    let mut slice = inputs.slice.clone();
+    let mut spec = slice.readability.clone().unwrap_or_default();
+    spec.units_per_hex = Some(units);
+    slice.readability = Some(spec);
+    Inputs {
+        slice,
+        ..inputs.clone()
+    }
+}
+
+/// The focus fit's probe ([`focus_fit`]): `inputs` at the spacing at which
+/// the whole navmesh fits the camera box (56 to 280).
+fn focus_probe(inputs: &Inputs, mir: &Mir) -> Result<Inputs, ConvertError> {
+    let at = |units: f64| inputs_at(inputs, units);
     // The probe: the whole navmesh in the camera box.
     let mut units = BACKDROP_INTERIOR_UNITS_PER_HEX;
     for _ in 0..3 {
@@ -1275,9 +1308,32 @@ fn focus_fit(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<FocusFit, 
         }
         units = next;
     }
-    let probe_inputs = at(units);
-    let mut stairs = Vec::new();
-    let (probe, _) = plan_exterior_with(&probe_inputs, mir, 0, &mut stairs, None, None)?;
+    Ok(at(units))
+}
+
+/// The rest of [`focus_fit`] over a planned probe (`probe_inputs` and its
+/// plan `probe`, with the stairs it made). With `level`, only the
+/// destinations and route hexes on that elevation of the probe count (one
+/// pocket of a town-map hub), and `extra` (turned source space) joins the
+/// anchors (a pocket's portal, crossings and entrance target).
+#[allow(clippy::too_many_arguments)]
+fn focus_fit_from(
+    inputs: &Inputs,
+    mir: &Mir,
+    maps: &[LayerMap],
+    probe_inputs: &Inputs,
+    probe: &MapRun,
+    stairs: &[map_builder::StairLink],
+    level: Option<u8>,
+    extra: &[[f64; 2]],
+) -> Result<FocusFit, ConvertError> {
+    let at = |units: f64| inputs_at(inputs, units);
+    let units = probe_inputs
+        .slice
+        .readability
+        .as_ref()
+        .and_then(|r| r.units_per_hex)
+        .unwrap_or(BACKDROP_INTERIOR_UNITS_PER_HEX);
     let frame = map_builder::walk::Frame::new(&probe.window, &probe.projection).map_err(stage)?;
     // The layer's other maps, by their cells' editor ids.
     let cells: BTreeSet<String> = maps
@@ -1287,8 +1343,11 @@ fn focus_fit(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<FocusFit, 
         .collect();
     let records = mir.records().map_err(stage)?;
     let (referenced, _) = crate::placements::referenced_of(mir);
-    let (all_destinations, occupied, _) =
-        route_lists(&probe, &records, &referenced, &frame, Some(&cells));
+    let (mut all_destinations, occupied, _) =
+        route_lists(probe, &records, &referenced, &frame, Some(&cells));
+    if let Some(level) = level {
+        all_destinations.retain(|d| d.elevation == level);
+    }
     let source_of = |hex: i32| frame.hex_centre_tile(hex).map(|t| frame.source_of_tile(t));
     let mut points: Vec<[f64; 2]> = Vec::new();
     let push = |hex: i32, points: &mut Vec<[f64; 2]>| {
@@ -1342,6 +1401,7 @@ fn focus_fit(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<FocusFit, 
         let [x, y] = probe.yaw.apply_xy(x, y);
         anchor_points.push([f64::from(x), f64::from(y)]);
     }
+    anchor_points.extend_from_slice(extra);
     let centre = {
         let n = anchor_points.len().max(1) as f64;
         let sum = anchor_points
@@ -1413,7 +1473,7 @@ fn focus_fit(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<FocusFit, 
             map: 0,
             frame: &frame,
             walkable: &walkable,
-            stairs: &stairs,
+            stairs,
             entrances,
             destinations: destinations.clone(),
             occupied,
@@ -1421,6 +1481,9 @@ fn focus_fit(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<FocusFit, 
         };
         if let Ok(routes) = map_builder::routes::plan_routes(&input) {
             for e in &routes.elevations {
+                if level.is_some_and(|l| l != e.elevation) {
+                    continue;
+                }
                 for &h in &e.path {
                     push(h, &mut points);
                     route_hexes += 1;
@@ -1457,7 +1520,7 @@ fn focus_fit(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<FocusFit, 
                 f64::from(probe.window.x_west + probe.window.size * 0.5),
                 f64::from(probe.window.y_north - probe.window.size * 0.5),
             ],
-            inputs: probe_inputs,
+            inputs: probe_inputs.clone(),
             lines: vec![
                 lines_head,
                 "focus fit: no destination on the map; the probe's spacing and window kept"
@@ -1887,6 +1950,8 @@ fn plan_exterior_with(
             backdrop: None,
             district: None,
             routes: None,
+            hub: None,
+            context_run: None,
         },
         split,
     ))
@@ -1954,6 +2019,8 @@ fn plan_interior(
         backdrop: None,
         district: None,
         routes: None,
+        hub: None,
+        context_run: None,
     };
 
     let auto = slice.storeys.as_deref() == Some("auto");
@@ -2314,44 +2381,302 @@ fn storey_of(storeys: &[Storey], floor: usize) -> Option<usize> {
 }
 
 /// Plans every map of the layer, in order.
-fn plan(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<Plan, ConvertError> {
+fn plan(inputs: &Inputs, mir: &Mir, maps: &[LayerMap], hub: bool) -> Result<Plan, ConvertError> {
     let mut plan = Plan {
         maps: Vec::new(),
         stairs: Vec::new(),
+        hub: None,
     };
-    for map in maps {
-        let one = inputs.for_map(&map.slice);
-        let index = plan.maps.len();
-        if map.slice.is_interior() {
-            let runs = plan_interior(&one, mir, index, &mut plan.stairs)?;
-            plan.maps.extend(runs);
-        } else if let Some(districts) = one.districts()? {
-            plan_districts(&one, mir, index, &districts, &mut plan)?;
-        } else if needs_focus_fit(&one)? {
-            let fitted = focus_fit(&one, mir, maps)?;
-            let (mut run, _) = plan_exterior_with(
-                &fitted.inputs,
-                mir,
-                index,
-                &mut plan.stairs,
-                None,
-                Some(fitted.window),
-            )?;
-            run.build_options.view_box_only = true;
-            run.split_lines.extend(fitted.lines);
-            if index == 0 && one.slice.entrance.is_none() {
-                default_entrance(&mut run, &fitted.centre);
-            }
-            plan.maps.push(run);
-        } else {
-            let run = plan_exterior(&one, mir, index, &mut plan.stairs)?;
-            plan.maps.push(run);
+    if hub {
+        // A town-map hub (contracts 12.6): the start exterior's pockets
+        // first, then the layer's other maps.
+        hub::plan_maps(inputs, mir, maps, &mut plan)?;
+    } else {
+        for map in maps {
+            plan_one(inputs, mir, maps, map, &mut plan)?;
         }
     }
     apply_backdrop(&mut plan, mir)?;
     apply_routes(&mut plan, mir)?;
     apply_floorplate(&mut plan);
+    if hub {
+        hub::configure(&mut plan)?;
+    }
+    apply_dressing(&mut plan, mir)?;
     Ok(plan)
+}
+
+/// Slope dressing (`crate::dressing`, contracts 12.6) on every painted map
+/// whose floors are flattened (`floor_mode = "navmesh_flat"`), its runs and
+/// a hub pocket's context run: the small statics on a slope that nothing
+/// scripted touches are left out of the run's references (never painted);
+/// `map-report.md` gets the counts per elevation.
+fn apply_dressing(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
+    // Exteriors only: a slope is the terrain's (an interior has none; its
+    // tilted props are no slope dressing).
+    let flat = |m: &MapRun| {
+        m.interior.is_none()
+            && m.backdrop
+                .as_ref()
+                .is_some_and(|b| b.floor_mode == crate::target_b::FloorMode::NavmeshFlat)
+    };
+    if !plan.maps.iter().any(flat) {
+        return Ok(());
+    }
+    // The anchors: what a quest or a script names, and every scripted or
+    // usable activator, furniture or terminal the map keeps interactive.
+    let anchors: BTreeSet<String> = crate::backdrop_stage::activation_named(mir)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let mut boxes: BTreeMap<String, Option<[[f32; 3]; 2]>> = BTreeMap::new();
+    for map in plan.maps.iter_mut().filter(|m| flat(m)) {
+        let mut own = anchors.clone();
+        own.extend(
+            map.references
+                .iter()
+                .filter(|r| {
+                    matches!(
+                        r.base_kind.as_deref(),
+                        Some("ACTI" | "TACT" | "FURN" | "TERM")
+                    )
+                })
+                .map(|r| r.form.to_string())
+                .filter(|k| map.build_options.interactive.contains(k)),
+        );
+        // Hidden references (an enable group's children) are never dressing.
+        let hidden = map.build_options.hidden.clone();
+        let MapRun {
+            runs,
+            context_run,
+            sampler,
+            split_lines,
+            cells,
+            ..
+        } = map;
+        let cells: &[CellDoc] = cells;
+        let sampler: &GroundSampler = sampler;
+        let mut lines = Vec::new();
+        let runs = runs.iter_mut().chain(context_run.as_deref_mut());
+        for run in runs {
+            let land = matches!(run.terrain, Terrain::Land);
+            // The run's walkable navmesh vertices, by 64-unit cell.
+            let mut walk: BTreeMap<(i32, i32), Vec<[f32; 3]>> = BTreeMap::new();
+            if land {
+                for t in run_triangles(run, cells) {
+                    for v in t {
+                        walk.entry(((v[0] / 64.0).floor() as i32, (v[1] / 64.0).floor() as i32))
+                            .or_default()
+                            .push(v);
+                    }
+                }
+            }
+            let walked = |b: &[[f32; 3]; 2]| {
+                let t = crate::dressing::DRESSING_TOUCH_UNITS;
+                let cx =
+                    ((b[0][0] - t) / 64.0).floor() as i32..=((b[1][0] + t) / 64.0).floor() as i32;
+                cx.clone().any(|x| {
+                    (((b[0][1] - t) / 64.0).floor() as i32..=((b[1][1] + t) / 64.0).floor() as i32)
+                        .any(|y| {
+                            walk.get(&(x, y)).is_some_and(|vs| {
+                                vs.iter().any(|v| {
+                                    (0..3).all(|k| v[k] >= b[0][k] - t && v[k] <= b[1][k] + t)
+                                })
+                            })
+                        })
+                })
+            };
+            let pieces: Vec<crate::dressing::Piece> = run
+                .references
+                .iter()
+                .filter_map(|r| {
+                    // Editor markers are never drawn: neither dressing nor
+                    // an anchor.
+                    let model = r.model.as_deref().unwrap_or("").to_ascii_lowercase();
+                    if model.contains("marker") || r.trigger_volume {
+                        return None;
+                    }
+                    let hash = r.mesh.as_ref()?;
+                    let local = *boxes
+                        .entry(hash.clone())
+                        .or_insert_with(|| mir.mesh(hash).ok().and_then(|m| mesh_box(&m)));
+                    let bounds = placed_box(local?, &r.transform.matrix());
+                    let ground = land.then(|| ground_slope(sampler, &bounds)).flatten();
+                    let key = r.form.to_string();
+                    Some(crate::dressing::Piece {
+                        anchor: own.contains(&key),
+                        key,
+                        walk_surface: walked(&bounds),
+                        bounds,
+                        tilt_deg: crate::dressing::tilt_deg(r.transform.rotation),
+                        slope_deg: ground.map(|g| g.0),
+                        lift: ground.map(|g| g.1),
+                        static_kind: crate::dressing::DRESSING_KINDS
+                            .contains(&r.base_kind.as_deref().unwrap_or(""))
+                            && !hidden.contains(&r.form.to_string()),
+                    })
+                })
+                .collect();
+            let decision = crate::dressing::decide(&pieces);
+            // `MF_DRESSING_DEBUG=<text>`: every reference whose base editor
+            // id holds the text, as the rule reads it (stderr; a probe).
+            if let Ok(probe) = std::env::var("MF_DRESSING_DEBUG") {
+                for r in &run.references {
+                    let base = r.base_editor_id.clone().unwrap_or_default();
+                    if !probe.split(',').any(|p| !p.is_empty() && base.contains(p)) {
+                        continue;
+                    }
+                    let key = r.form.to_string();
+                    let p = pieces.iter().find(|p| p.key == key);
+                    let verdict = if decision.dropped.contains(&key) {
+                        "dropped"
+                    } else if decision.kept.contains(&key) {
+                        "kept"
+                    } else {
+                        "painted"
+                    };
+                    eprintln!(
+                        "dressing probe {}: {verdict} {key} {base} kind {:?} mesh {} {:?}",
+                        run.label,
+                        r.base_kind,
+                        r.mesh.is_some(),
+                        p.map(|p| (
+                            p.bounds,
+                            p.walk_surface,
+                            p.tilt_deg,
+                            p.slope_deg,
+                            p.lift,
+                            p.anchor,
+                            p.dressing()
+                        ))
+                    );
+                }
+            }
+            if decision.dropped.is_empty() && decision.kept.is_empty() {
+                continue;
+            }
+            let mut by_base: BTreeMap<String, [usize; 2]> = BTreeMap::new();
+            for r in &run.references {
+                let key = r.form.to_string();
+                let slot = if decision.dropped.contains(&key) {
+                    0
+                } else if decision.kept.contains(&key) {
+                    1
+                } else {
+                    continue;
+                };
+                by_base
+                    .entry(
+                        r.base_editor_id
+                            .clone()
+                            .unwrap_or_else(|| r.base.to_string()),
+                    )
+                    .or_default()[slot] += 1;
+            }
+            let mut top: Vec<(&String, &[usize; 2])> = by_base.iter().collect();
+            top.sort_by(|a, b| (b.1[0] + b.1[1]).cmp(&(a.1[0] + a.1[1])).then(a.0.cmp(b.0)));
+            run.references
+                .retain(|r| !decision.dropped.contains(&r.form.to_string()));
+            lines.push(format!(
+                "{}; by base (dropped/kept): {}",
+                decision.line(&run.label),
+                top.iter()
+                    .take(12)
+                    .map(|(b, n)| format!("`{b}` {}/{}", n[0], n[1]))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        split_lines.extend(lines);
+    }
+    Ok(())
+}
+
+/// A mesh's box in its own space.
+fn mesh_box(mesh: &nif::StaticMesh) -> Option<[[f32; 3]; 2]> {
+    let mut b = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
+    for v in mesh.primitives.iter().flat_map(|p| p.positions.iter()) {
+        for k in 0..3 {
+            b[0][k] = b[0][k].min(v[k]);
+            b[1][k] = b[1][k].max(v[k]);
+        }
+    }
+    b[0][0].is_finite().then_some(b)
+}
+
+/// The box of `local`'s eight corners placed by `m`.
+fn placed_box(local: [[f32; 3]; 2], m: &[[f32; 4]; 3]) -> [[f32; 3]; 2] {
+    let mut b = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
+    for c in 0..8 {
+        let v = [0, 1, 2].map(|k| local[(c >> k) & 1][k]);
+        for r in 0..3 {
+            let q = m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2] + m[r][3];
+            b[0][r] = b[0][r].min(q);
+            b[1][r] = b[1][r].max(q);
+        }
+    }
+    b
+}
+
+/// The ground's slope across a box's corners, degrees, and how far the
+/// box's top stands above the highest of them.
+fn ground_slope(sampler: &GroundSampler, b: &[[f32; 3]; 2]) -> Option<(f32, f32)> {
+    let corners = [
+        [b[0][0], b[0][1]],
+        [b[1][0], b[0][1]],
+        [b[0][0], b[1][1]],
+        [b[1][0], b[1][1]],
+    ];
+    let z: Vec<f32> = corners
+        .iter()
+        .filter_map(|c| sampler.height(c[0], c[1]))
+        .collect();
+    if z.len() < 2 {
+        return None;
+    }
+    let high = z.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let rise = high - z.iter().copied().fold(f32::INFINITY, f32::min);
+    let run = (b[1][0] - b[0][0]).hypot(b[1][1] - b[0][1]).max(1.0);
+    Some((rise.atan2(run).to_degrees(), b[1][2] - high))
+}
+
+/// Plans one map of the layer file (an interior, a split source's
+/// districts, or an exterior) at the end of `plan.maps`.
+fn plan_one(
+    inputs: &Inputs,
+    mir: &Mir,
+    maps: &[LayerMap],
+    map: &LayerMap,
+    plan: &mut Plan,
+) -> Result<(), ConvertError> {
+    let one = inputs.for_map(&map.slice);
+    let index = plan.maps.len();
+    if map.slice.is_interior() {
+        let runs = plan_interior(&one, mir, index, &mut plan.stairs)?;
+        plan.maps.extend(runs);
+    } else if let Some(districts) = one.districts()? {
+        plan_districts(&one, mir, index, &districts, plan)?;
+    } else if needs_focus_fit(&one)? {
+        let fitted = focus_fit(&one, mir, maps)?;
+        let (mut run, _) = plan_exterior_with(
+            &fitted.inputs,
+            mir,
+            index,
+            &mut plan.stairs,
+            None,
+            Some(fitted.window),
+        )?;
+        run.build_options.view_box_only = true;
+        run.split_lines.extend(fitted.lines);
+        if index == 0 && one.slice.entrance.is_none() {
+            default_entrance(&mut run, &fitted.centre);
+        }
+        plan.maps.push(run);
+    } else {
+        let run = plan_exterior(&one, mir, index, &mut plan.stairs)?;
+        plan.maps.push(run);
+    }
+    Ok(())
 }
 
 /// Target B's floorplate on every painted elevation (contracts 12.4,
@@ -2940,7 +3265,17 @@ fn ground_image(
     map: &MapRun,
     r: usize,
 ) -> Result<map_terrain::GroundImage, ConvertError> {
-    let run = &map.runs[r];
+    ground_image_of(inputs, mir, palette_map, map, &map.runs[r])
+}
+
+/// [`ground_image`] of `run` (one of `map`'s runs or its context run).
+fn ground_image_of(
+    inputs: &Inputs,
+    mir: &Mir,
+    palette_map: &PaletteMap,
+    map: &MapRun,
+    run: &Run,
+) -> Result<map_terrain::GroundImage, ConvertError> {
     let sliced = run.sliced.as_ref().expect("sliced above");
     let overlays: Vec<map_terrain::Overlay<'_>> = sliced
         .overlays
@@ -3061,7 +3396,7 @@ fn under_floor_budget(plan: &Plan, order: &[(usize, usize)], free: usize) -> Und
     let mut weights = Vec::new();
     for &(m, r) in order {
         let map = &plan.maps[m];
-        if !map.backdrop.as_ref().is_some_and(|b| b.under_floor) {
+        if !map.backdrop.as_ref().is_some_and(|b| b.fade_floor_tiles()) {
             continue;
         }
         let fade = map.runs[r]
@@ -3304,7 +3639,7 @@ pub fn estimate_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<String, Conv
     let base = map::base_files(inputs);
     let budgets = map::budgets(&base, inputs.standalone)?;
     let maps = layer.resolve(inputs, &mir)?;
-    let mut plan = plan(inputs, &mir, &maps)?;
+    let mut plan = plan(inputs, &mir, &maps, layer.hub)?;
     let assets = map_slicer::MirAssets::new(&mir, 0);
     estimate_runs(&assets, &mut plan, &budgets)?;
     Ok(budget_text(&plan, &budgets))
@@ -3819,7 +4154,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         map_slicer::SlicerConfig::default().texture_cache_bytes,
     );
     let plan_time = crate::timings::span("plan the layer");
-    let mut plan = plan(inputs, &mir, &maps)?;
+    let mut plan = plan(inputs, &mir, &maps, layer.hub)?;
     if any_backdrop {
         let per_map: BTreeMap<String, f64> = plan
             .maps
@@ -3941,6 +4276,48 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             run.sliced = Some(sliced);
         }
     }
+    // A hub pocket's context run (the level below, for the composer's
+    // dimmed `lower` only): sliced with its pocket's budget, nothing
+    // passed on.
+    for map in &mut plan.maps {
+        let budget = map.runs.first().map(|r| r.budget);
+        let Some(run) = map.context_run.as_deref_mut() else {
+            continue;
+        };
+        if let Some(budget) = budget {
+            run.budget = budget;
+        }
+        let _t = crate::timings::span(format!("slice {}", run.label));
+        let calibration_toml = map.calibration.to_toml().map_err(stage)?;
+        if !renderers.contains_key(&calibration_toml) {
+            let renderer =
+                foundry_render::renderer(inputs.backend, &map.calibration).map_err(stage)?;
+            renderers.insert(calibration_toml.clone(), renderer);
+        }
+        let renderer = renderers
+            .get_mut(&calibration_toml)
+            .expect("a renderer for every calibration");
+        let mut cached = crate::cache::CachedRenderer::new(
+            renderer.as_mut(),
+            &calibration_toml,
+            &store,
+            &texture_id,
+        );
+        let sliced = map_slicer::slice_with(
+            &assets,
+            &run.references,
+            &map.window,
+            run.slicer_sampler.as_ref().unwrap_or(&map.sampler),
+            &map.projection,
+            &mut cached,
+            &palette_map,
+            &run.budget,
+            &run.slicer_config,
+        )
+        .map_err(|e| stage(format!("{}: {e}", run.label)))?;
+        cached.note("renderer");
+        run.sliced = Some(sliced);
+    }
 
     // Ground: smallest tile demand first, each passing on what it leaves.
     // An elevation with lower-level context waits for the elevation its
@@ -3988,11 +4365,12 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             // statics (no tile library; every square is the blank tile).
             let map = &mut plan.maps[m];
             let image = ground_image(inputs, &mir, &palette_map, map, r)?;
-            // With `under_floor`: real floor tiles under the fade pixels,
-            // from what the layer's tile list still has for this run.
+            // With `under_floor` and no under-floor plane: real floor tiles
+            // under the fade pixels, from what the layer's tile list still
+            // has for this run.
             let cap = under.shares.get(&(m, r)).copied().unwrap_or(0) + under_carry;
             under_carry = cap;
-            let wants = map.backdrop.as_ref().is_some_and(|b| b.under_floor) && cap > 0;
+            let wants = map.backdrop.as_ref().is_some_and(|b| b.fade_floor_tiles()) && cap > 0;
             if wants
                 && let Some(statics) = map.runs[r]
                     .sliced
@@ -4173,8 +4551,34 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         run.ground = Some(ground);
     }
 
+    // A hub: ladders up to the perches its pockets hold, and people moved
+    // under the perches none reaches (contracts 12.6, "Joins").
+    if plan.hub.is_some() {
+        let joins = hub::joins(&plan)?;
+        plan.stairs.extend(joins.stairs);
+        hub::apply_moves(&mut plan, &joins.moved);
+        if let Some(h) = plan.hub.as_mut() {
+            h.lines.extend(joins.notes);
+            h.reached = joins.reached;
+        }
+    }
+
+    // A hub pocket's context run: its ground image.
+    for map in &mut plan.maps {
+        let image = match map.context_run.as_deref() {
+            Some(run) if map.backdrop.is_some() => {
+                Some(ground_image_of(inputs, &mir, &palette_map, map, run)?)
+            }
+            _ => None,
+        };
+        if let (Some(run), Some(image)) = (map.context_run.as_deref_mut(), image) {
+            run.ground_image = Some(image);
+        }
+    }
+
     // People: one set of sprite sets for the layer.
     let people_time = crate::timings::span("people and catalogue");
+    let lowest_pocket = plan.hub.as_ref().map(|h| h.lowest);
     let mut sets: BTreeMap<String, usize> = BTreeMap::new();
     let mut critter_art: Vec<map_builder::CritterArt> = Vec::new();
     for map in &mut plan.maps {
@@ -4209,6 +4613,10 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 })
                 .collect();
             critters.retain(|c| owner_of.get(&c.reference) == Some(&Some(d.index)));
+        }
+        // A hub pocket places the people its level owns.
+        if let (Some(h), Some(lowest)) = (&map.hub, lowest_pocket) {
+            critters.retain(|c| h.owns(&c.reference, lowest));
         }
         if let Some([lo, hi]) = map.critter_band {
             let z_of: BTreeMap<String, f32> = map
@@ -4298,7 +4706,9 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         close_unreached: layer.close_unreached,
         // With any readability dial set, stairs into dead-end pockets go
         // (a turned or spread-out town breaks decks into such pockets).
-        prune_dead_end_stairs: plan.maps.iter().any(|m| !m.readability.is_default()),
+        // A hub's ladders lead to perches, small by nature: none is pruned.
+        prune_dead_end_stairs: plan.hub.is_none()
+            && plan.maps.iter().any(|m| !m.readability.is_default()),
         // The layer's under-floor budget (`under_floor_budget`) is already
         // split over the runs; the writer's cap is the option, its nearest-
         // tile merge by display colour.
@@ -4380,12 +4790,15 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     // written (`crate::backdrop_stage::compose`).
     let mut backdrops: Vec<Option<backdrop::Report>> = Vec::new();
     let mut interaction: Vec<Option<crate::backdrop_stage::InteractionReport>> = Vec::new();
+    // Per painted map, the pixels each elevation's exit grids stamped.
+    let mut exit_stamps: Vec<Vec<(u8, u64)>> = Vec::new();
     {
         let _t = crate::timings::span("compose the backdrops");
         for (m, map) in plan.maps.iter_mut().enumerate() {
             let Some(settings) = map.backdrop.clone() else {
                 backdrops.push(None);
                 interaction.push(None);
+                exit_stamps.push(Vec::new());
                 continue;
             };
             // A district draws its region and the margin past it.
@@ -4431,6 +4844,47 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     under_floor,
                 });
             }
+            // A hub map: every exit grid stamped into the floor (contracts
+            // 12.6, "Exits seen").
+            let mut stamped: Vec<(u8, u64)> = Vec::new();
+            if map.hub.is_some() {
+                let marks = hub::exit_marks(&built.maps[m]);
+                for p in &mut painted {
+                    let Some(marks) = marks.get(&p.elevation) else {
+                        continue;
+                    };
+                    let s = foundry_render::ExitStamp::new(marks);
+                    let mut n = 0;
+                    for g in p.ground.iter_mut().chain(p.under_floor.iter_mut()) {
+                        n += hub::stamp(g, &s, &palette_map, false);
+                    }
+                    if let Some(statics) = p.statics.as_mut() {
+                        n += hub::stamp(statics, &s, &palette_map, true);
+                    }
+                    stamped.push((p.elevation, n));
+                }
+            }
+            // A hub pocket's context: the level below, composed alone.
+            let context = match map.context_run.as_deref() {
+                Some(run) => crate::backdrop_stage::compose_alone(
+                    &crate::backdrop_stage::Painted {
+                        elevation: 0,
+                        ground: run
+                            .ground_image
+                            .as_ref()
+                            .and_then(crate::backdrop_stage::ground_planes),
+                        statics: run
+                            .sliced
+                            .as_ref()
+                            .and_then(|s| s.backdrop.as_ref())
+                            .and_then(crate::backdrop_stage::statics_planes),
+                        under_floor: None,
+                    },
+                    &settings,
+                )?,
+                None => None,
+            };
+            exit_stamps.push(stamped);
             let stem = built.maps[m]
                 .file
                 .trim_start_matches("maps/")
@@ -4466,6 +4920,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 &stem,
                 &palette_bytes,
                 painted,
+                context.as_ref(),
                 &settings,
             )?;
             let checked =
@@ -4494,6 +4949,15 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             backdrops.push(Some(report));
         }
     }
+
+    // A town-map hub (`hub = true`, contracts 12.6): the account, the
+    // lookup names, the town picture and the city table.
+    let hub_done = if layer.hub {
+        let _t = crate::timings::span("hub");
+        Some(hub::finish(inputs, &mir, &plan, &mut built, &palette_map)?)
+    } else {
+        None
+    };
 
     let write_time = crate::timings::span("write and verify the layer");
     if let Some(parent) = mod_dir.parent() {
@@ -4547,6 +5011,18 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     let rgba = quantize::to_rgba(&indexed, &palette);
                     foundry_gallery::encode_png(&rgba, width, height).map_err(stage)
                 })?;
+            std::fs::write(&path, png).map_err(io(&path))?;
+        }
+    }
+    if let Some((town, _)) = hub_done.as_ref().and_then(|d| d.picture.as_ref())
+        && let Some(state) = &plan.hub
+    {
+        let (one, three) = hub::picture_pngs(town, &palette)?;
+        for (name, png) in [
+            (format!("townmap-{}.png", state.stem), one),
+            (format!("townmap-{}-3x.png", state.stem), three),
+        ] {
+            let path = gallery_dir.join(name);
             std::fs::write(&path, png).map_err(io(&path))?;
         }
     }
@@ -4619,10 +5095,21 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         // A district lists the references its region owns: every other
         // district's are its own to list (placed, unplaced, markers,
         // triggers), so each is named on one map.
+        let lowest = plan.hub.as_ref().map_or(0, |h| h.lowest);
         let owned: Vec<Option<Vec<mir::Reference>>> = plan
             .maps
             .iter()
             .map(|map| {
+                if let Some(h) = map.hub.as_ref().filter(|h| h.level.is_some()) {
+                    // A hub pocket lists what its level owns.
+                    return Some(
+                        map.references
+                            .iter()
+                            .filter(|r| h.owns(&r.form.to_string(), lowest))
+                            .cloned()
+                            .collect(),
+                    );
+                }
                 map.district.as_ref().map(|d| {
                     map.references
                         .iter()
@@ -4635,6 +5122,12 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 })
             })
             .collect();
+        // The town-map exits, for the sim's vanish at the exit.
+        let hub_exits = plan
+            .hub
+            .as_ref()
+            .map(|h| h.plan.sim_exits(&built.maps))
+            .unwrap_or_default();
         let stage_maps: Vec<crate::placements::StageMap<'_>> = plan
             .maps
             .iter()
@@ -4685,6 +5178,10 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     // district only.
                     if map.interior.is_none()
                         && map.district.as_ref().is_none_or(|d| d.index == 0)
+                        && map
+                            .hub
+                            .as_ref()
+                            .is_none_or(|h| h.level.is_none_or(|l| l == lowest))
                         && let Some(records) = &records
                         && let Some(worldspace) = worldspace_form(&map.cells)
                     {
@@ -4705,6 +5202,30 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     .map(|(e, mask)| (e as u8, mask.clone()))
                     .collect();
                 stage.exits = exits_of(built_map);
+                if let Some(exits) = hub_exits.get(&map.stem) {
+                    stage
+                        .exits
+                        .extend(exits.iter().map(|(door, elevation, hex, to)| {
+                            crate::placements::ExitFact {
+                                door: door.clone(),
+                                elevation: *elevation,
+                                hex: *hex,
+                                to: to.clone(),
+                            }
+                        }));
+                }
+                if let Some(h) = &map.hub {
+                    match h.level {
+                        Some(level) => {
+                            stage.pocket = Some(crate::placements::PocketTag {
+                                hub: h.name.clone(),
+                                level,
+                                of: h.of,
+                            });
+                        }
+                        None => stage.hub = Some(h.name.clone()),
+                    }
+                }
                 stage.items = items.clone();
                 stage.world_yaw_deg = map.yaw.degrees();
                 stage.district = map
@@ -4760,6 +5281,13 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         eprintln!(
             "warning: Target B interaction check: {problems} problems (map-report.md, \"interaction check\")"
         );
+    }
+    if let Some(done) = &hub_done {
+        let text = hub::report_text(&plan, &built, done, &exit_stamps);
+        report.push('\n');
+        report.push_str(&text);
+        let path = inputs.out.join("hub-report.md");
+        std::fs::write(&path, text).map_err(io(&path))?;
     }
     let report_path = inputs.out.join("map-report.md");
     std::fs::write(&report_path, report).map_err(io(&report_path))?;
@@ -5337,10 +5865,17 @@ fn add_presence_copies(
     // cell's map.
     let mut ref_at: BTreeMap<String, (usize, [f32; 3])> = BTreeMap::new();
     let mut cell_at: BTreeMap<String, usize> = BTreeMap::new();
+    let lowest = plan.hub.as_ref().map(|h| h.lowest);
     for (m, map) in plan.maps.iter().enumerate() {
         for cell in &map.cells {
             cell_at.entry(cell.form.to_string()).or_insert(m);
             for r in &cell.references {
+                // A hub's references are on the pocket owning their level.
+                if let (Some(h), Some(lowest)) = (&map.hub, lowest)
+                    && !h.owns(&r.form.to_string(), lowest)
+                {
+                    continue;
+                }
                 ref_at
                     .entry(r.form.to_string())
                     .or_insert((m, r.transform.position));

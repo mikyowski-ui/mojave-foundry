@@ -29,11 +29,64 @@ impl CpuRenderer {
         })
     }
 
+    /// A CPU renderer drawing through `projection` instead of the one the
+    /// calibration gives (for instance [`Projection::orthographic`]).
+    pub fn with_projection(
+        calibration: &Calibration,
+        projection: Projection,
+    ) -> Result<Self, RenderError> {
+        calibration.validate()?;
+        Ok(CpuRenderer {
+            calibration: calibration.clone(),
+            projection,
+        })
+    }
+
     /// The projection in use.
     pub fn projection(&self) -> &Projection {
         &self.projection
     }
+
+    /// [`Renderer::render`] plus an id buffer: per output pixel, the index
+    /// in `scene.instances` of the instance whose sub-sample is nearest
+    /// among the pixel's covered ones, [`NO_INSTANCE`] where the pixel is
+    /// transparent. The image is the one [`Renderer::render`] returns.
+    pub fn render_with_ids(
+        &mut self,
+        scene: &Scene,
+        window: Window,
+    ) -> Result<(RenderOutput, Vec<u32>), RenderError> {
+        let prepared = prepare(&self.calibration, &self.projection, scene, window)?;
+        let ss = self.calibration.supersample;
+        let (samples, sample_ids) =
+            rasterize_with(&prepared, &Shade::new(&self.calibration), ss, true);
+        let output = finish(&self.calibration, prepared, &samples, Backend::Cpu);
+        let (w, h) = (output.width as usize, output.height as usize);
+        let ss = ss.max(1) as usize;
+        let mut ids = vec![NO_INSTANCE; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                if output.rgba[(y * w + x) * 4 + 3] == 0 {
+                    continue;
+                }
+                let mut best = (f32::INFINITY, NO_INSTANCE);
+                for sy in 0..ss {
+                    let row = (y * ss + sy) * samples.width + x * ss;
+                    for i in row..row + ss {
+                        if samples.color[i][3] >= 128 && samples.depth[i] < best.0 {
+                            best = (samples.depth[i], sample_ids[i]);
+                        }
+                    }
+                }
+                ids[y * w + x] = best.1;
+            }
+        }
+        Ok((output, ids))
+    }
 }
+
+/// The id of no instance in [`CpuRenderer::render_with_ids`].
+pub const NO_INSTANCE: u32 = u32::MAX;
 
 impl Renderer for CpuRenderer {
     fn render(&mut self, scene: &Scene, window: Window) -> Result<RenderOutput, RenderError> {
@@ -122,6 +175,17 @@ fn owns(a: [i64; 2], b: [i64; 2]) -> bool {
 
 /// Rasterizes every prepared triangle into a sample buffer.
 pub(crate) fn rasterize(prepared: &Prepared, shade: &Shade, supersample: u32) -> Samples {
+    rasterize_with(prepared, shade, supersample, false).0
+}
+
+/// [`rasterize`], with the instance of every covered sub-sample when
+/// `with_ids` (else the id list is empty).
+fn rasterize_with(
+    prepared: &Prepared,
+    shade: &Shade,
+    supersample: u32,
+    with_ids: bool,
+) -> (Samples, Vec<u32>) {
     let ss = i64::from(supersample);
     let rect = prepared.rect;
     let (ws, hs) = (
@@ -129,8 +193,13 @@ pub(crate) fn rasterize(prepared: &Prepared, shade: &Shade, supersample: u32) ->
         rect.height as usize * ss as usize,
     );
     let mut samples = Samples::new(ws, hs);
+    let mut ids = if with_ids {
+        vec![NO_INSTANCE; ws * hs]
+    } else {
+        Vec::new()
+    };
     if ws == 0 || hs == 0 {
-        return samples;
+        return (samples, ids);
     }
     let origin = [
         i64::from(rect.x) * ss * SUBSTEPS,
@@ -145,9 +214,10 @@ pub(crate) fn rasterize(prepared: &Prepared, shade: &Shade, supersample: u32) ->
             tri,
             &prepared.textures[tri.texture as usize],
             shade,
+            &mut ids,
         );
     }
-    samples
+    (samples, ids)
 }
 
 fn draw(
@@ -157,6 +227,7 @@ fn draw(
     tri: &Tri,
     texture: &MipChain,
     shade: &Shade,
+    ids: &mut [u32],
 ) {
     let mut v = v;
     let mut p = v.map(|v| [v.fixed[0] - origin[0], v.fixed[1] - origin[1]]);
@@ -245,6 +316,9 @@ fn draw(
                             255,
                         ];
                         samples.depth[index] = depth;
+                        if let Some(slot) = ids.get_mut(index) {
+                            *slot = tri.instance;
+                        }
                     }
                 }
             }
@@ -252,5 +326,73 @@ fn draw(
                 e[k] += step_x[k];
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+    use crate::{Instance, LandRaster, NoTextures};
+
+    fn tile(x: f32, z: f32) -> nif::StaticMesh {
+        LandRaster {
+            origin: [x, 0.0],
+            cell: 100.0,
+            columns: 2,
+            rows: 2,
+            heights: vec![z; 4],
+            rgb: vec![[200, 100, 50]; 4],
+        }
+        .to_mesh()
+        .expect("mesh")
+    }
+
+    #[test]
+    fn a_top_down_orthographic_view_with_ids() {
+        let calibration = Calibration {
+            supersample: 2,
+            ..Calibration::default()
+        };
+        // Straight down: east right, north up, one pixel per unit.
+        let projection = Projection::orthographic(
+            &calibration,
+            [1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, -1.0],
+            1.0,
+        )
+        .expect("projection");
+        let (a, b) = (tile(0.0, 0.0), tile(50.0, 10.0));
+        let scene = Scene {
+            anchor: [0.0; 3],
+            instances: vec![
+                Instance::new(&a, Instance::IDENTITY, &NoTextures),
+                Instance::new(&b, Instance::IDENTITY, &NoTextures),
+            ],
+        };
+        let mut renderer = CpuRenderer::with_projection(&calibration, projection).unwrap();
+        let window = Window::Rect {
+            x: 0,
+            y: -100,
+            width: 150,
+            height: 100,
+        };
+        let (out, ids) = renderer.render_with_ids(&scene, window).expect("render");
+        let plain = renderer.render(&scene, window).expect("render");
+        assert_eq!(out, plain, "the image is the plain render's");
+        let id = |x: usize, y: usize| ids[y * 150 + x];
+        assert_eq!(id(20, 50), 0);
+        assert_eq!(id(80, 50), 1, "the higher tile is nearer");
+        assert_eq!(id(140, 50), 1);
+        assert!(out.pixel(20, 50).unwrap()[3] == 255);
+        // Nothing at all beyond the tiles.
+        let wide = Window::Rect {
+            x: 0,
+            y: -120,
+            width: 160,
+            height: 10,
+        };
+        let (_, none) = renderer.render_with_ids(&scene, wide).expect("render");
+        assert!(none.iter().all(|&i| i == NO_INSTANCE));
     }
 }

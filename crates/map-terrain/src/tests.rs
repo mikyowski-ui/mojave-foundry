@@ -2017,3 +2017,113 @@ fn the_ground_image_takes_the_floorplate_s_kerbs() {
         .is_err()
     );
 }
+
+#[test]
+fn exit_grids_are_stamped_into_the_ground_exactly_over_their_hexes() {
+    let world = flat_world([120, 110, 100]);
+    let plain = build_painted(&world, &options(), &GroundPaint::default());
+    let exit: Vec<i32> = (99..102)
+        .flat_map(|r| (99..103).map(move |c| r * 200 + c))
+        .collect();
+    let marked = build_ground_image_with_exits(
+        &world.land,
+        &window(),
+        &world.sampler,
+        &projection(),
+        &Calibration::default(),
+        &palette_map(),
+        &[],
+        &options(),
+        &GroundPaint::default(),
+        &[ExitMark {
+            hexes: exit.clone(),
+            kind: ExitKind::Map,
+        }],
+    )
+    .expect("marked image");
+    // No marks: exactly the painted image.
+    let none = build_ground_image_with_exits(
+        &world.land,
+        &window(),
+        &world.sampler,
+        &projection(),
+        &Calibration::default(),
+        &palette_map(),
+        &[],
+        &options(),
+        &GroundPaint::default(),
+        &[],
+    )
+    .expect("image");
+    assert_eq!(none.indexed, plain.indexed);
+    let grid = HexGrid::default();
+    let (mut changed, mut inside) = (0, 0);
+    for j in 0..plain.height as i32 {
+        for i in 0..plain.width as i32 {
+            let at = (j * plain.width as i32 + i) as usize;
+            let point = [plain.origin[0] + i, plain.origin[1] + j];
+            let in_exit = grid.pick_hex(point).is_some_and(|h| exit.contains(&h));
+            inside += usize::from(in_exit && plain.indexed[at] != 0);
+            if plain.indexed[at] != marked.indexed[at] {
+                assert!(in_exit, "{point:?} changed outside the exit hexes");
+                changed += 1;
+            }
+        }
+    }
+    assert!(
+        inside > 0 && changed * 10 >= inside * 9,
+        "{changed} of {inside}"
+    );
+}
+
+#[test]
+fn the_land_raster_reads_heights_and_colours_on_its_grid() {
+    let world = flat_world([120, 110, 100]);
+    let w = window();
+    let region = [
+        w.x_west + 2000.0,
+        w.y_north - 6000.0,
+        w.x_west + 3000.0,
+        w.y_north - 5000.0,
+    ];
+    let raster = land_raster(
+        &world.land,
+        &w,
+        &world.sampler,
+        &projection(),
+        &Calibration::default(),
+        &options(),
+        region,
+        250.0,
+    )
+    .expect("raster");
+    assert_eq!((raster.columns, raster.rows), (5, 5));
+    assert!(raster.validate().is_ok());
+    let (x, y) = (region[0] + 250.0, region[1] + 500.0);
+    assert_eq!(
+        raster.height(x, y),
+        world.sampler.height(x, y),
+        "heights are the sampler's"
+    );
+    // A flat colour reads as itself (unshaded).
+    for c in &raster.rgb {
+        assert!(
+            (i32::from(c[0]) - 120).abs() <= 2 && (i32::from(c[2]) - 100).abs() <= 2,
+            "{c:?}"
+        );
+    }
+    assert!(raster.to_mesh().is_some());
+    assert!(
+        land_raster(
+            &world.land,
+            &w,
+            &world.sampler,
+            &projection(),
+            &Calibration::default(),
+            &options(),
+            region,
+            0.0
+        )
+        .is_err()
+    );
+}

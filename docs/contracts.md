@@ -2140,7 +2140,9 @@ directory and gives byte-identical folders for identical layers.
 
 ## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
 
-Engine pin: `a84701f` (Engine Wave 2A). The engine's own description of the
+Engine pin: `a6d8d5c` (Engine Wave 2A.5: the under-floor colour plane,
+plane bit 3, and picking through faded backdrop pixels; and the town-map
+markers reacting over their whole filled triangle). The engine's own description of the
 files is in its checkout: `docs/prerendered-backdrop-cutaway.md`,
 `docs/extended-art-namespaces.md`, SPEC-022 section 3.17, SPEC-007 sections
 2.1.1 and 2.1.2, SPEC-024a section 2.4, and the modules
@@ -2227,7 +2229,13 @@ world role and are never drawn.
 `map_builder::verify_layer` reads `maps/<map>.bkd` back with
 `vault_formats::backdrop::BackdropIndex::parse` and every
 `maps/<map>/e<E>/<CX>_<CY>.bkc` with `BackdropChunk::parse` against its
-map's index; any other file of an unknown kind is still refused.
+map's index (plane bit 3 included: `Planes::under`, `BackdropChunk::under`
+at the pin); any other file of an unknown kind is still refused.
+`emit::backdrop` keeps no decoder of its own: it builds the engine's
+`BackdropIndex` and `BackdropChunk` (the under-floor plane in
+`BackdropChunk::under`), frames them with the engine's `to_bytes`,
+compresses with its own zlib encoder (`chunk_bytes`) and reads every file
+back with the engine's `parse` before it enters the layer.
 
 ### 12.3 Districts
 
@@ -2330,7 +2338,8 @@ is a clickable object with its art, its script and an approach:
    on a lower elevation is not a target again (a storey's copy of the one
    below). `opened_for_approach` counts the hexes; `unreachable` lists
    what is left, less what the layer's start reaches through links.
-4. *Pick clearance* (`backdrop_stage::clear_picks`, before `compose`):
+4. *Pick clearance* (`backdrop_stage::clear_picks`, before `compose`;
+   kept at Engine Wave 2A.5, see the note after this list):
    the objects as written (`map_builder::drawn::drawn_objects`: each
    object's frame placed as the engine places it) over the elevation's
    painted statics; a pixel the engine's pick test counts as covering one
@@ -2342,8 +2351,9 @@ is a clickable object with its art, its script and an approach:
 5. *The check* (`backdrop_stage::check_picks`, `InteractionReport`), in
    `map-report.md` under each painted map: the clearance counts, the
    blocker counts, the objects at least half hidden by geometry in front
-   (with how many covering pixels fade: the engine does not pick through
-   them, `docs/vault-engine-briefs/backdrop-click-picking.md`), and
+   (with how many covering pixels fade: since Engine Wave 2A.5 the engine
+   picks through a faded pixel while it is faded around the player,
+   SPEC-022 3.17.7 revision 6), and
    `**interaction check: N problems**`: objects without a drawn pixel,
    unreachable ones, and slicer placements the written map does not hold.
    The stage prints a warning with the count and does not fail: some
@@ -2351,13 +2361,25 @@ is a clickable object with its art, its script and an approach:
    against a fence, an item on a high shelf), and the list is the place
    to look.
 
+**Pick clearance at Engine Wave 2A.5.** Revision 6 of SPEC-022 3.17.7 lets
+a backdrop pixel cover nothing only where the refresh fades it (the player's
+mask with a weight other than 0, the cursor rule, the roof peek); everywhere
+else, a pixel of a group at or past an object's hex still covers it. The
+pixels `clear_picks` lowers are those of an object's own shelf, wall or
+counter standing level with or behind it: they cover it whether the player is
+near or not, so the pass is kept unchanged. What the engine change relieves
+is the other case, geometry in front: inside the fade circle such an object
+is now clickable, which `check_picks` reports.
+
 `mojave-convert probe picks --f2 DIR LAYER MAP [--json] [--from HEX]`
 prints each object of a written map as the pick test sees it (covered and
 faded pixels, blockers around it, a reached neighbour, a pixel to click,
 hexes to stand on, a route from `--from`); `scripts/tb/interact.py` uses
 it (`docs/running.md`, "Target B and districts").
 
-**Under-floor tiles (2026-11-27, `[backdrop] under_floor`, default on).**
+**Under-floor tiles (2026-11-27, `[backdrop] under_floor`, default on;
+since the pin moved to Engine Wave 2A.5 only with `underfloor_plane =
+false`, `target_b::Backdrop::fade_floor_tiles`).**
 The slicer paints the floor-only plane (`BackdropConfig::under_floor`,
 `BackdropStatics::under_floor`). In the ground pass, right after the
 elevation's ground image, `backdrop_stage::fade_floor` cuts the floor under
@@ -2517,12 +2539,18 @@ map under `## Target B`):
   to `build_fade_floor`; `LayerOptions::under_floor_tile_cap` is the
   option and `under_floor_palette` the palette's colours; the report prints
   the budget and `UnderFloorCap::to_line()`.
-- **The under-floor plane**: `backdrop_stage::under_floor_planes` (the
-  floor-only plane over the ground image, on the statics' canvas) is
-  `ElevationInput::under_floor` of every painted elevation; `[backdrop]
-  underfloor_plane` (default off) is `backdrop::Options::underfloor_plane`.
-  The pinned engine refuses plane bit 3, so it stays off
-  (`docs/running.md`, "Switching on the under-floor plane").
+- **The under-floor plane** (as built, 2026-11-30):
+  `backdrop_stage::under_floor_planes` (the slicer's floor-only plane over
+  the ground image, on the statics' canvas) is `ElevationInput::under_floor`
+  of every painted elevation; `[backdrop] underfloor_plane` (default **on**)
+  is `backdrop::Options::underfloor_plane`, written as plane bit 3 under
+  every faded pixel (`map-report.md`: `written as plane bit 3`). The slicer
+  paints its floor-only plane when `under_floor` or `underfloor_plane` is
+  on. With the plane no fallback floor tile is cut: `layer::under_floor_budget`
+  and the ground pass call `build_fade_floor` only for a map with
+  `Backdrop::fade_floor_tiles()` (`under_floor` on and `underfloor_plane`
+  off), so `BackdropBuild::under_floor` is `None` and the tile list keeps
+  its room; `underfloor_plane = false` selects the tile path as before.
 - **Per-map spacing** (`layer::focus_fit`, on an exterior whose
   `units_per_hex` nothing sets): a probe plan at the spacing at which its
   whole navmesh fits the camera box (56 to 280); the focus area is the
@@ -2585,9 +2613,198 @@ map under `## Target B`):
   (`lift_keeping_colour`), so a coloured hide keeps its hue; a texture the
   renderer cannot find is drawn mid-grey and noted in the set.
 
-The key text is `target-b-4`.
+The key text is `target-b-6` (`-5` when the under-floor plane became the
+default, `-6` with the slope dressing rule of 12.6; `target-b-4` before).
 
 **Not done.** `extended_art` is parsed and keyed but not acted on: the art
 lists stay plain (no spill), which the three Target B layers do not need.
 (The black egg behind a faded wall is fixed by the under-floor tiles.)
 
+### 12.6 Town-map hubs (`hub = true`, as built 2026-11-30)
+
+A layer file with `hub = true` (default false) builds its first map, an
+exterior of stacked levels (`levels = "auto"`), as a town-map hub: one
+single-elevation **pocket** map per level that holds something to do, the
+layer's interiors, and a city in `data/city.txt` whose town map joins them
+(Fallout 2's own way between the parts of a town). Nothing is per town: every
+rule reads the navmesh, the teleport doors, the named people and the
+references a quest or a script names. With the key off nothing of this runs
+and no output byte changes. The library is `map_builder::hub` (its module
+notes hold the rules), the town picture `map_slicer::townmap`, the tables
+`emit::{city, maps_table, townmap}`; the glue is
+`mojave_convert::layer::hub` (`layer.rs` calls it).
+
+**Plan** (`hub::plan_maps`, inside `layer::plan`). The exterior is planned
+once at the focus fit's probe spacing (its whole navmesh in the camera box,
+`layer::focus_probe`) with its levels; the layer's other maps are planned as
+usual. `hub::facts` makes the `HubInput`: per level the walkable samples of
+the levels pass (`WalkSamples::from_masks`) and its mean height; the
+crossings (`HubCrossing::from_split`); every teleport door (its level by
+`LevelSplit::level_of_point`); the content: named people (the critter
+index's names; their level is the surface they stand on), creatures, and the
+references a quest names (`RefReason::QuestTarget`) or a script names
+(`Script`), whose level is the one whose run draws them
+(`reference_level`, else the ground level); the interiors (their cells,
+display name, teleport doors, named people and quest or script references);
+`other_stems`; `reserved_labels` (the base `data/maps.txt` lookup names). The
+hub's name is the display name most of the exterior's cells carry.
+`plan_hub` measures labels with `emit::townmap::label_width` on the base
+game's `font1.aaf`.
+
+**Pockets.** One `MapRun` per `HubPlan::pockets` entry: the focus fit
+(`layer::focus_fit_from`) over that level's destinations only, with the
+pocket's arrival target, portals and crossing points as extra anchors, gives
+its window and spacing; `plan_exterior_with` at that window with the whole
+source's `LevelSplit` (the district path: no stairs, no clipped-door check)
+gives its runs, of which the level's run alone is kept, renumbered to
+elevation 0 (`entrance_elevation` 0, `view_box_only`, `entrance_near` and
+`entrance_in_main` at the pocket's arrival target,
+`BuildOptions::hub = plan.pocket_build(level)`). The level below, at the same
+window and spacing, is kept as the pocket's **context run**
+(`MapRun::context_run`): sliced and painted, composed alone
+(`backdrop_stage::compose_alone`) and passed to `backdrop_stage::compose` as
+the elevation's dimmed `lower` context; never built. Interiors take
+`BuildOptions::hub = plan.interior_build(stem)`. The pockets come first in
+the plan (the lowest is the start map); the interiors' stairs are renumbered
+behind them. No stair joins two pockets.
+
+**Slicer settings** (`hub::configure`, after the backdrop, routes and
+floorplate passes): every painted run of a hub map takes
+`BackdropConfig::cut_caps` and `exit_door_twins`; a pocket's run the sealed
+`map_slicer::Pocket` of its walkable hexes (false ramps, stairs and decks
+leading to a level the map does not hold are left out). The context run
+takes its own floor reference, floor field and structural filter (the
+pocket's level above it), no floorplate, routes or pocket rule.
+
+**Slope dressing** (`crate::dressing`, `layer::apply_dressing`, at the end
+of `layer::plan`; owner decision 2026-11-30). On every painted exterior map
+whose floors are flattened (`floor_mode = "navmesh_flat"`, the backdrop
+profile's default: every hub pocket and its context run, and the non-hub
+Target B exteriors `megaton-b`, `megaton-b-split`, `rivet-city-b` and
+`super-duper-mart-b`), a reference is left out of its run (never painted)
+when it is a static (`STAT MSTT SCOL`, not an editor marker, not hidden),
+not an anchor (named by a quest or a script, `activation_named`, or an
+interactive `ACTI TACT FURN TERM`), at most `DRESSING_MAX_SIDE` (512) across,
+over known terrain (an exterior's ground level; a level above has none),
+not a raised walk surface (when a walkable navmesh vertex of its run lies on
+it, its top is at most `DRESSING_LIFT_UNITS` (128) above the highest ground
+under its box), and on a slope (tilted `DRESSING_MIN_TILT_DEG` (6) or more,
+or the ground across its box `DRESSING_MIN_SLOPE_DEG` (8) or more). Kept:
+such a piece whose box touches an anchor within `DRESSING_TOUCH_UNITS` (8),
+transitively through such pieces, at most `DRESSING_RUN_HOPS` (3) from it.
+Interiors and Target A are untouched (the gate's two baselines). Boxes are
+the meshes' boxes placed by each reference's transform. `map-report.md`
+prints `slope dressing on <run>: N ... not painted, K kept` with the bases
+under each map's level split. The town picture draws every reference as
+before. The Target B key text is `target-b-6`.
+`MF_DRESSING_DEBUG=<text,...>` prints every reference whose base editor id
+holds one of the texts as the rule reads it (a probe; no output changes).
+
+**Joins** (`hub::joins`, after slicing, before the build): per pocket the
+walkable set (the levels pass's walkers less the painted wall hexes, the
+slicer's blocked hexes and what lies outside the camera box) is cut into
+parts. A part the entrance's part does not reach that holds hub content (a
+named person, a quest or script object) or a door into a built interior or
+out of the hub gets a **ladder**: a `StairLink` whose two landings are on the
+same map and elevation, between the nearest hexes of the two parts kept
+`LADDER_INSET` (3) steps from the other side, at most `LADDER_MAX_HEXES` (16)
+plus twice the inset apart (`hub::ladder_between`). The builder takes such a
+stair only on a hub map; its grids are found per end by the landing nearest
+them. A named person on a part no ladder reaches moves to the nearest built
+pocket below whose joined ground holds its place (`hub::apply_moves`: the
+plan's owner and content, every hub map's levels, every pocket's
+`HubMapBuild`). `LayerOptions::prune_dead_end_stairs` is off in a hub layer
+(a ladder leads to a perch, small by nature).
+
+**People and references.** A pocket places the critters its level owns
+(`HubOf::owns`: the plan's owners, else the split's level; a reference of no
+level goes on the lowest pocket); presence copies find a reference on the
+pocket owning it. The placement index lists each exterior reference on the
+pocket owning its level only, and its `MapEntry` carries `pocket = { hub,
+level, of }` (an interior `hub = <name>`); the outside markers go on the
+lowest pocket. `map-sim.json` gets `HubPlan::sim_exits` in each map's
+`exits` (door key `hub:<crossing or door>`), which the sim's vanish at the
+exit reads (`transpile::packages`, "Hubs"): an actor whose package place is
+on another pocket walks to the exit that crosses there, hides, and its
+presence copy (`presence_copies = true` in the layer file) shows at the far
+end while the package holds.
+
+**Exits seen** (`hub::exit_marks`, `hub::stamp`, in the compose loop). The
+builder places every exit grid on its final walkable set, which the painted
+walls change, so the grids are known only after the build: every grid of a
+hub map (town-map exits, door and stair links, stub exits) is stamped with
+`foundry_render::ExitStamp` (the slicer's and the ground image's own look)
+into the elevation's ground image and under-floor plane (every painted
+pixel) and the painted statics' floor pixels (depth 0), each stamped colour
+taken back to the nearest palette entry, before the pick clearance and the
+composer. `BackdropConfig::exit_marks` and
+`map_terrain::build_ground_image_with_exits` stay for a caller that knows its
+grids before slicing.
+
+**Finish** (`hub::finish`, after the backdrops are composed, before the layer
+is written): `plan.finish(&built.maps)`; the entrances' labels made unique
+and set as `lookup_name`s (`emit::maps_table::{unique_lookup_names,
+set_lookup_names}`); the start map (the lowest pocket) must be an
+entrance's map, else the build fails (the engine would start in area 0); the
+town picture; `emit::city::write_city` over the base `data/city.txt` the
+engine mounts (`Inputs::f2_file`: a loose file, then `patch000.dat`, then
+`master.dat`), every base area off, the hub known, its size Medium, its world
+position chosen, the world's size from `data/worldmap.txt`
+(`emit::city::world_size`), one entrance per built entrance;
+`ModLayer::set_hub`.
+
+**Town picture** (`hub::town_picture`). The pieces are the exterior's
+`STAT SCOL MSTT TREE DOOR ACTI TACT FURN LIGH` references with a mesh (no
+marker, effect or disabled reference), in turned source space
+(`world_yaw_deg` 0 for the renderer); the land is `map_terrain::land_raster`
+over the region and the renderer's land context, 128-unit cells, with the
+exterior's terrain tone. **Region rule**: the bounding box of the walkable
+samples of every built pocket's level on the ground its entrance reaches
+(its part and the laddered ones, `Joins::reached`; a shore or a perch apart
+from the town does not widen the frame), grown to hold the plan boxes of the
+outlined structures, plus `REGION_MARGIN` (96 units, or the sample spacing
+when larger). **Outline rule**: only an interior's entrance is outlined,
+with the structures holding its main exterior door (`hub::holders`: taller
+than 150 units, under 1,400 across, plan box within 48 units of the door); a
+pocket's marker has no outline. The picture is `art/intrface/twn<code>.frm`
+(`<code>`: the stem's first five letters and digits) at the first free
+interface row (`emit::townmap::add_town_picture`). **Markers**: the
+renderer's placed position of each entrance, pulled apart to at least 26
+pixels (the triangle's width) by at most 40 (`MARKER_SPACING_PX`,
+`MARKER_MAX_SHIFT_PX`: entrances arrived at through one door would
+otherwise sit on each other); the `city.txt` anchor is on the picture, which the engine copies to
+window (20, 20) and shows from the frame's column 2 and row 1, and the
+triangle is drawn at anchor + (32, 26) in the window, so the anchor is the
+placed pixel `- (22, 11)` (`hub::marker_anchor`).
+
+**Slicer change while wiring** (`map_slicer::backdrop`, cut caps): the part
+a cut opened is drawn with its front faces only and alpha tested at the usual
+half (`CUT_ALPHA` 0.5, was 0.05 with both faces): on Megaton the back faces of
+cut roofs, lit with their normal turned to the sky, painted large white
+wedges over the crater.
+
+**Library rules changed while wiring** (`map_builder::hub`): of the
+crossings between two pockets only the `MAX_CROSSING_EXITS` (2) with the
+most contact points get town-map exits (Megaton's ground pocket had 21, and
+a walk across the crater crossed one); a pocket's
+marker anchor is its arrival target (pockets stacked over one crater share
+their focus); a pocket arrived at through its portal is labelled `"<hub>
+Entrance"`; a pocket's `"by <interior>"` feature names only an interior no
+other built pocket leads into, and is kept only with every word whole (else
+the plain `"<hub> <generic>"`); `HubBuilt::content`'s reach follows links
+that land on the same map and elevation (a ladder); a hub interior none of
+whose doors out finds walkable ground for its grids (the Broken Bow's doors
+stand off its navmesh) gets a town-map exit at its entrance, so that no
+interior is a trap; an interior entered only from another interior takes
+that interior's main door as its marker anchor. In `map_builder::links` a
+stair's grid on one elevation is found per end by the landing nearest it
+(both ends of a ladder share the elevation).
+
+**Reports.** `hub-report.md` (also appended to `map-report.md`): the plan's
+and the joins' lines, `HubReport::to_markdown()`, per hub map its town-map
+exits, entrance, the links with their grids, the exit stamp's pixels, the
+pocket rule (`PocketStats::to_markdown`), the cut caps and the exit door
+twins, the context run; the town picture's lines
+(`TownMapStats::to_markdown`), the city line and every entrance with its
+label width in the label font. The gallery gets `townmap-<stem>.png` and
+`townmap-<stem>-3x.png` (the engine's triangles drawn on it).

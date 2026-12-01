@@ -60,7 +60,10 @@ const ANIMATED_STAGE_VERSION: &str = "critters-5";
 /// `creatures-2` (2026-11-27): the lift keeps a creature's colour
 /// ([`lift_keeping_colour`]), and a texture the renderer could not find is
 /// a note in the set.
-const CREATURE_RULES: &str = "creatures-2";
+/// `creatures-3` (2026-11-30): a creature's strongly coloured pixels keep
+/// most of their rendered colour through the lift and the figure tone
+/// ([`creature_colour`]).
+const CREATURE_RULES: &str = "creatures-3";
 /// The version of `set.json` written by the levels above minimal. A set
 /// written before has no `schema` field (it reads as 0).
 pub const SET_SCHEMA: u32 = 2;
@@ -624,6 +627,59 @@ fn lift_keeping_colour(rgba: &mut [u8], gamma: f32) {
         let gain = luma.powf(gamma) / luma;
         for (k, v) in [r, g, b].into_iter().enumerate() {
             pixel[k] = (v * gain * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+/// A creature pixel whose Oklab saturation (chroma over lightness) is at
+/// most this takes the lift and the figure tone in full, as a person's
+/// grey outfit does ([`creature_colour`]).
+const CREATURE_GREY_SATURATION: f64 = 0.08;
+/// From this saturation on a creature pixel keeps [`CREATURE_KEEP`] of
+/// its rendered colour ([`creature_colour`]); between the two, a share in
+/// proportion.
+const CREATURE_FULL_SATURATION: f64 = 0.16;
+/// The share of its rendered colour a fully saturated creature pixel
+/// keeps ([`creature_colour`]).
+const CREATURE_KEEP: f64 = 0.75;
+
+/// A creature's colour after the lift and the tone: `rendered` is the
+/// render before either, `lifted` the same pixels after
+/// [`lift_keeping_colour`] and the look's tone, changed in place.
+///
+/// Both raise lightness and chroma together, so a saturated dark hide (a
+/// brahmin's red-brown, Oklab lightness about 0.3) comes out a light,
+/// vivid red-orange. The palette's red-brown ramp stops near lightness
+/// 0.5; above it at that hue there are only the skin ramp and the pink and
+/// pure-red ramps, so the hide quantizes to salmon with pink and red
+/// specks. Each strongly coloured pixel is therefore pulled back towards
+/// its rendered colour, by a share that grows with its saturation
+/// ([`CREATURE_GREY_SATURATION`] to [`CREATURE_FULL_SATURATION`], at most
+/// [`CREATURE_KEEP`]). Near-grey pixels (robots, metal, a mirelurk's
+/// shell) are left exactly as lifted.
+fn creature_colour(rendered: &[u8], lifted: &mut [u8]) {
+    let span = CREATURE_FULL_SATURATION - CREATURE_GREY_SATURATION;
+    for (source, out) in rendered
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(lifted.as_chunks_mut::<4>().0)
+    {
+        if source[3] == 0 {
+            continue;
+        }
+        let [lightness, a, b] = quantize::oklab_from_rgb8([source[0], source[1], source[2]]);
+        if lightness <= 0.0 {
+            continue;
+        }
+        let saturation = (a * a + b * b).sqrt() / lightness;
+        let keep = ((saturation - CREATURE_GREY_SATURATION) / span).clamp(0.0, 1.0) * CREATURE_KEEP;
+        if keep <= 0.0 {
+            continue;
+        }
+        for k in 0..3 {
+            let (from, to) = (f64::from(out[k]), f64::from(source[k]));
+            out[k] = (from + (to - from) * keep).round().clamp(0.0, 255.0) as u8;
         }
     }
 }
@@ -2329,6 +2385,7 @@ impl SetRenderer<'_, '_> {
                     .renderer
                     .render(&scene, Window::Fit)
                     .map_err(|e| format!("render: {e}"))?;
+                let rendered = self.body.creature.then(|| output.rgba.clone());
                 if self.body.creature {
                     lift_keeping_colour(&mut output.rgba, self.look.lift_gamma);
                 } else {
@@ -2336,6 +2393,9 @@ impl SetRenderer<'_, '_> {
                 }
                 if !self.look.tone.is_identity() {
                     self.look.tone.apply(&mut output.rgba);
+                }
+                if let Some(rendered) = &rendered {
+                    creature_colour(rendered, &mut output.rgba);
                 }
                 self.missing.extend(output.missing_textures.iter().cloned());
                 let mut pixels = quantize::quantize(
@@ -3291,7 +3351,9 @@ pub fn preview(
             .render(&scene, Window::Fit)
             .map_err(|e| stage(&e))?;
         if body.creature {
+            let rendered = output.rgba.clone();
             lift_keeping_colour(&mut output.rgba, LIFT_GAMMA);
+            creature_colour(&rendered, &mut output.rgba);
         } else {
             lift(&mut output.rgba);
         }
@@ -3361,6 +3423,55 @@ mod tests {
         let mut hot = [250u8, 40, 20, 255];
         lift_keeping_colour(&mut hot, LIFT_GAMMA);
         assert_eq!(hot[0], 255);
+    }
+
+    #[test]
+    fn a_saturated_creature_hide_keeps_its_rendered_colour_and_grey_lifts_in_full() {
+        let lifted_and_toned = |pixel: [u8; 4]| {
+            let mut p = pixel;
+            lift_keeping_colour(&mut p, LIFT_GAMMA);
+            FigureLook::readable().tone.apply(&mut p);
+            p
+        };
+        let oklab = |p: [u8; 4]| quantize::oklab_from_rgb8([p[0], p[1], p[2]]);
+        // A dark red-brown hide (synthetic, saturation about 0.19).
+        let hide = [74u8, 36, 27, 255];
+        let mut out = lifted_and_toned(hide);
+        let before = out;
+        creature_colour(&hide, &mut out);
+        // The lift and tone alone take it well up in lightness (to salmon);
+        // the rule keeps it within a quarter of that rise.
+        let (l0, l1, l2) = (oklab(hide)[0], oklab(before)[0], oklab(out)[0]);
+        assert!(l1 > l0 + 0.1, "{before:?}");
+        assert!(
+            l2 > l0 && l2 - l0 <= (l1 - l0) * 0.3,
+            "{hide:?} {before:?} {out:?}"
+        );
+        // Its hue stays the hide's (within two degrees).
+        let hue = |p: [u8; 4]| {
+            let [_, a, b] = oklab(p);
+            b.atan2(a).to_degrees()
+        };
+        assert!((hue(out) - hue(hide)).abs() < 2.0, "{out:?}");
+        // A near-grey (a robot's metal) is left exactly as lifted.
+        let metal = [60u8, 64, 61, 255];
+        let mut grey = lifted_and_toned(metal);
+        let lifted = grey;
+        creature_colour(&metal, &mut grey);
+        assert_eq!(grey, lifted);
+        // Between the two thresholds the pull is partial.
+        let fur = [90u8, 66, 50, 255];
+        let mut part = lifted_and_toned(fur);
+        let full = part;
+        creature_colour(&fur, &mut part);
+        assert!(oklab(part)[0] < oklab(full)[0] && oklab(part)[0] > oklab(fur)[0]);
+        // Transparent and black pixels are untouched.
+        let mut clear = [9u8, 9, 9, 0];
+        creature_colour(&[200, 10, 10, 0], &mut clear);
+        assert_eq!(clear, [9, 9, 9, 0]);
+        let mut black = [5u8, 5, 5, 255];
+        creature_colour(&[0, 0, 0, 255], &mut black);
+        assert_eq!(black, [5, 5, 5, 255]);
     }
 
     #[test]

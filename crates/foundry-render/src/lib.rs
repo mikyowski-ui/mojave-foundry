@@ -31,9 +31,11 @@
 mod calibration;
 mod cpu;
 mod error;
+mod exit_mark;
 mod floor_reference;
 mod floorplate;
 mod gpu;
+mod land_raster;
 mod lighting;
 mod prepare;
 mod projection;
@@ -43,11 +45,16 @@ mod tone;
 mod walkway;
 
 pub use calibration::Calibration;
-pub use cpu::CpuRenderer;
+pub use cpu::{CpuRenderer, NO_INSTANCE};
 pub use error::RenderError;
+pub use exit_mark::{
+    EXIT_BORDER_ALPHA, EXIT_BORDER_PX, EXIT_EDGE_ALPHA, EXIT_FILL, EXIT_FILL_ALPHA, EXIT_LINE,
+    ExitKind, ExitMark, ExitPixel, ExitStamp,
+};
 pub use floor_reference::{FloorReference, FloorReferenceOptions, MAX_REFERENCE_NODES};
 pub use floorplate::{Floorplate, FloorplateEffect, FloorplateShade, KERNEL_SPACINGS};
 pub use gpu::{GPU_TOLERANCE, GpuRenderer, GpuTolerance};
+pub use land_raster::{LandRaster, MAX_RASTER_SAMPLES};
 pub use lighting::{Lighting, Surface};
 pub use prepare::{MAX_SAMPLES, MAX_WINDOW_SIDE};
 pub use projection::Projection;

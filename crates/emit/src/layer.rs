@@ -31,6 +31,9 @@ use vault_formats::{LstKind, LstTable};
 pub struct ModLayer {
     manifest: ModManifest,
     files: BTreeMap<String, Vec<u8>>,
+    /// The hub's area number and the world size, when this is a hub layer
+    /// ([`ModLayer::set_hub`]).
+    hub: Option<(u32, [i32; 2])>,
 }
 
 impl ModLayer {
@@ -60,7 +63,24 @@ impl ModLayer {
         Ok(Self {
             manifest,
             files: BTreeMap::new(),
+            hub: None,
         })
+    }
+
+    /// Mark this as a hub layer whose `data/city.txt` holds the hub as area
+    /// `area` ([`crate::city::write_city`]'s `CityWritten::area`), in a
+    /// world of `world` pixels. [`ModLayer::write`] then refuses the layer
+    /// unless the layer's `data/city.txt` and `data/maps.txt` parse, every
+    /// entrance of that area names a `lookup_name` of a record whose map
+    /// file is in the layer, each entrance's hex is 0 to 39999 (or -1, the
+    /// header's entrance), and the area's picture row is registered.
+    pub fn set_hub(&mut self, area: u32, world: [i32; 2]) {
+        self.hub = Some((area, world));
+    }
+
+    /// The hub area and world size [`ModLayer::set_hub`] recorded.
+    pub fn hub(&self) -> Option<(u32, [i32; 2])> {
+        self.hub
     }
 
     pub fn manifest(&self) -> &ModManifest {
@@ -553,6 +573,9 @@ impl ModLayer {
             .collect();
         self.check_scripts()?;
         self.check_rows()?;
+        if let Some((area, world)) = self.hub {
+            crate::city::check_layer(&self.files, &self.manifest.art, area, world)?;
+        }
         self.prepare(dir)?;
         write_mod_folder(dir, &self.manifest, &files).map_err(|error| EmitError::io(dir, error))
     }

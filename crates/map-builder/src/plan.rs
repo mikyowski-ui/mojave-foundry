@@ -64,6 +64,15 @@ pub(crate) struct PlannedLink {
     pub to: (usize, u8, i32, u8),
 }
 
+/// Exit grids that open the town map ([`crate::hub`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlannedTown {
+    pub kind: crate::hub::TownExitKind,
+    pub from: String,
+    pub door_hex: Option<i32>,
+    pub grid: Vec<i32>,
+}
+
 /// One elevation's plan.
 pub(crate) struct ElevationPlan<'a> {
     pub input: &'a ElevationInput<'a>,
@@ -88,6 +97,8 @@ pub(crate) struct ElevationPlan<'a> {
     pub stair_grids: Vec<(usize, Vec<i32>, i32)>,
     pub door_exits: Vec<DoorExit>,
     pub links: Vec<PlannedLink>,
+    /// Exit grids that open the town map (hub maps, phase B).
+    pub town_exits: Vec<PlannedTown>,
     /// Arrival hexes other links lead to here.
     pub arrivals: Vec<(i32, String)>,
     pub skipped: Vec<SkippedTeleport>,
@@ -164,6 +175,7 @@ impl ElevationPlan<'_> {
             .iter()
             .flat_map(|e| e.grid_hexes.iter().copied())
             .chain(self.links.iter().flat_map(|l| l.grid.iter().copied()))
+            .chain(self.town_exits.iter().flat_map(|t| t.grid.iter().copied()))
             .collect()
     }
 
@@ -184,6 +196,7 @@ impl ElevationPlan<'_> {
             .flat_map(|d| d.grid.iter().copied())
             .chain(self.stair_grids.iter().flat_map(|s| s.1.iter().copied()))
             .chain(self.seam_grids.iter().map(|(hex, _)| *hex))
+            .chain(self.town_exits.iter().flat_map(|t| t.grid.iter().copied()))
             .collect()
     }
 }
@@ -228,6 +241,8 @@ pub(crate) struct MapPlan<'a> {
     pub critter_foreign: Vec<bool>,
     /// What the build made of the map's route plan ([`crate::routes`]).
     pub routes: Option<crate::routes::RouteBuildReport>,
+    /// A hub pocket: placements and critters of other levels left off.
+    pub hub_dropped: Vec<String>,
 }
 
 /// A district map's own facts ([`crate::districts`]).
@@ -740,10 +755,17 @@ pub(crate) fn plan_map<'a>(
     // Target B: references with a reachable approach on an elevation
     // already planned.
     let mut reached_refs: BTreeSet<String> = BTreeSet::new();
+    // A hub pocket (crate::hub): what other levels own is left off.
+    let hub = input.options.hub.as_ref();
+    let pocket = hub.and_then(|h| h.pocket.as_ref());
+    let mut hub_dropped: Vec<String> = Vec::new();
     for (e, elevation) in input.elevations.iter().enumerate() {
         let mut options = input.options.clone();
         options.interior = elevation.interior.clone();
         options.level = elevation.level.clone();
+        if hub.is_some() {
+            options.entrance_in_main = true;
+        }
         let (placements, report) =
             crate::readability::protect(elevation.placements, interactive_keys);
         // A district keeps its own references, and other districts'
@@ -777,6 +799,30 @@ pub(crate) fn plan_map<'a>(
                 Cow::Owned(kept)
             }
             _ => placements,
+        };
+        let placements = match pocket {
+            Some(pocket) => {
+                let mut kept = Vec::with_capacity(placements.len());
+                for p in placements.iter() {
+                    match pocket.owner.get(&p.reference) {
+                        Some(level) if *level != pocket.level => {
+                            let exclusive =
+                                matches!(p.role, Role::Door | Role::Container | Role::Item)
+                                    || interactive_keys.contains(&p.reference)
+                                    || input.options.hidden.contains(&p.reference)
+                                    || pocket.exclusive.contains(&p.reference);
+                            if exclusive {
+                                hub_dropped.push(format!("{} (level {level})", p.reference));
+                            } else {
+                                kept.push(p.clone());
+                            }
+                        }
+                        _ => kept.push(p.clone()),
+                    }
+                }
+                Cow::Owned(kept)
+            }
+            None => placements,
         };
         // Hidden placements (children of an enable group that start
         // disabled) stand apart from everything the plan reads.
@@ -1326,7 +1372,15 @@ pub(crate) fn plan_map<'a>(
                 input.cells,
                 &verdicts,
                 options.door_reach,
-                |_, cell| classify(mode, interior_map, index, cell),
+                |placement, cell| match hub {
+                    Some(h)
+                        if h.town_doors.contains(&placement.reference)
+                            || h.town_cells.contains(&cell.form.to_string()) =>
+                    {
+                        Ok(DoorKind::Town)
+                    }
+                    _ => classify(mode, interior_map, index, cell),
+                },
                 back,
             )
         } else {
@@ -1381,6 +1435,7 @@ pub(crate) fn plan_map<'a>(
             stair_grids: Vec::new(),
             door_exits: Vec::new(),
             links: Vec::new(),
+            town_exits: Vec::new(),
             arrivals: Vec::new(),
             skipped,
             passages: Vec::new(),
@@ -1462,10 +1517,13 @@ pub(crate) fn plan_map<'a>(
         f64::from(window.x_west) + f64::from(window.size) / 2.0,
         f64::from(window.y_north) - f64::from(window.size) / 2.0,
     ];
+    let hub_near = hub
+        .and_then(|h| h.entrance_near)
+        .filter(|p| p.iter().all(|v| v.is_finite()));
     let entrance_near = input.elevations[entrance_elevation]
         .interior
         .as_ref()
-        .map(|interior| match interior.entrance_near {
+        .map(|interior| match hub_near.or(interior.entrance_near) {
             Some(p) => ([f64::from(p[0]), f64::from(p[1])], true),
             None => (
                 walk::navmesh_centre(input.cells, interior)
@@ -1473,9 +1531,9 @@ pub(crate) fn plan_map<'a>(
                 false,
             ),
         });
-    let exterior_entrance = input
-        .options
-        .entrance_near
+    let exterior_entrance = hub
+        .and_then(|h| h.entrance_near)
+        .or(input.options.entrance_near)
         .filter(|p| p.iter().all(|v| v.is_finite()))
         .filter(|_| input.elevations[entrance_elevation].interior.is_none())
         .map(|p| [f64::from(p[0]), f64::from(p[1])]);
@@ -1491,6 +1549,20 @@ pub(crate) fn plan_map<'a>(
         assign_critters(input, entrance_elevation, level_geometry.as_ref());
     // A district places only the critters standing on its ground.
     let mut critter_foreign = vec![false; input.critters.len()];
+    // A hub pocket places only the critters of its own level.
+    if let Some(pocket) = pocket {
+        for (i, critter) in input.critters.iter().enumerate() {
+            if let Some(level) = pocket.owner.get(&critter.reference)
+                && *level != pocket.level
+            {
+                critter_foreign[i] = true;
+                critter_radius[i] = Err(format!("placed by the pocket of level {level}"));
+                hub_dropped.push(format!("{} (level {level})", critter.reference));
+            }
+        }
+    }
+    hub_dropped.sort();
+    hub_dropped.dedup();
     let district = district.map(|d| {
         let mut other_critters = Vec::new();
         for (i, critter) in input.critters.iter().enumerate() {
@@ -1540,6 +1612,7 @@ pub(crate) fn plan_map<'a>(
         district,
         critter_foreign,
         routes: None,
+        hub_dropped,
     })
 }
 
@@ -1810,6 +1883,12 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
                     l.grid.clone(),
                 )
             })
+            .chain(
+                elevation
+                    .town_exits
+                    .iter()
+                    .map(|t| (format!("town map {}", t.from), t.grid.clone())),
+            )
             .collect();
         let targets = passages::targets_with(
             &elevation.door_exits,

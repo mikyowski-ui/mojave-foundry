@@ -106,12 +106,15 @@ mod tests;
 
 use std::time::{Duration, Instant};
 
-use foundry_render::{Calibration, FloorReference, Floorplate, FloorplateShade, Projection, Tone};
+use foundry_render::{
+    Calibration, ExitStamp, FloorReference, Floorplate, FloorplateShade, Projection, Tone,
+};
 use mir::{GroundSampler, MapWindow, Mir};
 use quantize::{Dither, PaletteMap};
 use vault_formats::geometry::HexGrid;
 
 pub use fade::{FadeFloor, FadeFloorOptions, FadeFloorReport, IndexedPlane, build_fade_floor};
+pub use foundry_render::{ExitKind, ExitMark, LandRaster};
 pub use terrain::{LandSource, MemoryLand, MirLand};
 
 /// The coherent routes' walkway tone for the ground image
@@ -696,6 +699,7 @@ pub fn build_ground_from(
         overlays,
         options,
         &GroundPaint::default(),
+        &[],
     )?;
     let Evaluated {
         land,
@@ -904,6 +908,39 @@ pub fn build_ground_image_painted(
     options: &TerrainOptions,
     paint: &GroundPaint,
 ) -> Result<GroundImage, TerrainError> {
+    build_ground_image_with_exits(
+        source,
+        window,
+        sampler,
+        projection,
+        calibration,
+        map,
+        overlays,
+        options,
+        paint,
+        &[],
+    )
+}
+
+/// [`build_ground_image_painted`] with exit grids stamped into the ground
+/// (`foundry_render::ExitStamp`, the look the painted statics give their
+/// floor through `map_slicer::BackdropConfig::exit_marks`): on every drawn
+/// pixel of an exit hex, after the walkway tone and the floorplate's kerbs
+/// and thresholds, before the palette map. No marks is
+/// [`build_ground_image_painted`] exactly.
+#[allow(clippy::too_many_arguments)]
+pub fn build_ground_image_with_exits(
+    source: &dyn LandSource,
+    window: &MapWindow,
+    sampler: &GroundSampler,
+    projection: &Projection,
+    calibration: &Calibration,
+    map: &PaletteMap,
+    overlays: &[Overlay],
+    options: &TerrainOptions,
+    paint: &GroundPaint,
+    exits: &[ExitMark],
+) -> Result<GroundImage, TerrainError> {
     let evaluated = evaluate(
         source,
         window,
@@ -914,6 +951,7 @@ pub fn build_ground_image_painted(
         overlays,
         options,
         paint,
+        exits,
     )?;
     let (origin, width, height) = Ground::bounds();
     let (w, h) = (i64::from(width), i64::from(height));
@@ -975,6 +1013,102 @@ pub fn build_ground_image_painted(
     })
 }
 
+/// The land's own colour and height on a regular grid of `cell` source
+/// units over `region` (`[x0, y0, x1, y1]`, map space: the sampler's, so a
+/// turned world's), for the town map renderer
+/// (`map_slicer::townmap`): the per-pixel land colour of
+/// [`build_ground_image`] (texture layers, vertex colour, the land tone of
+/// `options.tone`) without its relief shading, averaged over nine points
+/// a third of a cell apart around each grid point, and the sampler's
+/// height there (not finite where it has none). The
+/// window must be the map's: only the cells under it are loaded. At most
+/// [`foundry_render::MAX_RASTER_SAMPLES`] samples; deterministic and
+/// independent of `jobs`.
+#[allow(clippy::too_many_arguments)]
+pub fn land_raster(
+    source: &dyn LandSource,
+    window: &MapWindow,
+    sampler: &GroundSampler,
+    projection: &Projection,
+    calibration: &Calibration,
+    options: &TerrainOptions,
+    region: [f32; 4],
+    cell: f32,
+) -> Result<foundry_render::LandRaster, TerrainError> {
+    options.validate()?;
+    if !(cell.is_finite() && cell > 0.0)
+        || !region.iter().all(|v| v.is_finite())
+        || region[2] < region[0]
+        || region[3] < region[1]
+    {
+        return Err(TerrainError::InvalidOption {
+            key: "land_raster",
+            reason: "the region must be finite and the cell positive".into(),
+        });
+    }
+    let columns = ((region[2] - region[0]) / cell).floor() as usize + 1;
+    let rows = ((region[3] - region[1]) / cell).floor() as usize + 1;
+    if columns.saturating_mul(rows) > foundry_render::MAX_RASTER_SAMPLES {
+        return Err(TerrainError::InvalidOption {
+            key: "land_raster",
+            reason: format!("{columns} x {rows} samples is too many"),
+        });
+    }
+    let geometry = terrain::Geometry::new(projection, window.anchor())?;
+    let shading = terrain::Shading::new(calibration, &geometry, 0.0);
+    let tile_units = f64::from(projection.tile_units());
+    let repeat = if options.snap_repeat_to_tiles {
+        let pairs = (f64::from(options.texture_repeat_units) / (2.0 * tile_units))
+            .round()
+            .clamp(1.0, 1000.0);
+        pairs * 2.0 * tile_units
+    } else {
+        f64::from(options.texture_repeat_units)
+    };
+    let land = terrain::Terrain::load(source, &geometry, options, repeat, sampler.yaw())?;
+    let mut scratch = terrain::Scratch::default();
+    let tone = options.tone.filter(|t| !t.is_identity());
+    let mut heights = Vec::with_capacity(columns * rows);
+    let mut rgb = Vec::with_capacity(columns * rows);
+    for j in 0..rows {
+        for i in 0..columns {
+            let x = region[0] + i as f32 * cell;
+            let y = region[1] + j as f32 * cell;
+            heights.push(sampler.height(x, y).unwrap_or(f32::NAN));
+            // The mean over the cell (3 x 3 points), not one texel.
+            let mut sum = [0.0f32; 3];
+            for dy in [-1.0f32, 0.0, 1.0] {
+                for dx in [-1.0f32, 0.0, 1.0] {
+                    let sample = land.ground(
+                        &mut scratch,
+                        sampler,
+                        &geometry,
+                        &shading,
+                        f64::from(x + dx * cell / 3.0),
+                        f64::from(y + dy * cell / 3.0),
+                    );
+                    for k in 0..3 {
+                        sum[k] += sample.rgb[k].clamp(0.0, 255.0);
+                    }
+                }
+            }
+            let mut c = sum.map(|v| (v / 9.0 + 0.5) as u8);
+            if let Some(tone) = tone {
+                c = tone.apply_rgb(c);
+            }
+            rgb.push(c);
+        }
+    }
+    Ok(foundry_render::LandRaster {
+        origin: [region[0], region[1]],
+        cell,
+        columns,
+        rows,
+        heights,
+        rgb,
+    })
+}
+
 /// Every square's own tile, before deduplication, with the land's tallies:
 /// the shared first half of [`build_ground_from`] and
 /// [`build_ground_image_from`], so the two cannot drift.
@@ -1005,8 +1139,10 @@ fn evaluate(
     overlays: &[Overlay],
     options: &TerrainOptions,
     paint: &GroundPaint,
+    exits: &[ExitMark],
 ) -> Result<Evaluated, TerrainError> {
     options.validate()?;
+    let exits = Some(ExitStamp::new(exits)).filter(|e| !e.is_identity());
     let route = paint.route;
     if let Some(reference) = paint.flatten {
         reference
@@ -1099,6 +1235,7 @@ fn evaluate(
                 walkway.as_ref(),
                 flatten.as_ref(),
                 plate.as_ref(),
+                exits.as_ref(),
             )
         },
     );
@@ -1213,6 +1350,7 @@ fn evaluate_square(
     walkway: Option<&foundry_render::Walkway>,
     flatten: Option<&Flatten>,
     plate: Option<&FloorplateShade>,
+    exits: Option<&ExitStamp>,
 ) -> Result<SquareTile, TerrainError> {
     let corner = grid
         .square_corner(square, false)
@@ -1323,6 +1461,12 @@ fn evaluate_square(
             let q = [f64::from(point[0]) + 0.5, f64::from(point[1]) + 0.5];
             if let Some(shaded) = shade.apply_rgb(rgb8, q) {
                 rgba[at..at + 3].copy_from_slice(&shaded);
+            }
+        }
+        if let Some(stamp) = exits {
+            let rgb8 = [rgba[at], rgba[at + 1], rgba[at + 2]];
+            if let Some(stamped) = stamp.apply_rgb(rgb8, point) {
+                rgba[at..at + 3].copy_from_slice(&stamped);
             }
         }
     }

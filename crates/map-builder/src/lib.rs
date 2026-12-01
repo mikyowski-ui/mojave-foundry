@@ -358,6 +358,21 @@
 //! from the layer's start. The [`routes`] notes give the rules. Without a
 //! plan nothing of this runs.
 //!
+//! # Town-map hubs
+//!
+//! [`BuildOptions::hub`] makes a map one part of a town-map hub: an
+//! exterior of stacked levels built as single-elevation pocket maps and
+//! the interiors entered from them, joined by exit grids that open the
+//! engine's town map (map -1) instead of stairs. The [`hub`] notes give the
+//! API ([`hub::plan_hub`], [`hub::HubPlan::finish`]) and the rules. On a
+//! pocket, references owned by another level are left off; crossings, doors
+//! into the hub's exterior and ways out of the hub get town-map grids
+//! (planned with the stairs, so no arrival, stub return or entrance lands on
+//! them); the entrance is sought at the plan's target in the largest
+//! component; reach runs from any town-map grid to every entrance of the
+//! hub; the map's `data/maps.txt` record gains its `lookup_name`. Without
+//! it nothing of this runs.
+//!
 //! # Creatures
 //!
 //! A critter is a peaceful human (biped, man or woman kill type, all
@@ -386,6 +401,7 @@ pub mod drawn;
 mod error;
 pub mod exits;
 pub mod furniture;
+pub mod hub;
 pub mod islands;
 mod layer;
 pub mod levels;
@@ -416,8 +432,8 @@ pub use loot::{
 pub use plan::{VIEW_BORDER_COLUMNS, VIEW_BORDER_ROWS, inside_view_border};
 pub use under_cap::{UNDER_FLOOR_TILE_CAP, UNDER_FLOOR_TILE_RESERVE, UnderFloorCap};
 pub use verify::{
-    ClearanceCheck, LinkCheck, LootCheck, VerifyReport, read_layer, verify_clearance, verify_layer,
-    verify_links, verify_loot,
+    CITY_TXT, ClearanceCheck, LinkCheck, LootCheck, VerifyReport, mount, read_layer,
+    verify_clearance, verify_layer, verify_links, verify_loot,
 };
 pub use walk::{dominant_floor_z, navmesh_centre};
 
@@ -782,6 +798,11 @@ pub struct BuildOptions {
     /// hex nearest the point): a default entrance that must not land on a
     /// perch. Default `false`.
     pub entrance_in_main: bool,
+    /// One map of a town-map hub ([`hub`]): pocket ownership, exits that
+    /// open the town map, the entrance's target and the map's
+    /// `lookup_name`. Needs [`LayerOptions::link_doors`]. Default `None`:
+    /// nothing changes.
+    pub hub: Option<hub::HubMapBuild>,
 }
 
 /// The engine's knocked-out bit of a critter's combat result word
@@ -1088,6 +1109,7 @@ impl Default for BuildOptions {
             routes: None,
             view_box_only: false,
             entrance_in_main: false,
+            hub: None,
         }
     }
 }
@@ -2131,6 +2153,10 @@ pub struct BuiltMap {
     /// kept, pockets closed, and each destination against the builder's
     /// own reach; `None` without a plan.
     pub routes: Option<routes::RouteBuildReport>,
+    /// What the build made of [`BuildOptions::hub`]: the town-map exits,
+    /// the entrance, what other levels' placements were left off and the
+    /// reach of the hub's content; `None` without it.
+    pub hub: Option<hub::HubBuilt>,
 }
 
 impl BuiltMap {

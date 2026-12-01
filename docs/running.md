@@ -782,14 +782,14 @@ table (or the repeatable `--backdrop KEY=VALUE`) sets:
 | `ambient_lift`, `shadow_floor`, `floor_calm` | 0.35, 0.2, 0.15 | Legibility lighting of the painted image (`foundry_render::Lighting`). |
 | `clean_descriptions` | true | Prototype names and descriptions are the source's display names, never a model path. |
 | `extended_art` | true | Accepted and keyed, not yet acted on: the Target B art lists are small (interactive objects only), so no list has had to spill past 4,096. |
-| `under_floor` | true | Real floor tiles under every faded pixel (and one square around), cut from the ground image and the slicer's floor-only plane, from what the layer's tile list has left: a wall the engine dissolves around the player shows the floor behind it, not black. `map-report.md`: `fade floor` and `under-floor tiles` lines. |
+| `under_floor` | true | Something under every faded pixel, so that a wall the engine dissolves around the player shows the floor behind it, not black: with `underfloor_plane` the backdrop's own under-floor plane, else real floor tiles (and one square around) cut from the ground image and the slicer's floor-only plane from what the layer's tile list has left (`map-report.md`: `fade floor` and `under-floor tiles` lines). |
 | `local_floor_cut` | true | The ceiling cut is measured from the walkable surface under each fragment (a floor field of the elevation's navmesh triangles, 64-unit cells), not from one storey height: decks, stilts and undersides over a walkway go, a raised floor keeps its walls. |
 | `lower_level_ceiling`, `lower_level_contrast`, `lower_level_cool` | 1, 0, 0 (interiors 0.5, 0.1, 0.3) | More tone for the lower-level context: a ceiling on its lightness (above 0 to 1, 1 off), contrast taken out (0 to 1), a cool shift (0 to 1). An interior's `lower_level_desaturate` defaults to 0.35. |
 | `floor_mode` | `"navmesh_flat"` | Every painted vertex lowered by the elevation's floor reference (a smooth field of its walkable navmesh, the terrain far from it on an exterior's ground level) before the projection: ramps, craters and angled walkways lie flat on the hex plane under the walkers' feet; doors and containers stand on it. Paint more than 48 units under the plane is dropped. `"as_built"`: as before. |
 | `[backdrop.floorplate]` `edge_strength`, `edge_width_px`, `threshold_strength` | 0.32, 6, 0.22 | The contact-shadow kerb along the edge of the walkable hexes and the sill frame on door hexes and kept landings, on the painted floor and the ground alike. 0 turns each off. |
 | `structure_filter`, `doorway_z`, `stilt_min_slenderness`, `stilt_max_base_area` | true, 220, 3, 22500 | Decks overhead and their stilts and braces are left out whole (a footing stump stays where a stilt stands in a hole of the walkable ground); walls, facades, counters and lamp posts stay. |
 | `under_floor_tile_cap` | 3000 | The layer's most under-floor tiles (never more than the tile list has free less 64 and the Target A ground tiles), split over the painted elevations by their fade pixels. |
-| `underfloor_plane` | false | Ship the under-floor plane as plane bit 3 of the backdrop files. The pinned engine refuses such files: leave off until the engine reads it (below). |
+| `underfloor_plane` | true | Ship the under-floor plane (the slicer's floor-only plane over the ground image) as plane bit 3 of the backdrop files, under every faded pixel; the engine reads it since Engine Wave 2A.5. No fallback floor tile is cut then; `false` cuts them as before. `map-report.md` says `written as plane bit 3` per painted elevation. |
 
 `[routes]` (either target; `--routes KEY=VALUE`), on by default under the
 backdrop target and off under the tile target:
@@ -851,27 +851,19 @@ hex of the largest walkable component of its lowest elevation that holds a
 door, a person or a terminal, the one nearest the focus area's centre: never
 a perch.
 
-**Switching on the under-floor plane.** Each painted elevation's
-under-floor plane (the slicer's floor-only plane over the ground image) is
-composed already and not written. When the pinned engine reads plane bit 3
-(`docs/vault-engine-briefs/backdrop-underfloor-plane.md`):
-
-1. Move the engine pin in the root `Cargo.toml` (`vault-formats`) to the
-   revision that reads plane bit 3, and update `Cargo.lock`.
-2. Rebuild the engine checkout the scripts use (`gate.env` `ENGINE`, the
-   Wave 2A binary of `scripts/target-b.sh`) at that revision.
-3. Point `map_builder::verify_layer` back at `vault_formats::backdrop` if the
-   upstream parser now takes bit 3 (today it reads through
-   `emit::backdrop::parse_index` and `parse_chunk`).
-4. Set `[backdrop] underfloor_plane = true` in the three layer files, or
-   make it the profile's default in `target_b::Backdrop::default`.
-5. Decide whether the fallback floor tiles stay: with the plane written,
-   `under_floor = false` frees the tile list (the plane shows the floor).
-6. Rebuild the layers; `map-report.md` must say `written as plane bit 3`
-   for every painted elevation, and `scripts/layer-check.sh` must load
-   every map.
-7. Update `docs/contracts.md` 12.5 and this section, and bump
-   `target_b::key_text`.
+**The under-floor plane (switched on 2026-11-30).** The pin is Engine Wave
+2A.5 (`a6d8d5c`), which reads plane bit 3; the switch's seven steps are done:
+the pin moved (`Cargo.toml`, `Cargo.lock`, `.cargo/config.toml`); the
+scripts' engine is `target/engine-wave2a5/target/release/vault-platform`
+(`scripts/target-b.sh`, `scripts/tb/*.py`; point `gate.env`'s `ENGINE` at it
+too); `map_builder::verify_layer`, `emit::backdrop` and `probe picks` read
+every file with the engine's own parser; `underfloor_plane` is the profile's
+default; the fallback floor tiles are cut only with `underfloor_plane =
+false`; the layers write `written as plane bit 3`; `target_b::key_text` is
+`target-b-6` (with the slope dressing rule). Picking: since Wave 2A.5 a faded pixel no longer stops a click
+while it is faded around the player; the pick clearance (which lowers an
+object's own shelf or wall standing level with or behind it, pixels that
+cover it from any distance) stays (`docs/contracts.md` 12.4).
 
 **Interaction.** On a painted map every door, container, terminal, item,
 scripted activator and person stays a map object; terminals and scripted
@@ -961,3 +953,91 @@ walk on both render paths for the frame-time table and writes
 converter with `cargo build --release -p mojave-convert` and pass it as
 `AB_BIN=target/release/mojave-convert`.
 
+## Town-map hubs
+
+`hub = true` at the top of a layer file (default false) builds its first map,
+an exterior of stacked levels, as a town-map hub, the way a Fallout 2 town is
+laid out: each level that holds something to do (a named person, a quest or
+script object, a door into an interior the layer builds, the way out) is its
+own single-elevation map, a **pocket**; the layer's interiors are entered from
+them; and the engine's town map joins them. `docs/contracts.md` 12.6 has the
+rules. Nothing names a town: the same file shape works for any exterior with
+levels, and `slices/fo3/megaton-hub.layer.toml` and `rivet-city-hub.layer.toml`
+differ only in names, maps and the world's turn.
+
+```toml
+name = "megaton-hub"
+start = "megaton"
+presence_copies = true      # people whose routine leads to another pocket
+sim = true
+hub = true
+render_target = "backdrop"
+
+[readability]
+world_yaw_deg = 90
+
+[[maps]]
+slice = "megaton.toml"      # the exterior (levels = "auto" from the profile)
+map = "megaton"
+[[maps]]
+interior = "MegatonCratersideSupply"
+map = "crater"
+```
+
+Build it as any layer (`mojave-convert all --standalone --fo3 .. --f2 ..
+--slice slices/fo3/megaton-hub.layer.toml --out out/<dir>`). The layer gets:
+
+- one map per pocket (`megaton`, `megaton1`, ...; the lowest is the start
+  map), each with its own window and spacing; the level below shows dimmed
+  under an upper pocket; ramps and decks that lead to a level the map does
+  not hold are not painted;
+- exits painted on the floor as red-brown hex patches: a former ramp to
+  another pocket and every door out of an interior into the town open the
+  town map; the way out of the town (its gate) does too; doors into the
+  interiors lead into them as before;
+- slope dressing left out: on every painted exterior with flattened floors
+  (hub or not), small statics lying on the sloped terrain (ground plates,
+  planks, pipe runs) that nothing scripted touches are not painted, since
+  flattened they read as loose slats and stubs; a short run touching a
+  scripted or quest reference stays (`map-report.md`: `slope dressing`
+  lines; `docs/contracts.md` 12.6);
+- ladders (a pair of exit grids on one map) up to a walkway the pocket's
+  entrance cannot otherwise reach, when it holds a person, a quest object or
+  a door; a person on a walkway no ladder reaches stands on the pocket below,
+  under it;
+- `data/city.txt`: the base game's areas switched off, the town as one area
+  known at a new game, its town picture (`art/intrface/twn<code>.frm`,
+  rendered from the town's own models from above in daylight, the buildings
+  that hold an interior outlined) and one entrance per pocket and interior,
+  labelled with the map's `lookup_name` (`"<Town> Entrance"` for the pocket
+  entered through the gate, `"<Town> Upper"` and so on, an interior's own
+  name);
+- `hub-report.md` (also at the end of `map-report.md`): the pockets and the
+  levels left out, every exit, the entrances with their label widths, the
+  reachability of every person and quest or script object from its pocket's
+  entrance, the ladders, and the town picture's numbers;
+  `gallery/townmap-<stem>.png` and `-3x.png` (the markers drawn on it).
+
+**Playing.** A hub needs a real new game (the town map and the world map
+exist only there; `--preview` sessions have no world state):
+
+```sh
+scripts/play.sh target/engine-wave2a5/target/release/vault-platform "$HOME/games/fallout2" out/<dir> megaton --viewport unlocked_widescreen --zoom 0.75
+```
+
+The game starts at the start map's entrance (by the gate). Walk onto a
+red-brown patch to open the town map; pick a marker (its label shows under
+the pointer); the side panel lists the town alone; the Town/World button
+opens the world map, where the town is the only place.
+
+**Scripted runs.** `python3 -I scripts/tb/hub.py SCENARIO.json [--layer
+DIR] [--out DIR] [--jobs N]` replays a new-game session headless with real
+clicks and keys and saves a frame per named step (`scripts/tb/scenarios/
+megaton-hub.json`: gate exit, world map, town map, Lucas Simms, the upper
+pocket, Moriarty's, Craterside, the clinic, save, load and rest;
+`megaton-hub-reach.json`: walks to the gate guard and the three leaking
+pipes; `rivet-city-hub.json`; `*-wide.json`: frames in the unlocked
+widescreen view). Its docstring lists the steps; the ones that are not real
+input (a debug teleport to put the camera where the harness knows it is, a
+person moved back to its written place, a debug pause while aiming) are
+marked so in its output.

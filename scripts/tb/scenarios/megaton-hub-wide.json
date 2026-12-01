@@ -1,0 +1,66 @@
+{
+  "layer": "out/hub-v1/megaton-hub",
+  "map": "megaton",
+  "preset": "enhanced",
+  "surface": [
+    1280,
+    720
+  ],
+  "wide_map_clicks": true,
+  "enhanced": {
+    "viewport_mode": "unlocked_widescreen",
+    "default_zoom": 0.75,
+    "smooth_camera": false,
+    "roof_peek": "vanilla",
+    "ui_scale": null,
+    "camera_follow": "step"
+  },
+  "steps": [
+    {
+      "name": "new game: Megaton (widescreen, zoom 0.75)",
+      "do": "new_game",
+      "wait": 300,
+      "frame": "w01-ground-pocket"
+    },
+    {
+      "do": "on_map",
+      "map": "megaton",
+      "hex": "start",
+      "wait": 0
+    },
+    {
+      "name": "walk onto the gate exit",
+      "do": "walk_exit",
+      "from": "fallout3.esm:003b2c",
+      "wait": 400,
+      "frame": "w02-town-map"
+    },
+    {
+      "name": "point at Megaton Upper",
+      "do": "hover_entrance",
+      "label": "Megaton Upper",
+      "wait": 10,
+      "frame": "w03-town-map-hover"
+    },
+    {
+      "name": "choose Megaton Upper",
+      "do": "entrance",
+      "label": "Megaton Upper",
+      "wait": 300
+    },
+    {
+      "do": "on_map",
+      "map": "megaton1",
+      "hex": "entrance",
+      "wait": 0,
+      "frame": "w04-upper-pocket"
+    },
+    {
+      "name": "into Moriarty's by the upper door",
+      "do": "walk_exit",
+      "from": "fallout3.esm:003a23",
+      "wait": 400,
+      "frame": "w05-moriarty"
+    }
+  ]
+}

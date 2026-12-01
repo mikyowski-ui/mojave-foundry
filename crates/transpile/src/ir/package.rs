@@ -297,6 +297,18 @@ pub struct Place {
     /// back (0 for a chain that ends, which restarts from its first point).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub patrol_loop: u32,
+    /// A town-map hub's exit on the actor's home map (`packages` notes,
+    /// "Hubs"): the map it leads to. The actor walks to the anchor (the
+    /// exit) and, there, hides until the slot ends; it then shows again
+    /// on the exit and resumes. `None` for every other place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_to: Option<String>,
+    /// A place on another map of the hub than the actor's home: a presence
+    /// copy here shows itself on this hex (the exit that leads back home)
+    /// when the slot starts here, and hides when the slot ends. `None` for
+    /// every other place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrive: Option<HexAt>,
 }
 
 fn is_zero(value: &u32) -> bool {

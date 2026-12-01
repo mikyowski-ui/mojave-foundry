@@ -429,6 +429,8 @@ pub(crate) struct LayerBuilder {
     pub(crate) first_number: u32,
     maps_txt: Option<Vec<u8>>,
     pub(crate) ship_maps_txt: bool,
+    /// `lookup_name` per map file (hub maps, [`crate::hub`]).
+    lookups: BTreeMap<String, String>,
 }
 
 impl LayerBuilder {
@@ -471,6 +473,7 @@ impl LayerBuilder {
             first_number,
             maps_txt,
             ship_maps_txt,
+            lookups: BTreeMap::new(),
         })
     }
 
@@ -645,6 +648,12 @@ impl LayerBuilder {
         Ok(())
     }
 
+    /// Give map `file`'s `data/maps.txt` record a `lookup_name` (the town
+    /// map's label for it).
+    pub(crate) fn set_lookup(&mut self, file: &str, name: &str) {
+        self.lookups.insert(file.to_owned(), name.to_owned());
+    }
+
     /// Every map written, (file, number), in order.
     pub(crate) fn maps(&self) -> Vec<(String, u32)> {
         self.maps
@@ -676,9 +685,13 @@ impl LayerBuilder {
             }
             for map in &self.maps {
                 let stem = map.file.trim_end_matches(".map");
+                let lookup = self
+                    .lookups
+                    .get(&map.file)
+                    .map_or(String::new(), |name| format!("lookup_name={name}\n"));
                 text.extend_from_slice(
                     format!(
-                        "\n[Map {:03}]\nmap_name={stem}\nrandom_start_point_0=elev:{}, tile_num:{}\n",
+                        "\n[Map {:03}]\nmap_name={stem}\n{lookup}random_start_point_0=elev:{}, tile_num:{}\n",
                         map.number, map.elevation, map.entry
                     )
                     .as_bytes(),

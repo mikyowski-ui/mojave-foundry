@@ -1,0 +1,99 @@
+{
+  "layer": "out/hub-v1/megaton-hub",
+  "map": "megaton",
+  "preset": "enhanced",
+  "enhanced": {
+    "viewport_mode": "fixed_640x480",
+    "default_zoom": 1.0,
+    "smooth_camera": false,
+    "roof_peek": "vanilla",
+    "ui_scale": null,
+    "camera_follow": "step"
+  },
+  "steps": [
+    {
+      "name": "new game: Megaton, arriving at its gate",
+      "do": "new_game",
+      "wait": 300
+    },
+    {
+      "do": "on_map",
+      "map": "megaton",
+      "hex": "start",
+      "wait": 0
+    },
+    {
+      "name": "camera on leak 1 (pipe attached?)",
+      "do": "teleport",
+      "near": "editor:MegatonLeakingPipe01REF",
+      "wait": 30,
+      "frame": "l1-leak01"
+    },
+    {
+      "name": "camera on leak 2 (pipe attached?)",
+      "do": "teleport",
+      "near": "editor:MegatonLeakingPipe02REF",
+      "wait": 30,
+      "frame": "l2-leak02"
+    },
+    {
+      "name": "camera on leak 3 (pipe attached?)",
+      "do": "teleport",
+      "near": "editor:MegatonLeakingPipe03REF",
+      "wait": 30,
+      "frame": "l3-leak03"
+    },
+    {
+      "name": "back at the gate (camera)",
+      "do": "teleport",
+      "hex": "start",
+      "wait": 30
+    },
+    {
+      "name": "walk to the gate guard",
+      "do": "walk_near",
+      "target": "fallout3.esm:01942f",
+      "wait": 120,
+      "frame": "r1-stockholm"
+    },
+    {
+      "name": "back at the gate (camera)",
+      "do": "teleport",
+      "hex": "start",
+      "wait": 30
+    },
+    {
+      "name": "walk to the leaking pipe 01",
+      "do": "walk_near",
+      "target": "editor:MegatonLeakingPipe01REF",
+      "wait": 200,
+      "frame": "r2-pipe01"
+    },
+    {
+      "name": "back at the gate (camera)",
+      "do": "teleport",
+      "hex": "start",
+      "wait": 30
+    },
+    {
+      "name": "walk to the leaking pipe 03",
+      "do": "walk_near",
+      "target": "editor:MegatonLeakingPipe03REF",
+      "wait": 200,
+      "frame": "r4-pipe03"
+    },
+    {
+      "name": "back at the gate (camera)",
+      "do": "teleport",
+      "hex": "start",
+      "wait": 30
+    },
+    {
+      "name": "walk to the leaking pipe 02",
+      "do": "walk_near",
+      "target": "editor:MegatonLeakingPipe02REF",
+      "wait": 200,
+      "frame": "r3-pipe02"
+    }
+  ]
+}

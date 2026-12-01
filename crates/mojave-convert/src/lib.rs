@@ -9,6 +9,7 @@ pub mod catalogue;
 pub mod config;
 pub mod critters;
 pub mod declutter;
+pub mod dressing;
 pub mod gallery;
 pub mod layer;
 pub mod map;

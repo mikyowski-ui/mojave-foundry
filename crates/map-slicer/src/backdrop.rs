@@ -156,6 +156,25 @@
 //! the shade the ground image takes too
 //! (`map_terrain::GroundPaint::floorplate`).
 //!
+//! **Cut caps.** With [`BackdropConfig::cut_caps`], the upright part of
+//! every reference the ceiling cut clipped is drawn with its front faces
+//! and alpha tested at [`CUT_ALPHA`] (holes of a cut-out texture stay
+//! open), so the opened wall shows its own faces with a straight top; back
+//! faces are not drawn (on real data their light, taken with the normal
+//! facing away, painted the undersides of cut roofs as white wedges over
+//! the town); and every upright
+//! pixel within [`CAP_BAND`] of the cut height whose upper neighbour is
+//! not upright (or stands [`CAP_STEP`] lower) gets a light lip two pixels
+//! deep: the cut reads as a capped wall top (`capped_references`,
+//! `cap_pixels`).
+//!
+//! **Exit grids.** With [`BackdropConfig::exit_marks`], every floor pixel
+//! (and every pixel of the floor-only plane) of an exit hex takes
+//! `foundry_render::ExitStamp`'s fill, inner hex edges and patch border,
+//! after the floorplate, at its integer map screen point: the stamp lies
+//! exactly over the hexes, upright geometry in front still hides it
+//! (`exit_pixels`).
+//!
 //! **Structural filter.** With [`BackdropConfig::structure`] every painted
 //! reference's connected parts are classified first (the `structure`
 //! module) and the overhead decks, their supports and braces are left out
@@ -172,7 +191,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const FLAT_SINK_Z: f32 = 48.0;
 
 use foundry_render::{
-    FloorReference, FloorplateShade, Instance, Projection, Renderer, Scene, Surface,
+    ExitStamp, FloorReference, FloorplateShade, Instance, Projection, Renderer, Scene, Surface,
 };
 use mir::GroundSampler;
 use nif::StaticMesh;
@@ -192,6 +211,20 @@ use crate::{
     Sliced, SlicerConfig, UnderFloor,
 };
 
+/// Cut caps: the alpha cutoff of a part the cut opened. Half: the holes
+/// of a cut-out texture (a mesh fence, a torn sheet) stay open, as the
+/// material draws them; a lower cutoff filled their nearly transparent
+/// texels with the white those texels store, as large white shapes over
+/// the town.
+const CUT_ALPHA: f32 = 0.5;
+/// Cut caps: an upright pixel this close (units) to the cut height is on
+/// the cut edge.
+const CAP_BAND: f32 = 14.0;
+/// Cut caps: a pixel whose upper neighbour stands this much lower (or is
+/// not upright) is on the top edge.
+const CAP_STEP: f32 = 24.0;
+/// Cut caps: how far the lip is lifted towards white.
+const CAP_LIFT: f32 = 0.32;
 /// Two depths (metres along the view) of one surface.
 const SAME_SURFACE: f32 = 0.02;
 /// Neighbouring depths further apart than this (metres) are not one
@@ -431,9 +464,9 @@ pub(crate) fn paint(
         hex::pick([f64::from(g[0]), f64::from(g[1])])
     };
     let mut candidate_of: Vec<Option<usize>> = vec![None; prepared.refs.len()];
-    let verdict: Option<structure::Outcome> = settings.structure.as_ref().map(|filter| {
-        let mut candidates = Vec::new();
-        let mut grounds = Vec::new();
+    let mut candidates = Vec::new();
+    let mut grounds: Vec<f32> = Vec::new();
+    if settings.structure.is_some() || settings.pocket.is_some() {
         for (i, r) in prepared.refs.iter().enumerate() {
             if !painted.get(i).copied().unwrap_or(false) {
                 continue;
@@ -457,14 +490,16 @@ pub(crate) fn paint(
             });
             grounds.push(floor_z.unwrap_or_else(|| sampler.height(x, y).unwrap_or(z)));
         }
-        let floor = |ci: usize, x: f64, y: f64| -> f64 {
-            match flat_ref {
-                Some(f) => f.height_f64(x, y),
-                None => field
-                    .and_then(|f| f.height(x as f32, y as f32))
-                    .map_or(f64::from(grounds[ci]), f64::from),
-            }
-        };
+    }
+    let candidate_floor = |ci: usize, x: f64, y: f64| -> f64 {
+        match flat_ref {
+            Some(f) => f.height_f64(x, y),
+            None => field
+                .and_then(|f| f.height(x as f32, y as f32))
+                .map_or(f64::from(grounds[ci]), f64::from),
+        }
+    };
+    let verdict: Option<structure::Outcome> = settings.structure.as_ref().map(|filter| {
         let walk_table: Option<Vec<bool>> = plate_walk.clone().or_else(|| {
             (!walkers.is_empty()).then(|| mark(&walkers.iter().copied().collect::<Vec<_>>()))
         });
@@ -481,12 +516,40 @@ pub(crate) fn paint(
             &candidates,
             filter,
             &structure::Ground {
-                floor: &floor,
+                floor: &candidate_floor,
                 hex: &hex_at,
                 walkable: &walkable,
             },
         )
     });
+    // The pocket rule (the `structure` module, "Pockets").
+    let pocket_verdict: Option<structure::PocketOutcome> = settings
+        .pocket
+        .as_ref()
+        .map(|p| structure::pocket(&candidates, p, &candidate_floor, &hex_at));
+    let keeps: Vec<Option<Vec<Vec<bool>>>> = (0..candidates.len())
+        .map(|c| {
+            let a = verdict.as_ref().and_then(|v| v.keep[c].as_ref());
+            let b = pocket_verdict.as_ref().and_then(|v| v.keep[c].as_ref());
+            match (a, b) {
+                (None, None) => None,
+                (Some(a), None) => Some(a.clone()),
+                (None, Some(b)) => Some(b.clone()),
+                (Some(a), Some(b)) => Some(
+                    a.iter()
+                        .zip(b)
+                        .map(|(x, y)| x.iter().zip(y).map(|(p, q)| *p && *q).collect())
+                        .collect(),
+                ),
+            }
+        })
+        .collect();
+    let pocketed = |c: usize| -> bool {
+        pocket_verdict
+            .as_ref()
+            .and_then(|v| v.keep[c].as_ref())
+            .is_some_and(|k| k.iter().flatten().all(|keep| !keep))
+    };
 
     for (i, r) in prepared.refs.iter().enumerate() {
         if !painted.get(i).copied().unwrap_or(false) {
@@ -514,7 +577,7 @@ pub(crate) fn paint(
         stats.shadow_skirts += skirt_count;
         // The structural filter's verdict on this reference.
         let candidate = candidate_of[i];
-        let keep_mask = candidate.and_then(|c| verdict.as_ref().and_then(|v| v.keep[c].as_ref()));
+        let keep_mask = candidate.and_then(|c| keeps[c].as_ref());
         let stump_mask =
             candidate.and_then(|c| verdict.as_ref().and_then(|v| v.stumps[c].as_ref()));
         let body_owned: Option<StaticMesh> =
@@ -526,10 +589,12 @@ pub(crate) fn paint(
         let stump_mesh: Option<StaticMesh> =
             stump_mask.and_then(|stump| structure::filtered(mesh, stump));
         if body.is_none() && stump_mesh.is_none() {
-            let reason = match candidate.map(|c| verdict.as_ref().map(|v| v.class[c])) {
-                Some(Some(StructureClass::Overhead)) => SkipReason::Overhead,
-                _ => SkipReason::Support,
-            };
+            let reason =
+                match candidate.map(|c| (pocketed(c), verdict.as_ref().map(|v| v.class[c]))) {
+                    Some((true, _)) => SkipReason::FalseWayUp,
+                    Some((false, Some(StructureClass::Overhead))) => SkipReason::Overhead,
+                    _ => SkipReason::Support,
+                };
             demoted.push(skip(r, class, reason));
             continue;
         }
@@ -850,8 +915,20 @@ pub(crate) fn paint(
             transform[2][2] = vertical;
         }
         let render_look = key.look(config);
+        // A clean cut (module notes, "Cut caps"): the part the cut opened
+        // is drawn with its front faces, alpha tested at the usual half.
+        let cut_look = if settings.cut_caps && counts[1] > 0 {
+            stats.capped_references += 1;
+            render::Look {
+                two_sided: false,
+                alpha_cutoff: Some(CUT_ALPHA),
+            }
+        } else {
+            render_look
+        };
         let mut any = false;
         for (part, is_floor) in [(upright, false), (floor, true), (stump_part, false)] {
+            let look = if is_floor { render_look } else { cut_look };
             let Some(at) = part else {
                 continue;
             };
@@ -870,7 +947,7 @@ pub(crate) fn paint(
             pieces.push(Piece {
                 mesh: at,
                 transform,
-                look: render_look,
+                look,
                 bounds,
             });
         }
@@ -1027,6 +1104,9 @@ pub(crate) fn paint(
         }
         stats.structure = Some(v.stats.clone());
     }
+    if let Some(v) = &pocket_verdict {
+        stats.pocket = Some(v.stats.clone());
+    }
 
     // Report the painted references that left.
     for (_, kind) in &demoted {
@@ -1080,6 +1160,7 @@ pub(crate) fn paint(
         .as_ref()
         .filter(|r| !r.is_identity())
         .map(|r| RouteRules::new(r, plane));
+    let exit_stamp = Some(ExitStamp::new(&settings.exit_marks)).filter(|e| !e.is_identity());
     let rules = Rules {
         projection,
         grid: &grid,
@@ -1098,6 +1179,18 @@ pub(crate) fn paint(
         plane,
         flat: flat_ref,
         plate: plate_rules.as_ref(),
+        exits: exit_stamp.as_ref(),
+        cap: settings
+            .cut_caps
+            .then(|| match interior {
+                Some(indoors) => Some(
+                    settings
+                        .ceiling_cut_z
+                        .map_or(indoors.cut_height, |c| c.min(indoors.cut_height)),
+                ),
+                None => settings.ceiling_cut_z,
+            })
+            .flatten(),
     };
     let palette = inputs.map.capped(LAST_STATIC_INDEX)?;
     let dither = Dither::Ordered {
@@ -1426,6 +1519,10 @@ struct Rules<'a> {
     flat: Option<&'a FloorReference>,
     /// The authoritative floorplate.
     plate: Option<&'a PlateRules>,
+    /// Exit grids stamped into the floor.
+    exits: Option<&'a ExitStamp>,
+    /// Cut caps: the cut's height above the floor.
+    cap: Option<f32>,
 }
 
 /// The floorplate's tables (module notes, "Floorplate").
@@ -1716,6 +1813,7 @@ impl Rules<'_> {
             under: self.under.then(|| vec![0; n * 4]),
         };
         let mut surfaces = vec![Surface::WALL; n];
+        let mut heights = vec![f32::NAN; n];
         let cover = self.cover_of(self.walk, [x, y, w, h]);
         let corridor_cover = self
             .route
@@ -1837,6 +1935,7 @@ impl Rules<'_> {
                     stats.snapped_pixels += 1;
                 }
                 out.depth[at] = (group + 1) as u16;
+                heights[at] = height;
                 surfaces[at] = if use_floor {
                     Surface::structure(1.0)
                 } else {
@@ -1869,6 +1968,37 @@ impl Rules<'_> {
         }
         stats.route_toned_pixels += toned;
         self.lighting.apply_with(&mut out.rgba, |k| surfaces[k]);
+        // Cut caps: a light lip along the top edge of every upright surface
+        // ending at the cut, two pixels deep.
+        if let Some(cut) = self.cap {
+            let wu = w as usize;
+            let mut lip = vec![false; n];
+            for j in 0..h as usize {
+                for i in 0..wu {
+                    let at = j * wu + i;
+                    let here = heights[at];
+                    if !(here.is_finite() && (here - cut).abs() <= CAP_BAND) {
+                        continue;
+                    }
+                    let above = if j > 0 { heights[at - wu] } else { f32::NAN };
+                    if !above.is_finite() || above < here - CAP_STEP {
+                        lip[at] = true;
+                        if j + 1 < h as usize && heights[at + wu].is_finite() {
+                            lip[at + wu] = true;
+                        }
+                    }
+                }
+            }
+            for (k, l) in lip.iter().enumerate() {
+                if *l && out.rgba[k * 4 + 3] != 0 {
+                    for c in 0..3 {
+                        let v = f32::from(out.rgba[k * 4 + c]);
+                        out.rgba[k * 4 + c] = (v + (255.0 - v) * CAP_LIFT).round() as u8;
+                    }
+                    stats.cap_pixels += 1;
+                }
+            }
+        }
         if let Some(buffer) = &mut out.under {
             self.lighting.apply(buffer, Surface::FLOOR);
         }
@@ -1891,6 +2021,30 @@ impl Rules<'_> {
                     {
                         let rgb = [0, 1, 2].map(|k| buffer[at * 4 + k]);
                         if let Some(c) = plate.shade.apply_rgb(rgb, q) {
+                            buffer[at * 4..at * 4 + 3].copy_from_slice(&c);
+                        }
+                    }
+                }
+            }
+        }
+        // Exit grids, last: no kerb or threshold frame paints over them.
+        if let Some(stamp) = self.exits {
+            for j in 0..h as usize {
+                for i in 0..w as usize {
+                    let at = j * w as usize + i;
+                    let point = [(x + i as i64) as i32, (y + j as i64) as i32];
+                    if out.rgba[at * 4 + 3] != 0 && surfaces[at].floor {
+                        let rgb = [0, 1, 2].map(|k| out.rgba[at * 4 + k]);
+                        if let Some(c) = stamp.apply_rgb(rgb, point) {
+                            out.rgba[at * 4..at * 4 + 3].copy_from_slice(&c);
+                            stats.exit_pixels += 1;
+                        }
+                    }
+                    if let Some(buffer) = &mut out.under
+                        && buffer[at * 4 + 3] != 0
+                    {
+                        let rgb = [0, 1, 2].map(|k| buffer[at * 4 + k]);
+                        if let Some(c) = stamp.apply_rgb(rgb, point) {
                             buffer[at * 4..at * 4 + 3].copy_from_slice(&c);
                         }
                     }
@@ -1935,6 +2089,8 @@ pub(crate) mod rules {
             plane: &plane,
             flat: None,
             plate: None,
+            exits: None,
+            cap: None,
         };
         let (own, _) = rules.ground_hex(st)?;
         Some(rules.group(own, st))

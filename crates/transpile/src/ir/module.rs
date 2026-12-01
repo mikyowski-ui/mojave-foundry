@@ -274,7 +274,11 @@ pub struct SimSlice {
     pub walkable: BTreeMap<String, Vec<WalkMask>>,
     /// Hexes of the slice's teleport doors by destination map, for
     /// presence copies that leave while watched (spec 7.6), by map stem:
-    /// `(door reference, hex, destination map stem)`. May be empty.
+    /// `(door reference, hex, destination map stem)`. May be empty. A
+    /// town-map hub's exit is listed with the door key
+    /// `hub:<crossing label or door reference>` (`packages::HUB_EXIT_PREFIX`)
+    /// and the map it crosses to, one entry per grid hex: a package whose
+    /// place is on that map ends there (`packages` notes, "Hubs").
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exits: BTreeMap<String, Vec<(FormKey, HexAt, String)>>,
 }

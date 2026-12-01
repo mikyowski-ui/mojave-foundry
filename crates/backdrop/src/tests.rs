@@ -260,7 +260,8 @@ fn written_elevations_read_back_as_composed() {
         index.elevations[1].planes,
         PlaneBits {
             depth: true,
-            fade: true
+            fade: true,
+            under: false
         }
     );
     assert_eq!(
@@ -670,7 +671,7 @@ fn the_under_floor_plane_is_composed_under_upright_pixels_and_written_only_on_re
     assert_eq!(off_report.elevations[0].under_floor_bytes, 0);
     assert!(off_report.to_markdown().contains("not written"));
     assert!(!today_report.to_markdown().contains("under-floor"));
-    // On: plane bit 3, read back with emit's own decoder.
+    // On: plane bit 3, read back with the engine's own parser.
     let on_options = Options {
         underfloor_plane: true,
         ..Options::default()
@@ -681,21 +682,15 @@ fn the_under_floor_plane_is_composed_under_upright_pixels_and_written_only_on_re
     assert_eq!(e.under_floor_written_pixels, 600);
     assert!(e.under_floor_bytes > 0);
     let files = on.files();
-    assert!(BackdropIndex::parse(&files["maps/room.bkd"]).is_err());
-    let read = emit::backdrop::parse_index(&files["maps/room.bkd"]).unwrap();
-    assert_eq!(read.under_floor, vec![0]);
-    let record = read.index.elevation(0).unwrap();
+    let index = BackdropIndex::parse(&files["maps/room.bkd"]).unwrap();
+    let record = index.elevation(0).unwrap();
+    assert!(record.planes.under);
     let mut seen = 0;
     for row in 0..record.chunks[1] {
         for column in 0..record.chunks[0] {
             if let Some(bytes) = files.get(&chunk_path("room", 0, column, row)) {
-                let chunk = emit::backdrop::parse_chunk(bytes, &read, 0).unwrap();
-                seen += chunk
-                    .under_floor
-                    .unwrap()
-                    .iter()
-                    .filter(|u| **u == 33)
-                    .count();
+                let chunk = BackdropChunk::parse(bytes, &index, 0).unwrap();
+                seen += chunk.under.unwrap().iter().filter(|u| **u == 33).count();
             }
         }
     }

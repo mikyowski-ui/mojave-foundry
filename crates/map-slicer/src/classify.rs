@@ -231,6 +231,13 @@ pub enum SkipReason {
     /// upper deck assembly ([`crate::StructureFilter`]), every part of the
     /// reference.
     Support,
+    /// Target B's pocket rule: a ramp, stair, inclined walkway or upper
+    /// deck leading to a level the pocket does not hold
+    /// ([`crate::Pocket`]), every part of the reference.
+    FalseWayUp,
+    /// Target B's exit door rule: the visible twin of a bare exit door,
+    /// drawn as that door's sprite instead ([`crate::doors`]).
+    DoorTwin,
 }
 
 /// The share of a mesh's triangle area whose material is alpha-tested or
@@ -290,6 +297,8 @@ impl SkipReason {
             SkipReason::Wire => "wire prop",
             SkipReason::Overhead => "overhead structure",
             SkipReason::Support => "deck support",
+            SkipReason::FalseWayUp => "way up out of the pocket",
+            SkipReason::DoorTwin => "drawn as its exit door",
             SkipReason::TreeFormat => "tree format not converted",
             SkipReason::DecorativeItem => "decorative item",
         }

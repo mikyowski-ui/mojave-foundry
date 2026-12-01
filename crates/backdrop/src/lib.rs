@@ -62,12 +62,12 @@
 //! everywhere else, since under a floor pixel it is the floor itself and
 //! the dimmed context from below is floor too. Zeros compress to nothing.
 //!
-//! With [`Options::underfloor_plane`] (an engine that reads plane bit 3,
-//! `docs/vault-engine-briefs/backdrop-underfloor-plane.md`) the writer
-//! ships it as plane bit 3, keeping only the pixels under faded paint.
-//! Without it (the default, and the pinned engine) nothing of it is
-//! written and every byte is as before, but [`compose`] still returns it,
-//! so the caller can cut fallback floor tiles from it.
+//! With [`Options::underfloor_plane`] (the engine reads plane bit 3 since
+//! Engine Wave 2A.5, SPEC-022 section 3.17.10) the writer ships it as
+//! plane bit 3, keeping only the pixels under faded paint. Without it (the
+//! option's default here; the converter's backdrop profile turns it on)
+//! nothing of it is written and every byte is as before, but [`compose`]
+//! still returns it, so the caller can cut fallback floor tiles from it.
 //!
 //! # Placement: map screen space to the `.bkd` record
 //!
@@ -251,11 +251,10 @@ pub struct Options {
     /// The cool shift of lower-elevation context, 0 to 1.
     pub lower_cool: f32,
     /// Write each elevation's composed under-floor plane as plane bit 3
-    /// (`emit::backdrop::WriteOptions::underfloor_plane`). **Requires an
-    /// engine that reads plane bit 3 (Engine Wave 2A.5); the pinned engine
-    /// refuses the file.** Default off: [`compose`] still composes the
-    /// under-floor plane ([`Composed::under_floor`]) and nothing of it is
-    /// written.
+    /// (`emit::backdrop::WriteOptions::underfloor_plane`; the engine reads
+    /// it since Engine Wave 2A.5). Default off: [`compose`] still composes
+    /// the under-floor plane ([`Composed::under_floor`]) and nothing of it
+    /// is written.
     pub underfloor_plane: bool,
 }
 

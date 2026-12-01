@@ -586,7 +586,26 @@ pub fn slice_with(
     let plane =
         Plane::new(projection, window.x_west, window.y_north).ok_or(SliceError::Projection)?;
     let tile_units = projection.tile_units();
+    // Target B's exit door rule (the `doors` module), before anything.
+    let twins = config
+        .backdrop
+        .as_ref()
+        .filter(|s| s.exit_door_twins)
+        .map(|_| {
+            crate::doors::adopt_twins(references, assets, projection, config.landmark_piece_max)
+        });
+    let references = twins
+        .as_ref()
+        .map_or(references, |(adjusted, _, _)| adjusted);
     let mut prepared = prepare(assets, references, tile_units, config);
+    if let Some((_, drop, _)) = &twins {
+        for (k, r) in prepared.refs.iter().enumerate() {
+            if drop.binary_search(&r.form.to_string()).is_ok() {
+                prepared.classes[k] = Class::Skip(SkipReason::DoorTwin);
+                prepared.plain[k] = Class::Skip(SkipReason::DoorTwin);
+            }
+        }
+    }
     prepared.declutter(&plane, projection, window, config);
     if let Some(settings) = &config.backdrop {
         // Target B (the `backdrop` module): the interactive references are
@@ -613,6 +632,9 @@ pub fn slice_with(
             settings,
             &mut done.sliced,
         )?;
+        if let (Some((_, _, list)), Some(b)) = (twins, done.sliced.backdrop.as_mut()) {
+            b.stats.door_twins = list;
+        }
         done.sliced.report.check()?;
         return Ok(done.sliced);
     }

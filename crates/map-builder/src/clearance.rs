@@ -79,9 +79,24 @@ pub(crate) fn elevation_keep_clear(elevation: &ElevationPlan) -> BTreeSet<i32> {
         elevation
             .links
             .iter()
-            .map(|link| (link.kind, link.grid.as_slice())),
+            .map(|link| (link.kind, link.grid.as_slice()))
+            .chain(
+                elevation
+                    .town_exits
+                    .iter()
+                    .map(|t| (town_kind(t.kind), t.grid.as_slice())),
+            ),
         elevation.arrivals.iter().map(|(hex, _)| *hex),
     )
+}
+
+/// The keep-clear radius a town-map exit takes: a crossing's a stair's,
+/// a door's or a portal's a door's.
+pub(crate) fn town_kind(kind: crate::hub::TownExitKind) -> LinkKind {
+    match kind {
+        crate::hub::TownExitKind::Crossing => LinkKind::Stairs,
+        _ => LinkKind::Door,
+    }
 }
 
 /// Whether a placement is moved off the set: ground items, and containers

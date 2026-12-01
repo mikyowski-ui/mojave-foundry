@@ -12,7 +12,7 @@ use super::asm::Proc;
 use super::generator::{Gen, Section, locals};
 use super::words::{self as hw};
 use crate::ir::{
-    Anchor, Event, PackageEvent, Place, RunSlot, RunTarget, Runner, Schedule, SimId, Stmt,
+    Anchor, Event, HexAt, PackageEvent, Place, RunSlot, RunTarget, Runner, Schedule, SimId, Stmt,
 };
 use crate::lowered::Outcome;
 
@@ -432,6 +432,120 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// `L_FLAGS` with `mask` set (`on`) or cleared.
+    fn flag_bit(&mut self, p: &mut Proc, mask: i32, on: bool) {
+        self.set_local_with(p, locals::FLAGS, |_, p| {
+            p.push_i(locals::FLAGS as i32);
+            p.host(hw::LOCAL_VAR);
+            if on {
+                p.push_i(mask);
+                p.binary("bor");
+            } else {
+                p.push_i(!mask);
+                p.binary("band");
+            }
+        });
+    }
+
+    /// Jumps to `label` unless `L_FLAGS` has `mask` (`set`) or lacks it.
+    fn unless_flag(p: &mut Proc, mask: i32, set: bool, label: &str) {
+        p.branch_false(label, |p| {
+            p.push_i(locals::FLAGS as i32);
+            p.host(hw::LOCAL_VAR);
+            p.push_i(mask);
+            p.binary("band");
+            if !set {
+                p.unary("not");
+            }
+        });
+    }
+
+    /// `set_obj_visibility(self, hidden)`.
+    fn visibility(p: &mut Proc, hidden: bool) {
+        p.host(hw::SELF_OBJ);
+        p.push_i(i32::from(hidden));
+        p.host(hw::SET_OBJ_VISIBILITY);
+    }
+
+    /// `move_to(self, hex, elevation)`.
+    fn move_self(p: &mut Proc, at: HexAt) {
+        p.host(hw::SELF_OBJ);
+        p.push_i(at.hex as i32);
+        p.push_i(i32::from(at.elevation));
+        p.host_stmt(hw::MOVE_TO);
+    }
+
+    /// A hub exit place on the home map (`packages` notes, "Hubs"): unless
+    /// already away, walks to the exit; within the place's radius of it,
+    /// hides and is away.
+    fn exit_behaviour(&mut self, p: &mut Proc, slot: &RunSlot, place: &Place) {
+        let Anchor::Hex(at) = place.anchor else {
+            return;
+        };
+        let done = p.label();
+        Self::unless_flag(p, locals::AWAY, false, &done);
+        let goal = p.temp();
+        p.push_i(at.hex as i32);
+        p.store_local(goal);
+        let walk = p.label();
+        p.branch_false(&walk, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::TILE_NUM);
+            p.fetch_local(goal);
+            p.host(hw::TILE_DISTANCE);
+            p.push_i(place.radius as i32);
+            p.binary("le");
+        });
+        Self::visibility(p, true);
+        self.flag_bit(p, locals::AWAY, true);
+        p.jump(&done);
+        p.place(&walk);
+        Self::walk_to(p, goal, i32::from(slot.run));
+        p.place(&done);
+    }
+
+    /// A presence copy's arrival from a hub exit: unless shown already,
+    /// moves to the arrival hex and shows itself.
+    fn arrive(&mut self, p: &mut Proc, at: HexAt) {
+        let done = p.label();
+        Self::unless_flag(p, locals::HERE, false, &done);
+        Self::move_self(p, at);
+        Self::visibility(p, false);
+        self.flag_bit(p, locals::HERE, true);
+        p.place(&done);
+    }
+
+    /// When `slot` stops being selected: back from a hub exit (shown on
+    /// it again), or a copy gone again (hidden), on the current map.
+    fn leave(&mut self, p: &mut Proc, slot: &RunSlot) {
+        for place in &slot.places {
+            if place.exit_to.is_none() && place.arrive.is_none() {
+                continue;
+            }
+            let Some(map) = self.ctx.numbers.map_number(&place.map) else {
+                continue;
+            };
+            let skip = p.label();
+            p.branch_false(&skip, |p| {
+                p.host(hw::CUR_MAP_INDEX);
+                p.push_i(map as i32);
+                p.binary("eq");
+            });
+            if let (Some(_), Anchor::Hex(at)) = (&place.exit_to, &place.anchor) {
+                let at = *at;
+                Self::unless_flag(p, locals::AWAY, true, &skip);
+                Self::move_self(p, at);
+                Self::visibility(p, false);
+                self.flag_bit(p, locals::AWAY, false);
+            } else if place.arrive.is_some() {
+                Self::unless_flag(p, locals::HERE, true, &skip);
+                Self::visibility(p, true);
+                self.flag_bit(p, locals::HERE, false);
+            }
+            p.place(&skip);
+        }
+    }
+
     fn follow(&mut self, p: &mut Proc, target: &Option<RunTarget>) {
         let t = p.temp();
         match target {
@@ -486,7 +600,14 @@ impl Gen<'_, '_> {
                 p.push_i(map as i32);
                 p.binary("eq");
             });
-            self.place_behaviour(p, slot, place);
+            if place.exit_to.is_some() {
+                self.exit_behaviour(p, slot, place);
+            } else {
+                if let Some(at) = place.arrive {
+                    self.arrive(p, at);
+                }
+                self.place_behaviour(p, slot, place);
+            }
             p.place(&skip);
         }
     }
@@ -564,6 +685,7 @@ impl Gen<'_, '_> {
             |g, p, slot| {
                 g.package_event(p, &slot.package, PackageEvent::End);
                 g.package_event(p, &slot.package, PackageEvent::Change);
+                g.leave(p, slot);
             },
         );
         self.set_local_with(&mut p, locals::PKG, |_, p| p.fetch_local(selected));

@@ -310,7 +310,7 @@ fn exit_object(
     hex: i32,
     elevation: u8,
     flags: BasicFlags,
-    map: u32,
+    map: i32,
     to: i32,
     to_elevation: u8,
     facing: u8,
@@ -319,7 +319,7 @@ fn exit_object(
     object.state = ObjectState::Other {
         word: 0,
         detail: ObjectDetail::ExitGrid {
-            map: map as i32,
+            map,
             hex: to,
             elevation: i32::from(to_elevation),
             orientation: i32::from(facing),
@@ -527,6 +527,15 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         plan::validate_map(map, input, !single)?;
     }
     crate::links::validate_stairs(&input.stairs, &input.maps)?;
+    if let Some(map) = input.maps.iter().find(|m| m.options.hub.is_some())
+        && (!options.link_doors || options.isolated)
+    {
+        return Err(BuildError::Input(format!(
+            "map {} is part of a town-map hub, which needs LayerOptions::link_doors (and no \
+             isolated layer)",
+            map.map_name
+        )));
+    }
     if options.isolated && !input.stairs.is_empty() {
         return Err(BuildError::Input(
             "an isolated layer holds no exit grid, so it takes no stairs".into(),
@@ -907,7 +916,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     let any_grid = plans.iter().any(|p| {
         p.elevations
             .iter()
-            .any(|e| !e.door_exits.is_empty() || !e.links.is_empty())
+            .any(|e| !e.door_exits.is_empty() || !e.links.is_empty() || !e.town_exits.is_empty())
     });
     if any_grid {
         new_labels
@@ -1608,7 +1617,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                                 *hex,
                                 level,
                                 exit_flags,
-                                number,
+                                number as i32,
                                 STUB_ENTRY,
                                 0,
                                 0,
@@ -1626,10 +1635,30 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                                 *hex,
                                 level,
                                 exit_flags,
-                                plans[dm].number,
+                                plans[dm].number as i32,
                                 to,
                                 de,
                                 facing,
+                            ));
+                        }
+                    }
+                }
+                // Town-map exits (crate::hub): map -1; the engine keeps
+                // the chosen entrance's own hex, so the grid names this
+                // map's entrance.
+                for town in &elevation.town_exits {
+                    for hex in &town.grid {
+                        if placed_grids.insert(*hex) {
+                            objects.push(exit_object(
+                                take_id(),
+                                exit_fid,
+                                *hex,
+                                level,
+                                exit_flags,
+                                crate::hub::TOWN_MAP,
+                                plan.entrance_hex().unwrap_or(0),
+                                plan.entrance_elevation as u8,
+                                0,
                             ));
                         }
                     }
@@ -2013,6 +2042,15 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             .district
             .as_ref()
             .map(|d| district_report(&plans, m, d));
+        let hub = plan
+            .input
+            .options
+            .hub
+            .as_ref()
+            .map(|h| hub_built(plan, m, h, &object_refs));
+        if let Some(h) = &plan.input.options.hub {
+            builder.set_lookup(&map_file, &h.label);
+        }
         built_maps.push(BuiltMap {
             file: format!("maps/{map_file}"),
             number: plan.number,
@@ -2027,6 +2065,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             district,
             backdrop,
             routes: plan.routes.clone(),
+            hub,
         });
     }
 
@@ -2059,7 +2098,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 hex,
                 0,
                 exit_flags,
-                plan.number,
+                plan.number as i32,
                 first.return_hex,
                 stub.elevation as u8,
                 first.return_orientation,
@@ -2292,6 +2331,129 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         links,
         loot: loot.map(|l| l.report),
     })
+}
+
+/// What a hub map's build made of its [`crate::hub::HubMapBuild`].
+fn hub_built(
+    plan: &plan::MapPlan,
+    index: usize,
+    hub: &crate::hub::HubMapBuild,
+    objects: &[ObjectRef],
+) -> crate::hub::HubBuilt {
+    use crate::hub::{ContentReach, HubBuilt, TownExitReport};
+    let e = plan.entrance_elevation;
+    let entrance = plan.entrance_hex().map(|hex| {
+        let facing = hub
+            .entrance_toward
+            .and_then(|p| plan.frame.hex_of_source(f64::from(p[0]), f64::from(p[1])))
+            .filter(|t| *t != hex)
+            .map_or(0, |t| crate::exits::orientation_towards(hex, t));
+        (e as u8, hex, facing)
+    });
+    let mut town_exits = Vec::new();
+    let mut notes = Vec::new();
+    for (k, elevation) in plan.elevations.iter().enumerate() {
+        for t in &elevation.town_exits {
+            let leads_to = match t.kind {
+                crate::hub::TownExitKind::Crossing => hub
+                    .patches
+                    .iter()
+                    .find(|p| p.label == t.from)
+                    .map(|p| p.leads_to.clone())
+                    .unwrap_or_default(),
+                _ => hub.door_leads.get(&t.from).cloned().unwrap_or_default(),
+            };
+            town_exits.push(TownExitReport {
+                kind: t.kind,
+                from: t.from.clone(),
+                elevation: k as u8,
+                door_hex: t.door_hex,
+                grid_hexes: t.grid.clone(),
+                leads_to,
+            });
+        }
+        for s in &elevation.skipped {
+            if s.reason.contains("town-map exit") {
+                notes.push(format!("{}: {}", s.door, s.reason));
+            }
+        }
+    }
+    for p in &hub.portals {
+        if !objects.iter().any(|o| o.reference == p.reference) {
+            notes.push(format!(
+                "way out {}: no object on this map (its exit grids stand at its source position)",
+                p.reference
+            ));
+        }
+    }
+    // From the entrance, through the links that land on the same map and
+    // elevation (a ladder up to a perch) as a walker takes them.
+    let reach: Vec<Vec<bool>> = plan
+        .elevations
+        .iter()
+        .enumerate()
+        .map(|(k, elevation)| match entrance {
+            Some((_, hex, _)) if k == e => {
+                let grids = elevation.grid_hexes();
+                let mut reached = crate::hub::walk_reach(&elevation.walkable, &grids, hex);
+                let mut seeded: BTreeSet<i32> = BTreeSet::from([hex]);
+                loop {
+                    let next: Vec<i32> = elevation
+                        .links
+                        .iter()
+                        .filter(|l| l.to.0 == index && usize::from(l.to.1) == k)
+                        .filter(|l| l.grid.iter().any(|g| reached[*g as usize]))
+                        .map(|l| l.to.2)
+                        .filter(|h| !seeded.contains(h))
+                        .collect();
+                    if next.is_empty() {
+                        break;
+                    }
+                    for h in next {
+                        seeded.insert(h);
+                        let more = crate::hub::walk_reach(&elevation.walkable, &grids, h);
+                        for (r, m) in reached.iter_mut().zip(more) {
+                            *r |= m;
+                        }
+                    }
+                }
+                reached
+            }
+            _ => vec![false; crate::walk::HEXES],
+        })
+        .collect();
+    let content = hub
+        .content
+        .iter()
+        .map(|reference| {
+            let at = objects
+                .iter()
+                .find(|o| o.reference == *reference)
+                .map(|o| (o.elevation, o.hex));
+            let reached = at.is_some_and(|(k, hex)| {
+                reach.get(usize::from(k)).is_some_and(|r| {
+                    std::iter::once(hex)
+                        .chain(crate::walk::neighbours(hex))
+                        .any(|h| r.get(h as usize).copied().unwrap_or(false))
+                })
+            });
+            ContentReach {
+                reference: reference.clone(),
+                at,
+                reached,
+            }
+        })
+        .collect();
+    HubBuilt {
+        hub: hub.hub.clone(),
+        label: hub.label.clone(),
+        pocket: hub.pocket.as_ref().map(|p| p.level),
+        town_exits,
+        entrance,
+        notes,
+        dropped: plan.hub_dropped.clone(),
+        content,
+    }
 }
 
 /// Target B: the interactive references the approach pass left without a

@@ -1,23 +1,21 @@
-//! `emit::backdrop`'s opt-in under-floor colour plane (plane bit 3,
-//! `docs/vault-engine-briefs/backdrop-underfloor-plane.md`): the brief's
-//! exact-byte vectors, this crate's own decoder (the pinned engine refuses
-//! bit 3), and that without the option every byte is today's. Synthetic
+//! `emit::backdrop`'s under-floor colour plane (plane bit 3, SPEC-022
+//! section 3.17.10 at the pin): the spec's exact-byte vectors written by
+//! this crate and read by the engine's own parser, and that without the
+//! option every byte is that of a backdrop without the plane. Synthetic
 //! planes and a synthetic palette only.
 
-use emit::backdrop::{
-    ElevationPlanes, ReadIndex, UNDER_FLOOR_BIT, WriteOptions, chunk_bytes, index_bytes,
-    parse_chunk, parse_index, write, write_with,
-};
+use emit::backdrop::{ElevationPlanes, WriteOptions, chunk_bytes, write, write_with};
 use emit::{EmitError, ModLayer};
 use vault_formats::backdrop::{
     BackdropChunk, BackdropElevation, BackdropIndex, COMPRESSION_STORED, Planes, Suppression,
     chunk_path,
 };
 
-/// The brief's vector index: one elevation (0), stored chunks, S = 64,
-/// palette hash `0123456789ABCDEF`, a 4 by 1 image at origin hex 20100 with
-/// origin pixel (0, 0), colour, depth and fade planes, no suppression.
-fn vector_index() -> BackdropIndex {
+/// The vector index: one elevation (0), stored chunks, S = 64, palette
+/// hash `0123456789ABCDEF`, a 4 by 1 image at origin hex 20100 with origin
+/// pixel (0, 0), colour, depth and fade planes (and the under-floor plane
+/// with `under`), no suppression.
+fn vector_index(under: bool) -> BackdropIndex {
     BackdropIndex {
         version: 1,
         chunk_size: 64,
@@ -28,6 +26,7 @@ fn vector_index() -> BackdropIndex {
             planes: Planes {
                 depth: true,
                 fade: true,
+                under,
             },
             origin_hex: 20100,
             origin_px: [0, 0],
@@ -39,21 +38,22 @@ fn vector_index() -> BackdropIndex {
     }
 }
 
+/// The under-floor plane of the vector: nothing under the floor pixels,
+/// index 5 under the two faded wall pixels.
+const VECTOR_UNDER: [u8; 4] = [0, 0, 5, 5];
+
 /// The vector chunk: colour `07 07 07 07`, depth `0 0 20509 20509`, fade
-/// on pixels 2 and 3.
-fn vector_chunk() -> BackdropChunk {
+/// on pixels 2 and 3, and the under-floor plane with `under`.
+fn vector_chunk(under: bool) -> BackdropChunk {
     BackdropChunk {
         origin: [0, 0],
         size: [4, 1],
         colour: vec![7, 7, 7, 7],
         depth: Some(vec![0, 0, 0x501D, 0x501D]),
         fade: Some(vec![0x30]),
+        under: under.then(|| VECTOR_UNDER.to_vec()),
     }
 }
-
-/// The under-floor plane of the vector: nothing under the floor pixels,
-/// index 5 under the two faded wall pixels.
-const VECTOR_UNDER: [u8; 4] = [0, 0, 5, 5];
 
 #[rustfmt::skip]
 const VECTOR_BKD: [u8; 57] = [
@@ -79,91 +79,77 @@ const VECTOR_BKC: [u8; 33] = [
 ];
 
 #[test]
-fn the_brief_vectors_are_the_bytes_written_and_read() {
-    let index = vector_index();
-    let bkd = index_bytes(&index, &[0]);
-    assert_eq!(bkd, VECTOR_BKD);
-    let bkc = chunk_bytes(&vector_chunk(), &index, 0, 0, 0, Some(&VECTOR_UNDER));
+fn the_vectors_are_the_bytes_written_and_the_engine_reads_them() {
+    let index = vector_index(true);
+    assert_eq!(index.to_bytes(), VECTOR_BKD);
+    let bkc = chunk_bytes(&vector_chunk(true), &index, 0, 0, 0);
     assert_eq!(bkc, VECTOR_BKC);
-
-    let read = parse_index(&VECTOR_BKD).unwrap();
+    assert_eq!(BackdropIndex::parse(&VECTOR_BKD).unwrap(), index);
     assert_eq!(
-        read,
-        ReadIndex {
-            index: index.clone(),
-            under_floor: vec![0]
-        }
+        BackdropChunk::parse(&VECTOR_BKC, &index, 0).unwrap(),
+        vector_chunk(true)
     );
-    let chunk = parse_chunk(&VECTOR_BKC, &read, 0).unwrap();
-    assert_eq!(chunk.chunk, vector_chunk());
-    assert_eq!(chunk.under_floor.as_deref(), Some(&VECTOR_UNDER[..]));
-
-    // The pinned engine refuses both files: plane bit 3 is unknown to it.
-    assert!(BackdropIndex::parse(&VECTOR_BKD).is_err());
-    let plain_index = BackdropIndex::parse(&index.to_bytes()).unwrap();
-    assert!(BackdropChunk::parse(&VECTOR_BKC, &plain_index, 0).is_err());
 }
 
 #[test]
-fn without_bit_3_the_vectors_are_the_engine_s_own_bytes() {
-    let index = vector_index();
-    let bkd = index_bytes(&index, &[]);
-    assert_eq!(bkd, index.to_bytes());
+fn without_bit_3_the_vectors_are_the_plain_bytes() {
+    let index = vector_index(false);
+    let bkd = index.to_bytes();
     let mut want = VECTOR_BKD;
     want[25] = 0x07;
     assert_eq!(bkd, want);
-    let bkc = chunk_bytes(&vector_chunk(), &index, 0, 0, 0, None);
-    assert_eq!(bkc, vector_chunk().to_bytes(&index, 0, 0, 0));
+    let bkc = chunk_bytes(&vector_chunk(false), &index, 0, 0, 0);
+    assert_eq!(bkc, vector_chunk(false).to_bytes(&index, 0, 0, 0));
     assert_eq!(bkc.len(), 29);
     assert_eq!(bkc[7], 0x07);
     assert_eq!(&bkc[12..16], &[0, 0, 0, 0x0D]);
     assert_eq!(&bkc[16..], &VECTOR_BKC[16..29]);
-    // Our decoder reads them exactly as the engine does.
-    let read = parse_index(&bkd).unwrap();
-    assert!(read.under_floor.is_empty());
-    let chunk = parse_chunk(&bkc, &read, 0).unwrap();
-    assert_eq!(chunk.chunk, vector_chunk());
-    assert_eq!(chunk.under_floor, None);
+    assert_eq!(
+        BackdropChunk::parse(&bkc, &index, 0).unwrap(),
+        vector_chunk(false)
+    );
 }
 
 #[test]
-fn malformed_under_floor_files_are_refused() {
-    let read = parse_index(&VECTOR_BKD).unwrap();
+fn malformed_under_floor_files_are_refused_by_the_engine() {
+    let index = vector_index(true);
     // One under-floor byte short, and the declared length one short.
     let mut short = VECTOR_BKC.to_vec();
     short.pop();
-    assert!(parse_chunk(&short, &read, 0).is_err());
+    assert!(BackdropChunk::parse(&short, &index, 0).is_err());
     short[15] = 0x10;
-    assert!(parse_chunk(&short, &read, 0).is_err());
+    assert!(BackdropChunk::parse(&short, &index, 0).is_err());
     // A byte after the payload.
     let mut long = VECTOR_BKC.to_vec();
     long.push(0);
-    assert!(parse_chunk(&long, &read, 0).is_err());
+    assert!(BackdropChunk::parse(&long, &index, 0).is_err());
     // The record has bit 3, the chunk header does not (and the reverse).
     let mut clear = VECTOR_BKC.to_vec();
     clear[7] = 0x07;
-    assert!(parse_chunk(&clear, &read, 0).is_err());
-    let plain = parse_index(&index_bytes(&vector_index(), &[])).unwrap();
-    assert!(parse_chunk(&VECTOR_BKC, &plain, 0).is_err());
+    assert!(BackdropChunk::parse(&clear, &index, 0).is_err());
+    assert!(BackdropChunk::parse(&VECTOR_BKC, &vector_index(false), 0).is_err());
     // Bit 3 does not excuse a clear colour bit or an unknown bit 4.
     let mut no_colour = VECTOR_BKD;
     no_colour[25] = 0x0E;
-    assert!(parse_index(&no_colour).is_err());
+    assert!(BackdropIndex::parse(&no_colour).is_err());
     let mut bit4 = VECTOR_BKD;
     bit4[25] = 0x1F;
-    assert!(parse_index(&bit4).is_err());
-    // The zlib framing: a stream that ends early.
-    let mut zlib = vector_index();
+    assert!(BackdropIndex::parse(&bit4).is_err());
+    // The zlib framing of this crate's encoder: read back, and a stream
+    // that ends early is refused.
+    let mut zlib = vector_index(true);
     zlib.compression = 1;
-    let read = parse_index(&index_bytes(&zlib, &[0])).unwrap();
-    let good = chunk_bytes(&vector_chunk(), &zlib, 0, 0, 0, Some(&VECTOR_UNDER));
+    let good = chunk_bytes(&vector_chunk(true), &zlib, 0, 0, 0);
     assert_eq!(
-        parse_chunk(&good, &read, 0).unwrap().under_floor.as_deref(),
+        BackdropChunk::parse(&good, &zlib, 0)
+            .unwrap()
+            .under
+            .as_deref(),
         Some(&VECTOR_UNDER[..])
     );
     let mut cut = good.clone();
     cut.truncate(good.len() - 2);
-    assert!(parse_chunk(&cut, &read, 0).is_err());
+    assert!(BackdropChunk::parse(&cut, &zlib, 0).is_err());
 }
 
 /// A valid 0x8300-byte palette file from arithmetic alone.
@@ -277,9 +263,9 @@ fn the_plane_is_written_under_faded_pixels_only_and_reads_back() {
     assert!(e.under_floor);
     assert_eq!(e.under_floor_pixels, 140 * 40);
     let files = l.files();
-    let read = parse_index(&files["maps/m.bkd"]).unwrap();
-    assert_eq!(read.under_floor, vec![0]);
-    let record = read.index.elevation(0).unwrap().clone();
+    let index = BackdropIndex::parse(&files["maps/m.bkd"]).unwrap();
+    let record = index.elevation(0).unwrap().clone();
+    assert!(record.planes.under);
     let mut under = vec![0u8; 300 * 80];
     let mut decoded = 0u64;
     for row in 0..record.chunks[1] {
@@ -288,14 +274,14 @@ fn the_plane_is_written_under_faded_pixels_only_and_reads_back() {
                 continue;
             }
             let bytes = &files[&chunk_path("m", 0, column, row)];
-            assert_eq!(bytes[7], 0x07 | UNDER_FLOOR_BIT);
-            let chunk = parse_chunk(bytes, &read, 0).unwrap();
-            let plane = chunk.under_floor.unwrap();
-            let w = usize::from(chunk.chunk.size[0]);
+            assert_eq!(bytes[7], 0x0F);
+            let chunk = BackdropChunk::parse(bytes, &index, 0).unwrap();
+            let plane = chunk.under.clone().unwrap();
+            let w = usize::from(chunk.size[0]);
             decoded += plane.len() as u64;
             for (k, value) in plane.iter().enumerate() {
-                let x = chunk.chunk.origin[0] as usize + k % w;
-                let y = chunk.chunk.origin[1] as usize + k / w;
+                let x = chunk.origin[0] as usize + k % w;
+                let y = chunk.origin[1] as usize + k / w;
                 under[y * 300 + x] = *value;
             }
         }

@@ -1,0 +1,141 @@
+{
+  "layer": "out/hub-v1/rivet-city-hub",
+  "map": "rivet",
+  "preset": "enhanced",
+  "enhanced": {
+    "viewport_mode": "fixed_640x480",
+    "default_zoom": 1.0,
+    "smooth_camera": false,
+    "roof_peek": "vanilla",
+    "ui_scale": null,
+    "camera_follow": "step"
+  },
+  "steps": [
+    {
+      "name": "new game: Rivet City",
+      "do": "new_game",
+      "wait": 300,
+      "frame": "rv01-start"
+    },
+    {
+      "do": "on_map",
+      "map": "rivet",
+      "hex": "start",
+      "wait": 0
+    },
+    {
+      "name": "walk onto the exit levels 0-1 #1 of rivet",
+      "do": "walk_exit",
+      "from": "levels 0-1 #1",
+      "teleport_if_far": true,
+      "elevation": 0,
+      "wait": 400,
+      "frame": "rv02-town-map"
+    },
+    {
+      "name": "point at the market",
+      "do": "hover_entrance",
+      "label": "Rivet City Market",
+      "wait": 10,
+      "frame": "rv03-hover-market"
+    },
+    {
+      "name": "choose the market",
+      "do": "entrance",
+      "label": "Rivet City Market",
+      "wait": 300
+    },
+    {
+      "do": "on_map",
+      "map": "market",
+      "hex": "entrance",
+      "wait": 0,
+      "frame": "rv04-market"
+    },
+    {
+      "name": "walk onto the exit fallout3.esm:029080 of market",
+      "do": "walk_exit",
+      "from": "fallout3.esm:029080",
+      "teleport_if_far": true,
+      "elevation": 1,
+      "wait": 400
+    },
+    {
+      "name": "choose Rivet City Upper",
+      "do": "entrance",
+      "label": "Rivet City Upper",
+      "wait": 300
+    },
+    {
+      "do": "on_map",
+      "map": "rivet1",
+      "hex": "entrance",
+      "wait": 0,
+      "frame": "rv05-upper"
+    },
+    {
+      "name": "walk onto the exit levels 1-2 #1 of rivet1",
+      "do": "walk_exit",
+      "from": "levels 1-2 #1",
+      "teleport_if_far": true,
+      "elevation": 0,
+      "wait": 400
+    },
+    {
+      "name": "choose Rivet City Top",
+      "do": "entrance",
+      "label": "Rivet City Top",
+      "wait": 300
+    },
+    {
+      "do": "on_map",
+      "map": "rivet2",
+      "hex": "entrance",
+      "wait": 0,
+      "frame": "rv06-top"
+    },
+    {
+      "name": "walk onto the exit levels 1-2 #1 of rivet2",
+      "do": "walk_exit",
+      "from": "levels 1-2 #1",
+      "teleport_if_far": true,
+      "elevation": 0,
+      "wait": 400
+    },
+    {
+      "name": "choose the Broken Bow",
+      "do": "entrance",
+      "label": "Broken Bow",
+      "wait": 300
+    },
+    {
+      "do": "on_map",
+      "map": "brokenbw",
+      "hex": "entrance",
+      "wait": 0,
+      "frame": "rv07-broken-bow"
+    },
+    {
+      "name": "walk onto the exit entrance of brokenbw",
+      "do": "walk_exit",
+      "from": "entrance",
+      "teleport_if_far": true,
+      "elevation": 0,
+      "wait": 400,
+      "frame": "rv07b-town-map-from-broken-bow"
+    },
+    {
+      "name": "choose the Midship Deck",
+      "do": "entrance",
+      "label": "Midship Deck",
+      "wait": 300
+    },
+    {
+      "do": "on_map",
+      "map": "middeck",
+      "hex": "entrance",
+      "wait": 0,
+      "frame": "rv08-midship"
+    }
+  ]
+}

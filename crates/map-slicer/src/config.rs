@@ -369,6 +369,31 @@ pub struct BackdropConfig {
     /// ([`crate::StructureFilter`], the `structure` module). `None` (the
     /// default): every painted reference is kept whole.
     pub structure: Option<crate::StructureFilter>,
+    /// Exit grids stamped into the painted floor
+    /// (`foundry_render::ExitStamp`): each exit hex filled lightly and
+    /// outlined in a dark red-brown in its exact screen outline, adjacent
+    /// ones merged into one bordered patch, on floor pixels (and the
+    /// floor-only plane) after the lighting, the kerbs and the threshold
+    /// frames. The ground image takes the same marks
+    /// (`map_terrain::build_ground_image_with_exits`). Empty (the default):
+    /// nothing changes.
+    pub exit_marks: Vec<foundry_render::ExitMark>,
+    /// A single-level pocket ([`crate::Pocket`], the `structure` module,
+    /// "Pockets"): walk-like geometry that rises from this level's floor
+    /// to a level the map does not hold (ramps, stairs, inclined walkways,
+    /// upper decks' accessible-looking surfaces) is left out. `None` (the
+    /// default): nothing changes.
+    pub pocket: Option<crate::Pocket>,
+    /// The exit door rule ([`crate::doors`]): a teleport door whose own
+    /// model is bare takes the model of the static placed with its
+    /// transform as its sprite when that fits one object, else the static
+    /// stays painted; listed in [`crate::BackdropStats::door_twins`]. Off
+    /// (the default): nothing changes.
+    pub exit_door_twins: bool,
+    /// Cut caps (the `backdrop` module, "Cut caps"): what the ceiling cut
+    /// opens is drawn solid with a light lip at the cut, never a jagged
+    /// dark strip of inner faces. Off (the default): nothing changes.
+    pub cut_caps: bool,
 }
 
 /// A shape [`BackdropConfig::drop_bare_shapes`] leaves out: every texture
@@ -400,6 +425,10 @@ impl Default for BackdropConfig {
             floor_mode: crate::FloorMode::AsBuilt,
             floorplate: None,
             structure: None,
+            exit_marks: Vec::new(),
+            pocket: None,
+            exit_door_twins: false,
+            cut_caps: false,
         }
     }
 }
@@ -432,6 +461,9 @@ impl BackdropConfig {
         }
         if let Some(plate) = &self.floorplate {
             plate.validate()?;
+        }
+        if let Some(pocket) = &self.pocket {
+            pocket.validate()?;
         }
         if let Some(structure) = &self.structure {
             structure.validate()?;

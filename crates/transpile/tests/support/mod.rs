@@ -329,7 +329,14 @@ impl VmHost for World {
                 int(vm, -1)?;
             }
             "add_timer_event" => self.timers.push((obj(2), call.int(1), call.int(0))),
-            "critter_heal" | "move_to" | "create_object_sid" => int(vm, 0)?,
+            "move_to" => {
+                if let Some(o) = self.objects.get_mut(&obj(2)) {
+                    o.hex = call.int(1);
+                    o.elevation = call.int(0);
+                }
+                int(vm, 0)?;
+            }
+            "critter_heal" | "create_object_sid" => int(vm, 0)?,
             "kill_critter"
             | "destroy_object"
             | "game_ui_disable"

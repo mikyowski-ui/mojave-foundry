@@ -52,6 +52,27 @@
 //! short stump at kerb height), the rest goes. With `stump_height = None`
 //! it is left unpainted and counted as an invisible obstacle.
 //!
+//! **Pockets** ([`Pocket`], [`crate::BackdropConfig::pocket`]). In a
+//! single-level map a ramp or a stair that rises to a level the map does
+//! not hold reads as a way up and leads nowhere. The same components are
+//! classified by their *walk surfaces* (triangles whose normal is at
+//! least `min_walk_up` vertical, either face): a component is a false way
+//! up when one of its walk surfaces starts at the floor (within
+//! `foot_margin`) on or beside a walkable hex, its walk surfaces reach
+//! `doorway_z`, the walk surfaces above `doorway_z` lie mostly over hexes
+//! that are not walkable on this level, and it rises continuously:
+//! *sloped* (inclined walk surfaces cover four fifths of the 16-unit bands
+//! from the floor to the doorway) or *stepped* (at least `min_treads` flat
+//! treads from the floor to 0.6 of the doorway, no riser over
+//! `max_riser`). A sloped roof starts at its eaves, not at the floor, and a
+//! stair up to a landing this level walks on ends over walkable hexes: both
+//! stay. A deck-like part (mostly flat walk surface, wholly above the
+//! doorway) touching a false way up, or such a deck, goes with it. Walls,
+//! buildings and landmarks stay. The whole component goes (no stump of
+//! treads is left; the ground shows where its foot was), counted in
+//! [`PocketStats`]; with `sealed = false` nothing is stripped and only the
+//! counts are made.
+//!
 //! The order of every loop is fixed (references in prepared order,
 //! components by first triangle), so the result is deterministic.
 
@@ -264,15 +285,14 @@ pub(crate) struct Ground<'a> {
     pub walkable: &'a dyn Fn(i32) -> bool,
 }
 
-/// Classifies every candidate (module notes).
-pub(crate) fn classify(
+/// The connected parts of every candidate with their heights, foot and
+/// overhead share (module notes, "Components").
+fn build_components(
     candidates: &[Candidate<'_>],
-    filter: &StructureFilter,
     ground: &Ground<'_>,
-) -> Outcome {
-    let margin = f64::from(filter.keep_grounded_margin);
-    let doorway = f64::from(filter.doorway_z);
-    let tolerance = f64::from(filter.attach_tolerance);
+    doorway: f64,
+    margin: f64,
+) -> Vec<Component> {
     let mut components: Vec<Component> = Vec::new();
     for (ci, c) in candidates.iter().enumerate() {
         let m = c.placed.map(|row| row.map(f64::from));
@@ -416,6 +436,11 @@ pub(crate) fn classify(
         }
     }
 
+    components
+}
+
+/// Per component, the components it touches (sorted).
+fn touching_pairs(components: &[Component], tolerance: f64) -> Vec<Vec<usize>> {
     // Touching pairs: a sweep along x over the widened boxes.
     let n = components.len();
     let mut order: Vec<usize> = (0..n).collect();
@@ -449,6 +474,21 @@ pub(crate) fn classify(
     for list in &mut touching {
         list.sort_unstable();
     }
+    touching
+}
+
+/// Classifies every candidate (module notes).
+pub(crate) fn classify(
+    candidates: &[Candidate<'_>],
+    filter: &StructureFilter,
+    ground: &Ground<'_>,
+) -> Outcome {
+    let margin = f64::from(filter.keep_grounded_margin);
+    let doorway = f64::from(filter.doorway_z);
+    let tolerance = f64::from(filter.attach_tolerance);
+    let components = build_components(candidates, ground, doorway, margin);
+    let touching = touching_pairs(&components, tolerance);
+    let n = components.len();
 
     let slender = |c: &Component| {
         (c.top - c.bottom) / c.foot_area.sqrt() >= f64::from(filter.min_slenderness)
@@ -599,6 +639,360 @@ pub(crate) fn classify(
     };
     out.stats.top_overhead = rank(&top[0]);
     out.stats.top_support = rank(&top[1]);
+    out
+}
+
+/// A single-level pocket ([`crate::BackdropConfig::pocket`]): the map
+/// holds this level only, so geometry that reads as a way up but leads
+/// nowhere is not painted (module notes, "Pockets"). Lengths in source
+/// units, heights above the floor the structural filter measures from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pocket {
+    /// This level's walkable hexes (any order; off-grid ignored).
+    pub walkable_hexes: Vec<i32>,
+    /// Nothing of this map leads to another level: strip the false ways
+    /// up. `false`: classify and count only (a dry run for the report).
+    pub sealed: bool,
+    /// The height a way up must reach (default 220, the doorway).
+    pub doorway_z: f32,
+    /// A walk surface starts at the floor when its foot lies within this
+    /// (default 24).
+    pub foot_margin: f32,
+    /// Least upward normal component of a walk surface (default 0.6, at
+    /// most about 53 degrees).
+    pub min_walk_up: f32,
+    /// Least number of tread heights of a stair (default 4).
+    pub min_treads: usize,
+    /// Largest rise between two treads of a stair (default 60).
+    pub max_riser: f32,
+    /// Two parts this close touch (default 24).
+    pub attach_tolerance: f32,
+    /// Model paths listed in [`PocketStats::top`] (default 8).
+    pub top_contributors: usize,
+}
+
+impl Default for Pocket {
+    fn default() -> Self {
+        Pocket {
+            walkable_hexes: Vec::new(),
+            sealed: true,
+            doorway_z: 220.0,
+            foot_margin: 24.0,
+            min_walk_up: 0.6,
+            min_treads: 4,
+            max_riser: 60.0,
+            attach_tolerance: 24.0,
+            top_contributors: 8,
+        }
+    }
+}
+
+impl Pocket {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        for (key, v) in [
+            ("doorway_z", self.doorway_z),
+            ("foot_margin", self.foot_margin),
+            ("max_riser", self.max_riser),
+            ("attach_tolerance", self.attach_tolerance),
+        ] {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(format!(
+                    "backdrop pocket {key} must be finite and not negative"
+                ));
+            }
+        }
+        if !(self.min_walk_up.is_finite() && self.min_walk_up > 0.0 && self.min_walk_up < 1.0) {
+            return Err("backdrop pocket min_walk_up must be between 0 and 1".into());
+        }
+        Ok(())
+    }
+}
+
+/// What the pocket rule found on one elevation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PocketStats {
+    /// Whether it stripped ([`Pocket::sealed`]) or only counted.
+    pub sealed: bool,
+    /// False ways up by kind (components).
+    pub ramps: usize,
+    pub stairs: usize,
+    /// Deck surfaces reached only by one of them.
+    pub decks: usize,
+    /// References left out whole, and kept in part.
+    pub dropped_references: usize,
+    pub partial_references: usize,
+    pub removed_triangles: usize,
+    /// Model paths with the most components found, most first.
+    pub top: Vec<(String, usize)>,
+}
+
+impl PocketStats {
+    /// One Markdown line, and the top models.
+    pub fn to_markdown(&self) -> String {
+        let mut out = format!(
+            "pocket ({}): {} ramps, {} stairs, {} decks; {} references left out, {} in part, \
+             {} triangles\n",
+            if self.sealed {
+                "stripped"
+            } else {
+                "counted only"
+            },
+            self.ramps,
+            self.stairs,
+            self.decks,
+            self.dropped_references,
+            self.partial_references,
+            self.removed_triangles,
+        );
+        if !self.top.is_empty() {
+            let items: Vec<String> = self.top.iter().map(|(m, n)| format!("`{m}` {n}")).collect();
+            out.push_str(&format!("- top: {}\n", items.join(", ")));
+        }
+        out
+    }
+}
+
+/// The pocket rule's verdict per candidate.
+#[derive(Debug, Default)]
+pub(crate) struct PocketOutcome {
+    /// As [`Outcome::keep`]; all `None` when the pocket is not sealed.
+    pub keep: Vec<Option<Vec<Vec<bool>>>>,
+    pub stats: PocketStats,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WayUp {
+    None,
+    Ramp,
+    Stair,
+    Deck,
+}
+
+/// Classifies every candidate's parts against `pocket` (module notes,
+/// "Pockets").
+pub(crate) fn pocket(
+    candidates: &[Candidate<'_>],
+    pocket: &Pocket,
+    floor: &dyn Fn(usize, f64, f64) -> f64,
+    hex: &dyn Fn(f64, f64) -> Option<i32>,
+) -> PocketOutcome {
+    let mut table = vec![false; 40_000];
+    for &h in &pocket.walkable_hexes {
+        if let Some(slot) = usize::try_from(h).ok().and_then(|h| table.get_mut(h)) {
+            *slot = true;
+        }
+    }
+    let walkable = |h: i32| {
+        usize::try_from(h)
+            .ok()
+            .and_then(|h| table.get(h).copied())
+            .unwrap_or(false)
+    };
+    let ground = Ground {
+        floor,
+        hex,
+        walkable: &walkable,
+    };
+    let doorway = f64::from(pocket.doorway_z);
+    let margin = f64::from(pocket.foot_margin);
+    let components = build_components(candidates, &ground, doorway, margin);
+    let touching = touching_pairs(&components, f64::from(pocket.attach_tolerance));
+    let up_min = f64::from(pocket.min_walk_up);
+    let near_walkable = |h: i32| {
+        walkable(h)
+            || crate::hex::neighbours(h)
+                .into_iter()
+                .flatten()
+                .any(walkable)
+    };
+
+    struct Walk {
+        lo: f64,
+        hi: f64,
+        mid: f64,
+        up: f64,
+        area: f64,
+        over_walkable: bool,
+        near_walkable: bool,
+    }
+    let mut kinds = vec![WayUp::None; components.len()];
+    let mut deck_like = vec![false; components.len()];
+    for (k, comp) in components.iter().enumerate() {
+        let c = &candidates[comp.candidate];
+        let m = c.placed.map(|row| row.map(f64::from));
+        let place = |p: [f32; 3]| {
+            let p = p.map(f64::from);
+            [0, 1, 2].map(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3])
+        };
+        let mut walks: Vec<Walk> = Vec::new();
+        let mut total = 0.0;
+        for &(pi, ti) in &comp.triangles {
+            let primitive = &c.mesh.primitives[pi];
+            let tri = &primitive.indices[3 * ti..3 * ti + 3];
+            let p = [0, 1, 2].map(|q| place(primitive.positions[tri[q] as usize]));
+            let u = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+            let w = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
+            let n = [
+                u[1] * w[2] - u[2] * w[1],
+                u[2] * w[0] - u[0] * w[2],
+                u[0] * w[1] - u[1] * w[0],
+            ];
+            let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            if !(length.is_finite() && length > 0.0) {
+                continue;
+            }
+            let area = 0.5 * length;
+            total += area;
+            let up = n[2].abs() / length;
+            if up < up_min {
+                continue;
+            }
+            let hs = p.map(|v| v[2] - floor(comp.candidate, v[0], v[1]));
+            let centre = [0, 1].map(|q| (p[0][q] + p[1][q] + p[2][q]) / 3.0);
+            let at = hex(centre[0], centre[1]);
+            walks.push(Walk {
+                lo: hs[0].min(hs[1]).min(hs[2]),
+                hi: hs[0].max(hs[1]).max(hs[2]),
+                mid: (hs[0] + hs[1] + hs[2]) / 3.0,
+                up,
+                area,
+                over_walkable: at.is_some_and(walkable),
+                near_walkable: at.is_some_and(near_walkable),
+            });
+        }
+        if walks.is_empty() || total <= 0.0 {
+            continue;
+        }
+        let walk_area: f64 = walks.iter().map(|w| w.area).sum();
+        // Deck-like: mostly a flat walk surface, wholly above the doorway.
+        let flat_area: f64 = walks.iter().filter(|w| w.up >= 0.9).map(|w| w.area).sum();
+        let lowest = walks.iter().map(|w| w.mid).fold(f64::INFINITY, f64::min);
+        deck_like[k] = walk_area >= 0.4 * total && flat_area >= 0.5 * walk_area && lowest > doorway;
+        // A way up starts at the floor beside walkable ground ...
+        let foot = walks.iter().any(|w| w.lo <= margin && w.near_walkable);
+        // ... and reaches the doorway, its upper end not over this level's
+        // walkable hexes.
+        let top = walks.iter().map(|w| w.hi).fold(f64::NEG_INFINITY, f64::max);
+        let (up_area, up_walkable) = walks
+            .iter()
+            .filter(|w| w.mid > doorway)
+            .fold((0.0, 0.0), |(a, b), w| {
+                (a + w.area, b + if w.over_walkable { w.area } else { 0.0 })
+            });
+        if !foot || top < doorway || (up_area > 0.0 && up_walkable >= 0.5 * up_area) {
+            continue;
+        }
+        // Sloped: inclined walk surfaces cover the rise from the floor to
+        // the doorway in 16-unit bands (four fifths of them at least).
+        let bands = (doorway / 16.0).ceil().max(1.0) as usize;
+        let mut covered = vec![false; bands];
+        for w in walks.iter().filter(|w| w.up < 0.985) {
+            let (a, b) = (w.lo.max(0.0), w.hi.min(doorway));
+            if b < a {
+                continue;
+            }
+            let (i0, i1) = ((a / 16.0) as usize, ((b / 16.0) as usize).min(bands - 1));
+            for slot in covered.iter_mut().take(i1 + 1).skip(i0) {
+                *slot = true;
+            }
+        }
+        let sloped = covered.iter().filter(|c| **c).count() * 5 >= bands * 4;
+        // Stepped: flat treads at enough heights from the floor up, no
+        // riser too tall.
+        let mut levels: Vec<f64> = walks
+            .iter()
+            .filter(|w| w.up >= 0.985 && w.mid >= -margin)
+            .map(|w| (w.mid / 8.0).round() * 8.0)
+            .collect();
+        levels.sort_by(f64::total_cmp);
+        levels.dedup();
+        let steps_ok = levels
+            .windows(2)
+            .all(|p| p[1] - p[0] <= f64::from(pocket.max_riser));
+        let stepped = levels.len() >= pocket.min_treads
+            && levels.first().is_some_and(|l| *l <= margin)
+            && levels.last().is_some_and(|l| *l >= 0.6 * doorway)
+            && steps_ok;
+        kinds[k] = if sloped {
+            WayUp::Ramp
+        } else if stepped {
+            WayUp::Stair
+        } else {
+            WayUp::None
+        };
+    }
+    // Decks reached only by a false way up (or by such a deck).
+    loop {
+        let mut changed = false;
+        for k in 0..components.len() {
+            if kinds[k] != WayUp::None || !deck_like[k] {
+                continue;
+            }
+            if touching[k].iter().any(|&t| kinds[t] != WayUp::None) {
+                kinds[k] = WayUp::Deck;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut out = PocketOutcome {
+        keep: vec![None; candidates.len()],
+        stats: PocketStats {
+            sealed: pocket.sealed,
+            ..PocketStats::default()
+        },
+    };
+    let mut removed = vec![0usize; candidates.len()];
+    let mut top: BTreeMap<String, usize> = BTreeMap::new();
+    for (k, comp) in components.iter().enumerate() {
+        match kinds[k] {
+            WayUp::None => continue,
+            WayUp::Ramp => out.stats.ramps += 1,
+            WayUp::Stair => out.stats.stairs += 1,
+            WayUp::Deck => out.stats.decks += 1,
+        }
+        let ci = comp.candidate;
+        *top.entry(candidates[ci].model.clone()).or_insert(0) += 1;
+        removed[ci] += comp.triangles.len();
+        out.stats.removed_triangles += comp.triangles.len();
+        if pocket.sealed {
+            let keep = out.keep[ci].get_or_insert_with(|| {
+                candidates[ci]
+                    .mesh
+                    .primitives
+                    .iter()
+                    .map(|p| vec![true; p.indices.len() / 3])
+                    .collect()
+            });
+            for &(pi, ti) in &comp.triangles {
+                keep[pi][ti] = false;
+            }
+        }
+    }
+    for (ci, c) in candidates.iter().enumerate() {
+        if removed[ci] == 0 {
+            continue;
+        }
+        let all: usize = c
+            .mesh
+            .primitives
+            .iter()
+            .filter(|p| p.is_well_formed())
+            .map(|p| p.indices.len() / 3)
+            .sum();
+        if removed[ci] >= all {
+            out.stats.dropped_references += 1;
+        } else {
+            out.stats.partial_references += 1;
+        }
+    }
+    let mut ranked: Vec<(String, usize)> = top.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    ranked.truncate(pocket.top_contributors);
+    out.stats.top = ranked;
     out
 }
 
@@ -916,5 +1310,177 @@ mod tests {
         let (_, classes) = scene.run(&StructureFilter::default(), &BTreeSet::new());
         assert_eq!(classes["stilt"], StructureClass::Kept, "nothing to hold up");
         assert!(StructureFilter::default().validate().is_ok());
+    }
+
+    /// A wedge ramp from the floor at `x0` to `rise` at `x1`, `w` wide
+    /// about y = 0: top face inclined, bottom flat.
+    fn ramp(x0: f32, x1: f32, rise: f32, w: f32) -> Primitive {
+        let mut p = cuboid([x0, -w / 2.0, 0.0], [x1, w / 2.0, 1.0]);
+        for q in &mut p.positions {
+            if q[2] > 0.5 {
+                q[2] = rise * (q[0] - x0) / (x1 - x0) + 4.0;
+            }
+        }
+        p
+    }
+
+    /// A stair of `n` steps of `riser` from `x0` along +x, `run` deep, with
+    /// a landing `landing` deep at the top.
+    fn stair(x0: f32, n: usize, riser: f32, run: f32, landing: f32) -> Vec<Primitive> {
+        let mut parts: Vec<Primitive> = (0..n)
+            .map(|i| {
+                let a = x0 + i as f32 * run;
+                cuboid([a, -100.0, 0.0], [a + run, 100.0, (i + 1) as f32 * riser])
+            })
+            .collect();
+        let a = x0 + n as f32 * run;
+        parts.push(cuboid(
+            [a, -100.0, 0.0],
+            [a + landing, 100.0, n as f32 * riser],
+        ));
+        parts
+    }
+
+    fn pocket_of(scene: &Scene, pocket: &Pocket) -> PocketOutcome {
+        let projection = crate::tests::projection();
+        let w = crate::tests::window();
+        let plane = Plane::new(&projection, w.x_west, w.y_north).unwrap();
+        let hex_at = |x: f64, y: f64| {
+            let st = plane.tile_of_source([x, y]);
+            let g = projection.screen([st[0] as f32, st[1] as f32, 0.0]);
+            hex::pick([f64::from(g[0]), f64::from(g[1])])
+        };
+        let floor = |_: usize, _: f64, _: f64| 0.0;
+        let candidates: Vec<Candidate<'_>> = scene
+            .names
+            .iter()
+            .zip(&scene.meshes)
+            .map(|(n, m)| Candidate {
+                model: format!("{n}.nif"),
+                mesh: m,
+                placed: [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                ],
+            })
+            .collect();
+        super::pocket(&candidates, pocket, &floor, &hex_at)
+    }
+
+    #[test]
+    fn a_pocket_strips_ways_up_to_nowhere_and_keeps_the_rest() {
+        let mut s = Scene {
+            names: Vec::new(),
+            meshes: Vec::new(),
+        };
+        // 0: the plaza slab; 1: a ramp up to 2: a deck; 3: a stair up to a
+        // landing this level walks on; 4: a stair up into nothing; 5: a
+        // sloped roof on 6: its house; 7: a short flight of three steps.
+        s.add(
+            "plaza",
+            vec![cuboid([-3000.0, -3000.0, -10.0], [3000.0, 3000.0, 0.0])],
+        );
+        s.add("ramp", vec![ramp(-2000.0, -1200.0, 330.0, 160.0)]);
+        s.add(
+            "deck",
+            vec![cuboid([-1200.0, -300.0, 330.0], [-600.0, 300.0, 350.0])],
+        );
+        s.add("stair landing", stair(0.0, 16, 20.0, 40.0, 400.0));
+        let mut far = stair(0.0, 16, 20.0, 40.0, 200.0);
+        for p in &mut far {
+            for q in &mut p.positions {
+                q[1] += 1200.0;
+            }
+        }
+        s.add("stair nowhere", far);
+        let mut roof = ramp(1600.0, 2000.0, 140.0, 400.0);
+        for q in &mut roof.positions {
+            q[2] += 300.0;
+        }
+        s.add("roof", vec![roof]);
+        s.add(
+            "house",
+            vec![cuboid([1600.0, -200.0, 0.0], [2000.0, 200.0, 300.0])],
+        );
+        s.add(
+            "steps",
+            stair(0.0, 3, 20.0, 40.0, 100.0)
+                .into_iter()
+                .map(|mut p| {
+                    for q in &mut p.positions {
+                        q[1] -= 1200.0;
+                    }
+                    p
+                })
+                .collect(),
+        );
+        // Walkable: everything but the hexes under the high end of the ramp,
+        // the deck, the house and the far stair's upper half.
+        let mut holes = BTreeSet::new();
+        let mut cover = |x0: f64, x1: f64, y0: f64, y1: f64| {
+            let mut x = x0;
+            while x <= x1 {
+                let mut y = y0;
+                while y <= y1 {
+                    holes.insert(hex_under(x, y));
+                    y += 20.0;
+                }
+                x += 20.0;
+            }
+        };
+        cover(-1700.0, -600.0, -300.0, 300.0);
+        cover(1600.0, 2000.0, -200.0, 200.0);
+        cover(400.0, 840.0, 1100.0, 1300.0);
+        let walkable: Vec<i32> = (0..40_000).filter(|h| !holes.contains(h)).collect();
+        let pocket = Pocket {
+            walkable_hexes: walkable,
+            ..Pocket::default()
+        };
+        let out = pocket_of(&s, &pocket);
+        let gone = |k: usize| {
+            out.keep[k]
+                .as_ref()
+                .is_some_and(|m| m.iter().flatten().all(|v| !v))
+        };
+        let kept = |k: usize| out.keep[k].is_none();
+        assert!(kept(0), "plaza");
+        assert!(gone(1), "ramp");
+        assert!(gone(2), "deck at the ramp's top");
+        assert!(kept(3), "stair to a walkable landing");
+        assert!(gone(4), "stair into nothing");
+        assert!(kept(5) && kept(6), "sloped roof and its house");
+        assert!(kept(7), "three steps");
+        assert_eq!(
+            (out.stats.ramps, out.stats.stairs, out.stats.decks),
+            (1, 1, 1),
+            "{:?}",
+            out.stats
+        );
+        assert_eq!(out.stats.dropped_references, 3);
+        assert!(
+            out.stats
+                .to_markdown()
+                .contains("1 ramps, 1 stairs, 1 decks")
+        );
+        // Not sealed: counted, nothing stripped.
+        let dry = pocket_of(
+            &s,
+            &Pocket {
+                sealed: false,
+                ..pocket.clone()
+            },
+        );
+        assert!(dry.keep.iter().all(Option::is_none));
+        assert_eq!(dry.stats.ramps, 1);
+        assert!(Pocket::default().validate().is_ok());
+        assert!(
+            Pocket {
+                min_walk_up: 1.5,
+                ..Pocket::default()
+            }
+            .validate()
+            .is_err()
+        );
     }
 }

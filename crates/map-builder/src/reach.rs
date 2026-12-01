@@ -302,16 +302,39 @@ fn planned(
         .iter()
         .map(|p| p.elevations.iter().map(|e| e.walkable.clone()).collect())
         .collect();
+    // A town-map exit leads to every entrance of its hub (crate::hub).
+    let mut entries: BTreeMap<&str, Vec<(usize, usize, i32)>> = BTreeMap::new();
+    for (m, p) in plans.iter().enumerate() {
+        if let (Some(hub), Some(hex)) = (p.input.options.hub.as_ref(), p.entrance_hex()) {
+            entries
+                .entry(hub.hub.as_str())
+                .or_default()
+                .push((m, p.entrance_elevation, hex));
+        }
+    }
     let links = plans
         .iter()
         .map(|p| {
+            let hub = p
+                .input
+                .options
+                .hub
+                .as_ref()
+                .and_then(|h| entries.get(h.hub.as_str()));
             p.elevations
                 .iter()
                 .map(|e| {
-                    e.links
+                    let mut out: Vec<(Vec<i32>, (usize, usize, i32))> = e
+                        .links
                         .iter()
                         .map(|l| (l.grid.clone(), (l.to.0, usize::from(l.to.1), l.to.2)))
-                        .collect()
+                        .collect();
+                    for t in &e.town_exits {
+                        for to in hub.into_iter().flatten() {
+                            out.push((t.grid.clone(), *to));
+                        }
+                    }
+                    out
                 })
                 .collect()
         })
@@ -406,6 +429,10 @@ pub(crate) fn close_unreached(plans: &mut [MapPlan]) -> usize {
                     };
                     link.grid.iter().map(move |hex| (*hex, label.clone()))
                 })
+                .chain(elevation.town_exits.iter().flat_map(|t| {
+                    let label = format!("town map {}", t.from);
+                    t.grid.iter().map(move |hex| (*hex, label.clone()))
+                }))
                 .collect();
             for id in 0..comps.len() {
                 let Some(first_hex) = comps.first_hex(id) else {

@@ -255,6 +255,34 @@ fn the_target_b_layer_files_carry_the_comparison_settings() {
     let mart = shape("super-duper-mart-b.layer.toml");
     assert_eq!(megaton[..mart.len()], mart[..]);
 
+    // The two town-map hubs: the same shape as the Target B layers plus
+    // `hub = true`, and the same as each other but for names, maps and the
+    // turn (Rivet City has one map more).
+    let mut hub = megaton.clone();
+    hub.insert(
+        hub.iter().position(|l| l == "sim = true").expect("sim") + 1,
+        "hub = true".to_owned(),
+    );
+    let megaton_hub = shape("megaton-hub.layer.toml");
+    let rivet_hub = shape("rivet-city-hub.layer.toml");
+    assert_eq!(megaton_hub, hub);
+    assert_eq!(rivet_hub[..megaton_hub.len()], megaton_hub[..]);
+    assert_eq!(
+        rivet_hub[megaton_hub.len()..]
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .collect::<Vec<_>>(),
+        ["[[maps]]", "source = ...", "map = ..."]
+    );
+    for file in ["megaton-hub.layer.toml", "rivet-city-hub.layer.toml"] {
+        let layer = load(file);
+        assert!(layer.hub, "{file}");
+        assert!(
+            layer.presence_copies,
+            "{file}: vanish at the exit needs copies"
+        );
+    }
+
     // The split layer keeps its own settings and its districts.
     let split = load("megaton-b-split.layer.toml");
     let first = &split.maps[0].slice;
