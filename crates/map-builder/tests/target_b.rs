@@ -377,7 +377,7 @@ fn interactive_objects_keep_their_hex_an_approach_and_their_flags() {
     assert!(ext_of(&rock).contains(ExtendedFlags::USE));
     assert!(ext_of(person).contains(ExtendedFlags::TALK));
 
-    // Without the interaction options nothing of it is set (Target A).
+    // Without the interaction options (`None`) nothing of it is set.
     let plain = town();
     let a = build_map(&plain.input()).unwrap();
     let protos_a: Vec<Prototype> = a

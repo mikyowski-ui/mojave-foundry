@@ -481,3 +481,95 @@ fn the_linked_two_storey_mini_mart_round_trips() {
     // And a run over the built one reuses it.
     assert!(mojave_convert::map::map(&inputs).expect("again").reused);
 }
+
+/// Target A takes Target B's prototype flags (contracts 12.4,
+/// "Interaction", item 2), on the layer path and on the one-map path: the
+/// placed terminal's prototype carries the use flag (`0x800`), every
+/// person's the talk flag (`0x4000`), and a plain static's or a wall's
+/// prototype neither (its extended flags stay 0, as before).
+#[test]
+fn target_a_gives_the_terminal_the_use_flag_and_people_the_talk_flag() {
+    use vault_formats::pro::{ExtendedFlags, PrototypeData, SceneryData};
+    let fixture = common::fixture();
+    let dir = fixture.root.path().join("flags");
+    let mart = mini_mart::write_sim(&dir);
+    // The sim mart's two maps without the sim.
+    let layer_file = dir.join("flags.layer.toml");
+    std::fs::write(
+        &layer_file,
+        "name = \"minimart-flags\"\nstart = \"mmlot\"\n\n\
+         [[maps]]\nslice = \"lot.toml\"\nmap = \"mmlot\"\n\n\
+         [[maps]]\nslice = \"store.toml\"\nmap = \"mmstore\"\n",
+    )
+    .unwrap();
+    let store_slice = dir.join("store.toml");
+    for (slice, out) in [
+        (&store_slice, "out-flags-map"),
+        (&layer_file, "out-flags-layer"),
+    ] {
+        let mut inputs = Inputs::from_args(
+            &Install::any(&mart.data_dir, None),
+            Some(slice.to_str().unwrap()),
+            &fixture.f2,
+            &fixture.root.path().join(out),
+            2,
+        )
+        .expect("inputs");
+        inputs.standalone = true;
+        assert!(inputs.backdrop().unwrap().is_none(), "{out}: Target A");
+        pipeline::all(&inputs).expect("the pipeline runs");
+        let layer = map_builder::read_layer(&inputs.mod_dir()).expect("the layer reads back");
+        let protos: BTreeMap<u32, Prototype> = layer
+            .files()
+            .iter()
+            .filter(|(path, _)| path.ends_with(".pro"))
+            .map(|(_, bytes)| Prototype::parse_for(bytes, GameProfile::Fallout2).unwrap())
+            .map(|p| (p.pid, p))
+            .collect();
+        let index = mojave_convert::placements::read(&inputs.out)
+            .expect("the index reads")
+            .expect("an index");
+        let pid_of = |reference: u32| {
+            index
+                .placed
+                .iter()
+                .find(|p| p.reference.as_deref() == Some(key(reference).as_str()))
+                .and_then(|p| p.pid)
+                .unwrap_or_else(|| panic!("{out}: {} is placed", key(reference)))
+        };
+        let flags_of = |reference: u32| protos[&pid_of(reference)].extended;
+        let terminal_pid = pid_of(mini_mart::R_TERMINAL);
+        assert_eq!(terminal_pid >> 24, 2, "{out}: the terminal is scenery");
+        let terminal = flags_of(mini_mart::R_TERMINAL);
+        assert!(terminal.contains(ExtendedFlags::USE), "{out}: {terminal:?}");
+        assert!(!terminal.contains(ExtendedFlags::TALK), "{out}");
+        let mut people = 0;
+        for placed in index
+            .placed
+            .iter()
+            .filter(|p| p.base_kind.as_deref() == Some("NPC_"))
+        {
+            let ext = protos[&placed.pid.expect("a PID")].extended;
+            assert!(ext.contains(ExtendedFlags::TALK), "{out}: {placed:?}");
+            assert!(!ext.contains(ExtendedFlags::USE), "{out}: {placed:?}");
+            people += 1;
+        }
+        assert!(people >= 1, "{out}: people are placed");
+        let clerk = flags_of(mini_mart::R_CLERK);
+        assert!(clerk.contains(ExtendedFlags::TALK), "{out}");
+        // Neither flag on any other generic scenery or wall prototype.
+        let plain: Vec<&Prototype> = protos
+            .values()
+            .filter(|p| p.pid != terminal_pid)
+            .filter(|p| match &p.data {
+                PrototypeData::Scenery(s) => matches!(s.data, SceneryData::Generic(_)),
+                PrototypeData::Wall { .. } => true,
+                _ => false,
+            })
+            .collect();
+        assert!(!plain.is_empty(), "{out}");
+        for p in plain {
+            assert_eq!(p.extended, ExtendedFlags(0), "{out}: {:#010x}", p.pid);
+        }
+    }
+}

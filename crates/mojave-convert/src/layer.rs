@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-2";
+const LAYER_VERSION: &str = "layer-3";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -3035,12 +3035,19 @@ fn apply_backdrop(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
     let mut activation: Option<BTreeSet<mir::FormKey>> = None;
     for map in &mut plan.maps {
         map.backdrop = map.inputs.backdrop()?;
+        let activation =
+            activation.get_or_insert_with(|| crate::backdrop_stage::activation_named(mir));
         let Some(settings) = map.backdrop.clone() else {
+            // Target A: the same use and talk flags (contracts 12.4,
+            // "Interaction", item 2), and nothing else of Target B.
+            map.build_options.interaction = Some(crate::backdrop_stage::prototype_flags(
+                mir,
+                &map.references,
+                activation,
+            )?);
             continue;
         };
         let settings = &settings;
-        let activation =
-            activation.get_or_insert_with(|| crate::backdrop_stage::activation_named(mir));
         // Every interactive reference stays an object (contracts 12.4,
         // "Interaction"); terminals and scripted activators are usable.
         let (all, usable) = crate::backdrop_stage::interaction(

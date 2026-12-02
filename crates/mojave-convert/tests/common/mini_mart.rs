@@ -368,7 +368,9 @@ fn sim_records(plugin: &mut PluginBuilder) {
     });
     plugin.topic(topic, vec![job]);
     let mut terminal = Terminal::new(TERMINAL, "MMTerminal", "Store Terminal", "INVENTORY");
-    terminal.common = terminal.common.clone().with_model("minimart\\register.nif");
+    // A standing cabinet: the register's box is low enough to be laid flat
+    // on the floor on the tile target, the locker's stays an object.
+    terminal.common = terminal.common.clone().with_model("minimart\\locker.nif");
     terminal.data = Some(TerminalData {
         difficulty: 1,
         flags: 0,

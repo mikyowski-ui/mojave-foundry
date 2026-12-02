@@ -25,7 +25,7 @@ use vault_formats::geometry::HexGrid;
 use crate::config::{ConvertError, Inputs};
 
 /// Bumped whenever the stage's output for the same inputs would change.
-const STAGE_VERSION: &str = "map-8";
+const STAGE_VERSION: &str = "map-9";
 /// Land textures are filtered one mip level finer than the pixel footprint
 /// asks for: crisper cracks and grain, judged on engine frames.
 pub(crate) const GROUND_LOD_BIAS: f32 = -1.0;
@@ -1743,6 +1743,14 @@ pub(crate) fn apply_backdrop(
             config.floor_field = crate::backdrop_stage::floor_field(settings, &triangles, floor_z);
         }
         scene.slicer_config.backdrop = Some(config);
+    } else {
+        // Target A: the same use and talk flags (contracts 12.4,
+        // "Interaction", item 2), and nothing else of Target B.
+        scene.build_options.interaction = Some(crate::backdrop_stage::prototype_flags(
+            mir,
+            &scene.references,
+            &crate::backdrop_stage::activation_named(mir),
+        )?);
     }
     Ok(settings)
 }
@@ -2462,7 +2470,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
         .collect();
     let people_time = crate::timings::span("people and catalogue");
     let (critter_art, critters, people_skipped) = critter_inputs(inputs, &cells, &references)?;
-    // Target B: the people the player can talk to (contracts 12.4).
+    // Either target: the people the player can talk to (contracts 12.4).
     if let Some(interaction) = build_options.interaction.as_mut() {
         interaction.talk = crate::backdrop_stage::talkers(&mir, &critters)?;
     }

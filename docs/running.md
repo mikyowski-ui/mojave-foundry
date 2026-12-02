@@ -872,7 +872,8 @@ stands on an object's hex, wall hexes are opened so that each object has a
 walkable approach, and painted pixels that would wrongly cover an object
 in the engine's pick test (its own shelf or wall) are lowered
 (`docs/contracts.md` 12.4, "Interaction"). `map-report.md` lists what is
-left under `interaction check` and the stage warns with the count.
+left under `interaction check` and the stage warns with the count. Of all
+this, only the use and talk flags are given on the tile target as well.
 
 **Clicking through it.** `scripts/tb/interact.py SCENARIO.json` replays a
 scripted session headless in the Wave 2A engine with real clicks and keys

@@ -676,7 +676,8 @@ As built for the demonstration maps (2026-11-22):
   hex of the piece nearest it); `mojave-convert shots --auto` aims at
   them, and takes a model a second time only when every other model has
   had its turn. Neither file is in the layer. The map stage's cache key
-  is `map-8` (it was `map-7` before interior slices).
+  is `map-9` (`map-8` before the use and talk flags reached Target A,
+  12.4 "Interaction"; `map-7` before interior slices).
 
 ### 9.5 Interiors (2026-11-22)
 
@@ -2327,6 +2328,19 @@ is a clickable object with its art, its script and an approach:
    on scenery and Talk on a critter only with them; without them a click
    looks at a terminal and opens the steal screen on a person. The flag
    is part of the prototype keys (`ProtoKey`, `CritterKey`).
+   *Both targets (2026-12-01).* The flags are not Target B only: on a
+   map of the tile target (Target A) `layer::apply_backdrop` and
+   `map::apply_backdrop` set the same `Interaction` with
+   `backdrop_stage::prototype_flags` (the `usable` half of
+   `backdrop_stage::interaction`, the same decision), and the build
+   fills `talk` with `talkers` as on Target B. Target A takes nothing
+   else of this list: `BuildOptions::interactive` is not widened, and
+   there are no wall blockers to skip, no approaches opened, no pick
+   clearance and no interaction check. A usable reference the slicer
+   does not place as a scenery object on Target A (laid flat on the
+   ground, cut into wall strips) has no prototype to carry the flag.
+   The map stage key is `map-9` and the layer key `layer-3` from this
+   change.
 3. *Wall blockers* (`plan.rs`): no blocker on the hex of a container,
    item, door or interactive scenery (`BackdropReport::skipped_on_objects`).
    After the walk verdicts, every such object and door needs a walkable

@@ -398,9 +398,29 @@ pub(crate) fn interaction(
     Ok((all, usable))
 }
 
-/// The critters of a Target B map the player can talk to: every placed
-/// person (a reference to an `NPC_`), not creatures (contracts 12.4,
-/// "Interaction"). A reference the MIR does not know counts as a person.
+/// The prototype flags of a map on either render target (contracts 12.4,
+/// "Interaction", item 2): the usable scenery exactly as [`interaction`]
+/// decides it (terminals, and the scripted or named activators, talking
+/// activators and furniture), and no talkers yet ([`talkers`] fills them
+/// once the map's critters are known). The tile target takes only this,
+/// not the widened interactive set, so what it places and draws is
+/// unchanged.
+pub(crate) fn prototype_flags(
+    mir: &mir::Mir,
+    references: &[mir::Reference],
+    activation: &BTreeSet<mir::FormKey>,
+) -> Result<map_builder::Interaction, ConvertError> {
+    let (_, usable) = interaction(mir, references, &BTreeSet::new(), activation)?;
+    Ok(map_builder::Interaction {
+        usable,
+        talk: BTreeSet::new(),
+    })
+}
+
+/// The critters of a map the player can talk to, on either render target:
+/// every placed person (a reference to an `NPC_`), not creatures
+/// (contracts 12.4, "Interaction"). A reference the MIR does not know
+/// counts as a person.
 pub(crate) fn talkers(
     mir: &mir::Mir,
     critters: &[map_builder::CritterPlacement],

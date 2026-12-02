@@ -761,10 +761,11 @@ pub struct BuildOptions {
     /// behind it (crate notes, "Target B"). Default empty: the shortest way
     /// from any side, as before.
     pub approach_facing: BTreeMap<String, u8>,
-    /// Target B's interaction guarantee (contracts 12.4, "Interaction"):
-    /// which scenery prototypes carry the use flag and which critter
-    /// prototypes the talk flag, so that the engine's click acts on them.
-    /// Default `None`: every prototype as before.
+    /// The prototype flags of the interaction guarantee (contracts 12.4,
+    /// "Interaction", item 2), on either render target: which scenery
+    /// prototypes carry the use flag and which critter prototypes the
+    /// talk flag, so that the engine's click acts on them. Default `None`:
+    /// every prototype as before.
     pub interaction: Option<Interaction>,
     /// Non-human critters (crate notes, "Creatures"), by critter reference
     /// ([`CritterPlacement::reference`]; a presence copy is found by its
@@ -826,7 +827,8 @@ pub struct Creature {
     pub keep_ai: bool,
 }
 
-/// Target B's prototype flags ([`BuildOptions::interaction`]). The engine
+/// The prototype flags of either render target
+/// ([`BuildOptions::interaction`]). The engine
 /// offers Use on a scenery object only when its prototype has the use flag
 /// (`0x800`), and Talk on a critter only when its prototype has the talk
 /// flag (`0x4000`); without them a click looks at a terminal or opens the

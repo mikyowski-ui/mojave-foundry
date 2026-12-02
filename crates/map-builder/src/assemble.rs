@@ -1127,7 +1127,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 let extra = loot
                     .as_ref()
                     .and_then(|l| l.extra(&placement.reference, placement.role));
-                // Target B: a terminal or scripted activator is usable.
+                // A terminal or scripted activator is usable (either target).
                 let usable = placement.role == Role::Scenery
                     && plan
                         .input
@@ -1311,7 +1311,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     }
                     _ => None,
                 };
-                // Target B: a person the player can talk to.
+                // A person the player can talk to (either target).
                 let talk = plan
                     .input
                     .options
