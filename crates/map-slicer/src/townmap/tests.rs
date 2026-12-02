@@ -559,8 +559,8 @@ fn with_bow() -> Placed {
                 [0.5, 0.45, 0.4],
             ),
             cuboid(
-                [-2300.0, 1600.0, 0.0],
-                [-2100.0, 1800.0, 90.0],
+                [-2800.0, 2600.0, 0.0],
+                [-2600.0, 2800.0, 90.0],
                 [0.5, 0.5, 0.5],
             ),
         ],
@@ -606,7 +606,7 @@ fn the_crop_holds_the_whole_footprint_fills_the_window_and_projects_exactly() {
     let fill = ((hi[0] - lo[0]) / (w - 2.0 * m)).max((hi[1] - lo[1]) / (h - 2.0 * m));
     assert!(fill >= 0.95, "{fill} {lo:?} {hi:?}");
     // The rock holds nothing and is not framed.
-    let rock = t.project([-2200.0, 1700.0, 45.0]);
+    let rock = t.project([-2700.0, 2700.0, 45.0]);
     assert!(
         rock[0] < 0.0 || rock[1] < 0.0 || rock[0] > w || rock[1] > h,
         "{rock:?}"
@@ -736,4 +736,212 @@ fn markers_stacked_on_a_long_hull_spread_along_it() {
         }
         assert!(m.shift_px <= 26.0 + 1e-3);
     }
+}
+
+/// A deck with two entrances (0); a thin bridge (1) east to a larger ruin
+/// (2) that holds none; a thin bridge (3) north to a second deck (4) with
+/// an entrance.
+fn bridged() -> Placed {
+    Placed {
+        meshes: vec![
+            cuboid(
+                [-600.0, -200.0, 0.0],
+                [600.0, 200.0, 150.0],
+                [0.55, 0.45, 0.4],
+            ),
+            cuboid([600.0, -30.0, 0.0], [950.0, 30.0, 100.0], [0.5, 0.5, 0.5]),
+            cuboid(
+                [950.0, -800.0, 0.0],
+                [2600.0, 800.0, 300.0],
+                [0.6, 0.6, 0.55],
+            ),
+            cuboid([-30.0, 200.0, 0.0], [30.0, 900.0, 100.0], [0.5, 0.5, 0.5]),
+            cuboid(
+                [-300.0, 900.0, 0.0],
+                [300.0, 1300.0, 150.0],
+                [0.45, 0.5, 0.55],
+            ),
+        ],
+        at: (0..5).map(|i| (i, [0.0, 0.0], 0.0, i as u32)).collect(),
+        land: land(9000.0),
+    }
+}
+
+#[test]
+fn a_ruin_across_a_thin_bridge_is_pruned_and_masked_and_a_bridged_entrance_kept() {
+    let town = bridged();
+    let entrances: Vec<TownEntrance> =
+        [[0.0, 0.0, 150.0], [300.0, 0.0, 150.0], [0.0, 1100.0, 150.0]]
+            .iter()
+            .map(|&anchor| TownEntrance {
+                anchor,
+                outline: EntranceOutline::None,
+            })
+            .collect();
+    // The caller's region: the deck's ground and the anchors, grown.
+    let region = [
+        [-700.0, -300.0],
+        [700.0, -300.0],
+        [700.0, 300.0],
+        [100.0, 1200.0],
+        [-100.0, 1200.0],
+        [-700.0, 300.0],
+    ];
+    // The engine's window: necks are measured in its pixels.
+    let options = TownMapOptions {
+        allow_quarter_turn: false,
+        supersample: 1,
+        ..TownMapOptions::default()
+    };
+    let map = town.render(&region, &entrances, &options);
+    let t = &map.transform;
+    let (w, h) = (options.width as f32, options.height as f32);
+    let inside = |q: [f32; 2]| q[0] >= -2.0 && q[1] >= -2.0 && q[0] <= w + 2.0 && q[1] <= h + 2.0;
+    // Both decks are framed whole.
+    for p in town.corners(&[0, 4]) {
+        assert!(inside(t.project(p)), "{p:?} {:?}", t.project(p));
+    }
+    // The ruin is not: its far side is off the picture...
+    assert!(!inside(t.project([2600.0, 0.0, 300.0])));
+    // ... and wherever it shows it is masked to the background, not cut.
+    let wu = map.width as usize;
+    let d2 = footprint::squared_distance(&map.footprint, wu, map.height as usize);
+    let bg = options.background_rgb.map(i32::from);
+    let mut seen = 0;
+    for y in [-700.0, -500.0, -300.0, 300.0, 500.0, 700.0] {
+        for x in [1100.0, 1200.0, 1300.0, 1500.0] {
+            let q = t.project([x, y, 300.0]);
+            if q[0] < 0.0 || q[1] < 0.0 || q[0] >= w || q[1] >= h {
+                continue;
+            }
+            let at = q[1] as usize * wu + q[0] as usize;
+            assert!(!map.footprint[at], "ruin at {x},{y} in the footprint");
+            if d2[at].sqrt() > options.terrain_keep_px + options.terrain_fade_px {
+                let c = rgb_of(map.indexed[at]);
+                assert!(
+                    (0..3).all(|k| (c[k] - bg[k]).abs() <= 24),
+                    "ruin at {x},{y} shows {c:?}"
+                );
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 0, "no ruin point lay in the picture");
+    // The second deck is the town: its middle is in the footprint.
+    let q = t.project([0.0, 1100.0, 150.0]);
+    assert!(map.footprint[q[1] as usize * wu + q[0] as usize]);
+    // Markers exact and apart.
+    for (m, e) in map.markers.iter().zip(&entrances) {
+        assert_eq!(m.true_px, t.project(e.anchor));
+    }
+    assert_eq!(map.stats.marker_overlaps, 0);
+    // Without the bridges' necks cut, the ruin's broad contact would keep
+    // it: here it lies far from the region and holds nothing.
+    assert!(
+        map.stats.architecture_pieces <= 4,
+        "{}",
+        map.stats.architecture_pieces
+    );
+}
+
+#[test]
+fn a_ruin_on_a_shore_the_walk_reaches_over_a_bridge_is_pruned_given_the_walk() {
+    // A deck with the entrances (0), a broad rock bank (2) joining it to a
+    // ruin (1) on a plaza; the region polygon holds deck and plaza (the
+    // walk crosses a narrow bridge to the plaza).
+    let town = Placed {
+        meshes: vec![
+            cuboid(
+                [-800.0, -250.0, 0.0],
+                [800.0, 250.0, 150.0],
+                [0.55, 0.45, 0.4],
+            ),
+            cuboid(
+                [1300.0, -600.0, 0.0],
+                [2100.0, 600.0, 220.0],
+                [0.6, 0.6, 0.55],
+            ),
+            cuboid(
+                [800.0, -320.0, 0.0],
+                [1300.0, 320.0, 60.0],
+                [0.5, 0.5, 0.45],
+            ),
+        ],
+        at: (0..3).map(|i| (i, [0.0, 0.0], 0.0, i as u32)).collect(),
+        land: land(9000.0),
+    };
+    let entrances: Vec<TownEntrance> = [[0.0, 0.0, 150.0], [400.0, 0.0, 150.0]]
+        .iter()
+        .map(|&anchor| TownEntrance {
+            anchor,
+            outline: EntranceOutline::None,
+        })
+        .collect();
+    let region = [
+        [-900.0, -700.0],
+        [2200.0, -700.0],
+        [2200.0, 700.0],
+        [-900.0, 700.0],
+    ];
+    let mut samples: Vec<[f32; 2]> = Vec::new();
+    let grid = |x0: i32, x1: i32, y0: i32, y1: i32, out: &mut Vec<[f32; 2]>| {
+        for x in (x0..=x1).step_by(50) {
+            for y in (y0..=y1).step_by(50) {
+                out.push([x as f32, y as f32]);
+            }
+        }
+    };
+    grid(-750, 750, -200, 200, &mut samples); // the deck
+    grid(800, 1250, -25, 25, &mut samples); // the bridge, two samples wide
+    grid(1300, 2050, -550, 550, &mut samples); // the plaza
+    let walk = TownWalk {
+        samples: &samples,
+        spacing: 50.0,
+    };
+    let options = TownMapOptions {
+        allow_quarter_turn: false,
+        supersample: 1,
+        ..TownMapOptions::default()
+    };
+    let pieces = town.pieces();
+    let input = TownMapInput {
+        pieces: &pieces,
+        land: Some(&town.land),
+        region: &region,
+        entrances: &entrances,
+        textures: &NoTextures,
+    };
+    let with = render_town_map_with_walk(&input, Some(&walk), &palette(), &options).unwrap();
+    let without = render_town_map(&input, &palette(), &options).unwrap();
+    let ruin = [1700.0, 0.0, 220.0];
+    let on = |m: &TownMap| {
+        let q = m.transform.project(ruin);
+        q[0] >= 0.0
+            && q[1] >= 0.0
+            && q[0] < m.width as f32
+            && q[1] < m.height as f32
+            && m.footprint[q[1] as usize * m.width as usize + q[0] as usize]
+    };
+    // Without the walk the ruin is the town (it lies over the region)...
+    assert!(on(&without));
+    // ... with it the plaza beyond the bridge holds no entrance: the ruin
+    // is pruned and the deck framed larger.
+    assert!(!on(&with));
+    assert!(with.transform.pixels_per_unit > without.transform.pixels_per_unit * 1.2);
+    for p in town.corners(&[0]) {
+        let q = with.transform.project(p);
+        assert!(
+            q[0] >= -2.0 && q[1] >= -2.0 && q[0] <= 452.0 && q[1] <= 444.0,
+            "{q:?}"
+        );
+    }
+    // Deterministic, markers exact.
+    assert_eq!(
+        render_town_map_with_walk(&input, Some(&walk), &palette(), &options).unwrap(),
+        with
+    );
+    assert_eq!(
+        with.markers[0].true_px,
+        with.transform.project(entrances[0].anchor)
+    );
 }

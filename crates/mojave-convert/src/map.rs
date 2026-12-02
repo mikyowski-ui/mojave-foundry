@@ -25,7 +25,7 @@ use vault_formats::geometry::HexGrid;
 use crate::config::{ConvertError, Inputs};
 
 /// Bumped whenever the stage's output for the same inputs would change.
-const STAGE_VERSION: &str = "map-10";
+const STAGE_VERSION: &str = "map-11";
 /// Land textures are filtered one mip level finer than the pixel footprint
 /// asks for: crisper cracks and grain, judged on engine frames.
 pub(crate) const GROUND_LOD_BIAS: f32 = -1.0;

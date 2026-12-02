@@ -97,8 +97,11 @@
 //!   It faces the hex the target falls on. The marker anchor is a pocket's
 //!   arrival target at its height (pockets stacked over one crater share
 //!   their focus, so markers there would sit on each other), an
-//!   interior's main exterior door position (one entered only from another
-//!   interior: that interior's main door).
+//!   interior's main exterior door position (one entered only from other
+//!   interiors: the main door of the nearest interior up that chain with
+//!   one, breadth first; else an exterior door into a room the layer does
+//!   not build that a door of the chain also leads to, lowest level, then
+//!   reference).
 //! - **Labels** ([`shorten`]): an interior's display name, else its stem;
 //!   a pocket arrived at through the way into the hub (its portal) is
 //!   `"<hub> Entrance"`; another `"<hub> <feature>"` with its most
@@ -1061,7 +1064,9 @@ pub fn plan_hub(
             None => built.push(level),
         }
     }
-    if built.is_empty() {
+    // No pocket is fine when the hub builds interiors (the town map leads
+    // straight into them); with neither there is nothing to build.
+    if built.is_empty() && input.interiors.is_empty() {
         return Err(error(format!(
             "hub {}: no level holds active content; nothing to build",
             input.name
@@ -1420,28 +1425,66 @@ pub fn plan_hub(
     // An interior entered only from another interior (a deck below a
     // market) has no exterior door: its marker stands at the main door of
     // the first interior with a door into it.
+    // An interior entered only from other interiors takes the main door of
+    // the nearest interior up the chain that has one (breadth first, by
+    // the input's order): one entered through two interiors (a bar below a
+    // deck below a market) still lands in the town, never at the origin.
     let door_into = |stem: &str| -> Option<[f32; 3]> {
-        let cells: BTreeSet<&str> = input
+        let mut seen: BTreeSet<&str> = BTreeSet::from([stem]);
+        let mut ring: Vec<&str> = vec![stem];
+        while !ring.is_empty() {
+            let mut next = Vec::new();
+            for &at in &ring {
+                let cells: BTreeSet<&str> = input
+                    .interiors
+                    .iter()
+                    .filter(|i| i.stem == at)
+                    .flat_map(|i| i.cells.iter().map(String::as_str))
+                    .collect();
+                for from in input.interiors.iter().filter(|from| {
+                    from.stem != at
+                        && from
+                            .doors
+                            .iter()
+                            .any(|d| cells.contains(d.target_cell.as_str()))
+                }) {
+                    if let Some(p) = interiors
+                        .iter()
+                        .find(|i| i.stem == from.stem)
+                        .and_then(|i| i.main_door.as_ref().map(|(_, p)| *p))
+                    {
+                        return Some(p);
+                    }
+                    if seen.insert(from.stem.as_str()) {
+                        next.push(from.stem.as_str());
+                    }
+                }
+            }
+            ring = next;
+        }
+        // Through a room the layer does not build: an exterior door into
+        // a cell one of the chain's doors also leads to (a stairwell
+        // between the deck and a bar below it), the lowest level first,
+        // then by reference.
+        let built_cells: BTreeSet<&str> = input
             .interiors
             .iter()
-            .filter(|i| i.stem == stem)
             .flat_map(|i| i.cells.iter().map(String::as_str))
             .collect();
-        input
+        let unbuilt: BTreeSet<&str> = input
             .interiors
             .iter()
-            .filter(|from| from.stem != stem)
-            .filter(|from| {
-                from.doors
-                    .iter()
-                    .any(|d| cells.contains(d.target_cell.as_str()))
-            })
-            .find_map(|from| {
-                interiors
-                    .iter()
-                    .find(|i| i.stem == from.stem)
-                    .and_then(|i| i.main_door.as_ref().map(|(_, p)| *p))
-            })
+            .filter(|i| seen.contains(i.stem.as_str()))
+            .flat_map(|i| i.doors.iter())
+            .map(|d| d.target_cell.as_str())
+            .filter(|c| !built_cells.contains(c))
+            .collect();
+        input
+            .doors
+            .iter()
+            .filter(|d| unbuilt.contains(d.target_cell.as_str()))
+            .min_by(|a, b| (a.level, &a.reference).cmp(&(b.level, &b.reference)))
+            .map(|d| d.position)
     };
     for want_active in [true, false] {
         for i in interiors.iter().filter(|i| i.active == want_active) {

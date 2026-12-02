@@ -1,0 +1,460 @@
+{
+ "layer": "out/hub-v2/megaton-hub",
+ "map": "megaton",
+ "preset": "enhanced",
+ "enhanced": {
+  "viewport_mode": "fixed_640x480",
+  "default_zoom": 1.0,
+  "smooth_camera": false,
+  "roof_peek": "cursor_xray",
+  "ui_scale": null,
+  "camera_follow": "off"
+ },
+ "steps": [
+  {
+   "name": "new game: arriving in the plaza",
+   "do": "new_game",
+   "wait": 300,
+   "frame": "01-plaza-arrival"
+  },
+  {
+   "do": "on_map",
+   "map": "megaton",
+   "hex": "start",
+   "wait": 0
+  },
+  {
+   "name": "beside Lucas Simms (camera)",
+   "do": "teleport",
+   "near": "editor:LucasSimmsRef",
+   "wait": 30
+  },
+  {
+   "name": "Lucas Simms back on his spot",
+   "do": "summon",
+   "target": "editor:LucasSimmsRef",
+   "pause": true,
+   "wait": 4
+  },
+  {
+   "name": "talk to Lucas Simms",
+   "do": "talk",
+   "target": "editor:LucasSimmsRef",
+   "pause": true,
+   "aim": "body",
+   "wait": 30
+  },
+  {
+   "do": "wait",
+   "wait": 470,
+   "frame": "02-sheriff-dialogue"
+  },
+  {
+   "name": "leave the dialogue",
+   "do": "key",
+   "key": "Escape",
+   "wait": 60
+  },
+  {
+   "name": "beside the bomb (camera)",
+   "do": "teleport",
+   "near": "fallout3.esm:014bc8",
+   "wait": 60,
+   "frame": "03a-bomb"
+  },
+  {
+   "name": "beside the pipe01 (camera)",
+   "do": "teleport",
+   "near": "editor:MegatonLeakingPipe01REF",
+   "wait": 60,
+   "frame": "03b-pipe01"
+  },
+  {
+   "name": "beside the pipe02 (camera)",
+   "do": "teleport",
+   "near": "editor:MegatonLeakingPipe02REF",
+   "wait": 60,
+   "frame": "03c-pipe02"
+  },
+  {
+   "name": "beside the pipe03 (camera)",
+   "do": "teleport",
+   "near": "editor:MegatonLeakingPipe03REF",
+   "wait": 60,
+   "frame": "03d-pipe03"
+  },
+  {
+   "name": "beside the gate-guard (camera)",
+   "do": "teleport",
+   "near": "fallout3.esm:01942f",
+   "wait": 60,
+   "frame": "03e-gate-guard"
+  },
+  {
+   "name": "back at the arrival",
+   "do": "teleport",
+   "hex": "start",
+   "wait": 30
+  },
+  {
+   "name": "walk onto the plaza's town-map exit",
+   "do": "walk_exit",
+   "from": "entrance",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "04-town-map"
+  },
+  {
+   "name": "choose Moriarty's Saloon",
+   "do": "entrance",
+   "label": "Moriarty's Saloon",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "moriarty",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "05-moriarty"
+  },
+  {
+   "name": "out of Moriarty's Saloon",
+   "do": "walk_exit",
+   "from": "fallout3.esm:003a5f",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "06-town-map-from-moriarty"
+  },
+  {
+   "name": "choose Craterside Supply",
+   "do": "entrance",
+   "label": "Craterside Supply",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "crater",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "07-crater"
+  },
+  {
+   "name": "out of Craterside Supply",
+   "do": "walk_exit",
+   "from": "fallout3.esm:003a43",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "08-town-map-from-crater"
+  },
+  {
+   "name": "choose Megaton Clinic",
+   "do": "entrance",
+   "label": "Megaton Clinic",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "clinic",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "09-clinic"
+  },
+  {
+   "name": "quick save (F6)",
+   "do": "key",
+   "key": "F6",
+   "wait": 60
+  },
+  {
+   "name": "Done (slot 1)",
+   "do": "ui",
+   "at": [
+    399,
+    355
+   ],
+   "wait": 60
+  },
+  {
+   "name": "confirm",
+   "do": "key",
+   "key": "Enter",
+   "wait": 120,
+   "frame": "10-saved"
+  },
+  {
+   "name": "quick load (F7)",
+   "do": "key",
+   "key": "F7",
+   "wait": 60
+  },
+  {
+   "name": "Done (slot 1)",
+   "do": "ui",
+   "at": [
+    399,
+    355
+   ],
+   "wait": 300,
+   "frame": "11-loaded"
+  },
+  {
+   "do": "on_map",
+   "map": "clinic",
+   "hex": "entrance",
+   "wait": 0
+  },
+  {
+   "name": "out of Megaton Clinic",
+   "do": "walk_exit",
+   "from": "fallout3.esm:003a57",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "12-town-map-from-clinic"
+  },
+  {
+   "name": "choose Children of Atom",
+   "do": "entrance",
+   "label": "Children of Atom",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "church",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "13-church"
+  },
+  {
+   "name": "out of Children of Atom",
+   "do": "walk_exit",
+   "from": "fallout3.esm:003a47",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "14-town-map-from-church",
+   "elevation": 1
+  },
+  {
+   "name": "choose Common House",
+   "do": "entrance",
+   "label": "Common House",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "common",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "15-common"
+  },
+  {
+   "name": "out of Common House",
+   "do": "walk_exit",
+   "from": "fallout3.esm:0043ad",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "16-town-map-from-common"
+  },
+  {
+   "name": "choose Billy Creel's House",
+   "do": "entrance",
+   "label": "Billy Creel's House",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "creel",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "17-creel"
+  },
+  {
+   "name": "out of Billy Creel's House",
+   "do": "walk_exit",
+   "from": "fallout3.esm:003a3f",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "18-town-map-from-creel"
+  },
+  {
+   "name": "choose Jericho's House",
+   "do": "entrance",
+   "label": "Jericho's House",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "jericho",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "19-jericho"
+  },
+  {
+   "name": "out of Jericho's House",
+   "do": "walk_exit",
+   "from": "fallout3.esm:003a4b",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "20-town-map-from-jericho"
+  },
+  {
+   "name": "choose The Brass Lantern",
+   "do": "entrance",
+   "label": "The Brass Lantern",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "lantern",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "21-lantern"
+  },
+  {
+   "name": "out of The Brass Lantern",
+   "do": "walk_exit",
+   "from": "fallout3.esm:003a37",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "22-town-map-from-lantern"
+  },
+  {
+   "name": "choose Lucy West's House",
+   "do": "entrance",
+   "label": "Lucy West's House",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "lucy",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "23-lucy"
+  },
+  {
+   "name": "out of Lucy West's House",
+   "do": "walk_exit",
+   "from": "fallout3.esm:003a53",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "24-town-map-from-lucy"
+  },
+  {
+   "name": "choose Nathan and Manya's House",
+   "do": "entrance",
+   "label": "Nathan and Manya's House",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "nathan",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "25-nathan"
+  },
+  {
+   "name": "out of Nathan and Manya's House",
+   "do": "walk_exit",
+   "from": "fallout3.esm:003a63",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "26-town-map-from-nathan"
+  },
+  {
+   "name": "choose Empty House",
+   "do": "entrance",
+   "label": "Empty House",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "plhouse",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "27-plhouse"
+  },
+  {
+   "name": "out of Empty House",
+   "do": "walk_exit",
+   "from": "fallout3.esm:015203",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "28-town-map-from-plhouse"
+  },
+  {
+   "name": "choose Lucas Simms' House",
+   "do": "entrance",
+   "label": "Lucas Simms' House",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "simms",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "29-simms"
+  },
+  {
+   "name": "out of Lucas Simms' House",
+   "do": "walk_exit",
+   "from": "fallout3.esm:003a4f",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "30-town-map-from-simms"
+  },
+  {
+   "name": "choose Water Processing Plant",
+   "do": "entrance",
+   "label": "Water Processing Plant",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "water",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "31-water"
+  },
+  {
+   "name": "out of Water Processing Plant",
+   "do": "walk_exit",
+   "from": "fallout3.esm:003a73",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "32-town-map-from-water"
+  },
+  {
+   "name": "choose Mister Burke's House",
+   "do": "entrance",
+   "label": "Mister Burke's House",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "burke",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "33-burke"
+  },
+  {
+   "name": "out of Mister Burke's House",
+   "do": "walk_exit",
+   "from": "fallout3.esm:003a5b",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "34-town-map-from-burke"
+  },
+  {
+   "name": "choose Megaton Plaza",
+   "do": "entrance",
+   "label": "Megaton Plaza",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "megaton",
+   "hex": "entrance",
+   "wait": 0,
+   "frame": "35-megaton"
+  }
+ ]
+}

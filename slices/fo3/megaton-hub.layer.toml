@@ -1,7 +1,11 @@
 # Megaton as a town-map hub (docs/running.md "Town-map hubs",
-# docs/contracts.md 12.6): each level of the town that holds something to do
-# is its own map, a pocket; the saloon, the shop and the clinic are entered
-# from them; the town map joins them. The backdrop profile's defaults apply
+# docs/contracts.md 12.6): `[hub_options] exterior = "auto"` (the default)
+# finds the crater cramped, so the town map leads straight to every interior
+# below, plus one flat plaza vignette by the bomb for the people and quest
+# objects outdoors. Left out: the armory (its only door is locked, needing a
+# key: a town-map entrance would walk past the lock), the two restrooms and
+# the empty dummy cell (nothing to do there). The backdrop profile's
+# defaults apply
 # (docs/running.md "Target B and districts"). This file says only which
 # maps, their stems and the world's turn; rivet-city-hub.layer.toml differs
 # only in those. Run with --standalone.
@@ -40,6 +44,50 @@ map = "crater"
 [[maps]]
 interior = "MegatonClinic"
 map = "clinic"
+
+[[maps]]
+interior = "MegatonTheBrassLantern"
+map = "lantern"
+
+[[maps]]
+interior = "MegatonChildrenofAtom"
+map = "church"
+
+[[maps]]
+interior = "MegatonCommonHouse"
+map = "common"
+
+[[maps]]
+interior = "MegatonLucasSimmsHouse"
+map = "simms"
+
+[[maps]]
+interior = "MegatonWaterProcessingPlant"
+map = "water"
+
+[[maps]]
+interior = "MegatonJerichosHouse"
+map = "jericho"
+
+[[maps]]
+interior = "MegatonMisterBurkesHouse"
+map = "burke"
+
+[[maps]]
+interior = "MegatonLucyWestsHouse"
+map = "lucy"
+
+[[maps]]
+interior = "MegatonNathanandManyasHouse"
+map = "nathan"
+
+[[maps]]
+interior = "MegatonBillyCreelsHouse"
+map = "creel"
+
+[[maps]]
+interior = "MegatonPlayerHouse"
+map = "plhouse"
 
 [sim_options]
 # Every member of the town's own faction is on one team (spec 7.5, owner

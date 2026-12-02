@@ -227,6 +227,267 @@ pub struct HubOptions {
     pub below_deck: BelowDeck,
     #[serde(default)]
     pub upper_levels: UpperLevels,
+    #[serde(default)]
+    pub exterior: ExteriorMode,
+}
+
+/// What a hub builds of its exterior (`[hub_options] exterior`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExteriorMode {
+    /// Per hub (the default, [`choose_exterior`]): a cramped town of
+    /// walkways stacked over its ground gets the vignette, any other hub
+    /// its full exterior.
+    #[default]
+    Auto,
+    /// No exterior walk map: the town map leads straight into every
+    /// interior, plus one compact flat plaza holding the outdoor people and
+    /// quest objects ([`choose_plaza`]).
+    Vignette,
+    /// The exterior's pockets (`upper_levels` decides how many).
+    Full,
+    /// No exterior map at all: the interiors only; outdoor content is listed
+    /// as dropped.
+    None,
+}
+
+/// The environment variable that overrides a hub layer's `[hub_options]
+/// exterior` for one build (`auto`, `vignette`, `full` or `none`).
+pub const EXTERIOR_ENV: &str = "MF_HUB_EXTERIOR";
+
+/// `exterior = "auto"`: the least number of stacked walk levels (levels
+/// with walkable samples) that can make an exterior cramped.
+pub(super) const EXTERIOR_MIN_LEVELS: usize = 2;
+/// `exterior = "auto"`: the least share of the ground level's walkable
+/// samples lying under another level's walk ([`overhead_share`]) that makes
+/// it cramped.
+pub(super) const EXTERIOR_MIN_COVERED_SHARE: f64 = 0.1;
+
+/// `exterior = "auto"` decided (contracts 12.6, "Exterior"): the vignette
+/// when the exterior has at least [`EXTERIOR_MIN_LEVELS`] walk levels, its
+/// ground level holds the way out and is the start level, and at least
+/// [`EXTERIOR_MIN_COVERED_SHARE`] of the ground's samples lie under another
+/// level's walk (a town at the bottom of stacked walkways); else the full
+/// exterior (a town of flat decks, or of one level). Returns the choice and
+/// the line saying why.
+pub(super) fn choose_exterior(input: &HubInput, spacing: f64) -> (ExteriorMode, String) {
+    let levels = input
+        .levels
+        .iter()
+        .filter(|l| !l.samples.is_empty())
+        .count();
+    let ground = ground_level(input);
+    let start = start_level(input, spacing);
+    let way_out = way_out_level(input);
+    let share = overhead_share(input, ground, spacing);
+    let cramped = levels >= EXTERIOR_MIN_LEVELS
+        && way_out == Some(ground)
+        && start == ground
+        && share >= EXTERIOR_MIN_COVERED_SHARE;
+    let choice = if cramped {
+        ExteriorMode::Vignette
+    } else {
+        ExteriorMode::Full
+    };
+    let line = format!(
+        "exterior: auto chose {}: {levels} walk levels (cramped from {EXTERIOR_MIN_LEVELS}), \
+         ground level {ground}, start level {start}, way out {}; {:.1} % of the ground's \
+         walkable samples under another level's walk (cramped from {:.0} %)",
+        match choice {
+            ExteriorMode::Vignette => "vignette",
+            _ => "full",
+        },
+        way_out.map_or("none".to_owned(), |l| format!("on level {l}")),
+        100.0 * share,
+        100.0 * EXTERIOR_MIN_COVERED_SHARE
+    );
+    (choice, line)
+}
+
+/// The plaza of a vignette ([`choose_plaza`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Plaza {
+    /// Its walkable samples (source space after the yaw).
+    pub(super) samples: Vec<[f64; 2]>,
+    /// The sample the plaza is centred on.
+    pub(super) centre: [f64; 2],
+    /// How many of the targets its open area held before the cut.
+    pub(super) held: usize,
+    /// The line saying how it was chosen.
+    pub(super) line: String,
+}
+
+/// A target lies in an open area when it is within this many sample
+/// spacings of one of its samples ([`choose_plaza`]).
+pub(super) const PLAZA_HOLD_SPACINGS: f64 = 2.0;
+/// The plaza keeps the open area's samples within this many source units of
+/// its centre: compact, one screen or two across.
+pub(super) const PLAZA_MAX_RADIUS: f64 = 1400.0;
+
+/// The plaza of a vignette (contracts 12.6, "Plaza"): of the start level's
+/// walkable samples, the **open** ones (no sample of a higher level within
+/// one spacing over them) are joined into areas (samples within 1.5
+/// spacings); the plaza is the area holding the most `targets` (within
+/// [`PLAZA_HOLD_SPACINGS`] spacings of one of its samples), ties to the
+/// larger, or, when none holds one, the area nearest the targets' centroid;
+/// it is centred on its sample nearest the centroid of the targets it holds
+/// (all the targets when it holds none) and cut to the samples within
+/// [`PLAZA_MAX_RADIUS`] of that centre. `None` without open samples.
+pub(super) fn choose_plaza(
+    input: &HubInput,
+    level: u8,
+    spacing: f64,
+    targets: &[[f64; 2]],
+) -> Option<Plaza> {
+    let spacing = spacing.max(1.0);
+    let own = input.levels.iter().find(|l| l.level == level)?;
+    let cell = |p: &[f64; 2]| {
+        (
+            (p[0] / spacing).floor() as i64,
+            (p[1] / spacing).floor() as i64,
+        )
+    };
+    let mut above: BTreeMap<(i64, i64), Vec<[f64; 2]>> = BTreeMap::new();
+    for l in input.levels.iter().filter(|l| l.level > level) {
+        for p in &l.samples {
+            above.entry(cell(p)).or_default().push(*p);
+        }
+    }
+    let near = |grid: &BTreeMap<(i64, i64), Vec<[f64; 2]>>, p: &[f64; 2], reach: f64| {
+        let (cx, cy) = cell(p);
+        let r = (reach / spacing).ceil() as i64;
+        (cx - r..=cx + r).any(|x| {
+            (cy - r..=cy + r).any(|y| {
+                grid.get(&(x, y))
+                    .is_some_and(|ps| ps.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) <= reach))
+            })
+        })
+    };
+    let open: Vec<[f64; 2]> = own
+        .samples
+        .iter()
+        .filter(|p| !near(&above, p, spacing))
+        .copied()
+        .collect();
+    if open.is_empty() {
+        return None;
+    }
+    // Areas: breadth-first over samples within 1.5 spacings.
+    let mut grid: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+    for (i, p) in open.iter().enumerate() {
+        grid.entry(cell(p)).or_default().push(i);
+    }
+    let mut area = vec![usize::MAX; open.len()];
+    let mut areas: Vec<Vec<usize>> = Vec::new();
+    for start in 0..open.len() {
+        if area[start] != usize::MAX {
+            continue;
+        }
+        let id = areas.len();
+        area[start] = id;
+        let mut members = vec![start];
+        let mut queue = std::collections::VecDeque::from([start]);
+        while let Some(i) = queue.pop_front() {
+            let (cx, cy) = cell(&open[i]);
+            for x in cx - 2..=cx + 2 {
+                for y in cy - 2..=cy + 2 {
+                    for &j in grid.get(&(x, y)).map_or(&[][..], Vec::as_slice) {
+                        if area[j] == usize::MAX
+                            && (open[j][0] - open[i][0]).hypot(open[j][1] - open[i][1])
+                                <= 1.5 * spacing
+                        {
+                            area[j] = id;
+                            members.push(j);
+                            queue.push_back(j);
+                        }
+                    }
+                }
+            }
+        }
+        areas.push(members);
+    }
+    let hold = PLAZA_HOLD_SPACINGS * spacing;
+    let held_by = |members: &[usize]| -> Vec<[f64; 2]> {
+        targets
+            .iter()
+            .filter(|t| {
+                members
+                    .iter()
+                    .any(|i| (open[*i][0] - t[0]).hypot(open[*i][1] - t[1]) <= hold)
+            })
+            .copied()
+            .collect()
+    };
+    let centroid = |pts: &[[f64; 2]]| -> Option<[f64; 2]> {
+        (!pts.is_empty()).then(|| {
+            let n = pts.len() as f64;
+            [
+                pts.iter().map(|p| p[0]).sum::<f64>() / n,
+                pts.iter().map(|p| p[1]).sum::<f64>() / n,
+            ]
+        })
+    };
+    let all = centroid(targets);
+    let scored: Vec<(usize, usize, f64)> = areas
+        .iter()
+        .enumerate()
+        .map(|(k, m)| {
+            let d = all.map_or(0.0, |c| {
+                m.iter()
+                    .map(|i| (open[*i][0] - c[0]).hypot(open[*i][1] - c[1]))
+                    .fold(f64::INFINITY, f64::min)
+            });
+            (k, held_by(m).len(), d)
+        })
+        .collect();
+    let best = scored.iter().copied().max_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then(areas[a.0].len().cmp(&areas[b.0].len()))
+            .then(b.2.total_cmp(&a.2))
+            .then(b.0.cmp(&a.0))
+    })?;
+    let best = if best.1 == 0 {
+        scored
+            .iter()
+            .copied()
+            .min_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)))?
+    } else {
+        best
+    };
+    let members = &areas[best.0];
+    let held = held_by(members);
+    let aim = centroid(&held).or(all).unwrap_or(open[members[0]]);
+    let centre = members.iter().map(|i| open[*i]).min_by(|a, b| {
+        (a[0] - aim[0])
+            .hypot(a[1] - aim[1])
+            .total_cmp(&(b[0] - aim[0]).hypot(b[1] - aim[1]))
+    })?;
+    let samples: Vec<[f64; 2]> = members
+        .iter()
+        .map(|i| open[*i])
+        .filter(|p| (p[0] - centre[0]).hypot(p[1] - centre[1]) <= PLAZA_MAX_RADIUS)
+        .collect();
+    let line = format!(
+        "plaza: {} open areas on level {level} ({} of {} samples open); chosen the area of {} \
+         samples holding {} of {} targets, centred at ({:.0}, {:.0}), {} samples within {:.0} \
+         units kept",
+        areas.len(),
+        open.len(),
+        own.samples.len(),
+        members.len(),
+        best.1,
+        targets.len(),
+        centre[0],
+        centre[1],
+        samples.len(),
+        PLAZA_MAX_RADIUS
+    );
+    Some(Plaza {
+        samples,
+        centre,
+        held: best.1,
+        line,
+    })
 }
 
 /// The environment variable that overrides a hub layer's `[hub_options]
@@ -234,12 +495,34 @@ pub struct HubOptions {
 /// build needs no edit of the tracked layer file.
 pub const UPPER_LEVELS_ENV: &str = "MF_HUB_UPPER_LEVELS";
 
-/// `options` with [`UPPER_LEVELS_ENV`] applied when it is set.
+/// `options` with [`UPPER_LEVELS_ENV`] and [`EXTERIOR_ENV`] applied when
+/// they are set.
 pub(super) fn with_override(options: HubOptions) -> Result<HubOptions, String> {
-    match std::env::var(UPPER_LEVELS_ENV) {
-        Ok(text) => apply_override(options, &text),
+    let options = match std::env::var(UPPER_LEVELS_ENV) {
+        Ok(text) => apply_override(options, &text)?,
+        Err(_) => options,
+    };
+    match std::env::var(EXTERIOR_ENV) {
+        Ok(text) => apply_exterior_override(options, &text),
         Err(_) => Ok(options),
     }
+}
+
+/// `options` with `exterior` set from `text`.
+fn apply_exterior_override(mut options: HubOptions, text: &str) -> Result<HubOptions, String> {
+    options.exterior = match text.trim() {
+        "auto" => ExteriorMode::Auto,
+        "vignette" => ExteriorMode::Vignette,
+        "full" => ExteriorMode::Full,
+        "none" => ExteriorMode::None,
+        other => {
+            return Err(format!(
+                "{EXTERIOR_ENV} = {other:?}: expected \"auto\", \"vignette\", \"full\" or \
+                 \"none\""
+            ));
+        }
+    };
+    Ok(options)
 }
 
 /// `options` with `upper_levels` set from `text`.
@@ -366,21 +649,94 @@ pub(super) fn plan_maps(
     }
     let (mut input, mut levels) = facts(inputs, mir, &whole, &split, &plan.maps)?;
     let mut options = *options;
-    let mut why = None;
-    if options.upper_levels == UpperLevels::Auto {
+    let mut why = Vec::new();
+    // The exterior mode first (contracts 12.6, "Exterior").
+    if options.exterior == ExteriorMode::Auto {
+        let (choice, line) = choose_exterior(&input, input.spacing);
+        options.exterior = choice;
+        why.push(line);
+    } else {
+        why.push(format!("exterior: {:?} (as set)", options.exterior).to_ascii_lowercase());
+    }
+    let reduced = matches!(
+        options.exterior,
+        ExteriorMode::Vignette | ExteriorMode::None
+    );
+    if reduced {
+        // One ground pocket at most: the plaza.
+        options.upper_levels = UpperLevels::Relocate;
+    } else if options.upper_levels == UpperLevels::Auto {
         let (choice, line) = choose_upper_levels(&input, input.spacing);
         options.upper_levels = choice;
-        why = Some(line);
+        why.push(line);
     }
     let start = start_level(&input, input.spacing);
+    let ground = ground_level(&input);
+    // The plaza, chosen before the upper levels are folded away (its
+    // openness reads them).
+    let targets: Vec<[f64; 2]> = input
+        .content
+        .iter()
+        .filter(|c| c.kind != ContentKind::Creature)
+        .map(|c| [f64::from(c.position[0]), f64::from(c.position[1])])
+        .collect();
+    let plaza = (options.exterior == ExteriorMode::Vignette && !targets.is_empty())
+        .then(|| choose_plaza(&input, ground, input.spacing, &targets))
+        .flatten();
+    if let Some(p) = &plaza {
+        why.push(p.line.clone());
+    }
     let relocated = if options.upper_levels == UpperLevels::Relocate {
         relocate_input(&mut input, &mut levels)
     } else {
         Vec::new()
     };
+    let mut dropped_outdoor: Vec<String> = Vec::new();
+    if reduced {
+        // No exterior door is built (the plaza holds no building and the
+        // way out stands beyond it): the town map leads into every
+        // interior, and every interior's doors out open the town map.
+        for d in &mut input.doors {
+            d.level = NOT_BUILT_LEVEL;
+        }
+        if plaza.is_none() {
+            // Nothing outdoors is built: the outdoor content is dropped.
+            dropped_outdoor = input
+                .content
+                .iter()
+                .filter(|c| c.kind != ContentKind::Creature)
+                .map(|c| format!("{} `{}` ({:?})", c.name, c.reference, c.kind))
+                .collect();
+            input.content.clear();
+        }
+    }
     let font = inputs.f2_file(emit::townmap::LABEL_FONT_FILE)?;
     let measure = |text: &str| emit::townmap::label_width(&font, text).unwrap_or(u32::MAX);
-    let hub_plan = map_builder::hub::plan_hub(&input, &measure).map_err(stage)?;
+    let mut hub_plan = map_builder::hub::plan_hub(&input, &measure).map_err(stage)?;
+    // The plaza's own label and arrival.
+    if let (Some(p), Some(pocket)) = (&plaza, hub_plan.pockets.first_mut()) {
+        let full = format!("{} {PLAZA_WORD}", hub_plan.name);
+        let label = if measure(&full) <= map_builder::hub::LABEL_PIXELS {
+            full
+        } else {
+            PLAZA_WORD.to_owned()
+        };
+        let old = std::mem::replace(&mut pocket.label, label.clone());
+        pocket.entrance_target = p.centre;
+        pocket.entrance_from = "the plaza's centre".to_owned();
+        let height = f64::from(pocket.height);
+        for e in hub_plan.entrances.iter_mut().filter(|e| e.label == old) {
+            e.label = label.clone();
+            e.anchor = [p.centre[0], p.centre[1], height];
+        }
+    }
+    if !dropped_outdoor.is_empty() {
+        why.push(format!(
+            "exterior none: {} outdoor people and objects not built: {}",
+            dropped_outdoor.len(),
+            dropped_outdoor.join(", ")
+        ));
+    }
     let mut lines = vec![format!(
         "plan: {} levels, {} pockets ({}), {} skipped, {} interiors, {} entrances",
         input.levels.len(),
@@ -395,7 +751,7 @@ pub(super) fn plan_maps(
         hub_plan.interiors.len(),
         hub_plan.entrances.len()
     )];
-    lines.extend(why);
+    lines.extend(why.iter().cloned());
     let levels = Arc::new(levels);
     let of = hub_plan.pockets.len();
     let lowest = hub_plan.pockets.first().map_or(0, |p| p.level);
@@ -418,6 +774,11 @@ pub(super) fn plan_maps(
                 .filter(|p| p.level == pocket.level)
                 .map(|p| [f64::from(p.point[0]), f64::from(p.point[1])]),
         );
+        // A plaza fits its own samples alone.
+        if let Some(p) = &plaza {
+            extra = p.samples.clone();
+            extra.push(p.centre);
+        }
         let fitted = focus_fit_from(
             &one,
             mir,
@@ -427,6 +788,7 @@ pub(super) fn plan_maps(
             &probe_stairs,
             Some(pocket.level),
             &extra,
+            plaza.is_some(),
         )?;
         let mut pocket_inputs = fitted.inputs.clone();
         pocket_inputs.slice.map = Some(pocket.stem.clone());
@@ -501,6 +863,18 @@ pub(super) fn plan_maps(
             of,
             levels: levels.clone(),
         });
+        if let Some(p) = &plaza {
+            let notes = crop_to_plaza(
+                &mut map,
+                p,
+                &input.content,
+                input.spacing,
+                mir,
+                (&levels, pocket.level),
+            )?;
+            map.split_lines.extend(notes.iter().cloned());
+            lines.extend(notes);
+        }
         pockets.push(map);
     }
     for map in &mut plan.maps {
@@ -735,6 +1109,524 @@ pub(super) fn drop_dead_storeys(
     }
     true
 }
+
+/// A plaza hex is one whose centre lies within this many sample spacings of
+/// a plaza sample.
+pub(super) const PLAZA_WALK_SPACINGS: f64 = 1.0;
+/// Relocated targets stand at least this many spacings apart, and from the
+/// plaza's centre (the arrival).
+pub(super) const PLAZA_SPOT_SPACINGS: f64 = 2.0;
+/// A static at most this tall (its box) is a low prop the plaza keeps.
+pub(super) const PLAZA_PROP_MAX_Z: f32 = 96.0;
+/// A ground piece the plaza keeps is at least this wide both ways (units).
+pub(super) const PLAZA_GROUND_MIN_SIDE: f32 = 256.0;
+
+/// The plaza vignette's map (contracts 12.6, "Plaza"): only the plaza's
+/// hexes walk (`BuildOptions::walk_only`); of the statics standing over it
+/// only the ground pieces (at least [`PLAZA_GROUND_MIN_SIDE`] wide, bottom
+/// under its floor, top at most four props over it) and the low props (at
+/// most [`PLAZA_PROP_MAX_Z`] tall) are painted, everything else of the town
+/// (buildings, walkways, poles, doors) is left out; every outdoor target
+/// (`content`: people and quest or script objects, creatures aside) the
+/// plaza does not hold is moved to a clear plaza spot (the plaza sample
+/// nearest its own place at least [`PLAZA_SPOT_SPACINGS`] from the arrival
+/// and the other moved targets), an object with the short run of small
+/// statics it touches (within `DRESSING_TOUCH_UNITS`, at most
+/// `DRESSING_RUN_HOPS` pieces away: the pipe a leak sits on), standing on
+/// the plaza's floor there; other people outside it are not placed. The
+/// picture fades to dark away from the plaza (`MapRun::plaza`). Returns the
+/// notes.
+pub(super) fn crop_to_plaza(
+    map: &mut MapRun,
+    plaza: &Plaza,
+    content: &[HubContent],
+    spacing: f64,
+    mir: &Mir,
+    (owners, level): (&BTreeMap<String, u8>, u8),
+) -> Result<Vec<String>, ConvertError> {
+    let spacing = spacing.max(1.0);
+    let frame = map_builder::walk::Frame::new(&map.window, &map.projection).map_err(stage)?;
+    let cell = |p: [f64; 2]| {
+        (
+            (p[0] / spacing).floor() as i64,
+            (p[1] / spacing).floor() as i64,
+        )
+    };
+    let mut grid: BTreeMap<(i64, i64), Vec<[f64; 2]>> = BTreeMap::new();
+    for p in &plaza.samples {
+        grid.entry(cell(*p)).or_default().push(*p);
+    }
+    let nearest = |p: [f64; 2]| -> f64 {
+        let (cx, cy) = cell(p);
+        let mut best = f64::INFINITY;
+        for x in cx - 3..=cx + 3 {
+            for y in cy - 3..=cy + 3 {
+                for q in grid.get(&(x, y)).map_or(&[][..], Vec::as_slice) {
+                    best = best.min((q[0] - p[0]).hypot(q[1] - p[1]));
+                }
+            }
+        }
+        best
+    };
+    let reach = PLAZA_WALK_SPACINGS * spacing;
+    let hexes: BTreeSet<i32> = (0..map_builder::walk::HEXES as i32)
+        .filter(|h| {
+            frame
+                .hex_centre_tile(*h)
+                .map(|t| frame.source_of_tile(t))
+                .is_some_and(|p| nearest(p) <= reach)
+        })
+        .collect();
+    let hexes = Arc::new(hexes);
+    map.build_options.walk_only = Some(hexes.clone());
+    map.plaza = Some(hexes.clone());
+    let mut notes = vec![format!(
+        "plaza: {} walkable hexes within {:.0} units of the plaza's {} samples",
+        hexes.len(),
+        reach,
+        plaza.samples.len()
+    )];
+    let cells: Vec<mir::CellDoc> = map.cells.clone();
+    let Some(run) = map.runs.first_mut() else {
+        return Ok(notes);
+    };
+    // The floor: the run's walkable navmesh vertices.
+    let walk: Vec<[f32; 3]> = super::run_triangles(run, &cells)
+        .into_iter()
+        .flatten()
+        .collect();
+    let floor_at = |p: [f64; 2]| -> Option<f32> {
+        walk.iter()
+            .min_by(|a, b| {
+                let d = |v: &&[f32; 3]| (f64::from(v[0]) - p[0]).hypot(f64::from(v[1]) - p[1]);
+                d(a).total_cmp(&d(b))
+            })
+            .map(|v| v[2])
+    };
+    let mut boxes: BTreeMap<String, Option<[[f32; 3]; 2]>> = BTreeMap::new();
+    let mut box_of = |r: &mir::Reference| -> Option<[[f32; 3]; 2]> {
+        let hash = r.mesh.as_ref()?;
+        let local = *boxes
+            .entry(hash.clone())
+            .or_insert_with(|| mir.mesh(hash).ok().and_then(|m| super::mesh_box(&m)));
+        Some(super::placed_box(local?, &r.transform.matrix()))
+    };
+    let statics =
+        |r: &mir::Reference| matches!(r.base_kind.as_deref(), Some("STAT" | "SCOL" | "MSTT"));
+    let hold = PLAZA_HOLD_SPACINGS * spacing;
+    // The targets outside the plaza, with their spots.
+    let mut used: Vec<[f64; 2]> = vec![plaza.centre];
+    let mut moves: BTreeMap<String, [f32; 3]> = BTreeMap::new();
+    let mut moved_notes = Vec::new();
+    let targets: Vec<&HubContent> = content
+        .iter()
+        .filter(|c| c.kind != ContentKind::Creature)
+        .collect();
+    // Spots: the plaza's inner samples (six others within 1.5 spacings),
+    // off its edge.
+    let inner: Vec<[f64; 2]> = plaza
+        .samples
+        .iter()
+        .filter(|p| {
+            plaza
+                .samples
+                .iter()
+                .filter(|q| (q[0] - p[0]).hypot(q[1] - p[1]) <= 1.5 * spacing)
+                .count()
+                > 6
+        })
+        .copied()
+        .collect();
+    // ... on the plaza's main walkable part (the walkers of its hexes
+    // joined to the arrival's), with every neighbour walkable too.
+    let walkers: BTreeSet<i32> = run
+        .slicer_config
+        .landmark_walkers
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|h| hexes.contains(h))
+        .collect();
+    let arrival_hex = frame.hex_of_source(plaza.centre[0], plaza.centre[1]);
+    let main: BTreeSet<i32> = {
+        let seed = arrival_hex
+            .filter(|h| walkers.contains(h))
+            .or_else(|| walkers.iter().next().copied());
+        let mut seen = BTreeSet::new();
+        let mut queue: std::collections::VecDeque<i32> = seed.into_iter().collect();
+        seen.extend(queue.iter().copied());
+        while let Some(h) = queue.pop_front() {
+            for m in map_builder::walk::neighbours(h) {
+                if walkers.contains(&m) && seen.insert(m) {
+                    queue.push_back(m);
+                }
+            }
+        }
+        seen
+    };
+    let clear = |p: &[f64; 2]| {
+        frame.hex_of_source(p[0], p[1]).is_some_and(|h| {
+            main.contains(&h) && map_builder::walk::neighbours(h).all(|m| main.contains(&m))
+        })
+    };
+    let inner: Vec<[f64; 2]> = inner.into_iter().filter(|p| clear(p)).collect();
+    let spot_pool = if inner.is_empty() {
+        plaza.samples.iter().filter(|p| clear(p)).copied().collect()
+    } else {
+        inner
+    };
+    let boxes_of: BTreeMap<String, [[f32; 3]; 2]> = run
+        .references
+        .iter()
+        .filter_map(|r| box_of(r).map(|b| (r.form.to_string(), b)))
+        .collect();
+    for c in &targets {
+        let at = [f64::from(c.position[0]), f64::from(c.position[1])];
+        // Held when its place, or for an object any corner of its box,
+        // lies within reach of the plaza (a large object stays put).
+        let mut probes = vec![at];
+        if let Some(b) = boxes_of.get(&c.reference) {
+            for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                probes.push([f64::from(b[x][0]), f64::from(b[y][1])]);
+            }
+        }
+        if probes.iter().any(|p| nearest(*p) <= hold) {
+            continue;
+        }
+        let mut spots = spot_pool.clone();
+        spots.sort_by(|a, b| {
+            (a[0] - at[0])
+                .hypot(a[1] - at[1])
+                .total_cmp(&(b[0] - at[0]).hypot(b[1] - at[1]))
+                .then(a[0].total_cmp(&b[0]))
+                .then(a[1].total_cmp(&b[1]))
+        });
+        let gap = PLAZA_SPOT_SPACINGS * spacing;
+        let Some(spot) = spots
+            .iter()
+            .find(|q| used.iter().all(|u| (u[0] - q[0]).hypot(u[1] - q[1]) >= gap))
+            .copied()
+        else {
+            moved_notes.push(format!("{}: no clear plaza spot left", c.name));
+            continue;
+        };
+        used.push(spot);
+        let from_floor = floor_at(at).unwrap_or(c.position[2]);
+        let to_floor = floor_at(spot).unwrap_or(from_floor);
+        let delta = [
+            (spot[0] - at[0]) as f32,
+            (spot[1] - at[1]) as f32,
+            to_floor - from_floor,
+        ];
+        moves.insert(c.reference.clone(), delta);
+        moved_notes.push(format!(
+            "{} `{}` moved {:.0} units into the plaza",
+            c.name,
+            c.reference,
+            (spot[0] - at[0]).hypot(spot[1] - at[1])
+        ));
+    }
+    // An object's short run of small statics moves with it.
+    let object_keys: BTreeSet<String> = targets
+        .iter()
+        .filter(|c| c.kind != ContentKind::Person)
+        .map(|c| c.reference.clone())
+        .filter(|k| moves.contains_key(k))
+        .collect();
+    let mut run_moves: BTreeMap<String, [f32; 3]> = BTreeMap::new();
+    for key in &object_keys {
+        let delta = moves[key];
+        let Some(seed) = run.references.iter().find(|r| &r.form.to_string() == key) else {
+            continue;
+        };
+        let Some(mut frontier) = box_of(seed).map(|b| vec![b]) else {
+            continue;
+        };
+        for _ in 0..crate::dressing::DRESSING_RUN_HOPS {
+            let mut next = Vec::new();
+            for r in &run.references {
+                let k = r.form.to_string();
+                if !statics(r) || moves.contains_key(&k) || run_moves.contains_key(&k) {
+                    continue;
+                }
+                let Some(b) = box_of(r) else { continue };
+                let side = (b[1][0] - b[0][0]).max(b[1][1] - b[0][1]);
+                if side > crate::dressing::DRESSING_MAX_SIDE {
+                    continue;
+                }
+                let t = crate::dressing::DRESSING_TOUCH_UNITS;
+                let touches = frontier
+                    .iter()
+                    .any(|f| (0..3).all(|i| b[0][i] <= f[1][i] + t && f[0][i] <= b[1][i] + t));
+                if touches {
+                    run_moves.insert(k, delta);
+                    next.push(b);
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+    }
+    let attached = run_moves.len();
+    moves.extend(run_moves);
+    for r in run.references.iter_mut().chain(map.references.iter_mut()) {
+        if let Some(d) = moves.get(&r.form.to_string()) {
+            for k in 0..3 {
+                r.transform.position[k] += d[k];
+            }
+        }
+    }
+    // What the plaza paints and places.
+    let content_keys: BTreeSet<String> = targets.iter().map(|c| c.reference.clone()).collect();
+    let floor = floor_at(plaza.centre).unwrap_or(0.0);
+    let over = |b: &[[f32; 3]; 2]| -> bool {
+        plaza.samples.iter().any(|p| {
+            p[0] >= f64::from(b[0][0]) - reach
+                && p[0] <= f64::from(b[1][0]) + reach
+                && p[1] >= f64::from(b[0][1]) - reach
+                && p[1] <= f64::from(b[1][1]) + reach
+        })
+    };
+    let inside = |r: &mir::Reference| {
+        nearest([
+            f64::from(r.transform.position[0]),
+            f64::from(r.transform.position[1]),
+        ]) <= hold
+    };
+    let mut kept_statics = 0usize;
+    let mut left_statics = 0usize;
+    let mut left_other = 0usize;
+    let before = run.references.len();
+    let mut keep_keys: BTreeSet<String> = BTreeSet::new();
+    for r in &run.references {
+        let key = r.form.to_string();
+        let keep = if moves.contains_key(&key) || content_keys.contains(&key) {
+            true
+        } else if r.base_kind.as_deref() == Some("DOOR")
+            || owners.get(&key).is_some_and(|l| *l != level)
+        {
+            // Doors, and what another level owns (the builder would drop
+            // it from the plaza anyway).
+            false
+        } else if statics(r) {
+            match box_of(r) {
+                Some(b) if over(&b) => {
+                    let low = b[1][2] - b[0][2] <= PLAZA_PROP_MAX_Z;
+                    // A ground piece: wide, its bottom under the plaza's
+                    // floor and its top no higher than a few props over it
+                    // (a slender pole is no ground piece).
+                    let side = (b[1][0] - b[0][0]).min(b[1][1] - b[0][1]);
+                    let ground = side >= PLAZA_GROUND_MIN_SIDE
+                        && b[0][2] <= floor
+                        && b[1][2] <= floor + 4.0 * PLAZA_PROP_MAX_Z;
+                    low || ground
+                }
+                _ => false,
+            }
+        } else {
+            inside(r)
+        };
+        if keep {
+            keep_keys.insert(key);
+            kept_statics += usize::from(statics(r));
+        } else if statics(r) {
+            left_statics += 1;
+        } else {
+            left_other += 1;
+        }
+    }
+    run.references
+        .retain(|r| keep_keys.contains(&r.form.to_string()));
+    // People outside the plaza that are no target are not placed.
+    let mut people_left = 0usize;
+    map.references.retain(|r| {
+        let person = matches!(r.base_kind.as_deref(), Some("NPC_" | "CREA"));
+        let key = r.form.to_string();
+        let keep = !person || content_keys.contains(&key) || moves.contains_key(&key) || inside(r);
+        people_left += usize::from(!keep);
+        keep
+    });
+    notes.push(format!(
+        "plaza: {} of {before} references painted or placed ({kept_statics} ground pieces and low \
+         props); left out {left_statics} statics (buildings, walkways, poles over or beyond it) \
+         and {left_other} other references beyond it, {people_left} people beyond it not placed",
+        run.references.len()
+    ));
+    notes.push(format!(
+        "plaza: {} targets moved in, with {attached} attached statics{}",
+        moved_notes.len(),
+        if moved_notes.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", moved_notes.join("; "))
+        }
+    ));
+    Ok(notes)
+}
+
+/// The plaza vignette's fade: pixels beyond the plaza's edge over which the
+/// picture darkens, the share of its light left beyond, and the cell of the
+/// distance field (pixels).
+pub(super) const PLAZA_FADE_PX: f32 = 112.0;
+pub(super) const PLAZA_FADE_FLOOR: f32 = 0.12;
+const PLAZA_FADE_CELL: i64 = 8;
+
+/// The plaza's hexes with its holes filled: every hex not on the plaza that
+/// the map's edge cannot reach without crossing it (a pool, a statue's
+/// foot) counts as plaza for the fade.
+fn plaza_filled(hexes: &BTreeSet<i32>) -> Vec<bool> {
+    let n = map_builder::walk::HEXES;
+    let mut outside = vec![false; n];
+    let mut queue = std::collections::VecDeque::new();
+    for h in 0..n as i32 {
+        let (c, r) = (h % 200, h / 200);
+        if (c == 0 || r == 0 || c == 199 || r == 199) && !hexes.contains(&h) {
+            outside[h as usize] = true;
+            queue.push_back(h);
+        }
+    }
+    while let Some(h) = queue.pop_front() {
+        for m in map_builder::walk::neighbours(h) {
+            if !outside[m as usize] && !hexes.contains(&m) {
+                outside[m as usize] = true;
+                queue.push_back(m);
+            }
+        }
+    }
+    outside.iter().map(|o| !o).collect()
+}
+
+/// Darkens `planes` away from the plaza (contracts 12.6, "Plaza"): full
+/// light over the plaza (its holes filled), falling linearly over
+/// [`PLAZA_FADE_PX`] screen pixels beyond its edge to [`PLAZA_FADE_FLOOR`]
+/// of it, the distance read from a field of [`PLAZA_FADE_CELL`]-pixel
+/// cells (chamfer 3-4) interpolated per pixel so the edge is soft, not
+/// stepped by hexes; each colour taken back to the nearest palette entry
+/// (never index 0). The world beyond ends in a dark vignette, with no flat
+/// fill and no wall.
+pub(super) fn plaza_fade(
+    planes: &mut backdrop::Planes,
+    hexes: &BTreeSet<i32>,
+    palette: &PaletteMap,
+) {
+    let filled = plaza_filled(hexes);
+    let grid = vault_formats::HexGrid::default();
+    let (w, h) = (i64::from(planes.width), i64::from(planes.height));
+    let c = PLAZA_FADE_CELL;
+    let (cw, ch) = ((w + c - 1) / c + 1, (h + c - 1) / c + 1);
+    let inside = |x: i64, y: i64| -> bool {
+        let p = [planes.origin[0] + x as i32, planes.origin[1] + y as i32];
+        grid.pick_hex(p)
+            .and_then(|h| usize::try_from(h).ok())
+            .is_some_and(|h| filled.get(h).copied().unwrap_or(false))
+    };
+    let big = u32::MAX / 4;
+    let mut d: Vec<u32> = (0..cw * ch)
+        .map(|k| {
+            if inside((k % cw) * c, (k / cw) * c) {
+                0
+            } else {
+                big
+            }
+        })
+        .collect();
+    let at = |x: i64, y: i64| (y * cw + x) as usize;
+    for y in 0..ch {
+        for x in 0..cw {
+            let mut v = d[at(x, y)];
+            if x > 0 {
+                v = v.min(d[at(x - 1, y)] + 3);
+            }
+            if y > 0 {
+                v = v.min(d[at(x, y - 1)] + 3);
+                if x > 0 {
+                    v = v.min(d[at(x - 1, y - 1)] + 4);
+                }
+                if x + 1 < cw {
+                    v = v.min(d[at(x + 1, y - 1)] + 4);
+                }
+            }
+            d[at(x, y)] = v;
+        }
+    }
+    for y in (0..ch).rev() {
+        for x in (0..cw).rev() {
+            let mut v = d[at(x, y)];
+            if x + 1 < cw {
+                v = v.min(d[at(x + 1, y)] + 3);
+            }
+            if y + 1 < ch {
+                v = v.min(d[at(x, y + 1)] + 3);
+                if x + 1 < cw {
+                    v = v.min(d[at(x + 1, y + 1)] + 4);
+                }
+                if x > 0 {
+                    v = v.min(d[at(x - 1, y + 1)] + 4);
+                }
+            }
+            d[at(x, y)] = v;
+        }
+    }
+    // Distance in pixels at a cell corner (chamfer units of a third cell).
+    let px = |x: i64, y: i64| -> f32 {
+        let v = d[at(x.clamp(0, cw - 1), y.clamp(0, ch - 1))];
+        if v >= big {
+            f32::INFINITY
+        } else {
+            v as f32 / 3.0 * c as f32
+        }
+    };
+    const LEVELS: usize = 32;
+    let mut cache: BTreeMap<(u8, usize), u8> = BTreeMap::new();
+    let wi = planes.width as usize;
+    for (k, colour) in planes.colour.iter_mut().enumerate() {
+        if *colour == 0 {
+            continue;
+        }
+        let (x, y) = ((k % wi) as i64, (k / wi) as i64);
+        let (gx, gy) = (x / c, y / c);
+        let (fx, fy) = ((x % c) as f32 / c as f32, (y % c) as f32 / c as f32);
+        let corners = [
+            px(gx, gy),
+            px(gx + 1, gy),
+            px(gx, gy + 1),
+            px(gx + 1, gy + 1),
+        ];
+        let dist = if corners.iter().any(|v| !v.is_finite()) {
+            corners
+                .iter()
+                .copied()
+                .fold(f32::INFINITY, f32::min)
+                .max(PLAZA_FADE_PX)
+        } else {
+            let top = corners[0] * (1.0 - fx) + corners[1] * fx;
+            let bottom = corners[2] * (1.0 - fx) + corners[3] * fx;
+            top * (1.0 - fy) + bottom * fy
+        };
+        let t = (dist / PLAZA_FADE_PX).clamp(0.0, 1.0);
+        let level = (t * LEVELS as f32).round() as usize;
+        if level == 0 {
+            continue;
+        }
+        *colour = *cache.entry((*colour, level)).or_insert_with(|| {
+            let f = 1.0 - level as f32 / LEVELS as f32 * (1.0 - PLAZA_FADE_FLOOR);
+            let rgb = palette
+                .colour(*colour)
+                .map(|v| (f32::from(v) * f).round() as u8);
+            let n = palette.nearest(rgb);
+            if n == 0 { *colour } else { n }
+        });
+    }
+}
+
+/// The level a reduced exterior (vignette or none) puts every exterior door
+/// on: no pocket has it, so no door is built there.
+pub(super) const NOT_BUILT_LEVEL: u8 = u8::MAX;
+/// The plaza vignette's label word (`"<hub> Plaza"`, or the word alone when
+/// that is too wide).
+pub(super) const PLAZA_WORD: &str = "Plaza";
 
 /// One reference moved down to the ground pocket./// One reference moved down to the ground pocket.
 #[derive(Debug, Clone, PartialEq)]
@@ -2495,7 +3387,14 @@ fn town_picture(
     // its level's samples when the joins found none) and every entrance's
     // anchor: the town the player arrives in and every place the town map
     // leads to, not a shore or a ruin another pocket's level also walks.
+    // With a vignette (or no exterior) the start pocket is the plaza, so its
+    // reach would frame the plaza alone: the town is the ground level's
+    // whole walk there.
     let built: BTreeSet<u8> = state.plan.pockets.iter().map(|p| p.level).collect();
+    let reduced = matches!(
+        state.options.exterior,
+        ExteriorMode::Vignette | ExteriorMode::None
+    );
     let samples: Vec<&[[f64; 2]]> = state
         .samples
         .iter()
@@ -2504,7 +3403,7 @@ fn town_picture(
             state
                 .reached
                 .get(l)
-                .filter(|r| !r.is_empty())
+                .filter(|r| !r.is_empty() && !reduced)
                 .map_or(s.as_slice(), Vec::as_slice)
         })
         .collect();
@@ -2548,7 +3447,14 @@ fn town_picture(
         mir,
         cache: Default::default(),
     };
-    let town = map_slicer::townmap::render_town_map(
+    // The walk (contracts 12.6, "Town picture"): the same samples, cut at
+    // their necks by the renderer into town units around the entrances.
+    let walk_samples: Vec<[f32; 2]> = samples
+        .iter()
+        .flat_map(|s| s.iter())
+        .map(|p| [p[0] as f32, p[1] as f32])
+        .collect();
+    let town = map_slicer::townmap::render_town_map_with_walk(
         &TownMapInput {
             pieces: &pieces,
             land: land.as_ref(),
@@ -2556,6 +3462,10 @@ fn town_picture(
             entrances: &entrances,
             textures: &textures,
         },
+        Some(&map_slicer::townmap::TownWalk {
+            samples: &walk_samples,
+            spacing: state.spacing as f32,
+        }),
         palette_map,
         &options,
     )
@@ -3366,6 +4276,126 @@ mod tests {
         assert_eq!(hull.len(), 4, "the inner point is no corner");
         assert!(hull.iter().all(|q| q[0] < 0.0 || q[0] > 10.0));
         assert!(region_hull(&pts[..2], 1.0).is_none());
+    }
+
+    #[test]
+    fn auto_exterior_is_a_vignette_for_a_cramped_town_and_full_for_decks() {
+        use map_builder::hub::{HubDoor, HubLevel};
+        let row = |l: u8, x0: f64, x1: f64| HubLevel {
+            level: l,
+            samples: (0..)
+                .map(|i| x0 + 64.0 * f64::from(i))
+                .take_while(|x| *x <= x1)
+                .map(|x| [x, 0.0])
+                .collect(),
+            height: 100.0 * f32::from(l),
+        };
+        let gate = HubDoor {
+            reference: "gate".into(),
+            level: 0,
+            position: [0.0; 3],
+            target_cell: "world".into(),
+            target_interior: false,
+            partner: None,
+        };
+        // A crater town: walkways over a fifth of its ground, the gate below.
+        let crater = HubInput {
+            levels: vec![row(0, 0.0, 6400.0), row(1, 0.0, 1600.0)],
+            exterior_cells: BTreeSet::from(["town".to_owned()]),
+            doors: vec![gate.clone()],
+            ..HubInput::default()
+        };
+        assert_eq!(choose_exterior(&crater, 64.0).0, ExteriorMode::Vignette);
+        // One level: never cramped.
+        let flat = HubInput {
+            levels: vec![row(0, 0.0, 6400.0)],
+            ..crater.clone()
+        };
+        assert_eq!(choose_exterior(&flat, 64.0).0, ExteriorMode::Full);
+        // Flat decks with no door out: the full exterior.
+        let ship = HubInput {
+            levels: vec![row(0, 0.0, 1280.0), row(1, -640.0, 3200.0)],
+            exterior_cells: BTreeSet::from(["town".to_owned()]),
+            ..HubInput::default()
+        };
+        assert_eq!(choose_exterior(&ship, 64.0).0, ExteriorMode::Full);
+        // Barely covered ground: full.
+        let open = HubInput {
+            levels: vec![row(0, 0.0, 6400.0), row(1, 0.0, 192.0)],
+            ..crater
+        };
+        assert_eq!(choose_exterior(&open, 64.0).0, ExteriorMode::Full);
+    }
+
+    #[test]
+    fn the_plaza_is_the_open_area_holding_the_targets_cut_to_its_radius() {
+        use map_builder::hub::HubLevel;
+        // Ground: two open stretches parted by a covered middle.
+        let ground: Vec<[f64; 2]> = (0..120).map(|i| [64.0 * f64::from(i), 0.0]).collect();
+        let deck: Vec<[f64; 2]> = (40..80).map(|i| [64.0 * f64::from(i), 0.0]).collect();
+        let input = HubInput {
+            levels: vec![
+                HubLevel {
+                    level: 0,
+                    samples: ground,
+                    height: 0.0,
+                },
+                HubLevel {
+                    level: 1,
+                    samples: deck,
+                    height: 300.0,
+                },
+            ],
+            ..HubInput::default()
+        };
+        // Targets in the far stretch.
+        let targets = [[6000.0, 0.0], [6400.0, 0.0], [100.0, 0.0]];
+        let plaza = choose_plaza(&input, 0, 64.0, &targets).expect("a plaza");
+        assert_eq!(plaza.held, 2);
+        assert!(plaza.samples.iter().all(|p| p[0] >= 80.0 * 64.0 - 1.0));
+        assert!(
+            plaza
+                .samples
+                .iter()
+                .all(|p| (p[0] - plaza.centre[0]).hypot(p[1] - plaza.centre[1]) <= PLAZA_MAX_RADIUS)
+        );
+        // No open ground: no plaza.
+        let covered = HubInput {
+            levels: vec![input.levels[1].clone(), {
+                let mut l = input.levels[1].clone();
+                l.level = 2;
+                l
+            }],
+            ..HubInput::default()
+        };
+        assert!(choose_plaza(&covered, 1, 64.0, &targets).is_none());
+    }
+
+    #[test]
+    fn a_plaza_hole_is_filled_for_the_fade() {
+        // A ring of plaza hexes around one hex: the hole is filled, the
+        // world outside is not.
+        let centre = 100 * 200 + 100;
+        let ring: BTreeSet<i32> = map_builder::walk::neighbours(centre).collect();
+        let filled = plaza_filled(&ring);
+        assert!(filled[centre as usize]);
+        assert!(!filled[0]);
+        assert!(ring.iter().all(|h| filled[*h as usize]));
+    }
+
+    #[test]
+    fn exterior_override_reads_its_words() {
+        let o = HubOptions::default();
+        assert_eq!(o.exterior, ExteriorMode::Auto);
+        assert_eq!(
+            apply_exterior_override(o, "vignette").unwrap().exterior,
+            ExteriorMode::Vignette
+        );
+        assert_eq!(
+            apply_exterior_override(o, "none").unwrap().exterior,
+            ExteriorMode::None
+        );
+        assert!(apply_exterior_override(o, "plaza").is_err());
     }
 
     #[test]

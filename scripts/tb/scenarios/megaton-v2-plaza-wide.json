@@ -1,0 +1,74 @@
+{
+  "layer": "out/hub-v2/megaton-hub",
+  "map": "megaton",
+  "preset": "enhanced",
+  "enhanced": {
+    "viewport_mode": "unlocked_widescreen",
+    "default_zoom": 0.75,
+    "smooth_camera": false,
+    "roof_peek": "cursor_xray",
+    "ui_scale": null,
+    "camera_follow": "off"
+  },
+  "steps": [
+    {
+      "name": "new game: Megaton, arriving in the plaza",
+      "do": "new_game",
+      "wait": 300,
+      "frame": "w1-arrival"
+    },
+    {
+      "do": "on_map",
+      "map": "megaton",
+      "hex": "start",
+      "wait": 0
+    },
+    {
+      "name": "at the bomb (camera)",
+      "do": "teleport",
+      "near": "fallout3.esm:014bc8",
+      "wait": 60,
+      "frame": "w2-bomb"
+    },
+    {
+      "name": "at leaking pipe 01 (camera)",
+      "do": "teleport",
+      "near": "editor:MegatonLeakingPipe01REF",
+      "wait": 60,
+      "frame": "w3-pipe01"
+    },
+    {
+      "name": "at leaking pipe 02 (camera)",
+      "do": "teleport",
+      "near": "editor:MegatonLeakingPipe02REF",
+      "wait": 60,
+      "frame": "w4-pipe02"
+    },
+    {
+      "name": "at leaking pipe 03 (camera)",
+      "do": "teleport",
+      "near": "editor:MegatonLeakingPipe03REF",
+      "wait": 60,
+      "frame": "w5-pipe03"
+    },
+    {
+      "name": "back at the arrival (camera)",
+      "do": "teleport",
+      "hex": "start",
+      "wait": 40
+    },
+    {
+      "name": "walk onto the plaza's town-map exit",
+      "do": "walk_exit",
+      "from": "entrance",
+      "teleport_if_far": true,
+      "wait": 400,
+      "frame": "w6-town-map"
+    }
+  ],
+  "surface": [
+    1280,
+    720
+  ],
+  "wide_map_clicks": true
+}

@@ -15,6 +15,18 @@
 //! - `--margin u`: widen the framed region by `u` source units (default 64).
 //! - `--pitch d`, `--yaw d`: the camera pitch and the world's turn.
 //! - `--no-turn`: keep the gameplay orientation.
+//! - `--doors form,...` / `--anchors "x,y,z ..."`: the hub's entrances (a
+//!   door may repeat); `--region-poly "x,y ..."`: the converter's region.
+//!   Both as `MF_TOWNMAP_DEBUG=1` prints them from a converter run (that
+//!   run's points are in turned source space: pass them with `--yaw 0`
+//!   only when the pieces are turned too).
+//! - `--outline holders|owner|none`, `--holders`, `--holders-all`: outline
+//!   rule and probes.
+//!
+//! `MF_TOWNMAP_DEBUG=1` (here or in the converter) prints the framing
+//! pass's units, the walk's units and the region; `MF_TOWNMAP_DEBUG_DIR`
+//! also writes each framing pass's unit map as a PPM there. Probes only:
+//! no output changes.
 //!
 //! The land here is a stand-in (vertex colour times each quadrant's mean
 //! base texture colour, on the land's 128-unit grid): the converter uses
@@ -201,6 +213,11 @@ fn main() {
         [region_hi[0] + margin, region_hi[1] + margin],
         [region_lo[0] - margin, region_hi[1] + margin],
     ];
+    // `--region-poly "x,y x,y ..."`: the converter's region polygon
+    // (`MF_TOWNMAP_DEBUG` prints it), instead of the navmesh's box.
+    let region_poly: Vec<[f32; 2]> = get("--region-poly").map_or(region.to_vec(), |list| {
+        list.split_whitespace().map(pair).collect()
+    });
     println!(
         "{} pieces, {} meshes, {} doors, region {:.0} x {:.0}",
         placed.len(),
@@ -385,7 +402,18 @@ fn main() {
     // `--doors form,form,...`: these doors, in this order (a form may
     // repeat: interiors entered through one door share its anchor), as the
     // hub's entrances; default every door in the region.
+    // `--anchors "x,y,z x,y,z ..."`: the hub's entrance anchors as the
+    // converter printed them (`MF_TOWNMAP_DEBUG`), instead of doors.
+    let anchors_arg: Option<Vec<[f32; 3]>> = get("--anchors").map(|list| {
+        list.split_whitespace()
+            .map(|t| {
+                let v: Vec<f32> = t.split(',').map(|c| c.parse().expect("number")).collect();
+                [v[0], v[1], v[2]]
+            })
+            .collect()
+    });
     let chosen: Vec<[f32; 3]> = match get("--doors") {
+        _ if anchors_arg.is_some() => anchors_arg.clone().unwrap_or_default(),
         Some(list) => list
             .split(',')
             .map(|form| {
@@ -451,7 +479,7 @@ fn main() {
         &TownMapInput {
             pieces: &pieces,
             land: Some(&land),
-            region: &region,
+            region: &region_poly,
             entrances: &entrances,
             textures: &textures,
         },

@@ -42,10 +42,11 @@ fn read_dir(sub: &str, game: GameVariant) -> BTreeMap<String, SliceSpec> {
         assert_eq!(spec.name, stem, "{}", path.display());
         assert_eq!(spec.plugins, [game.master_name()], "{stem}");
         assert_eq!(spec.stated_game(), Some(game), "{stem}");
-        // Rivet City's market leads on to its decks: depth 2.
+        // Rivet City's market leads on to its decks and the rooms behind
+        // them (the science lab): depth 3.
         assert_eq!(
             spec.interior_depth,
-            if stem == "rivet-city" { 2 } else { 1 },
+            if stem == "rivet-city" { 3 } else { 1 },
             "{stem}"
         );
         // What the parser reads, it writes back.
@@ -341,10 +342,13 @@ fn every_checked_in_layer_resolves() {
             // The town-map hub spike (`hub = true`): megaton-b's maps.
             (
                 "megaton-hub".to_owned(),
-                vec!["megaton", "moriarty", "crater", "clinic"]
-                    .into_iter()
-                    .map(String::from)
-                    .collect()
+                vec![
+                    "megaton", "moriarty", "crater", "clinic", "lantern", "church", "common",
+                    "simms", "water", "jericho", "burke", "lucy", "nathan", "creel", "plhouse",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect()
             ),
             (
                 "megaton-b".to_owned(),
@@ -370,10 +374,13 @@ fn every_checked_in_layer_resolves() {
             // The Rivet City hub: rivet-city-b's maps and the Broken Bow.
             (
                 "rivet-city-hub".to_owned(),
-                vec!["rivet", "market", "middeck", "upperdk", "brokenbw"]
-                    .into_iter()
-                    .map(String::from)
-                    .collect()
+                vec![
+                    "rivet", "market", "middeck", "upperdk", "brokenbw", "lowerdk", "tower",
+                    "sciencel",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect()
             ),
             (
                 "springvale".to_owned(),

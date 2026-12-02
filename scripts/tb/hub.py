@@ -25,7 +25,7 @@ Every step is real input unless marked NOT A CLICK:
 
   {"do": "new_game"}                    the keys above
   {"do": "wait", "wait": N}             N ticks of 16 ms
-  {"do": "on_map", "map": STEM, "hex": H}
+  {"do": "on_map", "map": STEM, "hex": H[, "elevation": E]}
         no input: the harness's map and camera (after a load that centres
         the view on the arrival hex H; H may be "entrance", the arrival of
         the town-map entrance chosen last, "start", the start map's
@@ -227,6 +227,9 @@ class Run:
             h = self.hex_of(step["hex"])
             s.camera = int(h)
             s.mode = "move"
+            # The elevation lookups and teleports use from here on (an
+            # interior entered on its upper storey).
+            s.elevation = int(step.get("elevation", 0))
             self.notes.append(f"{label}: (no input) on {s.map}, camera at hex {s.camera}")
         elif kind == "walk":
             x, y = self.click_map(step["hex"])
@@ -241,10 +244,10 @@ class Run:
             if not visible and step.get("teleport_if_far"):
                 # NOT A CLICK: the camera put near the exit (a walkable hex
                 # 2 to 5 steps from its first grid hex), then the real click.
-                near = self.walkable_near(grids, step.get("elevation", 0))
+                near = self.walkable_near(grids, step.get("elevation", s.elevation))
                 if near is None:
                     raise LookupError(f"exit {key}: no walkable hex near {grids}")
-                s.debug({"op": "teleport_object", "object": 1, "hex": near, "elevation": step.get("elevation", 0)})
+                s.debug({"op": "teleport_object", "object": 1, "hex": near, "elevation": step.get("elevation", s.elevation)})
                 s.ticks(2)
                 s.key("Home")
                 s.ticks(30)
@@ -373,9 +376,11 @@ class Run:
             s.ticks(1)
             self.notes.append(f"{label}: key {step['key']}")
         elif kind == "teleport":
+            if "elevation" in step:
+                s.elevation = int(step["elevation"])
             h = step.get("hex")
             h = s.near_hex(step["near"]) if h is None else self.hex_of(h)
-            s.debug({"op": "teleport_object", "object": 1, "hex": h, "elevation": step.get("elevation", 0)})
+            s.debug({"op": "teleport_object", "object": 1, "hex": h, "elevation": s.elevation})
             s.ticks(2)
             s.key("Home")
             s.ticks(1)

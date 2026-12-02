@@ -693,6 +693,407 @@ pub(crate) fn retarget_to_entrances(plans: &mut [MapPlan]) {
     }
 }
 
+/// Hub maps: the fewest steps an arrival (an entrance, a link's or a
+/// stair's landing) keeps from every exit grid of its elevation: not on
+/// one, not beside one ([`crate::hub`] notes, "Arrivals").
+pub const ARRIVAL_EXIT_CLEARANCE: u32 = 2;
+/// Hub maps: the most of an arrival's free ground (per cent) the engine's
+/// shortest way from it may reach sooner over an exit grid than around it
+/// (the engine's paths do not avoid exit grids: an arrival behind a stair's
+/// grids is walked back up the stair on its way anywhere).
+pub const ARRIVAL_SHORTCUT_SHARE: usize = 5;
+/// Hub maps: how far (steps) another arrival hex is sought.
+pub const ARRIVAL_SEARCH: u32 = 12;
+
+/// Prefix of the arrival check's lines that report a problem.
+pub const ARRIVAL_PROBLEM: &str = "arrival check: problem:";
+
+/// One exit patch of an elevation: its grid hexes, and where it leads
+/// within the map (a stair: elevation and arrival hex) or `None` for a way
+/// out (the town map, another map, a stub).
+struct Patch {
+    hexes: BTreeSet<i32>,
+    within: Option<(usize, i32)>,
+}
+
+/// One elevation's facts for the arrival check.
+struct ArrivalGround {
+    walkable: Vec<bool>,
+    locked: BTreeSet<i32>,
+    patches: Vec<Patch>,
+    /// Grid hex → patch index.
+    grid: BTreeMap<i32, usize>,
+    /// Steps to the nearest grid hex (capped at the clearance).
+    clearance: Vec<u32>,
+}
+
+const FAR: u32 = u32::MAX;
+
+/// Every hex within `radius` steps of `centre`, with its steps.
+fn steps_around(centre: i32, radius: u32) -> BTreeMap<i32, u32> {
+    let mut distance = BTreeMap::from([(centre, 0)]);
+    let mut ring = vec![centre];
+    for step in 1..=radius {
+        let mut next = Vec::new();
+        for h in ring {
+            for n in crate::walk::neighbours(h) {
+                if let std::collections::btree_map::Entry::Vacant(slot) = distance.entry(n) {
+                    slot.insert(step);
+                    next.push(n);
+                }
+            }
+        }
+        ring = next;
+    }
+    distance
+}
+
+impl ArrivalGround {
+    fn new(plan: &MapPlan, m: usize, e: usize) -> Self {
+        let elevation = &plan.elevations[e];
+        let lock: BTreeSet<String> = plan
+            .input
+            .cells
+            .iter()
+            .flat_map(|c| c.references.iter())
+            .filter(|r| r.lock.is_some())
+            .map(|r| r.form.to_string())
+            .collect();
+        let locked: BTreeSet<i32> = elevation
+            .placements
+            .iter()
+            .filter(|p| p.role == crate::Role::Door && lock.contains(&p.reference))
+            .map(|p| p.hex)
+            .collect();
+        let mut patches: Vec<Patch> = Vec::new();
+        for link in &elevation.links {
+            let (dm, de, hex, _) = link.to;
+            patches.push(Patch {
+                hexes: link.grid.iter().copied().collect(),
+                within: (dm == m).then_some((usize::from(de), hex)),
+            });
+        }
+        for t in &elevation.town_exits {
+            patches.push(Patch {
+                hexes: t.grid.iter().copied().collect(),
+                within: None,
+            });
+        }
+        for x in &elevation.door_exits {
+            patches.push(Patch {
+                hexes: x.grid_hexes.iter().copied().collect(),
+                within: None,
+            });
+        }
+        patches.retain(|p| !p.hexes.is_empty());
+        let mut grid = BTreeMap::new();
+        for (k, p) in patches.iter().enumerate() {
+            for &h in &p.hexes {
+                grid.entry(h).or_insert(k);
+            }
+        }
+        let mut clearance = vec![FAR; HEXES];
+        let mut ring: Vec<i32> = grid.keys().copied().collect();
+        for &h in &ring {
+            clearance[h as usize] = 0;
+        }
+        for step in 1..=ARRIVAL_EXIT_CLEARANCE {
+            let mut next = Vec::new();
+            for h in ring {
+                for n in crate::walk::neighbours(h) {
+                    if clearance[n as usize] == FAR {
+                        clearance[n as usize] = step;
+                        next.push(n);
+                    }
+                }
+            }
+            ring = next;
+        }
+        ArrivalGround {
+            walkable: elevation.walkable.clone(),
+            locked,
+            patches,
+            grid,
+            clearance,
+        }
+    }
+
+    /// A walker may stand here: walkable, no grid, no locked door.
+    fn free(&self, h: i32) -> bool {
+        self.walkable[h as usize] && !self.grid.contains_key(&h) && !self.locked.contains(&h)
+    }
+
+    /// A walker's path may cross here (the engine walks over grids).
+    fn crossable(&self, h: i32) -> bool {
+        (self.walkable[h as usize] || self.grid.contains_key(&h)) && !self.locked.contains(&h)
+    }
+
+    /// Steps from `starts` over crossable ground, grids walked over as the
+    /// engine's paths walk over them.
+    fn steps(&self, starts: impl Iterator<Item = i32>) -> Vec<u32> {
+        let mut distance = vec![FAR; HEXES];
+        let mut queue = std::collections::VecDeque::new();
+        for h in starts {
+            if distance[h as usize] == FAR {
+                distance[h as usize] = 0;
+                queue.push_back(h);
+            }
+        }
+        while let Some(x) = queue.pop_front() {
+            for n in crate::walk::neighbours(x) {
+                if distance[n as usize] == FAR && self.crossable(n) {
+                    distance[n as usize] = distance[x as usize] + 1;
+                    queue.push_back(n);
+                }
+            }
+        }
+        distance
+    }
+
+    /// The free ground reached from `h` without crossing a grid or a
+    /// locked door, and the patches it touches.
+    fn reach(&self, h: i32) -> (BTreeSet<i32>, BTreeSet<usize>) {
+        let mut seen = BTreeSet::new();
+        let mut touched = BTreeSet::new();
+        if !self.free(h) {
+            return (seen, touched);
+        }
+        seen.insert(h);
+        let mut stack = vec![h];
+        while let Some(x) = stack.pop() {
+            for n in crate::walk::neighbours(x) {
+                if let Some(&k) = self.grid.get(&n) {
+                    touched.insert(k);
+                } else if self.free(n) && seen.insert(n) {
+                    stack.push(n);
+                }
+            }
+        }
+        (seen, touched)
+    }
+
+    /// The share (per cent) of the free ground reached from `h` (`own`)
+    /// that the engine's shortest way from `h` reaches sooner over an exit
+    /// grid than around it: a walk there would step on the grid and leave.
+    fn shortcut_share(&self, h: i32, own: &BTreeSet<i32>) -> usize {
+        if own.is_empty() {
+            return 0;
+        }
+        let engine = self.steps(std::iter::once(h));
+        let mut free = vec![FAR; HEXES];
+        free[h as usize] = 0;
+        let mut queue = std::collections::VecDeque::from([h]);
+        while let Some(x) = queue.pop_front() {
+            for n in crate::walk::neighbours(x) {
+                if free[n as usize] == FAR && self.free(n) {
+                    free[n as usize] = free[x as usize] + 1;
+                    queue.push_back(n);
+                }
+            }
+        }
+        let over = own
+            .iter()
+            .filter(|&&x| engine[x as usize] < free[x as usize])
+            .count();
+        over * 100 / own.len()
+    }
+}
+
+/// The arrival check's verdict on one hex: (no way out, the share of its
+/// ground reached over a grid when above [`ARRIVAL_SHORTCUT_SHARE`],
+/// clearance short of [`ARRIVAL_EXIT_CLEARANCE`]).
+type ArrivalScore = (bool, usize, u32);
+
+/// Whether a way out (the town map, another map, a stub) is reached from
+/// `(e, h)` without crossing a locked door, taking the map's stairs.
+fn way_out(grounds: &[ArrivalGround], e: usize, h: i32) -> bool {
+    let mut seen: BTreeSet<(usize, i32)> = BTreeSet::from([(e, h)]);
+    let mut todo = vec![(e, h)];
+    while let Some((e, h)) = todo.pop() {
+        let ground = &grounds[e];
+        let (_, touched) = ground.reach(h);
+        for k in touched {
+            match ground.patches[k].within {
+                None => return true,
+                Some(next) => {
+                    if next.0 < grounds.len() && seen.insert(next) {
+                        todo.push(next);
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn arrival_score(grounds: &[ArrivalGround], e: usize, h: i32) -> ArrivalScore {
+    let ground = &grounds[e];
+    let (own, _) = ground.reach(h);
+    let share = ground.shortcut_share(h, &own);
+    (
+        !way_out(grounds, e, h),
+        if share > ARRIVAL_SHORTCUT_SHARE {
+            share
+        } else {
+            0
+        },
+        ARRIVAL_EXIT_CLEARANCE.saturating_sub(ground.clearance[h as usize]),
+    )
+}
+
+/// Hub maps ([`crate::hub`] notes, "Arrivals"): every arrival (the
+/// entrance, each link's and stair's landing) is checked, after the door
+/// passages, for (1) a way out (a town-map grid, a link to another map, a
+/// stub) reached without crossing a locked door, taking the map's stairs;
+/// (2) at most [`ARRIVAL_SHORTCUT_SHARE`] per cent of the ground it
+/// reaches lying sooner over an exit grid than around it; (3) at least
+/// [`ARRIVAL_EXIT_CLEARANCE`] steps from every grid. One that fails is
+/// moved to the free hex within [`ARRIVAL_SEARCH`] steps that fails least
+/// (in that order), then nearest, then lowest; in its own walkable part
+/// unless it has no way out. The links landing there follow, facing away
+/// from the nearest grid. What cannot be mended is reported as a problem
+/// (lines starting with [`ARRIVAL_PROBLEM`]). Other maps are untouched.
+pub(crate) fn settle_hub_arrivals(plans: &mut [MapPlan]) {
+    // (map, elevation, old hex, new hex, facing)
+    let mut moves: Vec<(usize, usize, i32, i32, u8)> = Vec::new();
+    let mut notes: Vec<(usize, Vec<String>)> = Vec::new();
+    for (m, plan) in plans.iter().enumerate() {
+        if plan.input.options.hub.is_none() {
+            continue;
+        }
+        let grounds: Vec<ArrivalGround> = (0..plan.elevations.len())
+            .map(|e| ArrivalGround::new(plan, m, e))
+            .collect();
+        let mut lines = Vec::new();
+        for (e, ground) in grounds.iter().enumerate() {
+            let mut arrivals: BTreeMap<i32, String> = BTreeMap::new();
+            for (hex, what) in &plan.elevations[e].arrivals {
+                arrivals.entry(*hex).or_insert_with(|| what.clone());
+            }
+            if e == plan.entrance_elevation
+                && let Some(hex) = plan.entrance_hex()
+            {
+                arrivals.insert(hex, "the entrance".to_owned());
+            }
+            for (a, what) in arrivals {
+                let now = arrival_score(&grounds, e, a);
+                if now == (false, 0, 0) {
+                    continue;
+                }
+                let (own, _) = ground.reach(a);
+                let near = steps_around(a, ARRIVAL_SEARCH);
+                let best = near
+                    .iter()
+                    .filter(|(h, _)| {
+                        ground.free(**h)
+                            && !on_border(**h)
+                            && **h != 0
+                            && (now.0 || own.contains(*h))
+                    })
+                    .map(|(h, steps)| (arrival_score(&grounds, e, *h), *steps, *h))
+                    .min();
+                let why = |s: ArrivalScore| {
+                    let mut out = Vec::new();
+                    if s.0 {
+                        out.push("no way out without passing a locked door".to_owned());
+                    }
+                    if s.1 > 0 {
+                        out.push(format!(
+                            "{} % of its ground is reached sooner over an exit grid",
+                            s.1
+                        ));
+                    }
+                    if s.2 > 0 {
+                        out.push(format!(
+                            "{} steps from a grid",
+                            ARRIVAL_EXIT_CLEARANCE - s.2
+                        ));
+                    }
+                    out.join("; ")
+                };
+                match best {
+                    Some((score, steps, h)) if score < now && h != a => {
+                        let facing = (0..6u8)
+                            .filter_map(|o| {
+                                let n = HexGrid::neighbor(h, o).ok().flatten()?;
+                                Some((std::cmp::Reverse(ground.clearance[n as usize]), o))
+                            })
+                            .min()
+                            .map_or(0, |(_, o)| o);
+                        moves.push((m, e, a, h, facing));
+                        lines.push(format!(
+                            "arrival check: elevation {e}: {what} moved from hex {a} to {h} \
+                             ({steps} steps; it had {}){}",
+                            why(now),
+                            if score == (false, 0, 0) {
+                                String::new()
+                            } else {
+                                format!("; still {}", why(score))
+                            }
+                        ));
+                        if score.0 {
+                            lines.push(format!(
+                                "{ARRIVAL_PROBLEM} elevation {e}: {what} at hex {h}: {}",
+                                why(score)
+                            ));
+                        }
+                    }
+                    _ => {
+                        lines.push(format!(
+                            "arrival check: elevation {e}: {what} kept at hex {a}: {}",
+                            why(now)
+                        ));
+                        if now.0 {
+                            lines.push(format!(
+                                "{ARRIVAL_PROBLEM} elevation {e}: {what} at hex {a}: {}",
+                                why(now)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        notes.push((m, lines));
+    }
+    for (m, lines) in notes {
+        plans[m].notes.extend(lines);
+    }
+    // All at once: an arrival moved onto another's old hex is not moved
+    // again.
+    let moved: BTreeMap<(usize, usize, i32), (i32, u8)> = moves
+        .iter()
+        .map(|&(m, e, old, new, facing)| ((m, e, old), (new, facing)))
+        .collect();
+    for plan in plans.iter_mut() {
+        for elevation in &mut plan.elevations {
+            for link in &mut elevation.links {
+                if let Some(&(new, facing)) =
+                    moved.get(&(link.to.0, usize::from(link.to.1), link.to.2))
+                {
+                    link.to.2 = new;
+                    link.to.3 = facing;
+                }
+            }
+        }
+    }
+    for (m, plan) in plans.iter_mut().enumerate() {
+        let entrance_elevation = plan.entrance_elevation;
+        for (e, elevation) in plan.elevations.iter_mut().enumerate() {
+            for arrival in &mut elevation.arrivals {
+                if let Some(&(new, _)) = moved.get(&(m, e, arrival.0)) {
+                    arrival.0 = new;
+                }
+            }
+            if e == entrance_elevation
+                && let Some(entrance) = elevation.entrance.as_mut()
+                && let Some(&(new, _)) = moved.get(&(m, e, entrance.hex))
+            {
+                entrance.hex = new;
+            }
+        }
+    }
+}
+
 /// The town-map exits of a hub map ([`crate::hub`] notes, "Exits"): the
 /// door grids of its doors that open the town map; on the entrance
 /// elevation, the landing grids of each crossing patch and of each portal
@@ -761,6 +1162,11 @@ fn town_exits(plan: &mut MapPlan) {
     // wreck's partial navmesh) would be a trap: it gets a town-map exit at
     // its entrance instead.
     let none_out = plan.elevations.iter().all(|el| el.town_exits.is_empty());
+    // A door link to another map of the layer is a way out too.
+    let no_links = plan
+        .elevations
+        .iter()
+        .all(|el| el.doors.iter().all(|d| d.kind != DoorKind::Link));
     // Where the entrance is sought: its hex when chosen, else the walkable
     // hex of the entrance elevation nearest the point it is sought near.
     let source_of = |h: i32| {
@@ -769,7 +1175,10 @@ fn town_exits(plan: &mut MapPlan) {
             .map(|t| plan.frame.source_of_tile(t))
     };
     let at_entrance = plan.entrance_hex().and_then(source_of).or_else(|| {
-        let (p, _) = plan.entrance_near?;
+        let p = plan
+            .entrance_near
+            .map(|(p, _)| p)
+            .or(plan.exterior_entrance)?;
         plan.elevations[e]
             .walkable
             .iter()
@@ -781,9 +1190,12 @@ fn town_exits(plan: &mut MapPlan) {
                 d(a).total_cmp(&d(b))
             })
     });
-    if hub.pocket.is_none()
-        && !hub.town_doors.is_empty()
-        && none_out
+    // A pocket with no exit at all (a plaza vignette, whose doors and
+    // way out stand outside it), or an interior with no door out and no
+    // door link (its doors all lead to rooms the layer does not build),
+    // gets one too: no map is a trap.
+    if none_out
+        && (hub.pocket.is_some() || !hub.town_doors.is_empty() || no_links)
         && let Some(p) = at_entrance
     {
         wanted.push((

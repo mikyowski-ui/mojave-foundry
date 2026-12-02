@@ -962,6 +962,27 @@ pub(crate) fn plan_map<'a>(
                 ));
             }
         }
+        // Closed outside a hub plaza's hexes (`BuildOptions::walk_only`).
+        if let Some(open) = options.walk_only.clone() {
+            let mut clipped = 0usize;
+            for (h, verdict) in verdicts.iter_mut().enumerate() {
+                if open.contains(&(h as i32)) {
+                    continue;
+                }
+                if *verdict == Verdict::Walkable {
+                    clipped += 1;
+                }
+                *verdict = Verdict::OffGrid;
+            }
+            stats.walkable = stats.walkable.saturating_sub(clipped);
+            options
+                .protected_hexes
+                .extend((0..HEXES as i32).filter(|h| !open.contains(h)));
+            notes.push(format!(
+                "{clipped} walkable hexes outside the plaza closed: painted as context, not \
+                 walkable"
+            ));
+        }
         // Closed to the camera box: nothing outside it walks.
         if options.view_box_only {
             let mut clipped = 0usize;
@@ -1145,21 +1166,25 @@ pub(crate) fn plan_map<'a>(
                 let walks =
                     |h: i32, verdicts: &[Verdict]| verdicts[h as usize] == Verdict::Walkable;
                 // Components of the walkable hexes near the door, by flood
-                // over the whole elevation from each one.
+                // over the whole elevation from each one. The flood is not
+                // capped: a capped flood split one large component into
+                // two groups and opened walls between them for nothing.
                 let mut label: BTreeMap<i32, usize> = BTreeMap::new();
                 let mut groups = 0usize;
+                let mut seen = vec![false; HEXES];
                 for &h in &near {
                     if !walks(h, &verdicts) || label.contains_key(&h) {
                         continue;
                     }
                     let mut stack = vec![h];
-                    let mut seen = BTreeSet::from([h]);
+                    seen[h as usize] = true;
                     while let Some(x) = stack.pop() {
                         if near.contains(&x) {
                             label.insert(x, groups);
                         }
                         for n in walk::neighbours(x) {
-                            if walks(n, &verdicts) && seen.len() < 4_000 && seen.insert(n) {
+                            if walks(n, &verdicts) && !seen[n as usize] {
+                                seen[n as usize] = true;
                                 stack.push(n);
                             }
                         }

@@ -774,15 +774,23 @@ layer is what it was. The rules are in the module notes of
   per container, seeded by the container reference's key; a person's by
   the actor documents' rule. With the sim on (`sim = true`) the catalogue
   also defines the key every lock of the window names and every item the
-  slice's code names (`transpile::items::item_forms` over the simulation
-  module of what the layer places, built with the default `[sim]` options
-  so the map stage's key does not depend on them: what scripts, dialogue
-  results and conditions, quest stages, package conditions and terminal
-  items give, take, count or test), so every lowered item call and every
-  keyed lock finds a PID; `ItemEntry::found` gains `lock` (a lock's key) and
-  `code` (the code names it). Leveled lists named by code stay unconverted
-  (an `AddItem` of one is still a fallback). The map stage key then also
-  takes `sim::TRANSPILER_REVISION`.
+  slice's code names (`transpile::items::named_items` over the simulation
+  module of every reference of the window, placed or not: a superset of
+  the sim stage's slice, so whatever its build names is here; built with
+  the default `[sim]` options so the map stage's key does not depend on
+  them: what scripts, dialogue results and conditions, quest stages,
+  package conditions and terminal items give, take, count or test), so
+  every lowered item call and every keyed lock finds a PID;
+  `ItemEntry::found` gains `lock` (a lock's key) and `code` (the code names
+  it). A leveled list named by code stands for the items of its
+  representative level-1 resolution (11.3, "Leveled item lists"), which the
+  catalogue defines. The map stage key then also takes
+  `sim::TRANSPILER_REVISION` (`fix3`), and `STAGE_VERSION` is `map-11`.
+- **Hidden ground art** (2026-12-02): `GroundArt::FirstPlacement` takes the
+  first visible item placement naming the item, else the first hidden one
+  (an item behind an enable parent, written hidden), so an item placed only
+  hidden (the frag grenades in Megaton's player house) still has ground
+  art; before, the build failed.
 - **Art**: `GroundArt::FirstPlacement` for an item some placed reference
   draws; otherwise `GroundArt::Sprite` of the model rendered as the sprite
   stage renders a prop (the extraction's mesh, else read from the install
@@ -1959,14 +1967,38 @@ own file is read and ours appended):
 | Path | Content | Base copy |
 |---|---|---|
 | `scripts/*.int` | every program | no |
-| `scripts/scripts.lst` | base rows, then `<stem>.int ; <editor id> # local_vars=<n>` per program | yes |
+| `vault-mod.toml` `[[scripts]]` | one row per program (`file`, `index`, `local_vars`; its dialogue list is index + 1) in a block of the layer's own: `transpile::numbering::script_block` (2026-12-02, gap S closed; no `scripts/scripts.lst` ships, the base one is read only to count its rows) | no |
 | `text/english/dialog/<stem>.msg` | one per speaker, terminal and message-box program | no |
 | `data/vault13.gam` | base globals, then ours (`MF_<KIND>_<NAME> := <value>;`) | yes |
 | `data/quests.txt`, `data/holodisk.txt` | base rows, then ours | yes |
 | `text/english/game/quests.msg`, `pipboy.msg`, `map.msg` | base entries, then ours | yes |
 | `maps/*.map` | the map stage's maps with script records attached (the stage reads each built map, adds script records and the header's map script, writes it back) | no |
-| `vault-mod.toml` | adds `id`, `api = 1`, the `[[global_scripts]]` and `[[hooks]]` rows | no |
+| `vault-mod.toml` | adds `id`, `api = 1`, the `[[scripts]]`, `[[global_scripts]]` and `[[hooks]]` rows | no |
 | `sim-report.md` | the report, under `--out`, not in the layer | no |
+
+**Leveled item lists** (2026-12-02, `transpile::items::resolve_leveled`,
+`ir::Module::leveled`). A leveled item list (`LVLI`) an item call
+(`AddItem`, `RemoveItem`, `GetItemCount` and the other `ITEM_FUNCTIONS`)
+names stands for its representative level-1 draw, deterministically (the
+source draws at run time; a script's call needs fixed prototypes): a list
+with chance-none 100 gives nothing, any lower chance gives; a "use all"
+list gives every entry; otherwise the entries at or below level 1 are
+eligible, else those of the lowest level present, and the first eligible
+entry in list order is given; an entry gives its count (at least 1),
+multiplied down nested lists, followed to `LEVELED_DEPTH` levels (a cycle
+gives nothing); equal items merge in first-seen order. The call is compiled
+for each resolved item with a PID (a fallback for one without; folded when
+the list gives nothing). `sim-report.md` lists each list's resolution
+(`## Leveled item lists`). AddItem, RemoveItem and GetItemCount without a
+PID: Megaton 72 before, 0 after.
+
+**Clock globals** (2026-12-02, `codegen::Generator::clock_global`). The
+source's game-time globals (`GameHour`, `GameDay`, `GameMonth`,
+`GameDaysPassed`, a `GLOB` of that name) are read from the engine clock, not
+from the campaign global that holds their initial value: `GameHour` is
+`game_time_hour / 100 + (game_time_hour mod 100) / 60.0`, `GameDay`
+`get_day`, `GameMonth` `get_month - 1` (the source counts months from 0),
+`GameDaysPassed` `game_time / 864000.0`.
 
 **Determinism.** Every map, list and table is iterated in `SimId` or file
 order; random draws happen only at run time, in the engine; no timestamp,
@@ -1978,7 +2010,7 @@ generation, collected in order.
 | What | Rule |
 |---|---|
 | Program stems (8 bytes) | `mm` + 6 base-36 digits (map scripts), `md` speaker programs, `mo` object programs, `mt` terminals, `mfquest` the dispatcher; numbered by `SimId` order within each prefix |
-| Script rows | appended after the base list; row index = base count + i |
+| Script rows | `vault-mod.toml` `[[scripts]]` rows (2026-12-02): program i takes row `transpile::numbering::script_block(<layer name>, <base rows>) + i`, its dialogue list row + 1. The block: `SCRIPT_BLOCK` (4096) rows above the base list, chosen by FNV-1a (32 bits) of the layer's name, so two converted layers mounted together take distinct rows (the engine refuses one index registered twice, naming both layers, and an index the base list has); the blocks start at the first multiple of the block size at or above the base list's row count (at least one block), at most `SCRIPT_INDEX_MAX` (0xFFFFFF) less one block; a layer of more than one block's programs runs into the next block; the same name and base give the same rows on every run. Before: appended after the base list in a whole-copy `scripts.lst` |
 | Globals | base count G, then ours in `SimId` order by kind: quest state, quest variables, `GLOB`s, groups, notes, once-flags, actor globals; `data/vault13.gam` is a whole copy with ours appended, which keeps every base index |
 | Dialogue message ids (per speaker program) | 1 to 99 converter labels; `10000 + 10 n + r` response r (0 to 8) of the speaker's INFO ordinal n; `10000 + 10 n + 9` its prompt; `900000 + t` topic t's name; 970 to 1099 left free (the engine's Ask About lookup) |
 | Pip-Boy message ids | `map.msg`, `quests.msg`, `pipboy.msg` from 100000; holodisk title `100000 + k`, text window `200000 + 500 k` for note k |
@@ -2002,7 +2034,7 @@ The owner accepted all 15 defaults as written. They are decisions for Pass 2.
 | 4 | Notes are Pip-Boy holodisks with a message-line notice; voice notes as text |
 | 5 | NPCs whose packages leave their map get presence copies; named actors only |
 | 6 | sfall mode stays off (no `message_box`, plain Fallout 2 words) |
-| 7 | Ship a whole `scripts.lst` now (needed for dialogue files), with a brief for gap S filed |
+| 7 | Ship a whole `scripts.lst` now (needed for dialogue files), with a brief for gap S filed. **Superseded 2026-12-02**: gap S is closed in the engine; the programs register `[[scripts]]` rows (11.3, 11.4) and no `scripts.lst` ships |
 | 8 | Quest journal: objectives only |
 | 9 | No `sim-ids.toml` allocation file in Pass 2 (on before long playtests) |
 | 10 | `vault-vm` is a dev-dependency at the pinned revision, for tests only |
@@ -2021,7 +2053,7 @@ provides locally until the engine brief lands.
 |---|---|---|
 | `emit::int` and every `scripts/*.int` | A (INT assembler in `vault-vm`) | local adapter in `emit`; the assembler source text is the stable interface |
 | `Terminal`, `MenuItem`, `Note` | T (terminal and document reader) | lowered to no-head dialogue and holodisks; the IR is the modal's model, so only `terminals::lower` changes |
-| `scripts/scripts.lst`, `text/english/dialog/<stem>.msg` | S (dialogue files for `[[scripts]]` rows) | the layer ships a whole `scripts.lst` (decision 7) |
+| `[[scripts]]` rows, `text/english/dialog/<stem>.msg` | S (dialogue files for `[[scripts]]` rows) | **closed 2026-12-02**: the engine reads a `[[scripts]]` row's dialogue list (index + 1); the layer registers its rows there and ships no `scripts.lst` (decision 7 superseded) |
 | `MoveTo` into another map; the map number and hex of the placement index | M (load a map at a hex, elevation and facing) | global plus `override_map_start` on entry |
 | `Package`, `Location`, presence copies, `RefEntry::mobile` | P (a critter leaving a map) | copies sharing the actor's globals (decision 5) |
 | `PackageKind::{Eat, Sleep}`, sandbox furniture | F (furniture actions) | stand in place |
@@ -2636,7 +2668,33 @@ map under `## Target B`):
   the shortest way of at most `DOOR_JOIN_MAX` (6) hexes through ground
   nothing blocks, then also through painted wall hexes and, within two
   steps of the door, the slicer's wall-outline blocks; no footprint, no
-  object, nothing off the grid. The count is in the map's notes.
+  object, nothing off the grid. The count is in the map's notes. The
+  components are flooded over the whole elevation without a cap (2026-12-02:
+  a 4,000-hex cap split a larger component into two groups, and the join
+  then opened walls between them for nothing). Known, not changed: the
+  join's breadth-first way need not pass the door's own hex; with walls
+  allowed it may cut through a painted wall hex beside the door instead
+  (the door passages below take the frame itself).
+- **Door passages** (`map_builder::exits::door_passages`, Target B, after
+  `links::retarget_to_entrances`; crate notes, "Doors"; 2026-12-02): every
+  inner door (one that does not teleport) of a painted elevation gets a way
+  through its frame. A wall blocker on the door's own hex is taken off. Of
+  the three axes through the door (a neighbour and the one opposite), the
+  one whose two sides reach walkable ground of two different components is
+  taken, then the fewest hexes to open, then the lowest direction; each
+  side opens up to `DOOR_SIDE_MAX` (2) hexes outwards that only a painted
+  wall or the sealing border keeps from walking (no object, no footprint,
+  none of the slicer's blocked hexes, on the grid, owned by the district).
+  The opened hexes and the door's hex become walkable in the plan; the door
+  object still blocks while closed, a locked door stays locked. A door whose
+  sides are one component already, or that has no two walkable sides, is
+  left and reported. `map-report.md` prints `inner doors: N on painted
+  elevations; J join two walkable sides (H hexes opened across their
+  frames), A stand where the ground joins both sides without them, X
+  connect no two walkable sides; W wall blockers taken off door hexes` and
+  one audit line per door. The frame hexes beside a door are not closed
+  (owner decision pending): Rivet City's `upperdk` has six cabin doors
+  that can be walked around through the open frame.
 - **Interior routes** take the storey entrance (`InteriorBuild::entrance_near`)
   as the routes' entrance; before, an interior planned its routes with
   none and listed every destination as unreachable.
@@ -2735,9 +2793,112 @@ floor reference, floor field and structural filter (the pocket's level above
 it), no floorplate, routes or pocket rule.
 
 **Hub options** (`[hub_options]` in the layer file, `hub::HubOptions`):
-`upper_levels = "auto"` (default, owner decision 2026-12-01), `"relocate"`
-or `"pockets"`; `below_deck = "picture"` (default) or `"none"` (pockets
-only).
+`exterior = "auto"` (default, hub v2, owner decision 2026-12-01),
+`"vignette"`, `"full"` or `"none"`; `upper_levels = "auto"` (default, owner
+decision 2026-12-01), `"relocate"` or `"pockets"`; `below_deck = "picture"`
+(default) or `"none"` (pockets only).
+
+**Exterior mode** (hub v2, owner ruling 2026-12-01: cramped multi-level
+exterior roaming fails visually, so a cramped hub goes town-map first).
+`hub::choose_exterior`, the first decision of `hub::plan_maps`: with
+`exterior = "auto"` the **vignette** when the exterior has at least
+`EXTERIOR_MIN_LEVELS` (2) walk levels (levels with walkable samples), its
+ground level holds the way out and is the start level, and at least
+`EXTERIOR_MIN_COVERED_SHARE` (0.1) of the ground's walkable samples lie
+under another level's walk (`hub::overhead_share`): a town at the bottom of
+stacked walkways; else **full** (today's pockets and relocation: a town of
+flat decks, or of one level). `hub-report.md` prints the decision and its
+numbers (Megaton: vignette, 3 walk levels, ground, start and way out on
+level 0, 22.8 % covered; Rivet City: full, no way out, start level 1, ground
+level 0, 15.5 % covered). `MF_HUB_EXTERIOR=auto|vignette|full|none`
+(`hub::EXTERIOR_ENV`) overrides the file for one build (part of the layer's
+cache key, as `MF_HUB_UPPER_LEVELS`). Vignette and none build no big
+exterior walk map; the exterior slice is still loaded for the town picture
+and the marker anchors, and they force `upper_levels = "relocate"` (one
+ground pocket at most). Every door of the exterior is put on
+`NOT_BUILT_LEVEL` (`u8::MAX`), so `plan_hub` treats it as on a level not
+built (`DoorFate::LevelSkipped`): every configured interior is its own map
+with its own town-map entrance (up to 32), its exterior-facing doors open
+the town map (map -1), and doors between two built interiors stay links.
+`plan_hub` accepts no pocket at all when there are interiors. **None**: no
+plaza; the outdoor content is listed as dropped. **Full** keeps the rules
+below unchanged.
+
+**Plaza** (`exterior = "vignette"`, `hub::choose_plaza`, `hub::crop_to_plaza`,
+`hub::plaza_fade`). Chosen by data before the upper levels are folded away:
+of the start level's walkable samples, the **open** ones (no sample of a
+higher level within one spacing over them) are joined into areas (samples
+within 1.5 spacings); the plaza is the area holding the most outdoor
+targets (the content less creatures, within `PLAZA_HOLD_SPACINGS` (2)
+spacings of one of its samples), ties to the larger, or, when none holds
+one, the area nearest the targets' centroid; centred on its sample nearest
+the centroid of the targets it holds and cut to the samples within
+`PLAZA_MAX_RADIUS` (1,400 units) of that centre. The ground pocket becomes
+the plaza: label `"<hub> Plaza"` (`PLAZA_WORD`), arrival target at its
+centre, window fitted to its samples alone
+(`layer::focus_fit_from(.., extra_only = true)`: no destinations, no slice
+entrance). Its map (`crop_to_plaza`): only the plaza's hexes walk (hex
+centres within `PLAZA_WALK_SPACINGS` (1) spacing of a plaza sample,
+`BuildOptions::walk_only`: every other walkable hex is closed off the grid,
+as `view_box_only` does; `map-report.md`: `N walkable hexes outside the
+plaza closed`); of the statics over it only ground pieces (at least
+`PLAZA_GROUND_MIN_SIDE` (256) wide both ways, bottom under the floor, top at
+most four props over it) and low props (at most `PLAZA_PROP_MAX_Z` (96)
+tall) are painted: no building, walkway, pole or door. Every outdoor
+target the plaza does not hold (an object counts as held when its box
+reaches the plaza) moves to a clear spot of the plaza's main walkable part
+(an inner sample, nearest its own place, at least `PLAZA_SPOT_SPACINGS` (2)
+from the arrival and the other moved targets), standing on the plaza's
+floor there; an object takes its short attached run (small statics it
+touches within `DRESSING_TOUCH_UNITS`, at most `DRESSING_RUN_HOPS` pieces
+away: the pipe a leak sits on). Other people outside are not placed.
+Quest objects in the plaza keep their scripts; the exterior doors' object
+programs go with the doors (Megaton: 49 programs on the older full
+exterior, 45 on the first vignette; the four were the exterior doors' and
+a refrigerator's, all outside the plaza). **Fade** (`MapRun::plaza`, in
+the compose loop before the exit stamps): ground, under-floor and statics
+planes keep full light over the plaza (its holes filled, `plaza_filled`:
+a pool or a statue's foot stays lit), falling linearly over `PLAZA_FADE_PX`
+(112) screen pixels beyond its edge to `PLAZA_FADE_FLOOR` (0.12), read from
+a chamfer 3-4 distance field of 8-pixel cells interpolated per pixel, each
+colour taken back to the nearest palette entry (never 0): a dark vignette,
+no flat fill, no dark walls, so no arrival cutaway is needed. The plaza has
+no door, so it gets the pocket fallback exit (below, "Arrivals").
+`hub-report.md` prints the plaza's choice, what was painted and left out,
+and every moved target with its distance.
+
+**Arrivals** (`map_builder::links::settle_hub_arrivals`, hub maps only,
+after the door passages; 2026-12-02). Every arrival of a hub map (the
+entrance, each door link's and stair's landing) is checked: (1) a way out (a
+town-map grid, a link to another map, a stub) is reached without crossing a
+locked door (a door whose reference has a lock: the catalogue's locked
+rule), taking the map's stairs; (2) at most `ARRIVAL_SHORTCUT_SHARE` (5) per
+cent of the free ground it reaches lies sooner over an exit grid than around
+it (the engine's paths walk over exit grids: an arrival behind a stair's
+grids was walked back up the stair on its way anywhere, the common house's
+and the church's endless stair loops); (3) at least
+`ARRIVAL_EXIT_CLEARANCE` (2) steps from every grid (not on one, not beside
+one). One that fails moves to the free hex within `ARRIVAL_SEARCH` (12)
+steps that fails least (in that order), then nearest, then lowest, in its
+own walkable part unless it has no way out; the links landing there follow,
+facing away from the nearest grid. `map-report.md` prints `arrival check:
+elevation E: <what> moved from hex A to B (...)` or `kept`; one still
+without a way out is a problem (`arrival check: problem: ...`, also in the
+map's hub notes). **Pocket fallback exit**: any hub map with no exit at all
+(a plaza, whose doors and way out stand outside it; an interior whose doors
+all lead to rooms the layer does not build, such as Rivet City's Muddy
+Rudder behind the unbuilt stairwell) gets a town-map exit beside its
+entrance (`links::town_exits`, sought near the entrance hex, else
+`entrance_near`, else the exterior's `entrance_near`), off the entrance and
+its ring.
+
+**Interior marker anchors** (`hub::plan_hub`): an interior's main exterior
+door; one entered only from other interiors takes the main door of the
+nearest interior up that chain with one (breadth first); else an exterior
+door into a room the layer does not build that a door of the chain also
+leads to (lowest level, then reference). Before, an interior two rooms deep
+(Rivet City's Muddy Rudder) was anchored at the world's origin and the
+picture's region grew to hold it.
 
 **Upper levels, `auto`** (`hub::choose_upper_levels`, in `hub::plan_maps`
 before `plan_hub`): relocate when the ground level (`hub::ground_level`) is
@@ -3018,6 +3179,19 @@ engine mounts (`Inputs::f2_file`: a loose file, then `patch000.dat`, then
 position chosen, the world's size from `data/worldmap.txt`
 (`emit::city::world_size`), one entrance per built entrance;
 `ModLayer::set_hub`.
+
+**Town walk** (hub v2, `map_slicer::townmap::render_town_map_with_walk`,
+`TownWalk`): the renderer takes the walk samples with the region (the same
+samples as the region: the start pocket's reached ground; with a vignette
+or none, the ground level's whole walk, since the start pocket is the plaza
+and its reach would frame the plaza alone) and the sample spacing. It cuts
+the walk at its necks into **town units** and frames the units holding an
+entrance anchor (all samples when no unit holds one); the
+`map_slicer::townmap` module notes ("Town walk") give the constants. On
+Megaton the crater's ring still frames whole (region 7,536 by 6,142 units,
+15 structures outlined); Rivet City's hull is over `OWNER_MAX_SIDE_UNITS`,
+so only its bridge tower is outlined (2 structures). Probes:
+`MF_TOWNMAP_DEBUG=1` and `MF_TOWNMAP_DEBUG_DIR`.
 
 **Town picture** (`hub::town_picture`). The pieces are the exterior's
 `STAT SCOL MSTT TREE DOOR ACTI TACT FURN LIGH` references with a mesh (no

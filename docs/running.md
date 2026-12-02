@@ -1044,8 +1044,13 @@ with the Enhanced preset in the unlocked view, the painted front of a
 building dissolves around the pointer, so a person behind it can be clicked
 from afar.
 
-For an A/B build of one hub layer, `MF_HUB_UPPER_LEVELS=pockets` (or
-`relocate`, `auto`) overrides the file's `upper_levels` without editing it;
+For an A/B build of one hub layer, `MF_HUB_EXTERIOR=full` (or
+`vignette`, `none`, `auto`) overrides the file's `[hub_options] exterior`
+(hub v2: `auto` makes a cramped town of stacked walkways, Megaton, a
+town-map-first hub with one flat plaza vignette, and keeps the full exterior
+for a town of flat decks, Rivet City; `hub-report.md` prints the decision
+and its numbers), `MF_HUB_UPPER_LEVELS=pockets` (or `relocate`, `auto`)
+overrides the file's `upper_levels`, both without editing it;
 `MF_HUB_ARRIVAL_CUTAWAY=off` builds without the arrival cutaway.
 
 **Playing.** A hub needs a real new game (the town map and the world map

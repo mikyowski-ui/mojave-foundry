@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-4";
+const LAYER_VERSION: &str = "layer-5";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -924,6 +924,9 @@ struct MapRun {
     /// and spacing, sliced and painted only as the composer's dimmed
     /// `lower` context; never built.
     context_run: Option<Box<Run>>,
+    /// A hub plaza vignette's walkable hexes (`hub::choose_plaza`): the
+    /// picture fades to dark away from them; `None` elsewhere.
+    plaza: Option<std::sync::Arc<BTreeSet<i32>>>,
 }
 
 /// What makes a map of the plan one district of a split source.
@@ -1285,7 +1288,17 @@ fn focus_fit(inputs: &Inputs, mir: &Mir, maps: &[LayerMap]) -> Result<FocusFit, 
     let probe_inputs = focus_probe(inputs, mir)?;
     let mut stairs = Vec::new();
     let (probe, _) = plan_exterior_with(&probe_inputs, mir, 0, &mut stairs, None, None)?;
-    focus_fit_from(inputs, mir, maps, &probe_inputs, &probe, &stairs, None, &[])
+    focus_fit_from(
+        inputs,
+        mir,
+        maps,
+        &probe_inputs,
+        &probe,
+        &stairs,
+        None,
+        &[],
+        false,
+    )
 }
 
 /// `inputs` with `units_per_hex` set to `units`.
@@ -1338,6 +1351,7 @@ fn focus_fit_from(
     stairs: &[map_builder::StairLink],
     level: Option<u8>,
     extra: &[[f64; 2]],
+    extra_only: bool,
 ) -> Result<FocusFit, ConvertError> {
     let at = |units: f64| inputs_at(inputs, units);
     let units = probe_inputs
@@ -1359,6 +1373,10 @@ fn focus_fit_from(
         route_lists(probe, &records, &referenced, &frame, Some(&cells));
     if let Some(level) = level {
         all_destinations.retain(|d| d.elevation == level);
+    }
+    // A hub plaza: its own points alone (its samples and targets).
+    if extra_only {
+        all_destinations.clear();
     }
     let source_of = |hex: i32| frame.hex_centre_tile(hex).map(|t| frame.source_of_tile(t));
     let mut points: Vec<[f64; 2]> = Vec::new();
@@ -1409,7 +1427,7 @@ fn focus_fit_from(
         .iter()
         .filter_map(|d| source_of(d.hex))
         .collect();
-    if let Some([x, y]) = inputs.slice.entrance {
+    if let Some([x, y]) = inputs.slice.entrance.filter(|_| !extra_only) {
         let [x, y] = probe.yaw.apply_xy(x, y);
         anchor_points.push([f64::from(x), f64::from(y)]);
     }
@@ -1964,6 +1982,7 @@ fn plan_exterior_with(
             routes: None,
             hub: None,
             context_run: None,
+            plaza: None,
         },
         split,
     ))
@@ -2033,6 +2052,7 @@ fn plan_interior(
         routes: None,
         hub: None,
         context_run: None,
+        plaza: None,
     };
 
     let auto = slice.storeys.as_deref() == Some("auto");
@@ -5168,6 +5188,20 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     statics,
                     under_floor,
                 });
+            }
+            // A plaza vignette: the picture fades to dark away from the
+            // plaza (before the exit stamps, which stay bright).
+            if let Some(hexes) = &map.plaza {
+                for p in &mut painted {
+                    for g in p
+                        .ground
+                        .iter_mut()
+                        .chain(p.under_floor.iter_mut())
+                        .chain(p.statics.iter_mut())
+                    {
+                        hub::plaza_fade(g, hexes, &palette_map);
+                    }
+                }
             }
             // A hub map: every exit grid stamped into the floor (contracts
             // 12.6, "Exits seen").

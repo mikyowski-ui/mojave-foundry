@@ -46,3 +46,15 @@ map = "upperdk"
 [[maps]]
 interior = "RCLowerDeckFore"
 map = "brokenbw"
+
+[[maps]]
+interior = "RCLowerDeck"
+map = "lowerdk"
+
+[[maps]]
+interior = "RCTower"
+map = "tower"
+
+[[maps]]
+interior = "RCHangarDeckAft"
+map = "sciencel"

@@ -1,0 +1,102 @@
+{
+ "layer": "out/hub-v2/rivet-city-hub",
+ "map": "rivet1",
+ "preset": "enhanced",
+ "enhanced": {
+  "viewport_mode": "fixed_640x480",
+  "default_zoom": 1.0,
+  "smooth_camera": false,
+  "roof_peek": "cursor_xray",
+  "ui_scale": null,
+  "camera_follow": "off"
+ },
+ "steps": [
+  {
+   "name": "new game: Rivet City, the flight deck",
+   "do": "new_game",
+   "wait": 300,
+   "frame": "r01-flight-deck"
+  },
+  {
+   "do": "on_map",
+   "map": "rivet1",
+   "hex": "start",
+   "wait": 0
+  },
+  {
+   "name": "walk onto the deck's town-map exit",
+   "do": "walk_exit",
+   "from": "entrance",
+   "teleport_if_far": true,
+   "wait": 400,
+   "frame": "r02-town-map"
+  },
+  {
+   "name": "choose Science Lab",
+   "do": "entrance",
+   "label": "Science Lab",
+   "wait": 400
+  },
+  {
+   "do": "on_map",
+   "map": "sciencel",
+   "hex": "entrance",
+   "elevation": 1,
+   "wait": 0,
+   "frame": "r03-science-lab"
+  },
+  {
+   "name": "through the lab's door to the Midship Deck",
+   "do": "walk_exit",
+   "from": "fallout3.esm:053e8f",
+   "teleport_if_far": true,
+   "elevation": 1,
+   "wait": 300
+  },
+  {
+   "do": "on_map",
+   "map": "middeck",
+   "hex": "link:sciencel:fallout3.esm:053e8f",
+   "elevation": 1,
+   "wait": 0,
+   "frame": "r04-midship-from-lab"
+  },
+  {
+   "do": "wait",
+   "wait": 1
+  },
+  {
+   "name": "beside Mister Lopez (camera)",
+   "do": "teleport",
+   "near": "fallout3.esm:01e75a",
+   "wait": 40
+  },
+  {
+   "name": "Mister Lopez on his spot",
+   "do": "summon",
+   "target": "fallout3.esm:01e75a",
+   "pause": true,
+   "elevation": 1,
+   "wait": 4
+  },
+  {
+   "name": "talk to Mister Lopez",
+   "do": "talk",
+   "target": "fallout3.esm:01e75a",
+   "pause": true,
+   "aim": "body",
+   "wait": 30
+  },
+  {
+   "do": "wait",
+   "wait": 470,
+   "frame": "r06-dialogue"
+  },
+  {
+   "name": "leave the dialogue",
+   "do": "key",
+   "key": "Escape",
+   "wait": 60
+  }
+ ]
+}

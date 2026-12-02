@@ -139,6 +139,67 @@ pub(crate) fn fill_holes(mask: &[bool], width: usize, height: usize) -> Vec<bool
         .collect()
 }
 
+/// `mask` cut at its necks into units: per pixel its unit (0 none, else
+/// 1-based) and the count. The cores are the parts of the mask shrunk by
+/// `radius` (a bridge or walkway narrower than twice it vanishes); every
+/// mask pixel then joins the core nearest it along the mask; a part with
+/// no core is a unit of its own.
+pub(crate) fn split_necks(
+    mask: &[bool],
+    width: usize,
+    height: usize,
+    radius: f32,
+) -> (Vec<u32>, u32) {
+    // The cores: the mask shrunk by the radius (a neck narrower than twice
+    // it vanishes), cut into parts.
+    let outside: Vec<bool> = mask.iter().map(|m| !m).collect();
+    let to_outside = squared_distance(&outside, width, height);
+    let r2 = radius * radius;
+    let core: Vec<bool> = (0..width * height)
+        .map(|i| mask[i] && to_outside[i] > r2)
+        .collect();
+    let (mut label, mut count) = components(&core, width, height);
+    // Grown back over the mask, breadth first from every core at once
+    // (4-connected, cores seeded in row order): each mask pixel joins the
+    // core nearest it along the mask.
+    let mut queue: std::collections::VecDeque<usize> =
+        (0..width * height).filter(|&i| label[i] != 0).collect();
+    while let Some(i) = queue.pop_front() {
+        let (x, y) = (i % width, i / width);
+        let l = label[i];
+        let mut visit = |j: usize, queue: &mut std::collections::VecDeque<usize>| {
+            if mask[j] && label[j] == 0 {
+                label[j] = l;
+                queue.push_back(j);
+            }
+        };
+        if x > 0 {
+            visit(i - 1, &mut queue);
+        }
+        if x + 1 < width {
+            visit(i + 1, &mut queue);
+        }
+        if y > 0 {
+            visit(i - width, &mut queue);
+        }
+        if y + 1 < height {
+            visit(i + width, &mut queue);
+        }
+    }
+    // Parts with no core at all (thin throughout) are units of their own.
+    let rest: Vec<bool> = (0..width * height)
+        .map(|i| mask[i] && label[i] == 0)
+        .collect();
+    let (extra, n) = components(&rest, width, height);
+    for i in 0..width * height {
+        if extra[i] != 0 {
+            label[i] = count + extra[i];
+        }
+    }
+    count += n;
+    (label, count)
+}
+
 /// The 8-connected parts of `mask`: per pixel its part (0 none, else
 /// 1-based, numbered in row order of their first pixel) and the count.
 pub(crate) fn components(mask: &[bool], width: usize, height: usize) -> (Vec<u32>, u32) {

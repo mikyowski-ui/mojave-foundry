@@ -37,19 +37,31 @@
 //! [`FRAME_SEARCH_SHARE`] of its larger side on every side. Its
 //! architecture is every pixel showing a piece rather than the land (the
 //! land hides foundations), closed by [`FOOTPRINT_CLOSE_PX`] (final
-//! pixels) and cut into 8-connected parts. The town is the parts with at
-//! least [`FRAME_MIN_INSIDE_SHARE`] of their pixels over the region and at
-//! least [`FRAME_MIN_PART_SHARE`] of the largest such part's size (stray
-//! rocks and context fall away), and every part within
-//! [`FRAME_ANCHOR_REACH_PX`] of an entrance's anchor (a detached deck that
-//! holds a door). When a kept part touches the framing pass's edge the
-//! pass is repeated with the growth doubled, up to [`FRAME_SEARCH_ROUNDS`]
-//! times. The crop is the bounds of the kept parts' architecture pixels
-//! and the anchors: whole structures, roofs and towers, wherever they
-//! stand relative to the region; the region's own corners no longer widen
-//! the frame. The scale makes those bounds fit the window less
-//! [`TownMapOptions::margin_px`] on every side, centred; the pieces with a
-//! pixel in a kept part are the town's **architecture**. With no
+//! pixels) and **cut at its necks** into units ([`FRAME_NECK_PX`]: shrunk
+//! by it, the surviving cores cut into parts, every pixel given back to
+//! the core nearest it along the mask): a bridge or a short causeway
+//! between a town and a ruin on the shore parts them. A unit's pixels are
+//! **near the region** within [`FRAME_REGION_REACH_PX`] of the region
+//! polygon. A unit is kept when it holds an entrance's anchor (the
+//! nearest unit within [`FRAME_ANCHOR_REACH_PX`] of it), or when at least
+//! [`FRAME_MIN_INSIDE_SHARE`] of it is near the region and it is at least
+//! [`FRAME_MIN_PART_SHARE`] of the largest such unit's size; stray rocks,
+//! context and a ruin the walk also reaches but which holds no entrance
+//! fall away. In a kept unit a piece is the town's architecture when it
+//! holds an anchor or the median distance of its pixels to the region is
+//! at most [`FRAME_PRUNE_DISTANCE_PX`] (a town wall just beyond the walk
+//! stays; a broad ruin beside the town goes piece by piece); a unit
+//! holding an anchor with less than [`FRAME_DETACHED_MAX_INSIDE_SHARE`] of
+//! it near the region (a deck across a bridge) is taken whole. When a kept
+//! unit touches the framing pass's edge the pass is repeated with the
+//! growth doubled, up to [`FRAME_SEARCH_ROUNDS`] times. The crop is the
+//! bounds of the architecture's pixels in the kept units and the anchors:
+//! whole structures, roofs and towers, wherever they stand relative to the
+//! region; the region's own corners do not widen the frame. The scale
+//! makes those bounds fit the window less [`TownMapOptions::margin_px`] on
+//! every side, centred. The final picture counts a pixel as architecture
+//! only where the framing pass kept it, so a pruned ruin is masked like
+//! terrain (below), never cut by the frame's edge. With no
 //! architecture (no pieces) the crop falls back to the region polygon and
 //! every piece vertex inside its box no more than [`BURIED`] under the
 //! ground. Land more than [`TownMapOptions::land_context`] outside the box,
@@ -154,14 +166,42 @@ pub const FRAME_PASS_SCALE: u32 = 2;
 pub const FRAME_SEARCH_SHARE: f64 = 0.5;
 /// Framing passes tried before the crop takes what the last one saw.
 pub const FRAME_SEARCH_ROUNDS: usize = 3;
-/// A part of the architecture is the town when at least this share of its
-/// pixels lies over the region...
+/// A unit of the architecture holding no entrance anchor is the town when
+/// at least this share of its pixels lies near the region...
 pub const FRAME_MIN_INSIDE_SHARE: f32 = 0.5;
 /// ... and it is at least this share of the largest such part's size.
 pub const FRAME_MIN_PART_SHARE: f32 = 0.02;
 /// A part within this many final pixels of an entrance's anchor is the
 /// town too.
 pub const FRAME_ANCHOR_REACH_PX: f32 = 12.0;
+/// The framing pass cuts the architecture at necks narrower than twice this
+/// (final pixels): a bridge or a causeway joining the town to a ruin on the
+/// shore parts them into two units, each judged on its own.
+pub const FRAME_NECK_PX: f32 = 28.0;
+/// A unit holding an anchor with less than this share of its pixels near
+/// the region is a detached structure (a deck across a bridge): taken
+/// whole, its pieces not pruned.
+pub const FRAME_DETACHED_MAX_INSIDE_SHARE: f32 = 0.25;
+/// A unit is over the region by its pixels within this many final pixels
+/// of the region polygon (a town wall just beyond the walkable ground
+/// counts).
+pub const FRAME_REGION_REACH_PX: f32 = 16.0;
+/// In a unit kept for lying near the region, a piece is the town's
+/// architecture when it holds an entrance's anchor or the median of its
+/// pixels' distances to the region is at most this (final pixels): a
+/// town wall just beyond the walkable ground stays, a ruin or a shore
+/// beside the town, joined to it broadly, falls away piece by piece. A
+/// unit kept for an anchor alone is taken whole.
+pub const FRAME_PRUNE_DISTANCE_PX: f32 = 32.0;
+/// The walk ([`TownWalk`]) is cut at necks narrower than twice this many
+/// sample spacings (a bridge a few samples wide).
+pub const WALK_NECK_CELLS: f32 = 1.5;
+/// A walk unit holds an anchor within this many sample spacings of it.
+pub const WALK_ANCHOR_REACH_CELLS: i64 = 3;
+/// Each walk sample covers a disc of this many spacings' radius.
+pub const WALK_SAMPLE_RADIUS: f32 = 0.75;
+/// The walk's grid never has more cells than this.
+pub const WALK_MAX_CELLS: usize = 4_000_000;
 /// Gaps between structures narrower than twice this (final pixels) are
 /// closed in the footprint.
 pub const FOOTPRINT_CLOSE_PX: f32 = 4.0;
@@ -651,6 +691,116 @@ pub struct TownMapInput<'a> {
     pub textures: &'a dyn TextureSource,
 }
 
+/// The walkable ground the town's entrances are reached on (optional, for
+/// [`render_town_map_with_walk`]): source-space samples (`x, y`) of the
+/// start pocket's reached ground, `spacing` apart.
+#[derive(Debug, Clone, Copy)]
+pub struct TownWalk<'a> {
+    pub samples: &'a [[f32; 2]],
+    pub spacing: f32,
+}
+
+/// The samples of the walk's **town units** (module notes, "Town walk"):
+/// the walk cut at its necks, the units holding an entrance anchor. All
+/// samples when no unit holds one.
+fn town_walk(walk: &TownWalk<'_>, anchors: &[[f32; 3]]) -> Vec<[f32; 2]> {
+    let pts: Vec<[f32; 2]> = walk
+        .samples
+        .iter()
+        .copied()
+        .filter(|p| p.iter().all(|c| c.is_finite()))
+        .collect();
+    if pts.is_empty() || walk.spacing.is_nan() || walk.spacing <= 0.0 {
+        return pts;
+    }
+    let mut b = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    let anchors_2d = anchors
+        .iter()
+        .map(|a| [a[0], a[1]])
+        .filter(|a| a.iter().all(|c| c.is_finite()));
+    for p in pts.iter().copied().chain(anchors_2d) {
+        b = [
+            b[0].min(p[0]),
+            b[1].min(p[1]),
+            b[2].max(p[0]),
+            b[3].max(p[1]),
+        ];
+    }
+    // One cell per sample spacing, two cells of border; never more than
+    // WALK_MAX_CELLS cells (the cell grows instead).
+    let mut cell = walk.spacing;
+    let dims = |cell: f32| {
+        (
+            ((b[2] - b[0]) / cell) as usize + 5,
+            ((b[3] - b[1]) / cell) as usize + 5,
+        )
+    };
+    while dims(cell).0 * dims(cell).1 > WALK_MAX_CELLS {
+        cell *= 1.5;
+    }
+    let (w, h) = dims(cell);
+    let at = |p: [f32; 2]| -> usize {
+        let x = (((p[0] - b[0]) / cell) as usize + 2).min(w - 1);
+        let y = (((p[1] - b[1]) / cell) as usize + 2).min(h - 1);
+        y * w + x
+    };
+    let mut mask = vec![false; w * h];
+    for &p in &pts {
+        mask[at(p)] = true;
+    }
+    let closed = footprint::close(&mask, w, h, 1.0);
+    let (label, units) = footprint::split_necks(&closed, w, h, WALK_NECK_CELLS);
+    let mut anchored = vec![false; units as usize + 1];
+    for a in anchors {
+        let c = at([a[0], a[1]]);
+        let (cx, cy) = ((c % w) as i64, (c / w) as i64);
+        let r = WALK_ANCHOR_REACH_CELLS;
+        let mut best: Option<(i64, u32)> = None;
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let (x, y) = (cx + dx, cy + dy);
+                if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
+                    continue;
+                }
+                let l = label[y as usize * w + x as usize];
+                let d = dx * dx + dy * dy;
+                if l != 0 && d <= r * r && best.is_none_or(|(bd, bl)| d < bd || (d == bd && l < bl))
+                {
+                    best = Some((d, l));
+                }
+            }
+        }
+        if let Some((_, l)) = best {
+            anchored[l as usize] = true;
+        }
+    }
+    if std::env::var_os("MF_TOWNMAP_DEBUG").is_some() {
+        let mut size = vec![0usize; units as usize + 1];
+        for &p in &pts {
+            size[label[at(p)] as usize] += 1;
+        }
+        for l in 1..=units as usize {
+            if size[l] > 0 {
+                eprintln!(
+                    "townmap walk unit {l}: {} samples, anchored {}",
+                    size[l], anchored[l]
+                );
+            }
+        }
+    }
+    if !anchored.iter().any(|a| *a) {
+        return pts;
+    }
+    pts.into_iter()
+        .filter(|&p| anchored[label[at(p)] as usize])
+        .collect()
+}
+
 fn place(m: &[[f32; 4]; 3], p: [f32; 3]) -> [f32; 3] {
     [0, 1, 2].map(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3])
 }
@@ -770,6 +920,38 @@ struct Framing {
     /// Per piece: the town's architecture.
     architecture: Vec<bool>,
     passes: usize,
+    /// Where the kept units lie, in the last framing pass's pixels.
+    kept: PassMask,
+}
+
+/// The architecture (per piece) and the kept units a framing chose.
+type FramedTown = (Vec<bool>, PassMask);
+
+/// A mask in a framing pass's pixels: pixel `(i, j)` covers view
+/// positions `[(x0 + i) / k, (x0 + i + 1) / k)` (and so on down).
+#[derive(Debug, Clone)]
+struct PassMask {
+    k: f64,
+    origin: [f64; 2],
+    width: usize,
+    height: usize,
+    mask: Vec<bool>,
+}
+
+impl PassMask {
+    /// Whether the view position `v` (`right · p`, `down · p`) lies on the
+    /// mask; off the pass is off the mask.
+    fn at(&self, v: [f64; 2]) -> bool {
+        let (x, y) = (
+            (v[0] * self.k - self.origin[0]).floor(),
+            (v[1] * self.k - self.origin[1]).floor(),
+        );
+        x >= 0.0
+            && y >= 0.0
+            && (x as usize) < self.width
+            && (y as usize) < self.height
+            && self.mask[y as usize * self.width + x as usize]
+    }
 }
 
 /// The framing passes of one camera turn (module notes, "Crop"): `scene`
@@ -781,6 +963,7 @@ fn frame_by_architecture(
     land_instances: usize,
     pieces: usize,
     region_points: &[[f32; 3]],
+    walk: Option<(&[[f32; 3]], f32)>,
     anchors: &[[f32; 3]],
     azimuth: f64,
     quarter: u8,
@@ -857,7 +1040,8 @@ fn frame_by_architecture(
         let arch: Vec<bool> = (0..w1 * h1).map(|i| piece_of(i).is_some()).collect();
         let to_pass = k1 / k_final.max(1e-12);
         let closed = footprint::close(&arch, w1, h1, FOOTPRINT_CLOSE_PX * to_pass as f32);
-        let (label, parts) = footprint::components(&closed, w1, h1);
+        let (label, parts) =
+            footprint::split_necks(&closed, w1, h1, FRAME_NECK_PX * to_pass as f32);
         let poly: Vec<[f32; 2]> = region_points
             .iter()
             .map(|&p| {
@@ -891,6 +1075,37 @@ fn frame_by_architecture(
                     && q[1] <= poly_box[3]
             }
         };
+        // Near the region: over it (or, given the walk, over its town
+        // units' samples) or within the reach of it.
+        let over: Vec<bool> = match walk {
+            None => (0..w1 * h1)
+                .map(|i| over_region([(i % w1) as f32 + 0.5, (i / w1) as f32 + 0.5]))
+                .collect(),
+            Some((samples, radius)) => {
+                let mut m = vec![false; w1 * h1];
+                let r = f64::from(radius) * k1;
+                for &p in samples {
+                    let v = view(p);
+                    let (cx, cy) = (k1 * v[0] - x0, k1 * v[1] - y0);
+                    let (lx, ly) = (
+                        (cx - r).floor().max(0.0) as usize,
+                        (cy - r).floor().max(0.0) as usize,
+                    );
+                    let hx = ((cx + r).ceil().max(0.0) as usize).min(w1);
+                    let hy = ((cy + r).ceil().max(0.0) as usize).min(h1);
+                    for y in ly..hy {
+                        for x in lx..hx {
+                            if (x as f64 + 0.5 - cx).hypot(y as f64 + 0.5 - cy) <= r {
+                                m[y * w1 + x] = true;
+                            }
+                        }
+                    }
+                }
+                m
+            }
+        };
+        let to_region = footprint::squared_distance(&over, w1, h1);
+        let near_r = FRAME_REGION_REACH_PX * to_pass as f32;
         let n = parts as usize + 1;
         let (mut total, mut inside) = (vec![0usize; n], vec![0usize; n]);
         let mut edge = vec![false; n];
@@ -905,7 +1120,7 @@ fn frame_by_architecture(
             }
             if arch[i] {
                 total[l] += 1;
-                if over_region([x as f32 + 0.5, y as f32 + 0.5]) {
+                if to_region[i] <= near_r * near_r {
                     inside[l] += 1;
                 }
             }
@@ -918,6 +1133,7 @@ fn frame_by_architecture(
             .max()
             .unwrap_or(0);
         let mut kept = vec![false; n];
+        let mut anchored = vec![0usize; n];
         for l in 1..n {
             kept[l] = town_like(l) && total[l] as f32 >= FRAME_MIN_PART_SHARE * largest as f32;
         }
@@ -948,6 +1164,49 @@ fn frame_by_architecture(
             }
             if let Some((_, l)) = best {
                 kept[l] = true;
+                anchored[l] += 1;
+            }
+        }
+        if let Some(dir) = std::env::var_os("MF_TOWNMAP_DEBUG_DIR") {
+            // A probe: the framing pass's units (kept bright, pruned dark),
+            // the region in magenta, as a PPM (no output changes).
+            let mut ppm = format!("P6 {w1} {h1} 255\n").into_bytes();
+            for i in 0..w1 * h1 {
+                let l = label[i] as usize;
+                let c = if over[i] && l == 0 {
+                    [120, 0, 120]
+                } else if l == 0 {
+                    [0, 0, 0]
+                } else {
+                    let j = (l as u32).wrapping_mul(2_654_435_761);
+                    let base = [
+                        (j & 0xff) as u8,
+                        ((j >> 8) & 0xff) as u8,
+                        ((j >> 16) & 0xff) as u8,
+                    ];
+                    let f = if kept[l] { 1.0 } else { 0.35 };
+                    base.map(|v| (f32::from(v.max(60)) * f) as u8)
+                };
+                ppm.extend_from_slice(&c);
+            }
+            let path =
+                std::path::Path::new(&dir).join(format!("townmap-units-{quarter}-{passes}.ppm"));
+            let _ = std::fs::write(path, ppm);
+        }
+        if std::env::var_os("MF_TOWNMAP_DEBUG").is_some() {
+            // A probe: every unit as the rule reads it (no output changes).
+            for l in 1..n {
+                if total[l] > 0 {
+                    eprintln!(
+                        "townmap turn {quarter} pass {passes}: unit {l}: {} px, {:.2} near the \
+                         region, {} anchors, edge {}, kept {}",
+                        total[l],
+                        inside[l] as f32 / total[l] as f32,
+                        anchored[l],
+                        edge[l],
+                        kept[l]
+                    );
+                }
             }
         }
         if !kept.iter().any(|&k| k) {
@@ -963,14 +1222,79 @@ fn frame_by_architecture(
             f64::NEG_INFINITY,
             f64::NEG_INFINITY,
         ];
-        let mut architecture = vec![false; pieces];
+        // Per piece: its pixels, those near the region, whether it is in a
+        // kept unit and whether it holds an entrance's anchor.
+        let mut piece_total = vec![0usize; pieces];
+        // Per piece, its pixels' distances to the region (pass pixels).
+        let mut piece_far: Vec<Vec<f32>> = vec![Vec::new(); pieces];
+        let mut piece_kept_unit = vec![false; pieces];
+        let mut piece_anchor = vec![false; pieces];
+        // A unit kept for its anchor alone (a detached deck across a bridge)
+        // is taken whole.
+        let whole: Vec<bool> = (0..n)
+            .map(|l| {
+                anchored[l] > 0
+                    && (inside[l] as f32) < FRAME_DETACHED_MAX_INSIDE_SHARE * total[l] as f32
+            })
+            .collect();
         for i in 0..w1 * h1 {
-            if !arch[i] || !kept[label[i] as usize] {
+            if let Some(k) = piece_of(i) {
+                piece_total[k] += 1;
+                piece_far[k].push(to_region[i].sqrt());
+                piece_kept_unit[k] |= kept[label[i] as usize] && label[i] != 0;
+                piece_anchor[k] |= whole[label[i] as usize] && label[i] != 0;
+            }
+        }
+        for &a in anchors {
+            let v = view(a);
+            let (ax, ay) = (k1 * v[0] - x0, k1 * v[1] - y0);
+            if !(ax.is_finite() && ay.is_finite()) {
                 continue;
             }
-            if let Some(k) = piece_of(i) {
-                architecture[k] = true;
+            let lo_x = (ax - reach).floor().max(0.0) as usize;
+            let lo_y = (ay - reach).floor().max(0.0) as usize;
+            let hi_x = ((ax + reach).ceil().max(0.0) as usize).min(w1);
+            let hi_y = ((ay + reach).ceil().max(0.0) as usize).min(h1);
+            for y in lo_y..hi_y {
+                for x in lo_x..hi_x {
+                    if (x as f64 + 0.5 - ax).hypot(y as f64 + 0.5 - ay) <= reach
+                        && let Some(k) = piece_of(y * w1 + x)
+                    {
+                        piece_anchor[k] = true;
+                    }
+                }
             }
+        }
+        let prune_r = FRAME_PRUNE_DISTANCE_PX * to_pass as f32;
+        let architecture: Vec<bool> = (0..pieces)
+            .map(|k| {
+                piece_kept_unit[k]
+                    && (piece_anchor[k] || {
+                        let d = &mut piece_far[k];
+                        d.sort_by(f32::total_cmp);
+                        d.get(d.len() / 2).is_some_and(|&m| m <= prune_r)
+                    })
+            })
+            .collect();
+        if std::env::var_os("MF_TOWNMAP_DEBUG").is_some() {
+            let pruned: Vec<usize> = (0..pieces)
+                .filter(|&k| piece_kept_unit[k] && !architecture[k])
+                .collect();
+            eprintln!(
+                "townmap turn {quarter}: {} pieces in kept units, {} pruned far from the region \
+                 ({} px)",
+                piece_kept_unit.iter().filter(|v| **v).count(),
+                pruned.len(),
+                pruned.iter().map(|&k| piece_total[k]).sum::<usize>()
+            );
+        }
+        let mut town_px = vec![false; w1 * h1];
+        for i in 0..w1 * h1 {
+            let Some(k) = piece_of(i) else { continue };
+            if !architecture[k] || !kept[label[i] as usize] {
+                continue;
+            }
+            town_px[i] = true;
             let (x, y) = ((i % w1) as f64 + x0, (i / w1) as f64 + y0);
             vb = [
                 vb[0].min(x / k1),
@@ -990,10 +1314,21 @@ fn frame_by_architecture(
                 ];
             }
         }
+        // The kept units, grown by a pass pixel and a half so that their
+        // edges survive the final render's finer sampling.
+        let to_unit = footprint::squared_distance(&town_px, w1, h1);
+        let kept_mask = PassMask {
+            k: k1,
+            origin: [x0, y0],
+            width: w1,
+            height: h1,
+            mask: to_unit.iter().map(|d| *d <= 2.25).collect(),
+        };
         return Ok(fit(vb, azimuth, quarter, options).map(|transform| Framing {
             transform,
             architecture,
             passes,
+            kept: kept_mask,
         }));
     }
     Ok(None)
@@ -1002,6 +1337,19 @@ fn frame_by_architecture(
 /// Renders the town map (module notes).
 pub fn render_town_map(
     input: &TownMapInput<'_>,
+    palette: &PaletteMap,
+    options: &TownMapOptions,
+) -> Result<TownMap, SliceError> {
+    render_town_map_with_walk(input, None, palette, options)
+}
+
+/// [`render_town_map`] with the walk the entrances are reached on: the
+/// architecture is judged near the walk's town units rather than near the
+/// region polygon (module notes, "Town walk"). `None` is
+/// [`render_town_map`].
+pub fn render_town_map_with_walk(
+    input: &TownMapInput<'_>,
+    walk: Option<&TownWalk<'_>>,
     palette: &PaletteMap,
     options: &TownMapOptions,
 ) -> Result<TownMap, SliceError> {
@@ -1121,9 +1469,17 @@ pub fn render_town_map(
         .map(|e| e.anchor)
         .filter(|a| a.iter().all(|c| c.is_finite()))
         .collect();
+    // The walk's town units, at the ground's height (as the region is).
+    let walk_points: Option<Vec<[f32; 3]>> = walk.map(|w| {
+        town_walk(w, &anchors)
+            .into_iter()
+            .map(|p| [p[0], p[1], ground_at(p[0], p[1])])
+            .collect()
+    });
+    let walk_radius = walk.map_or(0.0, |w| WALK_SAMPLE_RADIUS * w.spacing);
     let base = GAMEPLAY_UP_AZIMUTH_DEG - options.world_yaw_deg;
     let mut frame_passes = 0usize;
-    let mut candidates: Vec<(TownTransform, Option<Vec<bool>>)> = Vec::new();
+    let mut candidates: Vec<(TownTransform, Option<FramedTown>)> = Vec::new();
     for (azimuth, quarter) in [(base, 0u8), (base + 90.0, 1)] {
         if quarter == 1 && !options.allow_quarter_turn {
             break;
@@ -1134,6 +1490,7 @@ pub fn render_town_map(
                 land_instances,
                 input.pieces.len(),
                 &region_points,
+                walk_points.as_ref().map(|w| (w.as_slice(), walk_radius)),
                 &anchors,
                 azimuth,
                 quarter,
@@ -1144,7 +1501,7 @@ pub fn render_town_map(
         };
         if let Some(found) = by_architecture {
             frame_passes += found.passes;
-            candidates.push((found.transform, Some(found.architecture)));
+            candidates.push((found.transform, Some((found.architecture, found.kept))));
         } else if let Some(t) = framed(
             input.pieces,
             &region_points,
@@ -1169,7 +1526,11 @@ pub fn render_town_map(
     {
         chosen = 1;
     }
-    let (mut transform, architecture) = candidates.swap_remove(chosen);
+    let (mut transform, framing) = candidates.swap_remove(chosen);
+    let (architecture, kept_units) = match framing {
+        Some((a, k)) => (Some(a), Some(k)),
+        None => (None, None),
+    };
     let framed_by_architecture = architecture.is_some();
     // Without a footprint framing every piece counts as architecture.
     let architecture = architecture.unwrap_or_else(|| vec![true; input.pieces.len()]);
@@ -1212,6 +1573,28 @@ pub fn render_town_map(
     let y0 = (-transform.offset[1] * f64::from(f)).round();
     // The render works in whole pixels: put the exact offset back.
     transform.offset = [-x0 / f64::from(f), -y0 / f64::from(f)];
+    if std::env::var_os("MF_TOWNMAP_DEBUG").is_some() {
+        let poly: Vec<String> = region_points
+            .iter()
+            .map(|&p| {
+                let q = transform.project(p);
+                format!("{:.1},{:.1}", q[0], q[1])
+            })
+            .collect();
+        eprintln!("townmap region px: {}", poly.join(" "));
+        let src: Vec<String> = input
+            .region
+            .iter()
+            .map(|p| format!("{:.0},{:.0}", p[0], p[1]))
+            .collect();
+        eprintln!("townmap region source: {}", src.join(" "));
+        let anchors_src: Vec<String> = input
+            .entrances
+            .iter()
+            .map(|e| format!("{:.0},{:.0},{:.0}", e.anchor[0], e.anchor[1], e.anchor[2]))
+            .collect();
+        eprintln!("townmap anchors source: {}", anchors_src.join(" "));
+    }
     let window = Window::Rect {
         x: x0 as i32,
         y: y0 as i32,
@@ -1358,7 +1741,14 @@ pub fn render_town_map(
             }
             colour[at] = sum.map(|v| v / n as f32);
             coverage[at] = n as f32 / (fu * fu) as f32;
-            arch_px[at] = 2 * arch_n >= fu * fu;
+            arch_px[at] = 2 * arch_n >= fu * fu
+                && kept_units.as_ref().is_none_or(|kept| {
+                    let k = transform.pixels_per_unit;
+                    kept.at([
+                        (x as f64 + 0.5 - transform.offset[0]) / k,
+                        (y as f64 + 0.5 - transform.offset[1]) / k,
+                    ])
+                });
             owner[at] = votes
                 .iter()
                 .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))

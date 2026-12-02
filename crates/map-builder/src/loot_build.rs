@@ -133,6 +133,20 @@ impl<'c> Loot<'c> {
                 }
             }
         }
+        // Hidden placements (an item behind an enable parent) give ground
+        // art only when no visible one names the item.
+        let mut hidden_by_reference: BTreeMap<&str, Vec<(usize, usize, &Placement)>> =
+            BTreeMap::new();
+        for (m, plan) in plans.iter().enumerate() {
+            for (e, elevation) in plan.elevations.iter().enumerate() {
+                for placement in &elevation.hidden_placements {
+                    hidden_by_reference
+                        .entry(placement.reference.as_str())
+                        .or_default()
+                        .push((m, e, placement));
+                }
+            }
+        }
         let image_of = |m: usize, e: usize, art: usize| -> &ArtImage {
             &plans[m].elevations[e].input.art[art]
         };
@@ -366,20 +380,32 @@ impl<'c> Loot<'c> {
                     Ground::Placed(m, e, p.art)
                 }
                 GroundArt::FirstPlacement => {
-                    let found = by_reference
-                        .iter()
-                        .filter(|(r, _)| names_it(r))
-                        .flat_map(|(_, list)| list.iter().copied())
-                        .filter(|(_, _, p)| p.role == Role::Item)
-                        .min_by_key(|(m, e, p)| {
-                            // Map, elevation, placement order.
-                            let index = plans[*m].elevations[*e]
-                                .placements
-                                .iter()
-                                .position(|q| std::ptr::eq(q, *p))
-                                .unwrap_or(usize::MAX);
-                            (*m, *e, index)
-                        });
+                    let first = |hidden: bool| {
+                        let map = if hidden {
+                            &hidden_by_reference
+                        } else {
+                            &by_reference
+                        };
+                        map.iter()
+                            .filter(|(r, _)| names_it(r))
+                            .flat_map(|(_, list)| list.iter().copied())
+                            .filter(|(_, _, p)| p.role == Role::Item)
+                            .min_by_key(|(m, e, p)| {
+                                // Map, elevation, placement order.
+                                let elevation = &plans[*m].elevations[*e];
+                                let list: &[Placement] = if hidden {
+                                    &elevation.hidden_placements
+                                } else {
+                                    &elevation.placements
+                                };
+                                let index = list
+                                    .iter()
+                                    .position(|q| std::ptr::eq(q, *p))
+                                    .unwrap_or(usize::MAX);
+                                (*m, *e, index)
+                            })
+                    };
+                    let found = first(false).or_else(|| first(true));
                     let Some((m, e, p)) = found else {
                         return Err(input(format!(
                             "{owner}: no placed reference names it, so it has no ground art; \

@@ -330,6 +330,25 @@
 //! [`UNDER_FLOOR_TILE_RESERVE`]); past it the least used are drawn with
 //! their nearest kept tile ([`under_cap`], [`BackdropReport::under_floor_cap`]).
 //!
+//! **Doors.** Every inner door (a door that does not teleport) of a painted
+//! elevation gets a way through its frame, after the hub's links are
+//! retargeted to their entrances. A wall blocker on the door's own hex is
+//! taken off. Of the three axes through the door (a neighbour and the one
+//! opposite it), the one whose two sides reach walkable ground of two
+//! different components is taken, then the one with the fewest hexes to
+//! open, then the lowest direction. Each side may open up to
+//! `exits::DOOR_SIDE_MAX` (2) hexes outwards that only a painted wall or
+//! the sealing border keeps from walking: no object, no footprint, none of
+//! the slicer's blocked hexes, on the grid, owned by the district. The
+//! opened hexes and the door's own hex become walkable in the plan; the
+//! door object still blocks while closed and a locked door stays locked.
+//! Reach through links then counts the room behind it. A door whose sides
+//! are one component already, or that has no two walkable sides, is left
+//! as it is and reported with its reason. Elevations of the tile target
+//! are not touched. The frame hexes beside a door are not closed (owner
+//! decision pending), so some doors can be walked around through their open
+//! frame.
+//!
 //! # Examine text
 //!
 //! A prototype the builder names from its art is today `"<Role>
@@ -793,6 +812,11 @@ pub struct BuildOptions {
     /// district closes ground it does not own; what stands there is still
     /// drawn. The count goes to the map's notes. Default `false`.
     pub view_box_only: bool,
+    /// Only these hexes may walk (a hub's plaza vignette): walkable ground
+    /// elsewhere is closed as [`BuildOptions::view_box_only`] closes it
+    /// (off the grid, never opened, no blocker; what stands there is still
+    /// drawn). Default `None`: nothing changes.
+    pub walk_only: Option<std::sync::Arc<BTreeSet<i32>>>,
     /// The entrance is sought in the elevation's largest walkable
     /// component, at its hex nearest [`BuildOptions::entrance_near`], even
     /// on an exterior (which otherwise takes the component of the walkable
@@ -1110,6 +1134,7 @@ impl Default for BuildOptions {
             knocked_out: BTreeSet::new(),
             routes: None,
             view_box_only: false,
+            walk_only: None,
             entrance_in_main: false,
             hub: None,
         }
