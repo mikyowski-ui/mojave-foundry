@@ -6,10 +6,13 @@
 //! builds the module (`transpile::build`), lowers it
 //! (`transpile::lower_layer`) and writes the result into the layer through
 //! `emit`: the `.int` programs under `scripts/`, the per-program dialogue
-//! message files, the whole `scripts.lst` (owner decision 7), the appended
-//! `vault13.gam`, `quests.txt`, `holodisk.txt` and shared message files, the
-//! script records attached to each built map (`emit::map::attach_scripts`)
-//! and the manifest's `[[global_scripts]]` and `[[hooks]]` rows. It writes
+//! message files, the appended `vault13.gam`, `quests.txt`, `holodisk.txt`
+//! and shared message files, the script records attached to each built map
+//! (`emit::map::attach_scripts`) and the manifest's `[[scripts]]` (one row
+//! per program, in a block of rows of the layer's own:
+//! `transpile::numbering::script_block`; no `scripts.lst` ships, gap S
+//! being closed), `[[global_scripts]]` and `[[hooks]]` rows. The base
+//! `scripts.lst` is read only to count its rows. It writes
 //! `sim-report.md` beside `map-report.md` (spec 10.5).
 //!
 //! # Inputs
@@ -69,7 +72,8 @@ pub const SIM_VERSION: &str = "sim-1";
 
 /// The transpiler revision the key names. `transpile` exposes no version
 /// of its own; this constant moves with every change of its output.
-pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix2 (2026-12-01): places, spacing, items";
+pub const TRANSPILER_REVISION: &str =
+    "transpile pass-2 fix3 (2026-12-02): manifest script rows, leveled lists, clock globals";
 
 /// The report's name, beside `map-report.md`.
 pub const REPORT_FILE: &str = "sim-report.md";
@@ -732,6 +736,12 @@ impl SimInputs {
     fn lower_facts(&self, source: &transpile::source::SimSource, module: &Module) -> LowerFacts {
         let mut facts = LowerFacts::of_slice(&self.slice);
         facts.add_cells(source, module, self.cell_references());
+        // Gap S is closed (engine `92c24dc`): the programs' rows are
+        // `[[scripts]]` rows in a block of the layer's own, no whole
+        // `scripts.lst` ships.
+        facts.script_rows = transpile::lowered::ScriptRows::Manifest {
+            key: Some(self.layer.clone()),
+        };
         if let Some(stage) = &self.facts {
             for (item, pid) in &stage.items {
                 facts.pids.insert(IrKey(item.clone()), *pid);
@@ -983,6 +993,11 @@ fn write_layer(
             });
         }
     }
+    for row in &out.plan.script_rows {
+        layer
+            .register_script(&row.file, row.index, row.local_vars)
+            .map_err(|e| fail(MANIFEST, e))?;
+    }
     for row in &out.plan.global_scripts {
         layer
             .add_global_script(&row.file, row.repeat, row.kind)
@@ -1068,8 +1083,10 @@ pub struct SimReport {
     pub lower_sections: Vec<(&'static str, SectionCounts)>,
     /// What each map got (attachments planned when nothing was written).
     pub maps: Vec<MapAttached>,
-    /// `[[global_scripts]]` and `[[hooks]]` rows.
+    /// `[[scripts]]` (a summary), `[[global_scripts]]` and `[[hooks]]` rows.
     pub manifest_rows: Vec<String>,
+    /// Each leveled item list an item call names, as resolved: one line.
+    pub leveled: Vec<String>,
     /// Engine gaps the build ran into: letter, count, an example.
     pub gaps: Vec<(char, usize, String)>,
     /// Inputs: placed entries, markers, triggers; maps with walk data.
@@ -1182,6 +1199,18 @@ impl SimReport {
                     tables.push((path.clone(), bytes.len()));
                 }
             }
+            if let (Some(first), Some(last)) =
+                (out.plan.script_rows.first(), out.plan.script_rows.last())
+            {
+                manifest_rows.push(format!(
+                    "[[scripts]] {} rows, script index {} to {} (dialogue lists {} to {})",
+                    out.plan.script_rows.len(),
+                    first.index,
+                    last.index,
+                    first.index + 1,
+                    last.index + 1
+                ));
+            }
             for row in &out.plan.global_scripts {
                 manifest_rows.push(format!(
                     "[[global_scripts]] file = {}, repeat = {}, type = {}",
@@ -1240,6 +1269,31 @@ impl SimReport {
                 .unwrap_or_default(),
             maps,
             manifest_rows,
+            leveled: built
+                .lowered
+                .as_ref()
+                .map(|l| {
+                    l.plan
+                        .leveled
+                        .iter()
+                        .map(|r| {
+                            let items: Vec<String> = r
+                                .items
+                                .iter()
+                                .map(|(item, n, pid)| match pid {
+                                    Some(pid) => format!("{item} × {n} (PID {pid:#010x})"),
+                                    None => format!("{item} × {n} (no PID: left out)"),
+                                })
+                                .collect();
+                            if items.is_empty() {
+                                format!("{}: gives nothing at level 1", r.list)
+                            } else {
+                                format!("{}: {}", r.list, items.join(", "))
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             gaps: gaps_of(built.module.as_ref(), built.lowered.as_ref()),
             placed: inputs.index.placed.len(),
             markers: inputs.index.markers.len(),
@@ -1489,6 +1543,19 @@ impl SimReport {
             }
         }
 
+        if !self.leveled.is_empty() {
+            let _ = writeln!(
+                t,
+                "\n## Leveled item lists\n\nEach list an item call names, resolved at level 1 \
+                 (entries at or below level 1, else the lowest level; the first in list order; \
+                 every entry of a \"use all\" list; nested lists followed; chance-none 100 \
+                 gives nothing):\n"
+            );
+            for line in &self.leveled {
+                let _ = writeln!(t, "- {line}");
+            }
+        }
+
         let _ = writeln!(t, "\n## Engine gaps hit\n");
         if self.gaps.is_empty() {
             let _ = writeln!(t, "None.");
@@ -1572,7 +1639,7 @@ pub fn sim(out: &Path, options: &SimOptions) -> Result<SimOutcome, SimError> {
     if !options.report_only && options.f2.is_none() {
         return Err(fail(
             "--f2",
-            "the stage writes the layer's base copies (scripts.lst, vault13.gam, ...) from the \
+            "the stage writes the layer's base copies (vault13.gam, quests.txt, ...) from the \
              Fallout 2 install: give --f2 <dir>, or --report-only to build in memory",
         ));
     }

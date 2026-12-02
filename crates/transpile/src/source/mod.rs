@@ -466,6 +466,26 @@ impl SourceRef {
     }
 }
 
+/// A leveled item list (`LVLI`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SourceLeveled {
+    /// Chance in percent that the list gives nothing (`LVLD`).
+    #[serde(default)]
+    pub chance_none: u8,
+    /// Flags (`LVLF`): `0x01` all levels, `0x02` each, `0x04` use all.
+    #[serde(default)]
+    pub flags: u8,
+    /// The entries (`LVLO`), in file order: level, form, count.
+    pub entries: Vec<(i16, FormKey, i16)>,
+}
+
+impl SourceLeveled {
+    /// "Use all": every entry is given.
+    pub fn uses_all(&self) -> bool {
+        self.flags & 0x04 != 0
+    }
+}
+
 /// A cell (`CELL`) a reference of the slice stands in.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SourceCell {
@@ -585,6 +605,10 @@ pub struct SimSource {
     /// `IsInList` (spec 4.8).
     #[serde(default)]
     pub form_lists: BTreeMap<FormKey, Vec<FormKey>>,
+    /// Every leveled item list (`LVLI`), for the item calls that name one
+    /// ([`crate::items::resolve_leveled`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub leveled: BTreeMap<FormKey, SourceLeveled>,
     /// The cells the slice's references stand in ([`SourceRef::cell`] and
     /// [`SourceRef::grid_cell`]), for `GetInCell` and `GetInWorldspace`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

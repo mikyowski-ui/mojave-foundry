@@ -342,6 +342,33 @@ fn kind_name(purpose: GlobalPurpose) -> &'static str {
     }
 }
 
+/// The engine's last script index (`vault_formats::mod_manifest::SCRIPT_INDEXES`).
+pub const SCRIPT_INDEX_MAX: u32 = 0x00FF_FFFF;
+
+/// Rows of one block of [`script_block`].
+pub const SCRIPT_BLOCK: u32 = 4096;
+
+/// The first script row of a layer that registers its rows in its manifest
+/// (`[[scripts]]`): a block of [`SCRIPT_BLOCK`] rows above the base list,
+/// chosen by a stable hash (FNV-1a, 32 bits) of `key`, the layer's name, so
+/// that two converted layers mounted together take distinct rows (the
+/// engine refuses one index registered twice, naming both layers, and an
+/// index the base list has). The blocks start at the first multiple of the
+/// block size at or above the base list's row count (and at least one
+/// block), and a layer of more than one block's programs runs into the
+/// next block. The same key and base give the same rows on every run.
+pub fn script_block(key: &str, base_rows: u32) -> u32 {
+    let floor = base_rows.div_ceil(SCRIPT_BLOCK).max(1) * SCRIPT_BLOCK;
+    // Leave room for one full block at the top.
+    let blocks = (SCRIPT_INDEX_MAX.saturating_sub(floor) / SCRIPT_BLOCK).saturating_sub(1);
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in key.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    floor + SCRIPT_BLOCK * (hash % blocks.max(1))
+}
+
 /// Base `scripts.lst` rows and `vault13.gam` globals.
 pub fn base_counts(base: &BaseFiles) -> Result<(u32, u32), String> {
     let rows = match &base.scripts_lst {
@@ -453,6 +480,11 @@ pub fn number(
     diags: &mut Vec<Diag>,
 ) -> Result<Numbering, String> {
     let (base_rows, base_globals) = base_counts(base)?;
+    let first_row = match &facts.script_rows {
+        crate::lowered::ScriptRows::List => base_rows,
+        crate::lowered::ScriptRows::Manifest { key: None } => base_rows,
+        crate::lowered::ScriptRows::Manifest { key: Some(key) } => script_block(key, base_rows),
+    };
     let mut placement = facts.placement.clone();
     placement.sort();
 
@@ -563,7 +595,7 @@ pub fn number(
         programs.push(ProgramNumber {
             key,
             stem,
-            row: base_rows + rank as u32,
+            row: first_row + rank as u32,
         });
     }
 
@@ -617,6 +649,14 @@ pub fn number(
         }
     }
 
+    if let Some(last) = programs.last()
+        && last.row > SCRIPT_INDEX_MAX
+    {
+        return Err(format!(
+            "script row {} is past the engine's last script index {SCRIPT_INDEX_MAX}",
+            last.row
+        ));
+    }
     Ok(Numbering {
         base_rows,
         base_globals,

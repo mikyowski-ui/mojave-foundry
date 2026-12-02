@@ -239,3 +239,149 @@ fn a_hub_layer_carries_the_cursor_x_ray_and_no_follow_and_others_nothing() {
     );
     assert_eq!(enhanced.preset, None, "the player's preset is left alone");
 }
+
+/// A layer of two script rows (`[[scripts]]`, SPEC-024a §2.1), each with
+/// its dialogue file, and no `scripts.lst`.
+fn script_layer(id: &str, rows: &[(&str, u32, &str)]) -> ModLayer {
+    let mut layer = ModLayer::new(id, "Synthetic script layer", "0.1.0").unwrap();
+    for (stem, index, line) in rows {
+        layer
+            .insert(&format!("scripts/{stem}.int"), vec![0; 42])
+            .unwrap();
+        layer
+            .insert(
+                &format!("text/english/dialog/{stem}.msg"),
+                format!("{{100}}{{}}{{{line}}}\n").into_bytes(),
+            )
+            .unwrap();
+        layer
+            .register_script(&format!("{stem}.int"), *index, 7)
+            .unwrap();
+    }
+    layer
+}
+
+/// The engine's rule for message list `list` (SPEC-006 §3.9, the manifest
+/// dialogue brief): script row `list - 1` from `scripts.lst` first, the
+/// registered row second; its file without `.int` names
+/// `text/english/dialog/<stem>.msg`, read through the layered VFS.
+fn dialogue_line(vfs: &LayeredVfs, registry: &ModRegistry, list: u32, id: i32) -> Option<String> {
+    use vault_formats::{LstKind, LstTable, MsgCatalog};
+    let index = list - 1;
+    let base = LstTable::parse(&vfs.read("scripts/scripts.lst").ok()?, LstKind::Script).ok()?;
+    let file = base
+        .script_id(index)
+        .and_then(|e| e.name.clone())
+        .or_else(|| {
+            registry
+                .scripts
+                .get(&index)
+                .map(|r| r.file.clone().into_bytes())
+        })?;
+    let stem = std::str::from_utf8(&file)
+        .ok()?
+        .strip_suffix(".int")?
+        .to_owned();
+    let bytes = vfs.read(&format!("text/english/dialog/{stem}.msg")).ok()?;
+    let catalog = MsgCatalog::parse_strict(&bytes).ok()?;
+    catalog
+        .entries()
+        .iter()
+        .find(|(k, _)| **k == id)
+        .map(|(_, m)| String::from_utf8_lossy(&m.text).into_owned())
+}
+
+#[test]
+fn script_rows_register_programs_and_their_dialogue_without_a_script_list() {
+    let temp = tempfile::tempdir().unwrap();
+    let alpha_dir = temp.path().join("mods").join("alpha");
+    let beta_dir = temp.path().join("mods").join("beta");
+    script_layer(
+        "alpha",
+        &[
+            ("synth_a", 4096, "Line one."),
+            ("synth_b", 4097, "Line two."),
+        ],
+    )
+    .write(&alpha_dir)
+    .unwrap();
+    script_layer("beta", &[("synth_c", 8192, "Other one.")])
+        .write(&beta_dir)
+        .unwrap();
+    let files = tree(&alpha_dir);
+    assert!(!files.contains_key("scripts/scripts.lst"));
+    let manifest = ModManifest::parse(std::str::from_utf8(&files[MANIFEST]).unwrap()).unwrap();
+    let rows: Vec<(&str, u32, u32)> = manifest
+        .scripts
+        .iter()
+        .map(|s| (s.file.as_str(), s.index, s.local_vars))
+        .collect();
+    assert_eq!(rows, [("synth_a.int", 4096, 7), ("synth_b.int", 4097, 7)]);
+
+    // A base of three rows; both layers mounted, in either order.
+    let base_tree = MemoryDir::new([(
+        "scripts/scripts.lst",
+        ByteSource::new(b"base0.int\nbase1.int\nbase2.int\n".to_vec()).unwrap(),
+    )])
+    .unwrap();
+    for order in [[&alpha_dir, &beta_dir], [&beta_dir, &alpha_dir]] {
+        let base = MemoryMount {
+            profile: GameProfile::Fallout2,
+            loose: Some(base_tree.clone()),
+            ..MemoryMount::default()
+        }
+        .mount()
+        .unwrap();
+        let layers = order
+            .iter()
+            .map(|dir| {
+                vault_formats::vfs::ModLayer::new(
+                    dir.to_string_lossy().into_owned(),
+                    Some(LocalDirProvider::mount(dir).unwrap()),
+                    None,
+                    None,
+                )
+            })
+            .collect();
+        let vfs = LayeredVfs::new(Arc::new(base), layers);
+        let registry = ModRegistry::from_vfs(&vfs).unwrap();
+        assert_eq!(registry.scripts.len(), 3);
+        assert_eq!(registry.scripts[&4097].local_vars, 7);
+        assert_eq!(
+            dialogue_line(&vfs, &registry, 4097, 100).as_deref(),
+            Some("Line one.")
+        );
+        assert_eq!(
+            dialogue_line(&vfs, &registry, 4098, 100).as_deref(),
+            Some("Line two.")
+        );
+        assert_eq!(
+            dialogue_line(&vfs, &registry, 8193, 100).as_deref(),
+            Some("Other one.")
+        );
+        assert_eq!(
+            dialogue_line(&vfs, &registry, 4097, 101),
+            None,
+            "an absent id"
+        );
+    }
+
+    // One index in two layers: the engine's registry refuses it.
+    let clash_dir = temp.path().join("mods").join("clash");
+    script_layer("clash", &[("synth_d", 4096, "Clash.")])
+        .write(&clash_dir)
+        .unwrap();
+    let a = ModManifest::parse(std::str::from_utf8(&tree(&alpha_dir)[MANIFEST]).unwrap()).unwrap();
+    let c = ModManifest::parse(std::str::from_utf8(&tree(&clash_dir)[MANIFEST]).unwrap()).unwrap();
+    assert!(ModRegistry::build([&a, &c]).is_err());
+
+    // A row the layer's own list holds is refused before writing.
+    let mut listed = script_layer("listed", &[("synth_e", 2, "Listed.")]);
+    listed
+        .insert("scripts/scripts.lst", b"x0.int\nx1.int\nx2.int\n".to_vec())
+        .unwrap();
+    assert!(matches!(
+        listed.write(&temp.path().join("mods").join("listed")),
+        Err(EmitError::Manifest(_))
+    ));
+}

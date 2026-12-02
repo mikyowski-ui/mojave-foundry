@@ -18,8 +18,8 @@ use crate::diag::{Category, Diag};
 use crate::error::TranspileError;
 use crate::ir::{BaseFiles, Lowered, Module, PlacedKind, SimConfig};
 use crate::lowered::{
-    Counts, GlobalScriptRow, HookRow, LowerFacts, LowerOutput, LoweredPlan, MapPlan, Outcome,
-    ProgramPlan, SectionCounts, Summary,
+    Counts, GlobalScriptRow, HookRow, LeveledPlan, LowerFacts, LowerOutput, LoweredPlan, MapPlan,
+    Outcome, ProgramPlan, ScriptRowPlan, SectionCounts, Summary,
 };
 use crate::numbering::{self, ProgramKey, object_key};
 use crate::tables;
@@ -111,7 +111,20 @@ pub fn lower_layer(
     }
     count_static(module, facts, &mut counts);
 
-    let tables = tables::build(module, &numbers, &programs, base).map_err(failed)?;
+    let ship_list = facts.script_rows == crate::lowered::ScriptRows::List;
+    let tables = tables::build(module, &numbers, &programs, base, ship_list).map_err(failed)?;
+    let script_rows = if ship_list {
+        Vec::new()
+    } else {
+        programs
+            .iter()
+            .map(|p| ScriptRowPlan {
+                file: format!("{}.int", p.stem),
+                index: p.row,
+                local_vars: p.local_vars,
+            })
+            .collect()
+    };
     diagnostics.extend(tables.diagnostics.iter().cloned());
     let mut files = tables.files;
     let mut sources = BTreeMap::new();
@@ -232,6 +245,18 @@ pub fn lower_layer(
         maps: maps.into_values().collect(),
         global_scripts,
         hooks,
+        script_rows,
+        leveled: module
+            .leveled
+            .iter()
+            .map(|(list, items)| LeveledPlan {
+                list: list.clone(),
+                items: items
+                    .iter()
+                    .map(|(item, n)| (item.clone(), *n, numbers.pids.get(item).copied()))
+                    .collect(),
+            })
+            .collect(),
         counts,
         summary,
         sources,

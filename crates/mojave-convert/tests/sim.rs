@@ -234,9 +234,39 @@ fn all_with_sim_writes_a_layer_the_engine_loads_and_reruns_change_nothing() {
     // The tables parse back through the engine's own parsers.
     use vault_formats::fallout2::lines;
     use vault_formats::fallout2::text::Diagnostics;
-    use vault_formats::{GamFile, GamSection, LstKind, LstTable};
-    let lst = LstTable::parse(&layer["scripts/scripts.lst"], LstKind::Script).expect("lst");
-    assert!(lst.entries().len() >= report.program_count);
+    use vault_formats::{GamFile, GamSection};
+    // Gap S closed: no `scripts.lst` ships; every program is a `[[scripts]]`
+    // row past the base list, and each row's dialogue file resolves by the
+    // engine's rule (row `list - 1`, its file without `.int`).
+    assert!(
+        !layer.contains_key("scripts/scripts.lst"),
+        "a sim layer ships no scripts.lst"
+    );
+    let manifest_now = vault_formats::mod_manifest::ModManifest::parse(
+        &String::from_utf8(layer["vault-mod.toml"].clone()).expect("utf-8"),
+    )
+    .expect("manifest");
+    assert_eq!(manifest_now.scripts.len(), report.program_count);
+    let registry = vault_formats::mod_manifest::ModRegistry::build([&manifest_now]).expect("rows");
+    let mut dialogues = 0;
+    for row in registry.scripts.values() {
+        // A block of the layer's own, above any base list.
+        assert!(row.index >= transpile::numbering::SCRIPT_BLOCK, "{row:?}");
+        assert!(
+            layer.contains_key(&format!("scripts/{}", row.file)),
+            "{row:?}"
+        );
+        let stem = row.file.strip_suffix(".int").expect(".int");
+        if let Some(bytes) = layer.get(&format!("text/english/dialog/{stem}.msg")) {
+            let catalog = vault_formats::msg::MsgCatalog::parse_strict(bytes).expect("msg");
+            assert!(!catalog.entries().is_empty(), "{stem}");
+            dialogues += 1;
+        }
+    }
+    assert!(
+        dialogues > 0,
+        "the clerk's dialogue resolves through its row"
+    );
     GamFile::parse(&layer["data/vault13.gam"], GamSection::Campaign).expect("gam");
     let quests =
         lines::quests(&layer["data/quests.txt"], &mut Diagnostics::default()).expect("quests.txt");

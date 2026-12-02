@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fnv_esm::fixture::{CellSpec, FALLOUT3_PLUGIN_VERSION, PluginBuilder, WorldSpec};
 use fnv_esm::{
-    Cell, Door, FormId, LocalVariable, Lock, PlacedKind as EsmKind, PlacedRef, RawRecord, Script,
-    ScriptReference, World,
+    Cell, Door, FormId, LeveledEntry, LeveledKind, LeveledList, LocalVariable, Lock,
+    PlacedKind as EsmKind, PlacedRef, RawRecord, Script, ScriptReference, World,
 };
 use support::{DUDE, Instance, Obj, World as Host, assert_program_ok};
 use transpile::ir::{
@@ -37,6 +37,9 @@ const POST: u32 = 0x801;
 const GATE: u32 = 0x802;
 const KEY: u32 = 0x805;
 const THING: u32 = 0x806;
+const LOOT: u32 = 0x807;
+const GEM: u32 = 0x808;
+const COIN: u32 = 0x809;
 const SIGN_SCRIPT: u32 = 0x860;
 const POST_SCRIPT: u32 = 0x861;
 const WORLD: u32 = 0x900;
@@ -59,6 +62,7 @@ const MAPS: [(&str, u32, f64); 3] = [
 
 const THING_PID: u32 = 0x0000_0123;
 const KEY_PID: u32 = 0x0000_0124;
+const COIN_PID: u32 = 0x0000_0125;
 
 fn key(id: u32) -> FormKey {
     FormKey::new(PLUGIN, id)
@@ -109,15 +113,29 @@ fn plugin() -> Vec<u8> {
     p.add(Door::new(GATE, "PLGate", "Gate", ""));
     p.add_raw(RawRecord::new(b"KEYM", KEY).with(b"EDID", zstr("PLGateKey")));
     p.add_raw(RawRecord::new(b"MISC", THING).with(b"EDID", zstr("PLQuestThing")));
+    p.add_raw(RawRecord::new(b"MISC", GEM).with(b"EDID", zstr("PLGem")));
+    p.add_raw(RawRecord::new(b"MISC", COIN).with(b"EDID", zstr("PLCoin")));
+    // A leveled list: the gem from level 5, the coins (3) and the gem
+    // again from level 1; the representative level-1 draw is the coins.
+    p.add(LeveledList::new(
+        LeveledKind::Item,
+        LOOT,
+        "PLLoot",
+        vec![
+            LeveledEntry::new(5, GEM, 1),
+            LeveledEntry::new(1, COIN, 3),
+            LeveledEntry::new(1, GEM, 1),
+        ],
+    ));
     p.add(script(
         SIGN_SCRIPT,
         "PLSignScript",
         "scn PLSignScript\nshort inyard\nshort inshed\nshort inws\nshort infar\nshort far\n\n\
          begin OnActivate\n\tset inyard to player.GetInCell PLYard\n\tset inshed to GetInCell \
          PLYardShed\n\tset inws to player.GetInWorldspace PLWorld\n\tset infar to GetInCell \
-         PLFarAway\n\tset far to GetDistance player\n\tplayer.AddItem PLQuestThing 1\nend\n",
+         PLFarAway\n\tset far to GetDistance player\n\tplayer.AddItem PLQuestThing 1\n\tplayer.AddItem PLLoot 2\nend\n",
         &SIGN_VARS,
-        &[YARD, SHED, WORLD, FAR, THING],
+        &[YARD, SHED, WORLD, FAR, THING, LOOT],
     ));
     p.add(script(
         POST_SCRIPT,
@@ -442,7 +460,10 @@ fn a_lock_key_and_a_script_only_item_are_named_and_their_calls_take_the_pids() {
     // the sign gives (placed nowhere).
     assert!(built.items.contains(&key(KEY)), "{:?}", built.items);
     assert!(built.items.contains(&key(THING)), "{:?}", built.items);
-    assert_eq!(built.items.len(), 2, "{:?}", built.items);
+    // The leveled list stands for its level-1 resolution: the coins.
+    assert!(built.items.contains(&key(COIN)), "{:?}", built.items);
+    assert_eq!(built.items.len(), 3, "{:?}", built.items);
+    assert_eq!(built.module.leveled[&key(LOOT)], vec![(key(COIN), 3)]);
 
     // Without PIDs, both fall back.
     let facts_without = facts(&built);
@@ -459,7 +480,15 @@ fn a_lock_key_and_a_script_only_item_are_named_and_their_calls_take_the_pids() {
     let mut facts = facts(&built);
     facts.pids.insert(key(THING), THING_PID);
     facts.pids.insert(key(KEY), KEY_PID);
+    facts.pids.insert(key(COIN), COIN_PID);
     let out = lower(&built, &facts);
+    assert_eq!(
+        out.plan.leveled,
+        vec![transpile::lowered::LeveledPlan {
+            list: key(LOOT),
+            items: vec![(key(COIN), 3, Some(COIN_PID))],
+        }]
+    );
     let after = reasons(&out);
     assert!(!after.keys().any(|r| r.contains("no PID")), "{after:?}");
     assert!(
@@ -480,6 +509,11 @@ fn a_lock_key_and_a_script_only_item_are_named_and_their_calls_take_the_pids() {
         out.plan.sources[&plan.stem].clone()
     };
     assert!(source_of(SIGN).contains(&format!("push.i {THING_PID}")));
+    assert!(source_of(SIGN).contains(&format!("push.i {COIN_PID}")));
+    assert_eq!(
+        after.get("AddItem of a leveled list: its level-1 resolution"),
+        Some(&1)
+    );
     assert!(source_of(GATE).contains(&format!("push.i {KEY_PID}")));
     // The sign's AddItem runs in the VM.
     assert_eq!(activate(&out, SIGN, 1, 5)[0], 1);
@@ -661,4 +695,113 @@ fn in_the_dispatcher_the_player_s_cell_is_the_current_map_s() {
         out.plan.sources["mfquest"].contains("cur_map_index"),
         "the dispatcher compares the map index"
     );
+}
+
+#[test]
+fn the_source_clock_globals_read_the_engine_clock() {
+    let quest = key(0x100);
+    let mut m = Module::default();
+    let days = SimId::of(SimKind::Global, &key(0x650));
+    let month = SimId::of(SimKind::Global, &key(0x651));
+    let result = SimId::of(SimKind::Global, &key(0x652));
+    let result_month = SimId::of(SimKind::Global, &key(0x653));
+    for (id, name) in [(&days, "GAMEDAYSPASSED"), (&month, "GAMEMONTH")] {
+        m.globals.insert(
+            id.clone(),
+            Global {
+                id: id.clone(),
+                purpose: GlobalPurpose::Glob,
+                name: name.into(),
+                ty: VarTy::Float,
+                initial: 0,
+            },
+        );
+    }
+    global(&mut m, result.clone(), GlobalPurpose::Glob, -1);
+    global(&mut m, result_month.clone(), GlobalPurpose::Glob, -1);
+    let body = vec![
+        Stmt::Set(get(&result), Expr::Var(get(&days))),
+        Stmt::Set(get(&result_month), Expr::Var(get(&month))),
+    ];
+    let script = SimId::stage_script(&quest, 10, 0);
+    m.scripts.insert(
+        script.clone(),
+        IrScript {
+            id: script.clone(),
+            editor_id: "Stage".into(),
+            kind: ScriptKind::Result(ResultOwner::Stage(SimId::stage(&quest, 10))),
+            vars: Vec::new(),
+            blocks: vec![Block {
+                event: Event::Result,
+                body,
+            }],
+            diagnostics: Vec::new(),
+        },
+    );
+    for (sub, initial) in [
+        (quest_sub::STAGE, 10),
+        (quest_sub::FLAGS, 1),
+        (quest_sub::DONE, 0),
+        (quest_sub::PEND, 1),
+    ] {
+        global(
+            &mut m,
+            SimId::quest_state(&quest, sub),
+            GlobalPurpose::QuestState,
+            initial,
+        );
+    }
+    m.quests.insert(
+        SimId::of(SimKind::Quest, &quest),
+        Quest {
+            id: SimId::of(SimKind::Quest, &quest),
+            editor_id: "PLClock".into(),
+            name: None,
+            start_enabled: true,
+            priority: 0,
+            delay_seconds: None,
+            script: None,
+            vars: Vec::new(),
+            stages: vec![Stage {
+                id: SimId::stage(&quest, 10),
+                index: 10,
+                entries: vec![LogEntry {
+                    complete: false,
+                    fail: false,
+                    condition: Cond::True,
+                    text: None,
+                    script: Some(script),
+                    next_quest: None,
+                }],
+            }],
+            objectives: Vec::new(),
+            condition: Cond::True,
+        },
+    );
+    let out = transpile::lower_layer(
+        &m,
+        &LowerFacts::default(),
+        &BaseFiles::default(),
+        &SimConfig::default(),
+    )
+    .unwrap();
+    let bytes = &out.lowered.files["scripts/mfquest.int"];
+    let order: Vec<SimId> = m
+        .globals_in_allocation_order()
+        .iter()
+        .map(|g| g.id.clone())
+        .collect();
+    let index = |id: &SimId| order.iter().position(|g| g == id).unwrap();
+    let mut world = Host::new(order.len(), 0);
+    for g in m.globals_in_allocation_order() {
+        world.globals[index(&g.id)] = g.initial;
+    }
+    world.game_time = 3 * 864_000 + 1;
+    let mut dispatcher = Instance::load("mfquest.int", bytes, &mut world);
+    dispatcher.call(&mut world, "start");
+    // GameDaysPassed: 3 days and a tenth of a second, stored as a whole
+    // number in an integer global; GameMonth: the engine's month (1 in
+    // the test host) from 0.
+    assert_eq!(world.globals[index(&result)], 3);
+    assert_eq!(world.globals[index(&result_month)], 0);
 }

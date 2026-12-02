@@ -87,6 +87,11 @@ pub struct Module {
     /// by reference ([`crate::actor_state`]). Left out when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub linked: BTreeMap<FormKey, FormKey>,
+    /// Each leveled item list an item call names (`AddItem`,
+    /// `RemoveItem`, `GetItemCount`, ...), resolved to concrete items and
+    /// counts by [`crate::items::resolve_leveled`]. Left out when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub leveled: BTreeMap<FormKey, Vec<(FormKey, i32)>>,
 }
 
 impl Module {

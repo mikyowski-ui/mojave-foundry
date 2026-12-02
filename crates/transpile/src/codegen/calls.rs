@@ -474,17 +474,22 @@ impl Gen<'_, '_> {
                 }
             }
             "GetDisabled" => self.get_disabled(p, &call.on),
-            "GetItemCount" => match form_arg(call, 0).and_then(|f| self.ctx.numbers.pids.get(f)) {
-                Some(&pid) => {
+            "GetItemCount" => match self.item_units(call, "GetItemCount") {
+                Some(units) if units.is_empty() => p.push_i(0),
+                Some(units) => {
                     let t = p.temp();
                     self.subject(p, &call.on);
                     p.store_local(t);
                     self.nonzero_or(p, t, |_, p| {
-                        p.fetch_local(t);
-                        p.push_i(pid as i32);
-                        p.host(hw::OBJ_IS_CARRYING_OBJ_PID);
+                        for (i, &(pid, _)) in units.iter().enumerate() {
+                            p.fetch_local(t);
+                            p.push_i(pid as i32);
+                            p.host(hw::OBJ_IS_CARRYING_OBJ_PID);
+                            if i > 0 {
+                                p.binary("add");
+                            }
+                        }
                     });
-                    compiled(self);
                 }
                 None => {
                     self.fallback("GetItemCount of an item with no PID; read as 0");
@@ -804,6 +809,46 @@ impl Gen<'_, '_> {
         Ty::Int
     }
 
+    /// The concrete items an item call's first argument stands for, each
+    /// with the multiple of the call's count it gives: the item itself, or
+    /// the items of a leveled list's level-1 resolution
+    /// ([`crate::ir::Module::leveled`]) that have PIDs. Counts the call:
+    /// compiled for an item; for a list, compiled with the resolution
+    /// named, a fallback for each resolved item without a PID, folded when
+    /// the list gives nothing. `None` (nothing counted) when the form is
+    /// neither an item with a PID nor a resolved list.
+    fn item_units(&mut self, call: &Call, what: &str) -> Option<Vec<(u32, i32)>> {
+        let form = form_arg(call, 0)?.clone();
+        if let Some(&pid) = self.ctx.numbers.pids.get(&form) {
+            self.count(Outcome::Compiled, "");
+            return Some(vec![(pid, 1)]);
+        }
+        let items = self.ctx.module.leveled.get(&form)?.clone();
+        if items.is_empty() {
+            self.count(
+                Outcome::Folded,
+                &format!("{what} of a leveled list that gives nothing at level 1; dropped"),
+            );
+            return Some(Vec::new());
+        }
+        let mut units = Vec::new();
+        for (item, times) in &items {
+            match self.ctx.numbers.pids.get(item) {
+                Some(&pid) => units.push((pid, *times)),
+                None => self.fallback(&format!(
+                    "{what}: an item of a leveled list's resolution has no PID; left out"
+                )),
+            }
+        }
+        if !units.is_empty() {
+            self.count(
+                Outcome::Compiled,
+                &format!("{what} of a leveled list: its level-1 resolution"),
+            );
+        }
+        Some(units)
+    }
+
     /// Pushes `value` when the temporary `t` is not 0, else 0.
     pub fn nonzero_or(&mut self, p: &mut Proc, t: u32, value: impl FnOnce(&mut Self, &mut Proc)) {
         let zero = p.label();
@@ -986,49 +1031,59 @@ impl Gen<'_, '_> {
                 self.enable(p, &call.on, name == "Enable");
                 compiled(self);
             }
-            "AddItem" => match form_arg(call, 0)
-                .and_then(|f| self.ctx.numbers.pids.get(f))
-                .copied()
-            {
-                Some(pid) => {
+            "AddItem" => match self.item_units(call, "AddItem") {
+                Some(units) => {
                     let count = call.args.get(1).cloned().unwrap_or(Expr::Int(1));
+                    if units.is_empty() {
+                        return;
+                    }
                     self.with_object(p, &call.on, |g, p, t| {
-                        p.fetch_local(t);
-                        p.push_i(pid as i32);
-                        p.push_i(0);
-                        p.push_i(0);
-                        p.push_i(-1);
-                        p.host(hw::CREATE_OBJECT_SID);
-                        g.expr_int(p, &count);
-                        p.host(hw::ADD_MULT_OBJS_TO_INVEN);
+                        for &(pid, times) in &units {
+                            p.fetch_local(t);
+                            p.push_i(pid as i32);
+                            p.push_i(0);
+                            p.push_i(0);
+                            p.push_i(-1);
+                            p.host(hw::CREATE_OBJECT_SID);
+                            g.expr_int(p, &count);
+                            if times != 1 {
+                                p.push_i(times);
+                                p.binary("mul");
+                            }
+                            p.host(hw::ADD_MULT_OBJS_TO_INVEN);
+                        }
                     });
-                    compiled(self);
                 }
                 None => self.fallback("AddItem of an item with no PID; dropped"),
             },
-            "RemoveItem" => match form_arg(call, 0)
-                .and_then(|f| self.ctx.numbers.pids.get(f))
-                .copied()
-            {
-                Some(pid) => {
+            "RemoveItem" => match self.item_units(call, "RemoveItem") {
+                Some(units) => {
                     let count = call.args.get(1).cloned().unwrap_or(Expr::Int(1));
+                    if units.is_empty() {
+                        return;
+                    }
                     self.with_object(p, &call.on, |g, p, t| {
-                        let item = p.temp();
-                        p.fetch_local(t);
-                        p.push_i(pid as i32);
-                        p.host(hw::OBJ_CARRYING_PID_OBJ);
-                        p.store_local(item);
-                        let skip = p.label();
-                        p.branch_false(&skip, |p| p.fetch_local(item));
-                        p.fetch_local(t);
-                        p.fetch_local(item);
-                        g.expr_int(p, &count);
-                        p.host_stmt(hw::RM_MULT_OBJS_FROM_INVEN);
-                        p.fetch_local(item);
-                        p.host(hw::DESTROY_OBJECT);
-                        p.place(&skip);
+                        for &(pid, times) in &units {
+                            let item = p.temp();
+                            p.fetch_local(t);
+                            p.push_i(pid as i32);
+                            p.host(hw::OBJ_CARRYING_PID_OBJ);
+                            p.store_local(item);
+                            let skip = p.label();
+                            p.branch_false(&skip, |p| p.fetch_local(item));
+                            p.fetch_local(t);
+                            p.fetch_local(item);
+                            g.expr_int(p, &count);
+                            if times != 1 {
+                                p.push_i(times);
+                                p.binary("mul");
+                            }
+                            p.host_stmt(hw::RM_MULT_OBJS_FROM_INVEN);
+                            p.fetch_local(item);
+                            p.host(hw::DESTROY_OBJECT);
+                            p.place(&skip);
+                        }
                     });
-                    compiled(self);
                 }
                 None => self.fallback("RemoveItem of an item with no PID; dropped"),
             },

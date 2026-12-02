@@ -41,6 +41,55 @@ pub struct LowerFacts {
     /// What is known of the cells of [`Self::map_cells`] and of the cells
     /// the module's code names.
     pub cells: BTreeMap<FormKey, CellFact>,
+    /// How the layer registers its programs' script rows.
+    pub script_rows: ScriptRows,
+}
+
+/// How a layer gives its programs script rows (the engine's script index,
+/// SPEC-024a §2.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptRows {
+    /// `[[scripts]]` rows of the layer's manifest (gap S closed at engine
+    /// `92c24dc`): no `scripts.lst` ships, and each program's row is
+    /// registered with its file and local count
+    /// ([`LoweredPlan::script_rows`]). The rows start at
+    /// [`crate::numbering::script_block`] of `key` (a stable name of the
+    /// layer, so that two converted layers stack on distinct rows), or
+    /// right after the base list with no key.
+    Manifest {
+        /// The layer's stable name.
+        key: Option<String>,
+    },
+    /// A whole copy of the base `scripts/scripts.lst` with the rows
+    /// appended (owner decision 7, before gap S closed).
+    List,
+}
+
+impl Default for ScriptRows {
+    fn default() -> Self {
+        Self::Manifest { key: None }
+    }
+}
+
+/// A leveled item list as the lowering resolved it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeveledPlan {
+    /// The list.
+    pub list: FormKey,
+    /// Its items with their counts and PIDs (`None`: no prototype; that
+    /// item is left out of the calls).
+    pub items: Vec<(FormKey, i32, Option<u32>)>,
+}
+
+/// One `[[scripts]]` row of the layer's manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptRowPlan {
+    /// `<stem>.int`.
+    pub file: String,
+    /// The script index (the row; its dialogue list is `index + 1`).
+    pub index: u32,
+    /// Its local variable count.
+    pub local_vars: u32,
 }
 
 /// A source cell as the lowering sees it.
@@ -174,6 +223,12 @@ pub struct LoweredPlan {
     pub global_scripts: Vec<GlobalScriptRow>,
     /// `[[hooks]]` rows (spec 5.11).
     pub hooks: Vec<HookRow>,
+    /// `[[scripts]]` rows, in row order ([`ScriptRows::Manifest`]; empty
+    /// when a whole `scripts.lst` ships).
+    pub script_rows: Vec<ScriptRowPlan>,
+    /// How each leveled item list an item call names was resolved
+    /// ([`crate::items::resolve_leveled`]), by list.
+    pub leveled: Vec<LeveledPlan>,
     /// The report's counts (spec 10.5).
     pub counts: Counts,
     /// The report's summary line.

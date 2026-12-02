@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use support::{assert_program_ok, town_facts};
 use transpile::ir::{BaseFiles, Module, SimConfig};
-use transpile::lowered::LowerOutput;
+use transpile::lowered::{LowerOutput, ScriptRows};
 use transpile::{lower, lower_layer, testkit};
 
 fn town() -> &'static Module {
@@ -85,9 +85,58 @@ fn every_program_has_root_then_start() {
     }
 }
 
+/// The town lowered with a whole `scripts.lst` ([`ScriptRows::List`]).
+fn lowered_with_list() -> &'static LowerOutput {
+    static OUT: OnceLock<LowerOutput> = OnceLock::new();
+    OUT.get_or_init(|| {
+        let mut facts = town_facts(false);
+        facts.script_rows = ScriptRows::List;
+        lower_layer(town(), &facts, &base_files(), &SimConfig::default()).expect("the town lowers")
+    })
+}
+
+#[test]
+fn manifest_rows_replace_the_list() {
+    // By default the rows are `[[scripts]]` rows right after the base list,
+    // and no `scripts.lst` ships.
+    let out = lowered();
+    assert!(!out.lowered.files.contains_key("scripts/scripts.lst"));
+    assert_eq!(out.plan.script_rows.len(), out.plan.programs.len());
+    for (row, program) in out.plan.script_rows.iter().zip(&out.plan.programs) {
+        assert_eq!(row.file, format!("{}.int", program.stem));
+        assert_eq!(row.index, program.row);
+        assert_eq!(row.local_vars, program.local_vars);
+    }
+    assert_eq!(out.plan.script_rows[0].index, 3, "after the 3 base rows");
+    // A layer's key moves its rows into a block of its own, the same on
+    // every run; every reference to a row moves with it.
+    let mut facts = town_facts(false);
+    facts.script_rows = ScriptRows::Manifest {
+        key: Some("Synthetic Town".into()),
+    };
+    let keyed = lower_layer(town(), &facts, &base_files(), &SimConfig::default()).unwrap();
+    let first = transpile::numbering::script_block("Synthetic Town", 3);
+    assert!(first >= transpile::numbering::SCRIPT_BLOCK);
+    assert_eq!(first % transpile::numbering::SCRIPT_BLOCK, 0);
+    assert_eq!(keyed.plan.script_rows[0].index, first);
+    for map in &keyed.plan.maps {
+        for a in &map.attachments {
+            assert!(a.script_index >= first, "{a:?}");
+        }
+        if let Some(row) = map.map_script {
+            assert!(row >= first);
+        }
+    }
+    let other = transpile::numbering::script_block("Another Town", 3);
+    assert_ne!(first, other, "two layers take distinct blocks");
+    let again = lower_layer(town(), &facts, &base_files(), &SimConfig::default()).unwrap();
+    assert_eq!(again.lowered.files, keyed.lowered.files);
+    assert_eq!(again.plan.script_rows, keyed.plan.script_rows);
+}
+
 #[test]
 fn rows_follow_the_base_list_and_tables_read_back() {
-    let out = lowered();
+    let out = lowered_with_list();
     let files = &out.lowered.files;
     let lst = vault_formats::LstTable::parse(
         &files["scripts/scripts.lst"],

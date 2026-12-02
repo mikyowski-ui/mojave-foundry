@@ -324,6 +324,7 @@ pub fn load(mir: &mir::Mir, slice: &SimSlice) -> Result<SimSource> {
     load_settings(&mut l, &mut source)?;
     load_factions(&mut l, &mut source)?;
     load_form_lists(&mut l, &mut source)?;
+    load_leveled(&mut l, &mut source)?;
     load_messages(&mut l, &mut source)?;
     load_notes(&mut l, &mut source)?;
     load_terminals(&mut l, &mut source)?;
@@ -1003,6 +1004,35 @@ fn load_factions(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()> {
 }
 
 /// Every form list's members (`LNAM`, a form id each), resolved, in order.
+/// Every leveled item list, decoded from the raw store (no typed table
+/// holds its entries).
+fn load_leveled(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()> {
+    let lists = l.forms_of(
+        "leveled item lists",
+        "SELECT form FROM records WHERE sig = 'LVLI' ORDER BY form",
+    )?;
+    for list in lists {
+        let Some(Record::Leveled(decoded)) = l.decode(&list, b"LVLI")? else {
+            continue;
+        };
+        let owner = l.plugin_of(&list)?.unwrap_or(0);
+        let entries = decoded
+            .entries
+            .iter()
+            .filter_map(|e| Some((e.level, l.resolve(owner, e.form)?, e.count)))
+            .collect();
+        source.leveled.insert(
+            list,
+            super::SourceLeveled {
+                chance_none: decoded.chance_none.unwrap_or(0),
+                flags: decoded.flags.unwrap_or(0),
+                entries,
+            },
+        );
+    }
+    Ok(())
+}
+
 fn load_form_lists(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()> {
     let lists = l.forms_of(
         "form lists",

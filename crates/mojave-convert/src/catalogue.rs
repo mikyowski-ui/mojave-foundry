@@ -7,8 +7,8 @@
 //! inventory of the actor that supplies it through its templates); and,
 //! when the simulation stage runs (`sim = true`), the key a lock of the
 //! window names and an item the slice's code names
-//! (`transpile::items::named_items` over what the slicer placed and the
-//! people: what its scripts, dialogue results and conditions, quest stages,
+//! (`transpile::items::named_items` over every reference of the window:
+//! what its scripts, dialogue results and conditions, quest stages,
 //! package conditions and terminal items give, take, count or test), so
 //! that every lowered item call and every keyed lock finds a PID. Each
 //! becomes an `emit::rebalance` source struct filled from the records'
@@ -1969,7 +1969,8 @@ fn placed_kind(base_kind: Option<&str>) -> transpile::ir::PlacedKind {
 }
 
 /// The items the slice's code names (`transpile::items::named_items`):
-/// the simulation module of `references` (what the layer places), built
+/// the simulation module of `references` (every reference of the window),
+/// built
 /// with the default `[sim]` options so that the map stage's key does not
 /// depend on them, and every base its scripts, dialogue results and
 /// conditions, quest stages, package conditions and terminal items give,
@@ -2130,13 +2131,10 @@ pub fn build(input: &CatalogueInput<'_>) -> Result<Built, ConvertError> {
                 want(key, "lock", &mut wanted);
             }
         }
-        let code_refs: Vec<&mir::Reference> = by_key
-            .iter()
-            .filter(|(key, _)| {
-                roles.contains_key(key.as_str()) || critter_refs.contains_key(key.as_str())
-            })
-            .map(|(_, r)| *r)
-            .collect();
+        // Every reference of the window, placed or not: a superset of the
+        // simulation stage's slice (its placed entries and the markers of
+        // the maps' cells), so that whatever its build names is here.
+        let code_refs: Vec<&mir::Reference> = by_key.values().copied().collect();
         for item in code_items(input.mir, &code_refs, &mut report.notes) {
             want(&item, "code", &mut wanted);
         }

@@ -616,8 +616,59 @@ impl<'c, 'a> Gen<'c, 'a> {
         }
     }
 
+    /// The engine clock a source global stands for: the game-time globals
+    /// the source engine keeps current (`GameHour`, `GameDay`,
+    /// `GameMonth`, `GameDaysPassed`) are read from the clock, not from
+    /// the campaign global that holds their initial value.
+    fn clock_global(&self, var: &VarRef) -> Option<&'static str> {
+        let VarRef::Global(id) = var else {
+            return None;
+        };
+        let global = &self.ctx.numbers.globals.get(id)?.global;
+        if global.purpose != crate::ir::GlobalPurpose::Glob {
+            return None;
+        }
+        ["GAMEHOUR", "GAMEDAY", "GAMEMONTH", "GAMEDAYSPASSED"]
+            .into_iter()
+            .find(|name| global.name == *name)
+    }
+
     /// Pushes a variable's raw stored value (a reference variable's code).
     fn load_raw(&mut self, p: &mut Proc, var: &VarRef) -> Ty {
+        match self.clock_global(var) {
+            Some("GAMEHOUR") => {
+                // game_time_hour is HHMM.
+                p.host(hw::GAME_TIME_HOUR);
+                p.push_i(100);
+                p.binary("div");
+                p.host(hw::GAME_TIME_HOUR);
+                p.push_i(100);
+                p.binary("mod");
+                p.push_f(60.0);
+                p.binary("div");
+                p.binary("add");
+                return Ty::Float;
+            }
+            Some("GAMEDAY") => {
+                p.host(hw::GET_DAY);
+                return Ty::Int;
+            }
+            Some("GAMEMONTH") => {
+                // The source counts months from 0.
+                p.host(hw::GET_MONTH);
+                p.push_i(1);
+                p.binary("sub");
+                return Ty::Int;
+            }
+            Some(_) => {
+                // GameDaysPassed: days of game time, in tenths of seconds.
+                p.host(hw::GAME_TIME);
+                p.push_f(864_000.0);
+                p.binary("div");
+                return Ty::Float;
+            }
+            None => {}
+        }
         let ty = self.stored_ty(var);
         match self.storage(var) {
             Some(Storage::Global(i)) => self.get_global(p, i),

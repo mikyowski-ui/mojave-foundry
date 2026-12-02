@@ -1,6 +1,8 @@
 //! The non-program files of the layer (spec 10.1), through the `emit`
-//! appenders: the whole-copy `scripts.lst` with our rows appended
-//! (owner decision 7), the per-program dialogue `.msg` files, the
+//! appenders: the whole-copy `scripts.lst` with our rows appended (owner
+//! decision 7; only with [`crate::lowered::ScriptRows::List`], a layer that
+//! registers `[[scripts]]` rows ships none), the per-program dialogue
+//! `.msg` files, the
 //! `vault13.gam` additions, `quests.txt` and `holodisk.txt`, and the
 //! shared `quests.msg`, `map.msg` and `pipboy.msg` additions.
 //!
@@ -166,17 +168,9 @@ fn mismatch(what: &str) -> String {
     format!("{what}: the appender's numbers differ from the allocation")
 }
 
-/// Builds every table file.
-pub fn build(
-    module: &Module,
-    numbers: &Numbering,
-    programs: &[Program],
-    base: &BaseFiles,
-) -> Result<Tables, String> {
-    let mut out = Tables::default();
-    let mut changes = 0;
-
-    // scripts.lst
+/// The whole-copy `scripts.lst` with the programs' rows appended
+/// ([`crate::lowered::ScriptRows::List`]).
+fn script_list(out: &mut Tables, programs: &[Program], base: &BaseFiles) -> Result<(), String> {
     if base.scripts_lst.is_none() {
         out.diagnostics.push(Diag::warning(
             Category::MissingRecord,
@@ -204,6 +198,25 @@ pub fn build(
     }
     out.files
         .insert("scripts/scripts.lst".to_owned(), lst.bytes);
+    Ok(())
+}
+
+/// Builds every table file.
+pub fn build(
+    module: &Module,
+    numbers: &Numbering,
+    programs: &[Program],
+    base: &BaseFiles,
+    ship_list: bool,
+) -> Result<Tables, String> {
+    let mut out = Tables::default();
+    let mut changes = 0;
+
+    // scripts.lst: a whole copy only when the layer does not register its
+    // rows in its manifest.
+    if ship_list {
+        script_list(&mut out, programs, base)?;
+    }
 
     // vault13.gam
     let rows: Vec<((GlobalPurpose, SimId), GamVar)> = numbers
