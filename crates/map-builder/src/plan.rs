@@ -62,6 +62,10 @@ pub(crate) struct PlannedLink {
     pub steps: i32,
     /// Map index, elevation, arrival hex, facing.
     pub to: (usize, u8, i32, u8),
+    /// The arrival is the target map's entrance hex once it is chosen
+    /// (a door into a hub interior whose partner opens the town map;
+    /// `links::retarget_to_entrances`).
+    pub to_entrance: bool,
 }
 
 /// Exit grids that open the town map ([`crate::hub`]).
@@ -90,6 +94,10 @@ pub(crate) struct ElevationPlan<'a> {
     pub stats: WalkStats,
     pub walkable: Vec<bool>,
     pub door_hexes: BTreeSet<i32>,
+    /// Hub maps: the hexes of the inner doors (doors that do not teleport,
+    /// `exits::inner_doors`), which link arrivals never rely on opening;
+    /// empty elsewhere.
+    pub inner_doors: BTreeSet<i32>,
     pub cover: Cover<'a>,
     /// Door grids found in phase A (stub and link doors).
     pub doors: Vec<DoorGrid>,
@@ -1425,7 +1433,13 @@ pub(crate) fn plan_map<'a>(
             }
         }
         let cover = Cover::new(elevation.art, &placements);
+        let inner_doors = if hub.is_some() {
+            crate::exits::inner_doors(&placements, input.cells)
+        } else {
+            BTreeSet::new()
+        };
         elevations.push(ElevationPlan {
+            inner_doors,
             input: elevation,
             options,
             placements,

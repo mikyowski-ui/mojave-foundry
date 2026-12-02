@@ -16,9 +16,8 @@ optionally the window (`surface`: [w, h], default 640 by 480) and the enhanced
 settings (`enhanced`: the engine's settings record, such as
 {"viewport_mode": "unlocked_widescreen", "default_zoom": 0.75}); without
 `enhanced` the session is Vanilla. Map clicks use the fixed 640 by 480 view's
-projection; with "wide_map_clicks": true they are tried in the unlocked view
-too, the world taken at the interface's scale times the zoom about the
-window's middle (an approximation, to be checked on the frames). Interface
+projection; with "wide_map_clicks": true they are made in the unlocked view
+too, laid out as the engine lays out its world canvas (`window_of`). Interface
 clicks are scaled to the window (the interface is fitted to its height and
 centred).
 
@@ -42,6 +41,8 @@ Every step is real input unless marked NOT A CLICK:
         back to its written hex (or "hex"), when its routine took it away
   {"do": "talk", "target": REF}         command mode, a left click on REF's
         pick point (`probe picks`), movement mode again on the next walk
+  {"do": "point_at", "target": REF}     the pointer moved onto REF's body (as
+        `talk` with "aim": "body" aims), no click
   {"do": "entrance", "label": TEXT}     a left click on the town map marker of
         the entrance TEXT (its anchor in the layer's data/city.txt is on
         the picture at window (20, 20); the 25 by 13 triangle is drawn at
@@ -62,6 +63,7 @@ not real input.
 """
 import concurrent.futures
 import json
+import math
 import os
 import re
 import subprocess
@@ -163,16 +165,29 @@ class Run:
         self.s.ticks(1)
 
     def map_point(self, h):
-        """Hex h on the window: the fixed view's projection, or in the
-        unlocked view (an approximation, checked on frames) the world drawn
-        at the interface's scale times the zoom about the window's middle,
-        the camera hex there."""
+        """Hex h on the window (`window_of` its fixed-view pixel)."""
         x, y = I.hex_screen(h, self.s.camera)
         if self.vanilla:
             return x, y
-        k = self.scale * float(self.spec["enhanced"].get("default_zoom", 1.0))
-        cx, cy = I.hex_screen(self.s.camera, self.s.camera)
-        return (round(self.surface[0] / 2 + (x - cx) * k), round(self.surface[1] / 2 + (y - cy) * k))
+        return self.window_of(x, y)
+
+    def window_of(self, x, y):
+        """A pixel of the fixed 640 by 380 map view (camera hex centre at
+        (320, 190)) on the window. In the unlocked view, as the engine lays
+        it out: the world canvas fills the window above the interface bar
+        (100 interface pixels high) at `per = ui_scale * zoom` window
+        pixels per world pixel, `ceil(side / per)` world pixels on a side,
+        the camera's centre at the canvas pixel (width / 2, height / 2)."""
+        if self.vanilla:
+            if self.surface == [640, 480]:
+                return x, y
+            return tuple(round(v) for v in self.ui(x, y))
+        per = self.scale * float(self.spec["enhanced"].get("default_zoom", 1.0))
+        width = math.ceil(self.surface[0] / per)
+        height = math.ceil((self.surface[1] - 100 * self.scale) / per)
+        cx = width // 2 + (x - 320)
+        cy = height // 2 + (y - 190)
+        return (round((cx + 0.5) * per), round((cy + 0.5) * per))
 
     def click_map(self, h):
         if not self.vanilla and not self.spec.get("wide_map_clicks"):
@@ -288,13 +303,19 @@ class Run:
             # pixels only while they are faded, SPEC-022 3.17.7 revision 6).
             if not self.in_view(obj["hex"]):
                 raise LookupError(f"talk {step['target']}: hex {obj['hex']} is not in view from {s.camera}")
-            if not (0 <= x < I.VIEW[0] and 0 <= y < I.VIEW[1] - 100):
+            if self.vanilla and not (0 <= x < I.VIEW[0] and 0 <= y < I.VIEW[1] - 100):
+                raise LookupError(f"talk {step['target']}: click ({x}, {y}) is off the world view")
+            x, y = self.window_of(x, y)
+            if not (0 <= x < self.surface[0] and 0 <= y < self.surface[1] - 100 * self.scale):
                 raise LookupError(f"talk {step['target']}: click ({x}, {y}) is off the world view")
             px, covered = obj.get("opaque", 0), obj.get("covered", 0)
             ax, ay = I.hex_ref(obj["hex"])
             bx, by = I.hex_ref(s.camera)
             steps = ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5 / 32.0
-            if px and covered * 2 > px and steps > TALK_NEAR_STEPS:
+            # The cursor X-ray (unlocked view) dissolves the painted front
+            # around the pointer and lets the pick through it.
+            xray = not self.vanilla and (self.spec.get("enhanced") or {}).get("roof_peek") == "cursor_xray"
+            if px and covered * 2 > px and steps > TALK_NEAR_STEPS and not xray:
                 raise LookupError(
                     f"talk {step['target']}: {covered} of {px} pixels covered by painted geometry and the "
                     f"player {steps:.0f} steps away (more than {TALK_NEAR_STEPS}): walk near first"
@@ -313,6 +334,16 @@ class Run:
                 s.debug({"op": "set_paused", "on": False})
             s.mode = "arrow"
             self.notes.append(f"{label}: real click (command mode) on {step['target']} at ({x}, {y})")
+        elif kind == "point_at":
+            # The pointer on a person's body (as `talk` aims), no click: in
+            # the unlocked view with the cursor X-ray the painted front
+            # dissolves around it.
+            placed, obj = s.resolve(step["target"])
+            hx, hy = I.hex_screen(obj["hex"], s.camera)
+            x, y = self.window_of(hx, hy - int(step.get("lift", 30)))
+            s.move(x, y)
+            s.ticks(2)
+            self.notes.append(f"{label}: real pointer over {step['target']} at ({x}, {y})")
         elif kind in ("entrance", "hover_entrance"):
             e = self.entrances[step["label"]]
             cx, cy = e[0] + 44, e[1] + 32
@@ -418,7 +449,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     env = I.gate_env()
     f2 = os.environ.get("F2_DIR") or env.get("F2_DIR")
-    engine = os.path.join(ROOT, opt.get("engine") or "target/engine-wave2a5/target/release/vault-platform")
+    engine = os.path.join(ROOT, opt.get("engine") or "target/engine-wave2b1/target/release/vault-platform")
     converter = os.path.join(ROOT, opt.get("converter") or "target/release/mojave-convert")
     mod = os.path.join(layer, "mods", "mojave")
     start = os.path.join(layer, "mods", "play-start")

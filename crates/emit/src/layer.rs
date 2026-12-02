@@ -26,6 +26,11 @@ use vault_formats::pro::Category;
 use vault_formats::tile_remap::TileRemap;
 use vault_formats::{LstKind, LstTable};
 
+/// A hub layer's `[enhanced] roof_peek` ([`ModLayer::set_hub`]).
+pub const HUB_ROOF_PEEK: &str = "cursor_xray";
+/// A hub layer's `[enhanced] camera_follow` ([`ModLayer::set_hub`]).
+pub const HUB_CAMERA_FOLLOW: &str = "off";
+
 /// A mod layer in memory.
 #[derive(Debug, Clone)]
 pub struct ModLayer {
@@ -74,8 +79,24 @@ impl ModLayer {
     /// entrance of that area names a `lookup_name` of a record whose map
     /// file is in the layer, each entrance's hex is 0 to 39999 (or -1, the
     /// header's entrance), and the area's picture row is registered.
+    ///
+    /// A hub layer also carries its play settings in the manifest's
+    /// `[enhanced]` table ([`HUB_ROOF_PEEK`], [`HUB_CAMERA_FOLLOW`]): with
+    /// the Enhanced preset and the unlocked view, the cursor X-ray dissolves
+    /// the painted foreground (fade-bit pixels) of the groups in front of
+    /// the hex under the pointer and lets the pick through them, so a person
+    /// behind a whole building is seen and clicked from afar; the view does
+    /// not jump to the player at every step. A key the manifest already
+    /// sets is kept. Only a hub layer's manifest changes.
     pub fn set_hub(&mut self, area: u32, world: [i32; 2]) {
         self.hub = Some((area, world));
+        let enhanced = self.manifest.enhanced.get_or_insert_with(Default::default);
+        enhanced
+            .roof_peek
+            .get_or_insert_with(|| HUB_ROOF_PEEK.to_owned());
+        enhanced
+            .camera_follow
+            .get_or_insert_with(|| HUB_CAMERA_FOLLOW.to_owned());
     }
 
     /// The hub area and world size [`ModLayer::set_hub`] recorded.

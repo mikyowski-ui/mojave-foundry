@@ -676,8 +676,10 @@ As built for the demonstration maps (2026-11-22):
   hex of the piece nearest it); `mojave-convert shots --auto` aims at
   them, and takes a model a second time only when every other model has
   had its turn. Neither file is in the layer. The map stage's cache key
-  is `map-9` (`map-8` before the use and talk flags reached Target A,
-  12.4 "Interaction"; `map-7` before interior slices).
+  is `map-10` (`map-9` before the catalogue defined the lock keys and the
+  items the scripts name with the sim on, when the key also takes
+  `sim::TRANSPILER_REVISION`; `map-8` before the use and talk flags reached
+  Target A, 12.4 "Interaction"; `map-7` before interior slices).
 
 ### 9.5 Interiors (2026-11-22)
 
@@ -770,7 +772,17 @@ layer is what it was. The rules are in the module notes of
   from `ENIT`), `misc_items` and the base object for keys, books, notes and
   the rest (all miscellaneous). Leveled item lists (raw `LVLO`) are drawn
   per container, seeded by the container reference's key; a person's by
-  the actor documents' rule.
+  the actor documents' rule. With the sim on (`sim = true`) the catalogue
+  also defines the key every lock of the window names and every item the
+  slice's code names (`transpile::items::item_forms` over the simulation
+  module of what the layer places, built with the default `[sim]` options
+  so the map stage's key does not depend on them: what scripts, dialogue
+  results and conditions, quest stages, package conditions and terminal
+  items give, take, count or test), so every lowered item call and every
+  keyed lock finds a PID; `ItemEntry::found` gains `lock` (a lock's key) and
+  `code` (the code names it). Leveled lists named by code stay unconverted
+  (an `AddItem` of one is still a fallback). The map stage key then also
+  takes `sim::TRANSPILER_REVISION`.
 - **Art**: `GroundArt::FirstPlacement` for an item some placed reference
   draws; otherwise `GroundArt::Sprite` of the model rendered as the sprite
   stage renders a prop (the extraction's mesh, else read from the install
@@ -1319,6 +1331,21 @@ and converted once in `emit` (spec 4.10); the converter's own labels
 ("[Continue]", the skill-check brackets) are `TextRole::Label` and are the
 only text this repository writes.
 
+Places (2026-12-01): `LowerFacts::map_cells` holds, per map stem, the
+source cells the map's own references stand in (an interior one, a district
+or hub pocket several, a stub none) and `LowerFacts::cells` what is known of
+them and of the cells the code names (`CellFact`: editor id, worldspace, an
+interior); `LowerFacts::add_cells` fills both from `(map stem, reference)`
+pairs (every placed entry but presence copies and markers outside the map's
+cells), each reference's cell being `SourceRef::standing_cell`: its
+`grid_cell` (the exterior grid cell its position lies in, for a reference
+filed in the worldspace's persistent cell) or its `cell`; `SimSource.cells`
+holds the slice's cell rows. `GetInCell C` holds on a map when one of its
+cells is `C` or has an editor id that begins with `C`'s (compared without
+case); `GetInWorldspace W` when one of its cells is an exterior cell of `W`;
+a cell or worldspace no map of the slice matches is a constant 0, counted as
+folded ("not in the slice"), not as a fallback (`codegen::places`).
+
 Identifiers and text:
 
 ```rust
@@ -1643,9 +1670,13 @@ pub struct SimSlice { pub name: String, pub placement: Placement }
 pub struct SimConfig { pub sfall: bool,          // owner decision 6: false
                        pub hello_barks: bool,    // owner decision 14: false
                        pub quest_depth: u32,     // quests followed beyond those the slice's code names; default 1
-                       pub team_factions: Vec<String> }  // faction editor ids, each one team of all its
+                       pub team_factions: Vec<String>,  // faction editor ids, each one team of all its
                                                  //   members, checked in order before the default
                                                  //   team rule; default empty (2026-11-26, spec 7.5)
+                       pub units_per_hex: Option<f64>,  // the layer's spacing: package radii and
+                                                 //   GetDistance convert at it; None: 70
+                       pub units_per_hex_maps: BTreeMap<String, f64> }  // per map stem, when a map has
+                                                 //   its own spacing; others take units_per_hex
 pub struct BaseFiles {                           // the base copies of spec 10.1, each file's text or None
     pub scripts_lst: Option<String>,   // scripts/scripts.lst
     pub vault13_gam: Option<String>,   // data/vault13.gam
@@ -2141,7 +2172,10 @@ directory and gives byte-identical folders for identical layers.
 
 ## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
 
-Engine pin: `a6d8d5c` (Engine Wave 2A.5: the under-floor colour plane,
+Engine pin: `92c24dc` (Engine Wave 2B.1, 2026-12-01: autoplay elevation
+reset, cross-visit exit memory, town-map entrance cycling, manifest script
+dialogue messages, lock opcode 0x830A; no change to `vault-formats` or
+`vault-vm` since `a6d8d5c`, Engine Wave 2A.5: the under-floor colour plane,
 plane bit 3, and picking through faded backdrop pixels; and the town-map
 markers reacting over their whole filled triangle). The engine's own description of the
 files is in its checkout: `docs/prerendered-backdrop-cutaway.md`,
@@ -2340,7 +2374,7 @@ is a clickable object with its art, its script and an approach:
    does not place as a scenery object on Target A (laid flat on the
    ground, cut into wall strips) has no prototype to carry the flag.
    The map stage key is `map-9` and the layer key `layer-3` from this
-   change.
+   change (`map-10` and `layer-4` since the catalogue's sim items, 9.6).
 3. *Wall blockers* (`plan.rs`): no blocker on the hex of a container,
    item, door or interactive scenery (`BackdropReport::skipped_on_objects`).
    After the walk verdicts, every such object and door needs a walkable
@@ -2584,7 +2618,9 @@ map under `## Target B`):
   56. The sim converts at each map's own spacing:
   `<out>/sim-options.toml` gets `units_per_hex_maps` (stem to units;
   `transpile::ir::SimConfig::units_per_hex_on`, used for package radii);
-  `GetDistance` still converts at the start map's `units_per_hex`.
+  `GetDistance` converts at the units per hex of the map it is measured on
+  (`codegen::places`: a constant when every map the program runs on shares
+  the spacing, else the current map's, looked up from `cur_map_index`).
 - **Default entrance** (`layer::default_entrance`, the start map with no
   `entrance`): the lowest elevation holding a teleport door, a person or a
   terminal; the point of its largest walkable component (inside the camera
@@ -2714,6 +2750,22 @@ the ground and start levels, the way out and the share (Megaton: relocate,
 way out on level 0, 22.8 % of 3,928 samples covered; Rivet City: pockets, no
 door out of the town, start on level 1, the flight deck: the top deck by the
 bridge has too few samples).
+**Override for one build**: `MF_HUB_UPPER_LEVELS=auto|pockets|relocate`
+(`hub::UPPER_LEVELS_ENV`) replaces the file's `upper_levels` (part of the
+layer's cache key), so an A/B build needs no edit of a tracked layer file.
+
+**Play settings** (`emit::ModLayer::set_hub`): a hub layer's `vault-mod.toml`
+gets `[enhanced] roof_peek = "cursor_xray"` (`emit::HUB_ROOF_PEEK`) and
+`camera_follow = "off"` (`emit::HUB_CAMERA_FOLLOW`), the engine's own table,
+keys and values (`vault_formats::mod_manifest::EnhancedOverrides`; a key the
+manifest already sets is kept; the player's preset is not touched). With the
+Enhanced preset and the unlocked view the engine's cursor X-ray removes, in
+a disc around the pointer (96 pixels, a 48-pixel dithered ring, divided by
+the zoom), the painted foreground pixels (fade bit) of every group in front
+of the hex under the pointer, from the drawing and from the pick
+(`vault_render::map::backdrop::Fade::shade`): a person behind a whole
+building is seen and clicked from afar. A non-hub layer's manifest does not
+change.
 
 **Option 2, `upper_levels = "relocate"`** (`hub::relocate_input`, in
 `hub::plan_maps` before `plan_hub`). The hub input keeps only its ground
@@ -2829,7 +2881,60 @@ way between walkable hexes on its sides (a local flood, 12 steps) it shrinks
 to that one hex, and a door whose grid still stands on the only walk past it
 is noted (`door X: its exit grid stands on the only walk past the door`; one
 on Rivet City, none on Megaton). The clinic door's grid no longer lies on
-the walk to leaking pipe 02.
+the walk to leaking pipe 02. **Inner doors** (hub maps only; a door that does
+not teleport, closed in the written map; `exits::inner_doors`): the grid is
+taken on the elevation's main component with the inner doors taken out
+(`exits::primary_component`) when any candidate lies on it, and a door
+link's arrival is sought with the inner doors splitting the components
+(`ElevationPlan::inner_doors`, `links`): an arrival lands where the partner
+door's grid is, never in a room behind an inner door. Cause of Megaton's
+asymmetric back door: the ground pocket's door into Moriarty's office (on a
+balcony) arrived at hex 21707, in the 21-hex office behind the closed inner
+door, while the saloon's own doors open the town map from the main room;
+autoplay and chaos froze inside the office.
+
+**Interiors: storeys nothing arrives on** (`hub::drop_dead_storeys`, in
+`hub::plan_maps`): a hub interior's storey with no entrance, no door in from
+the town or another map of the layer (`InteriorPlan::{town_doors,
+linked_doors}`) and no stair landing the coherent routes keep (a collapsed stair brings nobody; the routes are planned again after) (the entrance's storey by its first door's height counts only when neither is known) is not built; the kept runs are
+renumbered from 0 with the entrance elevation, the stairs' landings and the
+lower-storey contexts; `map-report.md` names the storeys dropped (Rivet
+City's `upperdk` elevation 0: 68 walkable hexes, one dead hex for the
+walker, no way in).
+
+**Arrival cutaway** (`hub::arrival_cutaways`, `map_slicer::ArrivalCutaway`,
+the `backdrop` module's flattened cut; owner decision 2026-12-01). Per pocket
+the **corridor**: the hexes within `ARRIVAL_CORRIDOR_HEXES` (1) of the
+shortest walks over the pocket's walkers from its arrival hex to every way
+out on its level (portal doors and crossing points) within
+`ARRIVAL_CORRIDOR_STEPS` (24). Each corridor hex has a **figure box** on
+screen: `ARRIVAL_FIGURE_HALF_WIDTH_PX` (18) either side of its centre, from
+`ARRIVAL_FIGURE_HEIGHT_PX` (64) above it to `ARRIVAL_FIGURE_FOOT_PX` (8)
+below. A painted static (not interactive or hidden) whose projected box,
+where its foot lies in front of a corridor hex, covers at least
+`ARRIVAL_OCCLUDER_MIN_SHARE` (0.05) of the corridor's figure pixels is an
+occluder; when the occluders together cover at least `ARRIVAL_OCCLUSION_MAX`
+(0.3), each is cut locally: a point whose ground lies in front of a corridor
+hex within its box's columns is cut at the height at which it would rise
+into the box (at least `ARRIVAL_MIN_CUT_Z`, 24 units, above the plane); over
+the hex itself at that least height. Everything of the piece above that
+height there goes (nothing is left hanging above the cut: the cut is a
+ceiling over that ground); the opened faces are cut caps (front faces, alpha
+half); the piece stands whole elsewhere, so house roofs stay. A portal's
+gateway is still never removed whole (the overhead rule), only opened over
+its way. `map-report.md` prints the corridor and the box estimate (`arrival
+corridor of <run>: ...`) and the occlusion measured on the finished planes
+(`arrival corridor occlusion: covered of total figure pixels painted by
+pieces in front`). `MF_HUB_ARRIVAL_CUTAWAY=off` builds without the cutaway,
+to measure the occlusion before it.
+
+**Unreached people** (`hub::joins`): every person, quest or script object
+and door its pocket's entrance does not reach is listed with an audit:
+whether the levels pass joins its ground to the reached ground (navmesh),
+its ground's size, how many steps across non-walkable hexes separate it from
+the reached ground (a ladder spans at most 22), and whether a door of the
+hub stands on it; the ladder rule joins what it can, the rest stays where it
+is with the reason.
 
 **Slope dressing** (`crate::dressing`, `layer::apply_dressing`, at the end
 of `layer::plan`; owner decision 2026-11-30). On every painted exterior map
@@ -2892,7 +2997,13 @@ hub map (town-map exits, door and stair links, stub exits) is stamped with
 into the elevation's ground image and under-floor plane (every painted
 pixel) and the painted statics' floor pixels (depth 0), each stamped colour
 taken back to the nearest palette entry, before the pick clearance and the
-composer. `BackdropConfig::exit_marks` and
+composer. **Exit rim** (`foundry_render::exit_mark`): an exit hex is filled
+lightly towards `EXIT_FILL`; within `EXIT_HALO_PX` of the patch's outside a
+solid dark halo (`EXIT_HALO`), within the next `EXIT_BORDER_PX` a solid
+bright outline (`EXIT_LINE`), inner hex edges lighter; the stamp is made
+with `ExitStamp::with_palette(|c| palette.colour(palette.nearest(c)))`, so
+the halo and the outline are the palette entries the quantizer gives (the
+halo kept `EXIT_MIN_RIM_CONTRAST` in luma under the outline, else black). `BackdropConfig::exit_marks` and
 `map_terrain::build_ground_image_with_exits` stay for a caller that knows its
 grids before slicing.
 
@@ -2914,20 +3025,47 @@ marker, effect or disabled reference), in turned source space
 (`world_yaw_deg` 0 for the renderer); the land is `map_terrain::land_raster`
 over the region and the renderer's land context, 128-unit cells, with the
 exterior's terrain tone. **Region rule**: the bounding box of the walkable
-samples of every built pocket's level on the ground its entrance reaches
-(its part and the laddered ones, `Joins::reached`; a shore or a perch apart
-from the town does not widen the frame), grown to hold the plan boxes of the
-outlined structures, plus `REGION_MARGIN` (96 units, or the sample spacing
-when larger). **Outline rule**: only an interior's entrance is outlined,
-with the structures holding its main exterior door (`hub::holders`: taller
-than 150 units, under 1,400 across, plan box within 48 units of the door); a
-pocket's marker has no outline. The picture is `art/intrface/twn<code>.frm`
+samples of the start pocket's level on the ground its entrance reaches (its
+part and the laddered ones, `Joins::reached`), grown to hold every
+entrance's anchor (pockets and interiors): the town the player arrives in
+and every place the town map leads to, not a shore or a ruin another
+pocket's level also walks (Rivet City's shore ruins left the frame), plus `REGION_MARGIN` (96
+units, or the sample spacing when larger). The renderer frames the picture
+by the region (`map_slicer::townmap` module notes, the constants named
+there): **crop**, a framing pass renders the structure ids over the region
+and the anchors (grown by `FRAME_SEARCH_SHARE`, doubled while a kept part
+touches its edge, at most `FRAME_SEARCH_ROUNDS` times); the architecture
+pixels, closed by `FOOTPRINT_CLOSE_PX`, cut into parts; the town is the
+parts with at least `FRAME_MIN_INSIDE_SHARE` of their pixels over the region
+and `FRAME_MIN_PART_SHARE` of the largest, plus every part within
+`FRAME_ANCHOR_REACH_PX` of an anchor; the crop is their bounds and the
+anchors, whole structures included. **Terrain mask**: the architecture
+pixels closed by `FOOTPRINT_PERIMETER_CLOSE_PX` with their holes filled are
+the footprint; other covered pixels keep their colour within
+`terrain_keep_px` of it and fade into the background over `terrain_fade_px`.
+**Outline rule** (the landmark rule): only an interior's entrance is
+outlined (`EntranceOutline::Owner`); the renderer takes the pieces whose
+plan box grown by `OWNER_REACH_UNITS` holds the anchor, `OWNER_MIN_SIDE_UNITS`
+to `OWNER_MAX_SIDE_UNITS` across, drops generic pieces (a mesh placed
+`OWNER_GENERIC_REPEATS` times or more), perimeter walls
+(`OUTLINE_MAX_PERIMETER_SHARE` of their pixels within `PERIMETER_BAND_PX` of
+the footprint's outside, `OUTLINE_WALL_ELONGATION` times longer than wide)
+and pieces under `OUTLINE_MIN_PIXELS`, and keeps those of the rest within
+`OWNER_AREA_FACTOR` of the smallest plan area (the building, not its deck).
+`hub::holders` (the old outline rule, which could take a perimeter wall
+segment for a saloon's door and left out buildings over 1,400 units) now
+serves only the overhead rule's portal exemption, where keeping a wall
+segment whole costs nothing. A pocket's marker has no outline. The picture is `art/intrface/twn<code>.frm`
 (`<code>`: the stem's first five letters and digits) at the first free
 interface row (`emit::townmap::add_town_picture`). **Markers**: the
 renderer's placed position of each entrance, pulled apart to at least 26
 pixels (the triangle's width) by at most 40 (`MARKER_SPACING_PX`,
 `MARKER_MAX_SHIFT_PX`: entrances arrived at through one door would
-otherwise sit on each other); the `city.txt` anchor is on the picture, which the engine copies to
+otherwise sit on each other) along each anchor's long axis
+(`townmap::place_markers_along`, inside the renderer: the principal axis of
+the largest structure within `MARKER_STRUCTURE_RADIUS_PX` of the anchor, else
+of the footprint's edge near it, else the picture's x; stacked markers in a
+row along their group's axis); the `city.txt` anchor is on the picture, which the engine copies to
 window (20, 20) and shows from the frame's column 2 and row 1, and the
 triangle is drawn at anchor + (32, 26) in the window, so the anchor is the
 placed pixel `- (22, 11)` (`hub::marker_anchor`).

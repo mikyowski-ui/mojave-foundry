@@ -29,16 +29,43 @@
 //! the two: a region long across the gameplay view frames up to
 //! `1 / sin(pitch)` larger turned so that it runs up the picture.
 //!
-//! **Crop.** The picture's bounds are those of the region polygon on the
-//! ground (the land's height there, else the 5th percentile of the vertex
-//! heights inside it) and of every piece vertex standing inside the
-//! region's bounding box no more than [`BURIED`] under the ground: roofs
-//! and towers rising out of the region count, foundations do not, and
-//! context outside it is drawn but does not widen the frame. Land more
-//! than [`TownMapOptions::land_context`] outside the box, or more than
-//! [`TownMapOptions::land_drop`] under the region's median land height, is
-//! left out. The scale makes those bounds fit the
-//! window less [`TownMapOptions::margin_px`] on every side, centred.
+//! **Crop: the rendered architecture footprint.** Per camera turn, a
+//! framing pass renders the structure ids alone ([`FRAME_PASS_SCALE`]
+//! times the window, no shading) over the region polygon on the ground
+//! (the land's height there, else the 5th percentile of the vertex
+//! heights inside it) and the entrances' anchors, grown by
+//! [`FRAME_SEARCH_SHARE`] of its larger side on every side. Its
+//! architecture is every pixel showing a piece rather than the land (the
+//! land hides foundations), closed by [`FOOTPRINT_CLOSE_PX`] (final
+//! pixels) and cut into 8-connected parts. The town is the parts with at
+//! least [`FRAME_MIN_INSIDE_SHARE`] of their pixels over the region and at
+//! least [`FRAME_MIN_PART_SHARE`] of the largest such part's size (stray
+//! rocks and context fall away), and every part within
+//! [`FRAME_ANCHOR_REACH_PX`] of an entrance's anchor (a detached deck that
+//! holds a door). When a kept part touches the framing pass's edge the
+//! pass is repeated with the growth doubled, up to [`FRAME_SEARCH_ROUNDS`]
+//! times. The crop is the bounds of the kept parts' architecture pixels
+//! and the anchors: whole structures, roofs and towers, wherever they
+//! stand relative to the region; the region's own corners no longer widen
+//! the frame. The scale makes those bounds fit the window less
+//! [`TownMapOptions::margin_px`] on every side, centred; the pieces with a
+//! pixel in a kept part are the town's **architecture**. With no
+//! architecture (no pieces) the crop falls back to the region polygon and
+//! every piece vertex inside its box no more than [`BURIED`] under the
+//! ground. Land more than [`TownMapOptions::land_context`] outside the box,
+//! or more than [`TownMapOptions::land_drop`] under the region's median land
+//! height, is left out.
+//!
+//! **Terrain mask.** In the final picture the architecture pixels (at least
+//! half their samples on architecture pieces), closed by
+//! [`FOOTPRINT_PERIMETER_CLOSE_PX`] (houses a street apart join into one
+//! settlement) and with their holes filled (a walled town's yards), are the
+//! town's **footprint**: the perimeter of the placed architecture. Every other covered pixel (land, context pieces) at
+//! distance `d` from the footprint keeps its colour up to
+//! [`TownMapOptions::terrain_keep_px`] and fades smoothly into
+//! [`TownMapOptions::background_rgb`] over the next
+//! [`TownMapOptions::terrain_fade_px`]: the land inside the town and
+//! close around it stays, the terrain slabs beyond end in the background.
 //!
 //! **Daylight.** A high key light from the picture's upper left, strong
 //! ambient (lifted shadows), cast shadows from a sun-view depth pass
@@ -67,9 +94,41 @@
 //! land); its outer ring is darkened and its inner ring lightened, so the
 //! two-pixel line reads on dark ground and on bright roofs alike.
 //!
+//! **Who is outlined** (the landmark rule). Only a structure that owns the
+//! entrance: of a [`EntranceOutline::Structures`] list, or of the
+//! candidates of [`EntranceOutline::Owner`], a structure is dropped when
+//! it is **generic** (one of its meshes is placed at least
+//! [`OWNER_GENERIC_REPEATS`] times in the picture: wall runs, deck
+//! supports, pole lines, litter, ramps), is a **perimeter wall** (at least
+//! [`OUTLINE_MAX_PERIMETER_SHARE`] of its pixels within
+//! [`PERIMETER_BAND_PX`] of the footprint's outside, and its pixels spread
+//! at least [`OUTLINE_WALL_ELONGATION`] times more along than across) or
+//! shows fewer than [`OUTLINE_MIN_PIXELS`] pixels. The owner candidates are
+//! the pieces whose plan box, grown by [`OWNER_REACH_UNITS`], holds the
+//! anchor in plan and whose height range holds it within the same reach,
+//! at least [`OWNER_MIN_SIDE_UNITS`] across (not the door leaf, a sign or a
+//! pipe) and at most [`OWNER_MAX_SIDE_UNITS`] (not a whole hull or a
+//! canyon); of those passing the drops, the ones whose plan area is at most
+//! [`OWNER_AREA_FACTOR`] times the smallest's (the building, not the deck
+//! it stands on).
+//!
+//! **Markers** ([`place_markers_along`]). Each anchor's long axis is the
+//! principal axis of the largest structure showing a pixel within
+//! [`MARKER_STRUCTURE_RADIUS_PX`] of its home (its real footprint: a
+//! ship's hull, a long hall), when that structure shows at least
+//! [`MARKER_STRUCTURE_MIN_PIXELS`] pixels and is elongated; else that of
+//! the footprint's edge pixels within
+//! [`MARKER_AXIS_REACH`] times its home's distance to the footprint's
+//! outside (between [`MARKER_AXIS_MIN_RADIUS_PX`] and
+//! [`MARKER_AXIS_RADIUS_PX`]): on a deck or a street the two sides run
+//! along it, at a ring the edge's tangent; the picture's x when that spread
+//! is less elongated than [`MARKER_AXIS_MIN_ELONGATION`]. Stacked markers
+//! are laid out in a row along their group's axis, each as close as it can
+//! be to its true point.
+//!
 //! Deterministic: one CPU render path, fixed loop orders, no threads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_render::{
     Calibration, CpuRenderer, Instance, LandRaster, NO_INSTANCE, Projection, Scene, TextureSource,
@@ -79,6 +138,71 @@ use nif::StaticMesh;
 use quantize::{Dither, LAST_STATIC_INDEX, PaletteMap};
 
 use crate::SliceError;
+
+mod footprint;
+mod landmark;
+mod markers;
+
+use landmark::Landmarks;
+
+pub use markers::{place_markers, place_markers_along};
+
+/// The framing pass renders this many times the window's size.
+pub const FRAME_PASS_SCALE: u32 = 2;
+/// The framing pass covers the region grown by this share of its larger
+/// side on every side (doubled on each retry).
+pub const FRAME_SEARCH_SHARE: f64 = 0.5;
+/// Framing passes tried before the crop takes what the last one saw.
+pub const FRAME_SEARCH_ROUNDS: usize = 3;
+/// A part of the architecture is the town when at least this share of its
+/// pixels lies over the region...
+pub const FRAME_MIN_INSIDE_SHARE: f32 = 0.5;
+/// ... and it is at least this share of the largest such part's size.
+pub const FRAME_MIN_PART_SHARE: f32 = 0.02;
+/// A part within this many final pixels of an entrance's anchor is the
+/// town too.
+pub const FRAME_ANCHOR_REACH_PX: f32 = 12.0;
+/// Gaps between structures narrower than twice this (final pixels) are
+/// closed in the footprint.
+pub const FOOTPRINT_CLOSE_PX: f32 = 4.0;
+/// The final footprint (the settlement's perimeter) closes gaps narrower
+/// than twice this (pixels).
+pub const FOOTPRINT_PERIMETER_CLOSE_PX: f32 = 16.0;
+/// Width (pixels) of the footprint's outer band for the perimeter test.
+pub const PERIMETER_BAND_PX: f32 = 3.0;
+/// A structure with at least this share of its pixels in the outer band...
+pub const OUTLINE_MAX_PERIMETER_SHARE: f32 = 0.35;
+/// ... that is at least this elongated in the picture (the ratio of the
+/// spreads of its pixels along and across) is a perimeter wall: never
+/// outlined. A compact house at an open town's edge is not one.
+pub const OUTLINE_WALL_ELONGATION: f32 = 2.5;
+/// Fewer pixels than this: nothing to outline.
+pub const OUTLINE_MIN_PIXELS: usize = 24;
+/// A mesh placed this many times or more in the picture is generic.
+pub const OWNER_GENERIC_REPEATS: usize = 3;
+/// Reach (source units) of an owner's box around the entrance's anchor.
+pub const OWNER_REACH_UNITS: f32 = 48.0;
+/// An owner is at least this wide on its larger plan side (source units)...
+pub const OWNER_MIN_SIDE_UNITS: f32 = 256.0;
+/// ... and at most this (one exterior cell): a hull, a canyon or a whole
+/// ship is the town or its ground, not a landmark in it.
+pub const OWNER_MAX_SIDE_UNITS: f32 = 4096.0;
+/// Owners kept: plan area at most this many times the smallest owner's.
+pub const OWNER_AREA_FACTOR: f32 = 2.0;
+/// A marker's long axis is first that of the largest structure showing a
+/// pixel within this radius of it...
+pub const MARKER_STRUCTURE_RADIUS_PX: f32 = 8.0;
+/// ... when that structure shows at least this many pixels...
+pub const MARKER_STRUCTURE_MIN_PIXELS: usize = 400;
+/// ... else it is read from the footprint's edge within this many times
+/// the marker's distance to the footprint's outside...
+pub const MARKER_AXIS_REACH: f32 = 3.0;
+/// ... but at least this many pixels...
+pub const MARKER_AXIS_MIN_RADIUS_PX: f32 = 24.0;
+/// ... and at most this many.
+pub const MARKER_AXIS_RADIUS_PX: f32 = 160.0;
+/// Below this ratio of spreads the footprint has no long axis there.
+pub const MARKER_AXIS_MIN_ELONGATION: f32 = 1.3;
 
 /// Azimuth (degrees clockwise from north) of the gameplay screen's up
 /// direction on the ground, in the turned world: the null space of the
@@ -123,6 +247,9 @@ pub enum EntranceOutline {
     /// A source-space footprint polygon (`x, y`): every non-land surface
     /// standing inside it.
     Footprint(Vec<[f32; 2]>),
+    /// The structures that own the entrance at its anchor, chosen by the
+    /// renderer (module notes, "Who is outlined").
+    Owner,
 }
 
 /// One entrance of the town map.
@@ -182,6 +309,16 @@ pub struct TownMapOptions {
     pub marker_max_shift_px: f32,
     /// A marker stays this far inside the window, pixels (default 8).
     pub marker_inset_px: f32,
+    /// Frame the rendered architecture footprint (default on; off: the
+    /// region polygon, module notes "Crop").
+    pub frame_architecture: bool,
+    /// Fade the terrain beyond the footprint (default on).
+    pub mask_terrain: bool,
+    /// Terrain within this many pixels of the footprint keeps its colour
+    /// (default 3).
+    pub terrain_keep_px: f32,
+    /// ... and fades into the background over this many more (default 10).
+    pub terrain_fade_px: f32,
 }
 
 impl Default for TownMapOptions {
@@ -208,6 +345,10 @@ impl Default for TownMapOptions {
             marker_spacing_px: 18.0,
             marker_max_shift_px: 14.0,
             marker_inset_px: 8.0,
+            frame_architecture: true,
+            mask_terrain: true,
+            terrain_keep_px: 3.0,
+            terrain_fade_px: 10.0,
         }
     }
 }
@@ -262,6 +403,18 @@ impl TownMapOptions {
             (
                 "marker_inset_px",
                 f64::from(self.marker_inset_px),
+                0.0,
+                200.0,
+            ),
+            (
+                "terrain_keep_px",
+                f64::from(self.terrain_keep_px),
+                0.0,
+                200.0,
+            ),
+            (
+                "terrain_fade_px",
+                f64::from(self.terrain_fade_px),
                 0.0,
                 200.0,
             ),
@@ -320,6 +473,21 @@ impl TownTransform {
         ]
     }
 
+    /// The source point at height `z` that projects to picture pixel `px`
+    /// (the inverse of [`TownTransform::project`] on that plane).
+    pub fn unproject(&self, px: [f32; 2], z: f32) -> [f32; 3] {
+        let k = self.pixels_per_unit;
+        let u = (f64::from(px[0]) - self.offset[0]) / k - self.right[2] * f64::from(z);
+        let v = (f64::from(px[1]) - self.offset[1]) / k - self.down[2] * f64::from(z);
+        let (a, b, c, d) = (self.right[0], self.right[1], self.down[0], self.down[1]);
+        let det = a * d - b * c;
+        [
+            ((u * d - b * v) / det) as f32,
+            ((a * v - c * u) / det) as f32,
+            z,
+        ]
+    }
+
     /// Depth of a source point along the view (source units, larger is
     /// farther); used to sort and test.
     pub fn depth(&self, p: [f32; 3]) -> f64 {
@@ -337,6 +505,8 @@ pub struct MarkerPlacement {
     pub shift_px: f32,
     /// The true position lay outside the window's inset and was pulled in.
     pub pulled_inside: bool,
+    /// The axis its group was laid out along (its own when alone).
+    pub axis: [f32; 2],
 }
 
 /// The outline drawn around one entrance's structure.
@@ -350,6 +520,8 @@ pub struct OutlineMask {
     pub structure_pixels: usize,
     pub inner_pixels: usize,
     pub outer_pixels: usize,
+    /// The structures outlined (empty for a footprint polygon).
+    pub structures: Vec<u32>,
 }
 
 /// What the renderer did.
@@ -373,6 +545,19 @@ pub struct TownMapStats {
     pub marker_overlaps: usize,
     pub max_marker_shift_px: f32,
     pub missing_textures: Vec<String>,
+    /// The crop came from the architecture footprint (else the region).
+    pub framed_by_architecture: bool,
+    /// Framing passes rendered (every camera turn tried).
+    pub frame_passes: usize,
+    /// Pieces that are the town's architecture.
+    pub architecture_pieces: usize,
+    /// Pixels of the closed, filled footprint.
+    pub footprint_pixels: usize,
+    /// Covered pixels faded towards the background, and those faded fully.
+    pub faded_pixels: usize,
+    pub background_pixels: usize,
+    /// Outline structures dropped: generic, perimeter walls, too small.
+    pub outline_drops: [usize; 3],
 }
 
 impl TownMapStats {
@@ -382,7 +567,10 @@ impl TownMapStats {
             "town map {}x{}: pitch {:.0} deg, azimuth {:.1} deg, quarter turn {} \
              (scales {:.4} / {:.4} px per unit), {} pieces, {} triangles; {} covered \
              pixels ({} structure), {:.0}% of samples shadowed, {} silhouette pixels, \
-             {} palette indexes; markers: {} overlaps left, largest shift {:.1} px\n",
+             {} palette indexes; markers: {} overlaps left, largest shift {:.1} px; \
+             crop: {} ({} framing passes, {} architecture pieces), footprint {} pixels, \
+             terrain faded on {} pixels ({} to the background); outline structures dropped: \
+             {} generic, {} perimeter walls, {} too small\n",
             t.width,
             t.height,
             t.pitch_deg,
@@ -399,6 +587,19 @@ impl TownMapStats {
             self.distinct_indexes,
             self.marker_overlaps,
             self.max_marker_shift_px,
+            if self.framed_by_architecture {
+                "the architecture footprint"
+            } else {
+                "the region"
+            },
+            self.frame_passes,
+            self.architecture_pieces,
+            self.footprint_pixels,
+            self.faded_pixels,
+            self.background_pixels,
+            self.outline_drops[0],
+            self.outline_drops[1],
+            self.outline_drops[2],
         )
     }
 }
@@ -415,6 +616,9 @@ pub struct TownMap {
     /// One per entrance, in order.
     pub markers: Vec<MarkerPlacement>,
     pub stats: TownMapStats,
+    /// `width * height`: the town's footprint (module notes, "Terrain
+    /// mask").
+    pub footprint: Vec<bool>,
 }
 
 impl TownMap {
@@ -479,93 +683,6 @@ fn inside_polygon(poly: &[[f32; 2]], p: [f32; 2]) -> bool {
     inside
 }
 
-/// Pulls markers apart (module notes): each pair closer than `spacing` is
-/// pushed apart along the line between them (by index when they coincide),
-/// each marker held within `max_shift` of its true position and inside
-/// `[inset, width - inset] x [inset, height - inset]`; relaxed in a fixed
-/// order for at most 400 rounds. Returns the placements and the pairs still
-/// too close.
-pub fn place_markers(
-    points: &[[f32; 2]],
-    width: u32,
-    height: u32,
-    spacing: f32,
-    max_shift: f32,
-    inset: f32,
-) -> (Vec<MarkerPlacement>, usize) {
-    let lo = [f64::from(inset), f64::from(inset)];
-    let hi = [
-        (f64::from(width) - f64::from(inset)).max(lo[0]),
-        (f64::from(height) - f64::from(inset)).max(lo[1]),
-    ];
-    // The anchors pulled inside the window first: that move is forced.
-    let truth: Vec<[f64; 2]> = points.iter().map(|p| p.map(f64::from)).collect();
-    let home: Vec<[f64; 2]> = truth
-        .iter()
-        .map(|p| [p[0].clamp(lo[0], hi[0]), p[1].clamp(lo[1], hi[1])])
-        .collect();
-    let mut x = home.clone();
-    let s = f64::from(spacing);
-    let reach = f64::from(max_shift);
-    let n = x.len();
-    let hold = |k: usize, mut p: [f64; 2]| {
-        let d = [p[0] - home[k][0], p[1] - home[k][1]];
-        let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
-        if l > reach && l > 0.0 {
-            p = [home[k][0] + d[0] * reach / l, home[k][1] + d[1] * reach / l];
-        }
-        [p[0].clamp(lo[0], hi[0]), p[1].clamp(lo[1], hi[1])]
-    };
-    for _ in 0..400 {
-        let mut moved = false;
-        for i in 0..n {
-            for j in i + 1..n {
-                let d = [x[j][0] - x[i][0], x[j][1] - x[i][1]];
-                let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
-                if l >= s - 1e-9 {
-                    continue;
-                }
-                let dir = if l > 1e-9 {
-                    [d[0] / l, d[1] / l]
-                } else {
-                    // Coincident: a fixed direction per pair.
-                    let a = (i * 7 + j * 13) as f64;
-                    [a.cos(), a.sin()]
-                };
-                let push = 0.5 * (s - l) + 1e-6;
-                let (xi, xj) = (x[i], x[j]);
-                x[i] = hold(i, [xi[0] - dir[0] * push, xi[1] - dir[1] * push]);
-                x[j] = hold(j, [xj[0] + dir[0] * push, xj[1] + dir[1] * push]);
-                moved = true;
-            }
-        }
-        if !moved {
-            break;
-        }
-    }
-    let mut overlaps = 0;
-    for i in 0..n {
-        for j in i + 1..n {
-            let l = ((x[j][0] - x[i][0]).powi(2) + (x[j][1] - x[i][1]).powi(2)).sqrt();
-            if l < s - 1e-3 {
-                overlaps += 1;
-            }
-        }
-    }
-    let placements = (0..n)
-        .map(|k| {
-            let shift = ((x[k][0] - truth[k][0]).powi(2) + (x[k][1] - truth[k][1]).powi(2)).sqrt();
-            MarkerPlacement {
-                true_px: points[k],
-                placed_px: [x[k][0] as f32, x[k][1] as f32],
-                shift_px: shift as f32,
-                pulled_inside: home[k] != truth[k],
-            }
-        })
-        .collect();
-    (placements, overlaps)
-}
-
 /// The camera at `azimuth` with its crop (module notes, "Crop").
 fn framed(
     pieces: &[TownPiece<'_>],
@@ -576,7 +693,7 @@ fn framed(
     quarter: u8,
     options: &TownMapOptions,
 ) -> Option<TownTransform> {
-    let (right, down, forward) = TownTransform::camera(azimuth, options.pitch_deg);
+    let (right, down, _) = TownTransform::camera(azimuth, options.pitch_deg);
     let mut b = [
         f64::INFINITY,
         f64::INFINITY,
@@ -608,6 +725,14 @@ fn framed(
             }
         }
     }
+    fit(b, azimuth, quarter, options)
+}
+
+/// The camera at `azimuth` whose crop fits view bounds `b` (`right · p`,
+/// `down · p` minima and maxima, source units) to the window less the
+/// margin, centred.
+fn fit(b: [f64; 4], azimuth: f64, quarter: u8, options: &TownMapOptions) -> Option<TownTransform> {
+    let (right, down, forward) = TownTransform::camera(azimuth, options.pitch_deg);
     let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
     if !(bw.is_finite() && bh.is_finite()) {
         return None;
@@ -637,6 +762,241 @@ fn framed(
             f64::from(options.height) / 2.0 - k * centre[1],
         ],
     })
+}
+
+/// What the framing passes of one camera turn found.
+struct Framing {
+    transform: TownTransform,
+    /// Per piece: the town's architecture.
+    architecture: Vec<bool>,
+    passes: usize,
+}
+
+/// The framing passes of one camera turn (module notes, "Crop"): `scene`
+/// holds `land_instances` land instances, then the pieces. `None` when no
+/// part of the architecture is the town.
+#[allow(clippy::too_many_arguments)]
+fn frame_by_architecture(
+    scene: &Scene<'_>,
+    land_instances: usize,
+    pieces: usize,
+    region_points: &[[f32; 3]],
+    anchors: &[[f32; 3]],
+    azimuth: f64,
+    quarter: u8,
+    options: &TownMapOptions,
+) -> Result<Option<Framing>, SliceError> {
+    let (right, down, forward) = TownTransform::camera(azimuth, options.pitch_deg);
+    let view = |p: [f32; 3]| -> [f64; 2] {
+        let p = p.map(f64::from);
+        [
+            right[0] * p[0] + right[1] * p[1] + right[2] * p[2],
+            down[0] * p[0] + down[1] * p[1] + down[2] * p[2],
+        ]
+    };
+    let mut b0 = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for &p in region_points.iter().chain(anchors) {
+        let v = view(p);
+        if v.iter().all(|c| c.is_finite()) {
+            b0 = [
+                b0[0].min(v[0]),
+                b0[1].min(v[1]),
+                b0[2].max(v[0]),
+                b0[3].max(v[1]),
+            ];
+        }
+    }
+    if !b0[0].is_finite() || pieces == 0 {
+        return Ok(None);
+    }
+    let side = (b0[2] - b0[0]).max(b0[3] - b0[1]).max(1.0);
+    let m = f64::from(options.margin_px);
+    // The final scale the region alone would give: converts final pixels
+    // to the framing pass's.
+    let k_final = ((f64::from(options.width) - 2.0 * m) / (b0[2] - b0[0]).max(1.0))
+        .min((f64::from(options.height) - 2.0 * m) / (b0[3] - b0[1]).max(1.0));
+    let (w1, h1) = (
+        (options.width * FRAME_PASS_SCALE) as usize,
+        (options.height * FRAME_PASS_SCALE) as usize,
+    );
+    let calibration = Calibration {
+        supersample: 1,
+        alpha_threshold: 0.5,
+        ..Calibration::default()
+    };
+    let mut grow = FRAME_SEARCH_SHARE;
+    for round in 0..FRAME_SEARCH_ROUNDS {
+        let passes = round + 1;
+        let g = grow * side;
+        let b = [b0[0] - g, b0[1] - g, b0[2] + g, b0[3] + g];
+        let k1 = (w1 as f64 / (b[2] - b[0])).min(h1 as f64 / (b[3] - b[1]));
+        let x0 = (k1 * b[0]).floor();
+        let y0 = (k1 * b[1]).floor();
+        let projection = Projection::orthographic(&calibration, right, down, forward, k1)?;
+        let mut renderer = CpuRenderer::with_projection(&calibration, projection)?;
+        let (out, ids) = renderer.render_with_ids(
+            scene,
+            Window::Rect {
+                x: x0 as i32,
+                y: y0 as i32,
+                width: w1 as u32,
+                height: h1 as u32,
+            },
+        )?;
+        let piece_of = |i: usize| -> Option<usize> {
+            let id = ids[i];
+            (out.rgba[i * 4 + 3] != 0 && id != NO_INSTANCE && id as usize >= land_instances)
+                .then(|| id as usize - land_instances)
+                .filter(|&k| k < pieces)
+        };
+        let arch: Vec<bool> = (0..w1 * h1).map(|i| piece_of(i).is_some()).collect();
+        let to_pass = k1 / k_final.max(1e-12);
+        let closed = footprint::close(&arch, w1, h1, FOOTPRINT_CLOSE_PX * to_pass as f32);
+        let (label, parts) = footprint::components(&closed, w1, h1);
+        let poly: Vec<[f32; 2]> = region_points
+            .iter()
+            .map(|&p| {
+                let v = view(p);
+                [(k1 * v[0] - x0) as f32, (k1 * v[1] - y0) as f32]
+            })
+            .collect();
+        let poly_box = poly.iter().fold(
+            [
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+            ],
+            |b, p| {
+                [
+                    b[0].min(p[0]),
+                    b[1].min(p[1]),
+                    b[2].max(p[0]),
+                    b[3].max(p[1]),
+                ]
+            },
+        );
+        let over_region = |q: [f32; 2]| {
+            if poly.len() >= 3 {
+                inside_polygon(&poly, q)
+            } else {
+                q[0] >= poly_box[0]
+                    && q[0] <= poly_box[2]
+                    && q[1] >= poly_box[1]
+                    && q[1] <= poly_box[3]
+            }
+        };
+        let n = parts as usize + 1;
+        let (mut total, mut inside) = (vec![0usize; n], vec![0usize; n]);
+        let mut edge = vec![false; n];
+        for i in 0..w1 * h1 {
+            let l = label[i] as usize;
+            if l == 0 {
+                continue;
+            }
+            let (x, y) = (i % w1, i / w1);
+            if x == 0 || y == 0 || x + 1 == w1 || y + 1 == h1 {
+                edge[l] = true;
+            }
+            if arch[i] {
+                total[l] += 1;
+                if over_region([x as f32 + 0.5, y as f32 + 0.5]) {
+                    inside[l] += 1;
+                }
+            }
+        }
+        let town_like =
+            |l: usize| total[l] > 0 && inside[l] as f32 >= FRAME_MIN_INSIDE_SHARE * total[l] as f32;
+        let largest = (1..n)
+            .filter(|&l| town_like(l))
+            .map(|l| total[l])
+            .max()
+            .unwrap_or(0);
+        let mut kept = vec![false; n];
+        for l in 1..n {
+            kept[l] = town_like(l) && total[l] as f32 >= FRAME_MIN_PART_SHARE * largest as f32;
+        }
+        // The part nearest each anchor, within reach.
+        let reach = f64::from(FRAME_ANCHOR_REACH_PX) * to_pass;
+        for &a in anchors {
+            let v = view(a);
+            let (ax, ay) = (k1 * v[0] - x0, k1 * v[1] - y0);
+            if !(ax.is_finite() && ay.is_finite()) {
+                continue;
+            }
+            let mut best: Option<(f64, usize)> = None;
+            let lo_x = (ax - reach).floor().max(0.0) as usize;
+            let lo_y = (ay - reach).floor().max(0.0) as usize;
+            let hi_x = ((ax + reach).ceil().max(0.0) as usize).min(w1);
+            let hi_y = ((ay + reach).ceil().max(0.0) as usize).min(h1);
+            for y in lo_y..hi_y {
+                for x in lo_x..hi_x {
+                    let l = label[y * w1 + x] as usize;
+                    if l == 0 {
+                        continue;
+                    }
+                    let d = (x as f64 + 0.5 - ax).hypot(y as f64 + 0.5 - ay);
+                    if d <= reach && best.is_none_or(|(bd, bl)| d < bd || (d == bd && l < bl)) {
+                        best = Some((d, l));
+                    }
+                }
+            }
+            if let Some((_, l)) = best {
+                kept[l] = true;
+            }
+        }
+        if !kept.iter().any(|&k| k) {
+            return Ok(None);
+        }
+        if round + 1 < FRAME_SEARCH_ROUNDS && (1..n).any(|l| kept[l] && edge[l]) {
+            grow *= 2.0;
+            continue;
+        }
+        let mut vb = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let mut architecture = vec![false; pieces];
+        for i in 0..w1 * h1 {
+            if !arch[i] || !kept[label[i] as usize] {
+                continue;
+            }
+            if let Some(k) = piece_of(i) {
+                architecture[k] = true;
+            }
+            let (x, y) = ((i % w1) as f64 + x0, (i / w1) as f64 + y0);
+            vb = [
+                vb[0].min(x / k1),
+                vb[1].min(y / k1),
+                vb[2].max((x + 1.0) / k1),
+                vb[3].max((y + 1.0) / k1),
+            ];
+        }
+        for &a in anchors {
+            let v = view(a);
+            if v.iter().all(|c| c.is_finite()) {
+                vb = [
+                    vb[0].min(v[0]),
+                    vb[1].min(v[1]),
+                    vb[2].max(v[0]),
+                    vb[3].max(v[1]),
+                ];
+            }
+        }
+        return Ok(fit(vb, azimuth, quarter, options).map(|transform| Framing {
+            transform,
+            architecture,
+            passes,
+        }));
+    }
+    Ok(None)
 }
 
 /// Renders the town map (module notes).
@@ -731,37 +1091,6 @@ pub fn render_town_map(
         .map(|p| [p[0], p[1], ground_at(p[0], p[1])])
         .collect();
 
-    // The camera: the gameplay orientation, and the quarter turn.
-    let base = GAMEPLAY_UP_AZIMUTH_DEG - options.world_yaw_deg;
-    let straight = framed(
-        input.pieces,
-        &region_points,
-        bbox,
-        &ground_at,
-        base,
-        0,
-        options,
-    )
-    .ok_or_else(|| SliceError::Config("town map region has no extent".into()))?;
-    let mut scale_by_turn = [straight.pixels_per_unit, 0.0];
-    let mut transform = straight;
-    if options.allow_quarter_turn
-        && let Some(turned) = framed(
-            input.pieces,
-            &region_points,
-            bbox,
-            &ground_at,
-            base + 90.0,
-            1,
-            options,
-        )
-    {
-        scale_by_turn[1] = turned.pixels_per_unit;
-        if turned.pixels_per_unit > transform.pixels_per_unit * QUARTER_TURN_GAIN {
-            transform = turned;
-        }
-    }
-
     // The scene: the land first, then the pieces.
     let mut instances: Vec<Instance<'_>> = Vec::new();
     let mut ids: Vec<u32> = Vec::new();
@@ -769,6 +1098,7 @@ pub fn render_town_map(
         instances.push(Instance::new(mesh, Instance::IDENTITY, input.textures));
         ids.push(LAND_STRUCTURE);
     }
+    let land_instances = instances.len();
     for piece in input.pieces {
         instances.push(
             Instance::new(piece.mesh, piece.transform, input.textures)
@@ -777,6 +1107,75 @@ pub fn render_town_map(
         );
         ids.push(piece.structure);
     }
+    // Anchor at the origin: screen = k · (right · p).
+    let scene = Scene {
+        anchor: [0.0, 0.0, 0.0],
+        instances,
+    };
+
+    // The camera: the gameplay orientation, and the quarter turn, each
+    // framed by the architecture footprint (else the region).
+    let anchors: Vec<[f32; 3]> = input
+        .entrances
+        .iter()
+        .map(|e| e.anchor)
+        .filter(|a| a.iter().all(|c| c.is_finite()))
+        .collect();
+    let base = GAMEPLAY_UP_AZIMUTH_DEG - options.world_yaw_deg;
+    let mut frame_passes = 0usize;
+    let mut candidates: Vec<(TownTransform, Option<Vec<bool>>)> = Vec::new();
+    for (azimuth, quarter) in [(base, 0u8), (base + 90.0, 1)] {
+        if quarter == 1 && !options.allow_quarter_turn {
+            break;
+        }
+        let by_architecture = if options.frame_architecture {
+            frame_by_architecture(
+                &scene,
+                land_instances,
+                input.pieces.len(),
+                &region_points,
+                &anchors,
+                azimuth,
+                quarter,
+                options,
+            )?
+        } else {
+            None
+        };
+        if let Some(found) = by_architecture {
+            frame_passes += found.passes;
+            candidates.push((found.transform, Some(found.architecture)));
+        } else if let Some(t) = framed(
+            input.pieces,
+            &region_points,
+            bbox,
+            &ground_at,
+            azimuth,
+            quarter,
+            options,
+        ) {
+            candidates.push((t, None));
+        } else if quarter == 0 {
+            return Err(SliceError::Config("town map region has no extent".into()));
+        }
+    }
+    let mut scale_by_turn = [0.0; 2];
+    for (t, _) in &candidates {
+        scale_by_turn[usize::from(t.quarter_turn)] = t.pixels_per_unit;
+    }
+    let mut chosen = 0;
+    if candidates.len() > 1
+        && candidates[1].0.pixels_per_unit > candidates[0].0.pixels_per_unit * QUARTER_TURN_GAIN
+    {
+        chosen = 1;
+    }
+    let (mut transform, architecture) = candidates.swap_remove(chosen);
+    let framed_by_architecture = architecture.is_some();
+    // Without a footprint framing every piece counts as architecture.
+    let architecture = architecture.unwrap_or_else(|| vec![true; input.pieces.len()]);
+    let arch_instance: Vec<bool> = (0..scene.instances.len())
+        .map(|i| i >= land_instances && architecture[i - land_instances])
+        .collect();
     let f = options.supersample;
     let (w, h) = (options.width as usize, options.height as usize);
     let (bw, bh) = (w * f as usize, h * f as usize);
@@ -808,12 +1207,7 @@ pub fn render_town_map(
     };
     let projection = Projection::orthographic(&calibration, right, down, transform.forward, k)?;
     let mut renderer = CpuRenderer::with_projection(&calibration, projection.clone())?;
-    // Anchor at the origin: screen = k · (right · p), so the window's
-    // corner is at -offset · f.
-    let scene = Scene {
-        anchor: [0.0, 0.0, 0.0],
-        instances,
-    };
+    // The window's corner is at -offset · f.
     let x0 = (-transform.offset[0] * f64::from(f)).round();
     let y0 = (-transform.offset[1] * f64::from(f)).round();
     // The render works in whole pixels: put the exact offset back.
@@ -831,8 +1225,24 @@ pub fn render_town_map(
         skipped_triangles: output.skipped_triangles,
         scale_by_turn,
         missing_textures: output.missing_textures.clone(),
+        framed_by_architecture,
+        frame_passes,
+        architecture_pieces: if framed_by_architecture {
+            architecture.iter().filter(|a| **a).count()
+        } else {
+            0
+        },
         ..TownMapStats::default()
     };
+    let arch_sample: Vec<bool> = sample_ids
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| {
+            output.rgba[i * 4 + 3] != 0
+                && id != NO_INSTANCE
+                && arch_instance.get(id as usize).copied().unwrap_or(false)
+        })
+        .collect();
     let structure_of = |i: u32| -> u32 {
         if i == NO_INSTANCE {
             NO_INSTANCE
@@ -915,10 +1325,12 @@ pub fn render_town_map(
     let mut owner: Vec<u32> = vec![NO_INSTANCE; w * h];
     let mut height_px: Vec<f32> = vec![f32::NEG_INFINITY; w * h];
     let mut point_px: Vec<Option<[f32; 3]>> = vec![None; w * h];
+    let mut arch_px: Vec<bool> = vec![false; w * h];
     for y in 0..h {
         for x in 0..w {
             let mut sum = [0.0f32; 3];
             let mut n = 0usize;
+            let mut arch_n = 0usize;
             let mut votes: BTreeMap<u32, usize> = BTreeMap::new();
             let mut best: Option<(f32, [f32; 3])> = None;
             for sy in 0..fu {
@@ -928,6 +1340,7 @@ pub fn render_town_map(
                         continue;
                     }
                     n += 1;
+                    arch_n += usize::from(arch_sample[i]);
                     for k in 0..3 {
                         sum[k] += rgb[i][k];
                     }
@@ -945,6 +1358,7 @@ pub fn render_town_map(
             }
             colour[at] = sum.map(|v| v / n as f32);
             coverage[at] = n as f32 / (fu * fu) as f32;
+            arch_px[at] = 2 * arch_n >= fu * fu;
             owner[at] = votes
                 .iter()
                 .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
@@ -956,9 +1370,40 @@ pub fn render_town_map(
         }
     }
 
-    // Levels and saturation over the covered pixels.
+    // The footprint (module notes, "Terrain mask") and how much of each
+    // pixel stays: 1 on the footprint and near it, 0 far from it.
+    let footprint = footprint::fill_holes(
+        &footprint::close(&arch_px, w, h, FOOTPRINT_PERIMETER_CLOSE_PX),
+        w,
+        h,
+    );
+    stats.footprint_pixels = footprint.iter().filter(|f| **f).count();
+    let keep: Vec<f32> = if options.mask_terrain && stats.footprint_pixels > 0 {
+        let d2 = footprint::squared_distance(&footprint, w, h);
+        let (k0, span) = (options.terrain_keep_px, options.terrain_fade_px);
+        (0..w * h)
+            .map(|i| {
+                if arch_px[i] {
+                    return 1.0;
+                }
+                let d = d2[i].sqrt();
+                if d <= k0 {
+                    1.0
+                } else if span <= 0.0 || d >= k0 + span {
+                    0.0
+                } else {
+                    let t = (d - k0) / span;
+                    1.0 - t * t * (3.0 - 2.0 * t)
+                }
+            })
+            .collect()
+    } else {
+        vec![1.0; w * h]
+    };
+
+    // Levels and saturation over the covered pixels that stay.
     let mut lumas: Vec<f32> = (0..w * h)
-        .filter(|&i| coverage[i] >= 0.5)
+        .filter(|&i| coverage[i] >= 0.5 && keep[i] >= 0.5)
         .map(|i| luma(colour[i]))
         .collect();
     lumas.sort_by(f32::total_cmp);
@@ -989,9 +1434,16 @@ pub fn render_town_map(
         for ch in &mut c {
             *ch = (l2 + (*ch - l2) * options.saturation).clamp(0.0, 1.0);
         }
-        // Blend partial pixels towards the background.
-        let a = coverage[i].min(1.0);
+        // Blend partial pixels, and the terrain beyond the footprint,
+        // towards the background.
+        let a = coverage[i].min(1.0) * keep[i];
         colour[i] = [0, 1, 2].map(|k| background[k] + (c[k] - background[k]) * a);
+        if coverage[i] > 0.0 && keep[i] < 1.0 {
+            stats.faded_pixels += 1;
+            if keep[i] <= 0.0 {
+                stats.background_pixels += 1;
+            }
+        }
         if coverage[i] >= 0.5 {
             stats.covered_pixels += 1;
             if owner[i] != LAND_STRUCTURE && owner[i] != NO_INSTANCE {
@@ -1031,7 +1483,7 @@ pub fn render_town_map(
         for y in 0..h {
             for x in 0..w {
                 let at = y * w + x;
-                if coverage[at] < 0.5 {
+                if coverage[at] < 0.5 || keep[at] < 0.5 {
                     continue;
                 }
                 let here = height_px[at];
@@ -1063,13 +1515,27 @@ pub fn render_town_map(
         }
     }
 
-    // Entrance outlines.
+    // Entrance outlines: who owns each entrance (module notes, "Who is
+    // outlined").
+    let landmarks = Landmarks::new(input.pieces, &owner, &footprint, w, h);
     let mut outlines = Vec::new();
     for (e, entrance) in input.entrances.iter().enumerate() {
+        let owners: Option<BTreeSet<u32>> = match &entrance.outline {
+            EntranceOutline::Structures(list) => {
+                Some(landmarks.keep(list.iter().copied(), &mut stats.outline_drops))
+            }
+            EntranceOutline::Owner => {
+                Some(landmarks.owners(entrance.anchor, &mut stats.outline_drops))
+            }
+            _ => None,
+        };
         let inside: Vec<bool> = match &entrance.outline {
             EntranceOutline::None => continue,
-            EntranceOutline::Structures(list) => {
-                let set: std::collections::BTreeSet<u32> = list.iter().copied().collect();
+            EntranceOutline::Structures(_) | EntranceOutline::Owner => {
+                let set = owners.clone().unwrap_or_default();
+                if set.is_empty() {
+                    continue;
+                }
                 let mut m = vec![false; w * h];
                 for y in 0..h {
                     for x in 0..w {
@@ -1131,6 +1597,7 @@ pub fn render_town_map(
             structure_pixels,
             inner_pixels: inner,
             outer_pixels: outer,
+            structures: owners.map(|o| o.into_iter().collect()).unwrap_or_default(),
         });
     }
     const LIGHT: [f32; 3] = [0.93, 0.88, 0.66];
@@ -1169,14 +1636,56 @@ pub fn render_town_map(
     }
     stats.distinct_indexes = used.iter().filter(|u| **u).count();
 
-    // Markers.
+    // Markers, spread along the footprint's long axis where they stack.
     let anchors: Vec<[f32; 2]> = input
         .entrances
         .iter()
         .map(|e| transform.project(e.anchor))
         .collect();
-    let (markers, overlaps) = place_markers(
+    let inset = f64::from(options.marker_inset_px);
+    let outside: Vec<bool> = footprint.iter().map(|f| !f).collect();
+    let to_outside = footprint::squared_distance(&outside, w, h);
+    let edge: Vec<bool> = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            footprint[i]
+                && ((x > 0 && outside[i - 1])
+                    || (x + 1 < w && outside[i + 1])
+                    || (y > 0 && outside[i - w])
+                    || (y + 1 < h && outside[i + w]))
+        })
+        .collect();
+    let axes: Vec<[f32; 2]> = anchors
+        .iter()
+        .map(|p| {
+            let home = [
+                f64::from(p[0]).clamp(inset, (w as f64 - inset).max(inset)) as f32,
+                f64::from(p[1]).clamp(inset, (h as f64 - inset).max(inset)) as f32,
+            ];
+            let at = (home[1] as usize).min(h - 1) * w + (home[0] as usize).min(w - 1);
+            let d = to_outside[at].sqrt();
+            let radius =
+                (MARKER_AXIS_REACH * d).clamp(MARKER_AXIS_MIN_RADIUS_PX, MARKER_AXIS_RADIUS_PX);
+            landmarks
+                .under(
+                    &owner,
+                    w,
+                    h,
+                    home,
+                    MARKER_STRUCTURE_RADIUS_PX,
+                    MARKER_STRUCTURE_MIN_PIXELS,
+                )
+                .filter(|(_, ratio)| *ratio >= MARKER_AXIS_MIN_ELONGATION)
+                .or_else(|| {
+                    footprint::principal_axis(&edge, w, h, home, radius)
+                        .filter(|(_, ratio)| *ratio >= MARKER_AXIS_MIN_ELONGATION)
+                })
+                .map_or([1.0, 0.0], |(axis, _)| axis)
+        })
+        .collect();
+    let (markers, overlaps) = place_markers_along(
         &anchors,
+        &axes,
         options.width,
         options.height,
         options.marker_spacing_px,
@@ -1194,6 +1703,7 @@ pub fn render_town_map(
         outlines,
         markers,
         stats,
+        footprint,
     })
 }
 

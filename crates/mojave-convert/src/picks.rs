@@ -213,6 +213,32 @@ pub fn picks(
                 blocked[h as usize] = true;
             }
         }
+        // The exit grids and the hexes next to them: a walk keeps off them
+        // where it can (stepping on a grid leaves the map; the engine's own
+        // path between two waypoints may cut a corner across one beside
+        // the way).
+        let mut grids = vec![false; 40_000];
+        let mut near_grids = vec![false; 40_000];
+        for o in objects {
+            let Some(h) = o.hex.filter(|h| (0..40_000).contains(h)) else {
+                continue;
+            };
+            if matches!(
+                &o.state,
+                vault_formats::map::ObjectState::Other {
+                    detail: vault_formats::map::ObjectDetail::ExitGrid { .. },
+                    ..
+                }
+            ) {
+                grids[h as usize] = true;
+                near_grids[h as usize] = true;
+                for d in 0..6 {
+                    if let Ok(Some(m)) = HexGrid::neighbor(h, d) {
+                        near_grids[m as usize] = true;
+                    }
+                }
+            }
+        }
         let mut comp = vec![u32::MAX; 40_000];
         let mut sizes: Vec<u32> = Vec::new();
         for start in 0..40_000usize {
@@ -366,7 +392,20 @@ pub fn picks(
             // hex: every sixth hex of the shortest open way, and its end.
             let route = from
                 .filter(|h| (0..40_000).contains(h) && !stand.is_empty())
-                .and_then(|start| route_to(&blocked, start, &stand));
+                .and_then(|start| {
+                    let with = |avoid: &[bool]| {
+                        let b: Vec<bool> = blocked
+                            .iter()
+                            .zip(avoid)
+                            .enumerate()
+                            .map(|(i, (b, a))| *b || (*a && i as i32 != start))
+                            .collect();
+                        route_to(&b, start, &stand)
+                    };
+                    with(&near_grids)
+                        .or_else(|| with(&grids))
+                        .or_else(|| route_to(&blocked, start, &stand))
+                });
             if json {
                 let click = best.map_or("null".to_owned(), |(_, p)| format!("[{},{}]", p[0], p[1]));
                 let stand: Vec<String> = stand.iter().map(ToString::to_string).collect();

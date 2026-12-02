@@ -1,0 +1,60 @@
+{
+  "layer": "out/hub-v1.1/ab/megaton-relocate",
+  "map": "megaton",
+  "preset": "enhanced",
+  "surface": [
+    1280,
+    720
+  ],
+  "wide_map_clicks": true,
+  "enhanced": {
+    "viewport_mode": "unlocked_widescreen",
+    "default_zoom": 0.75,
+    "smooth_camera": false,
+    "roof_peek": "cursor_xray",
+    "ui_scale": null,
+    "camera_follow": "off"
+  },
+  "steps": [
+    {
+      "name": "new game: Megaton, at the gate (widescreen)",
+      "do": "new_game",
+      "wait": 300,
+      "frame": "w1-spawn"
+    },
+    {
+      "do": "on_map",
+      "map": "megaton",
+      "hex": "start",
+      "wait": 0
+    },
+    {
+      "name": "by the bomb (camera)",
+      "do": "teleport",
+      "wait": 60,
+      "frame": "w3-bomb",
+      "near": "fallout3.esm:014bc8"
+    },
+    {
+      "name": "by the clinic door (camera)",
+      "do": "teleport",
+      "wait": 60,
+      "frame": "w4-clinic",
+      "near": "fallout3.esm:003a26"
+    },
+    {
+      "name": "Stockholm on the ground (camera)",
+      "do": "teleport",
+      "wait": 60,
+      "frame": "w5-stockholm",
+      "near": "fallout3.esm:01942f"
+    },
+    {
+      "name": "pipe 02 on the ground (camera)",
+      "do": "teleport",
+      "wait": 60,
+      "frame": "w6-pipe02",
+      "near": "editor:MegatonLeakingPipe02REF"
+    }
+  ]
+}

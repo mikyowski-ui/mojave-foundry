@@ -108,7 +108,7 @@
 #   FO3_DIR    a Fallout 3 install (required, except with --dry-run)
 #   F2_DIR     a Fallout 2 install (required)
 #   TB_ENGINE  a vault-platform executable that draws backdrops (the Wave 2A
-#              engine); default target/engine-wave2a5/target/release/vault-platform.
+#              engine); default target/engine-wave2b1/target/release/vault-platform.
 #              gate.env's ENGINE is NOT used: it may name an older engine
 #   AB_BIN     the mojave-convert to use (default target/debug/mojave-convert)
 set -euo pipefail
@@ -189,7 +189,7 @@ fi
 AB_BIN=$(abs "${AB_BIN:-target/debug/mojave-convert}")
 out_root=$(abs "$out_root")
 before_root=$(abs "$before_root")
-ENGINE=$(abs "${engine_arg:-${TB_ENGINE:-target/engine-wave2a5/target/release/vault-platform}}")
+ENGINE=$(abs "${engine_arg:-${TB_ENGINE:-target/engine-wave2b1/target/release/vault-platform}}")
 
 if [ "$dry" = 0 ]; then
     [ -n "${FO3_DIR:-}" ] || { echo "error: FO3_DIR is not set: put a FO3_DIR=<Fallout 3 install> line in gate.env (git-ignored) or export it" >&2; exit 1; }

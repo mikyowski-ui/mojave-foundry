@@ -48,8 +48,8 @@ pub use calibration::Calibration;
 pub use cpu::{CpuRenderer, NO_INSTANCE};
 pub use error::RenderError;
 pub use exit_mark::{
-    EXIT_BORDER_ALPHA, EXIT_BORDER_PX, EXIT_EDGE_ALPHA, EXIT_FILL, EXIT_FILL_ALPHA, EXIT_LINE,
-    ExitKind, ExitMark, ExitPixel, ExitStamp,
+    EXIT_BORDER_ALPHA, EXIT_BORDER_PX, EXIT_EDGE_ALPHA, EXIT_FILL, EXIT_FILL_ALPHA, EXIT_HALO,
+    EXIT_HALO_PX, EXIT_LINE, EXIT_MIN_RIM_CONTRAST, ExitKind, ExitMark, ExitPixel, ExitStamp,
 };
 pub use floor_reference::{FloorReference, FloorReferenceOptions, MAX_REFERENCE_NODES};
 pub use floorplate::{Floorplate, FloorplateEffect, FloorplateShade, KERNEL_SPACINGS};

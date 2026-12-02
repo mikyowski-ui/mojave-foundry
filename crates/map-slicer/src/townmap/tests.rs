@@ -182,8 +182,10 @@ fn projected_points_land_on_their_own_structure() {
 #[test]
 fn a_long_region_across_the_view_turns_a_quarter() {
     let town = Town::standard();
+    // The region rule (the architecture footprint off).
     let options = TownMapOptions {
         world_yaw_deg: 0.0,
+        frame_architecture: false,
         ..small()
     };
     // Long across the gameplay view (along its screen's right): framed as
@@ -211,6 +213,7 @@ fn a_long_region_across_the_view_turns_a_quarter() {
         &[],
         &TownMapOptions {
             world_yaw_deg: 90.0,
+            frame_architecture: false,
             ..small()
         },
     );
@@ -218,34 +221,6 @@ fn a_long_region_across_the_view_turns_a_quarter() {
         (turned.transform.azimuth_deg - (GAMEPLAY_UP_AZIMUTH_DEG - 90.0).rem_euclid(360.0)).abs()
             < 1e-9
     );
-}
-
-#[test]
-fn the_crop_fills_the_window() {
-    let town = Town::standard();
-    let options = small();
-    let map = town.render(&SQUARE, &[], &options);
-    let t = &map.transform;
-    // Every region corner and roof corner inside the region is within the
-    // window, and some reach the margin.
-    let mut lo = [f32::INFINITY; 2];
-    let mut hi = [f32::NEG_INFINITY; 2];
-    for p in SQUARE {
-        let q = t.project([p[0], p[1], 0.0]);
-        for k in 0..2 {
-            lo[k] = lo[k].min(q[k]);
-            hi[k] = hi[k].max(q[k]);
-        }
-    }
-    let m = options.margin_px as f32;
-    assert!(lo[0] >= m - 1.0 && lo[1] >= m - 1.0, "{lo:?}");
-    assert!(
-        hi[0] <= 150.0 - m + 1.0 && hi[1] <= 140.0 - m + 1.0,
-        "{hi:?}"
-    );
-    let filled =
-        (hi[0] - lo[0]) / (150.0 - 2.0 * m) >= 0.97 || (hi[1] - lo[1]) / (140.0 - 2.0 * m) >= 0.97;
-    assert!(filled, "{lo:?} {hi:?}");
 }
 
 #[test]
@@ -336,4 +311,429 @@ fn bad_options_are_refused() {
         ..input
     };
     assert!(render_town_map(&empty, &palette(), &small()).is_err());
+}
+
+/// Meshes placed by translation and turn: `(mesh, [x, y], yaw degrees
+/// anticlockwise, structure)`.
+struct Placed {
+    meshes: Vec<StaticMesh>,
+    at: Vec<(usize, [f32; 2], f32, u32)>,
+    land: LandRaster,
+}
+
+impl Placed {
+    fn pieces(&self) -> Vec<TownPiece<'_>> {
+        self.at
+            .iter()
+            .map(|&(m, [x, y], yaw, structure)| {
+                let (s, c) = yaw.to_radians().sin_cos();
+                TownPiece {
+                    mesh: &self.meshes[m],
+                    transform: [[c, -s, 0.0, x], [s, c, 0.0, y], [0.0, 0.0, 1.0, 0.0]],
+                    structure,
+                    two_sided: true,
+                    alpha_cutoff: None,
+                }
+            })
+            .collect()
+    }
+
+    fn render(
+        &self,
+        region: &[[f32; 2]],
+        entrances: &[TownEntrance],
+        options: &TownMapOptions,
+    ) -> TownMap {
+        let pieces = self.pieces();
+        render_town_map(
+            &TownMapInput {
+                pieces: &pieces,
+                land: Some(&self.land),
+                region,
+                entrances,
+                textures: &NoTextures,
+            },
+            &palette(),
+            options,
+        )
+        .expect("town map")
+    }
+
+    /// Every placed corner of the pieces of `structures`.
+    fn corners(&self, structures: &[u32]) -> Vec<[f32; 3]> {
+        let pieces = self.pieces();
+        pieces
+            .iter()
+            .filter(|p| structures.contains(&p.structure))
+            .flat_map(|p| {
+                p.mesh.primitives[0]
+                    .positions
+                    .iter()
+                    .map(|&v| place(&p.transform, v))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+}
+
+/// A walled town: a square ring of eight wall segments (two meshes, each
+/// placed four times: generic) round a plaza of land, with a house (1) and
+/// a unique long wall piece (2) lying along the outside of the east wall.
+/// Structures: house 1, long wall 2, segments 10 to 17.
+fn walled() -> Placed {
+    let wall_ns = cuboid(
+        [-400.0, -20.0, 0.0],
+        [400.0, 20.0, 200.0],
+        [0.45, 0.4, 0.35],
+    );
+    let wall_ew = cuboid(
+        [-20.0, -400.0, 0.0],
+        [20.0, 400.0, 200.0],
+        [0.45, 0.4, 0.35],
+    );
+    let house = cuboid(
+        [-150.0, -150.0, 0.0],
+        [150.0, 150.0, 260.0],
+        [0.6, 0.45, 0.3],
+    );
+    let long = cuboid(
+        [-15.0, -700.0, 0.0],
+        [15.0, 700.0, 240.0],
+        [0.35, 0.35, 0.4],
+    );
+    let mut at = vec![(2, [250.0, 150.0], 0.0, 1), (3, [835.0, 0.0], 0.0, 2)];
+    let mut id = 10;
+    for y in [780.0, -780.0] {
+        for x in [-400.0, 400.0] {
+            at.push((0, [x, y], 0.0, id));
+            id += 1;
+        }
+    }
+    for x in [780.0, -780.0] {
+        for y in [-400.0, 400.0] {
+            at.push((1, [x, y], 0.0, id));
+            id += 1;
+        }
+    }
+    Placed {
+        meshes: vec![wall_ns, wall_ew, house, long],
+        at,
+        land: land(4000.0),
+    }
+}
+
+const PLAZA: [[f32; 2]; 4] = [
+    [-860.0, -860.0],
+    [860.0, -860.0],
+    [860.0, 860.0],
+    [-860.0, 860.0],
+];
+
+fn rgb_of(index: u8) -> [i32; 3] {
+    static RGB: std::sync::OnceLock<Vec<[u8; 4]>> = std::sync::OnceLock::new();
+    let rgb = RGB.get_or_init(|| {
+        vault_formats::Palette::parse(&quantize::fixture::synthetic_palette())
+            .unwrap()
+            .rgba8()
+            .to_vec()
+    });
+    let c = rgb[index as usize];
+    [i32::from(c[0]), i32::from(c[1]), i32::from(c[2])]
+}
+
+#[test]
+fn terrain_beyond_the_footprint_ends_in_the_background_and_inside_stays() {
+    let town = walled();
+    let options = TownMapOptions {
+        width: 160,
+        height: 150,
+        ..small()
+    };
+    let map = town.render(&PLAZA, &[], &options);
+    let plain = town.render(
+        &PLAZA,
+        &[],
+        &TownMapOptions {
+            mask_terrain: false,
+            ..options.clone()
+        },
+    );
+    let (w, h) = (map.width as usize, map.height as usize);
+    let d2 = footprint::squared_distance(&map.footprint, w, h);
+    let bg = options.background_rgb.map(i32::from);
+    let off = |c: [i32; 3]| (0..3).map(|k| (c[k] - bg[k]).abs()).max().unwrap();
+    let far = options.terrain_keep_px + options.terrain_fade_px;
+    let (mut faded, mut was_land) = (0, 0);
+    for i in 0..w * h {
+        if d2[i].sqrt() > far + 1.0 {
+            // Beyond the falloff: the background, though the plain render
+            // shows land there.
+            assert!(off(rgb_of(map.indexed[i])) <= 24, "pixel {i}");
+            faded += 1;
+            was_land += usize::from(off(rgb_of(plain.indexed[i])) > 40);
+        }
+    }
+    assert!(faded > 500 && was_land * 2 > faded, "{faded} {was_land}");
+    assert!(
+        map.stats.background_pixels > 0 && map.stats.faded_pixels >= map.stats.background_pixels
+    );
+    // The plaza inside the ring is the footprint (a hole filled) and keeps
+    // its land: the ground point between the house and the west wall.
+    let p = map.transform.project([-350.0, -300.0, 0.0]);
+    let at = p[1] as usize * w + p[0] as usize;
+    assert!(map.footprint[at]);
+    assert!(
+        off(rgb_of(map.indexed[at])) > 40,
+        "{:?}",
+        rgb_of(map.indexed[at])
+    );
+    // Land just outside the wall, within the keep distance, stays too.
+    let edge = (0..w * h)
+        .filter(|&i| !map.footprint[i] && d2[i].sqrt() <= options.terrain_keep_px - 0.5)
+        .filter(|&i| off(rgb_of(plain.indexed[i])) > 40)
+        .collect::<Vec<_>>();
+    assert!(!edge.is_empty());
+    let kept = edge
+        .iter()
+        .filter(|&&i| off(rgb_of(map.indexed[i])) > 40)
+        .count();
+    assert!(kept * 10 >= edge.len() * 8, "{kept} of {}", edge.len());
+}
+
+#[test]
+fn only_the_structure_owning_the_entrance_is_outlined_never_a_wall() {
+    let town = walled();
+    let door = [250.0, 0.0, 100.0];
+    // The caller's list holds generic wall segments, the unique long
+    // perimeter wall and the house: only the house is outlined.
+    let map = town.render(
+        &PLAZA,
+        &[
+            TownEntrance {
+                anchor: door,
+                outline: EntranceOutline::Structures(vec![1, 2, 12, 13, 16]),
+            },
+            TownEntrance {
+                anchor: [835.0, 0.0, 100.0],
+                outline: EntranceOutline::Structures(vec![2, 14, 15]),
+            },
+            TownEntrance {
+                anchor: door,
+                outline: EntranceOutline::Owner,
+            },
+        ],
+        &small(),
+    );
+    assert_eq!(map.outlines.len(), 2, "{:?}", map.stats.outline_drops);
+    assert_eq!(map.outlines[0].entrance, 0);
+    assert_eq!(map.outlines[0].structures, vec![1]);
+    // The owner rule finds the house by itself.
+    assert_eq!(map.outlines[1].entrance, 2);
+    assert_eq!(map.outlines[1].structures, vec![1]);
+    assert_eq!(map.outlines[0].mask, map.outlines[1].mask);
+    let [generic, walls, _] = map.stats.outline_drops;
+    assert!(generic >= 5 && walls >= 2, "{:?}", map.stats.outline_drops);
+    // The house's ring is drawn, the wall's pixels are not ringed.
+    let o = &map.outlines[0];
+    assert!(o.inner_pixels > 0 && o.outer_pixels > 0);
+    let wall = map.transform.project([835.0, -500.0, 240.0]);
+    let at = wall[1] as usize * map.width as usize + wall[0] as usize;
+    assert_eq!(o.mask[at], 0);
+}
+
+/// A town of a tower and a shed with a detached bow (structure 2) lying
+/// wholly outside the region and holding an entrance, and a rock (3) far
+/// out that holds nothing.
+fn with_bow() -> Placed {
+    Placed {
+        meshes: vec![
+            cuboid(
+                [-500.0, -200.0, 0.0],
+                [-200.0, 100.0, 600.0],
+                [0.6, 0.5, 0.4],
+            ),
+            cuboid([200.0, 100.0, 0.0], [500.0, 300.0, 150.0], [0.4, 0.5, 0.6]),
+            cuboid(
+                [900.0, -650.0, 0.0],
+                [2600.0, -350.0, 140.0],
+                [0.5, 0.45, 0.4],
+            ),
+            cuboid(
+                [-2300.0, 1600.0, 0.0],
+                [-2100.0, 1800.0, 90.0],
+                [0.5, 0.5, 0.5],
+            ),
+        ],
+        at: vec![
+            (0, [0.0, 0.0], 0.0, 0),
+            (1, [0.0, 0.0], 0.0, 1),
+            (2, [0.0, 0.0], 0.0, 2),
+            (3, [0.0, 0.0], 0.0, 3),
+        ],
+        land: land(6000.0),
+    }
+}
+
+#[test]
+fn the_crop_holds_the_whole_footprint_fills_the_window_and_projects_exactly() {
+    let town = with_bow();
+    let options = TownMapOptions {
+        allow_quarter_turn: false,
+        ..small()
+    };
+    let bow_door = TownEntrance {
+        anchor: [2400.0, -500.0, 140.0],
+        outline: EntranceOutline::None,
+    };
+    let map = town.render(&SQUARE, std::slice::from_ref(&bow_door), &options);
+    let t = &map.transform;
+    assert!(map.stats.framed_by_architecture);
+    assert_eq!(map.stats.architecture_pieces, 3);
+    // Every corner of the tower, the shed and the bow is in the window,
+    // and the bounds fill it on one side.
+    let m = options.margin_px as f32;
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for p in town.corners(&[0, 1, 2]) {
+        let q = t.project(p);
+        for k in 0..2 {
+            lo[k] = lo[k].min(q[k]);
+            hi[k] = hi[k].max(q[k]);
+        }
+    }
+    let (w, h) = (options.width as f32, options.height as f32);
+    assert!(lo[0] >= m - 2.0 && lo[1] >= m - 2.0, "{lo:?}");
+    assert!(hi[0] <= w - m + 2.0 && hi[1] <= h - m + 2.0, "{hi:?}");
+    let fill = ((hi[0] - lo[0]) / (w - 2.0 * m)).max((hi[1] - lo[1]) / (h - 2.0 * m));
+    assert!(fill >= 0.95, "{fill} {lo:?} {hi:?}");
+    // The rock holds nothing and is not framed.
+    let rock = t.project([-2200.0, 1700.0, 45.0]);
+    assert!(
+        rock[0] < 0.0 || rock[1] < 0.0 || rock[0] > w || rock[1] > h,
+        "{rock:?}"
+    );
+    // The region's corners do not widen the frame: a far larger region
+    // frames the same town the same way.
+    let huge = [
+        [-1800.0, -1800.0],
+        [1800.0, -1800.0],
+        [1800.0, 1800.0],
+        [-1800.0, 1800.0],
+    ];
+    let wide = town.render(&huge, std::slice::from_ref(&bow_door), &options);
+    assert!(
+        (wide.transform.pixels_per_unit / t.pixels_per_unit - 1.0).abs() < 0.03,
+        "{} {}",
+        wide.transform.pixels_per_unit,
+        t.pixels_per_unit
+    );
+    // The projection is exact: a marker sits on its anchor's projection,
+    // and projecting and unprojecting round-trip.
+    assert_eq!(map.markers[0].true_px, t.project(bow_door.anchor));
+    for p in town.corners(&[0, 1, 2]) {
+        let q = t.unproject(t.project(p), p[2]);
+        assert!((0..3).all(|k| (q[k] - p[k]).abs() < 0.05), "{p:?} {q:?}");
+    }
+    let back = t.project(t.unproject([37.25, 91.5], 120.0));
+    assert!((back[0] - 37.25).abs() < 1e-3 && (back[1] - 91.5).abs() < 1e-3);
+    // The bow's own pixels show it: its middle projects onto the picture.
+    let mid = t.project([1750.0, -500.0, 140.0]);
+    assert!(mid[0] > 0.0 && mid[0] < w && mid[1] > 0.0 && mid[1] < h);
+}
+
+#[test]
+fn stacked_markers_spread_along_the_axis_and_stay_near_their_door() {
+    let axis = [0.8f32, -0.6];
+    let door = [200.0f32, 220.0];
+    let points = [door, door, door, door, [60.0, 60.0]];
+    let axes = [axis, axis, axis, axis, [1.0, 0.0]];
+    let (placed, overlaps) = place_markers_along(&points, &axes, 450, 442, 26.0, 40.0, 8.0);
+    assert_eq!(overlaps, 0);
+    for i in 0..4 {
+        for j in i + 1..4 {
+            let d = ((placed[i].placed_px[0] - placed[j].placed_px[0]).powi(2)
+                + (placed[i].placed_px[1] - placed[j].placed_px[1]).powi(2))
+            .sqrt();
+            assert!(d >= 26.0 - 1e-3, "{i} {j} {d}");
+        }
+        // Moved along the axis only, by at most one and a half spacings.
+        let v = [
+            placed[i].placed_px[0] - door[0],
+            placed[i].placed_px[1] - door[1],
+        ];
+        assert!((v[0] * axis[1] - v[1] * axis[0]).abs() < 1e-3, "{v:?}");
+        assert!(placed[i].shift_px <= 1.5 * 26.0 + 1e-3);
+        assert_eq!(placed[i].axis, axis);
+    }
+    // Centred on the door: the row's mean is the door.
+    let mean = (0..4).fold([0.0f32; 2], |m, i| {
+        [
+            m[0] + placed[i].placed_px[0] / 4.0,
+            m[1] + placed[i].placed_px[1] / 4.0,
+        ]
+    });
+    assert!((mean[0] - door[0]).abs() < 1e-3 && (mean[1] - door[1]).abs() < 1e-3);
+    // The lone marker is untouched.
+    assert_eq!(placed[4].placed_px, [60.0, 60.0]);
+    // Deterministic.
+    assert_eq!(
+        place_markers_along(&points, &axes, 450, 442, 26.0, 40.0, 8.0).0,
+        placed
+    );
+    // At the window's edge the row slides back inside.
+    let edge = [[12.0f32, 100.0]; 3];
+    let (placed, overlaps) =
+        place_markers_along(&edge, &[[1.0, 0.0]; 3], 450, 442, 26.0, 60.0, 8.0);
+    assert_eq!(overlaps, 0);
+    assert!(placed.iter().all(|p| p.placed_px[0] >= 8.0 - 1e-3));
+    assert!(placed.iter().all(|p| (p.placed_px[1] - 100.0).abs() < 1e-3));
+}
+
+#[test]
+fn markers_stacked_on_a_long_hull_spread_along_it() {
+    // A long low hull at 30 degrees, three entrances at one door on it.
+    let hull = cuboid(
+        [-900.0, -140.0, 0.0],
+        [900.0, 140.0, 120.0],
+        [0.5, 0.45, 0.4],
+    );
+    let town = Placed {
+        meshes: vec![hull],
+        at: vec![(0, [0.0, 0.0], 30.0, 0)],
+        land: land(4000.0),
+    };
+    let door = [0.0, 0.0, 120.0];
+    let entrances = vec![
+        TownEntrance {
+            anchor: door,
+            outline: EntranceOutline::None,
+        };
+        3
+    ];
+    let options = TownMapOptions {
+        marker_spacing_px: 26.0,
+        marker_max_shift_px: 40.0,
+        ..small()
+    };
+    let map = town.render(&SQUARE, &entrances, &options);
+    let t = &map.transform;
+    assert_eq!(map.stats.marker_overlaps, 0);
+    // The hull's long axis in the picture.
+    let (s, c) = 30f32.to_radians().sin_cos();
+    let a = t.project([-900.0 * c, -900.0 * s, 120.0]);
+    let b = t.project([900.0 * c, 900.0 * s, 120.0]);
+    let along = {
+        let v = [b[0] - a[0], b[1] - a[1]];
+        let l = v[0].hypot(v[1]);
+        [v[0] / l, v[1] / l]
+    };
+    let truth = t.project(door);
+    for m in &map.markers {
+        let v = [m.placed_px[0] - truth[0], m.placed_px[1] - truth[1]];
+        let l = v[0].hypot(v[1]);
+        if l > 1.0 {
+            let cos = (v[0] * along[0] + v[1] * along[1]).abs() / l;
+            assert!(cos > 0.97, "{v:?} {along:?}");
+        }
+        assert!(m.shift_px <= 26.0 + 1e-3);
+    }
 }

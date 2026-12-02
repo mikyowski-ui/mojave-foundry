@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-3";
+const LAYER_VERSION: &str = "layer-4";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -431,7 +431,7 @@ impl LayerSpec {
             sim: file.sim,
             sim_options: file.sim_options,
             hub: file.hub,
-            hub_options: file.hub_table.unwrap_or_default(),
+            hub_options: hub::with_override(file.hub_table.unwrap_or_default())?,
             maps,
             base,
             all_maps: file.all_maps,
@@ -818,6 +818,9 @@ struct Run {
     /// Teleport doors whose placements stay doors here; `None`: every
     /// door. A door of another elevation is drawn as scenery.
     doors: Option<BTreeSet<String>>,
+    /// A hub pocket's arrival corridor (`hub::arrival_cutaways`): the hexes
+    /// from its arrival to its ways out; empty elsewhere.
+    arrival_corridor: Vec<i32>,
     /// Floor squares this elevation is expected to draw (tile shares).
     tile_weight: usize,
     /// References baked as this level's deck.
@@ -1014,6 +1017,7 @@ fn empty_run(label: String, what: String, elevation: u8) -> Run {
             walkers: 0,
         },
         doors: None,
+        arrival_corridor: Vec::new(),
         tile_weight: 0,
         decks: 0,
         estimate: None,
@@ -2411,6 +2415,11 @@ fn plan(
     }
     apply_backdrop(&mut plan, mir)?;
     apply_routes(&mut plan, mir)?;
+    // A hub interior's storeys nothing arrives on go, then the routes are
+    // planned again over what is left.
+    if hub.is_some() && hub::drop_all_dead_storeys(&mut plan) {
+        apply_routes(&mut plan, mir)?;
+    }
     apply_floorplate(&mut plan);
     if hub.is_some() {
         hub::configure(&mut plan)?;
@@ -2419,6 +2428,7 @@ fn plan(
     if hub.is_some() {
         apply_overhead(&mut plan, mir)?;
         apply_rigid(&mut plan, mir)?;
+        hub::arrival_cutaways(&mut plan, mir)?;
     }
     Ok(plan)
 }
@@ -3906,6 +3916,10 @@ fn layer_key(
     hasher.update(LAYER_VERSION.as_bytes());
     hasher.update(layer.source.as_bytes());
     hasher.update(format!("start={:?} interiors={}", layer.start, layer.with_interiors).as_bytes());
+    if layer.hub {
+        // With `MF_HUB_UPPER_LEVELS` the options differ from the file's text.
+        hasher.update(format!("hub_options={:?}", layer.hub_options).as_bytes());
+    }
     if layer.presence_copies {
         hasher.update(b"presence_copies");
     }
@@ -5164,7 +5178,8 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     let Some(marks) = marks.get(&p.elevation) else {
                         continue;
                     };
-                    let s = foundry_render::ExitStamp::new(marks);
+                    let s = foundry_render::ExitStamp::new(marks)
+                        .with_palette(|c| palette_map.colour(palette_map.nearest(c)));
                     let mut n = 0;
                     for g in p.ground.iter_mut().chain(p.under_floor.iter_mut()) {
                         n += hub::stamp(g, &s, &palette_map, false);
@@ -5853,6 +5868,23 @@ fn target_b_section(
                         run.elevation,
                         hub::flat_fill_pixels(planes, run.ground_image.as_ref(), &inside)
                     );
+                    if !run.arrival_corridor.is_empty() {
+                        let (covered, total) =
+                            hub::arrival_occlusion(planes, &run.arrival_corridor);
+                        let _ = writeln!(
+                            text,
+                            "- elevation {}: arrival corridor occlusion (measured on the finished \
+                             planes): {covered} of {total} figure pixels painted by pieces in \
+                             front ({:.1} %) over {} corridor hexes",
+                            run.elevation,
+                            if total == 0 {
+                                0.0
+                            } else {
+                                100.0 * covered as f64 / total as f64
+                            },
+                            run.arrival_corridor.len()
+                        );
+                    }
                 }
             }
         }

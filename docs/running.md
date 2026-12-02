@@ -854,9 +854,10 @@ a perch.
 **The under-floor plane (switched on 2026-11-30).** The pin is Engine Wave
 2A.5 (`a6d8d5c`), which reads plane bit 3; the switch's seven steps are done:
 the pin moved (`Cargo.toml`, `Cargo.lock`, `.cargo/config.toml`); the
-scripts' engine is `target/engine-wave2a5/target/release/vault-platform`
+scripts' engine was `target/engine-wave2a5/target/release/vault-platform`
 (`scripts/target-b.sh`, `scripts/tb/*.py`; point `gate.env`'s `ENGINE` at it
-too); `map_builder::verify_layer`, `emit::backdrop` and `probe picks` read
+too; since 2026-12-01 the pin is `92c24dc`, Engine Wave 2B.1, and the
+scripts' engine `target/engine-wave2b1/target/release/vault-platform`); `map_builder::verify_layer`, `emit::backdrop` and `probe picks` read
 every file with the engine's own parser; `underfloor_plane` is the profile's
 default; the fallback floor tiles are cut only with `underfloor_plane =
 false`; the layers write `written as plane bit 3`; `target_b::key_text` is
@@ -1037,11 +1038,21 @@ feathered (`map-report.md`: `flat fill inside the camera box: 0 pixels`);
 a door's exit patch lies only in front of the door leaf, off the walk past
 it.
 
+A hub layer's `vault-mod.toml` asks for the cursor X-ray (`[enhanced]
+roof_peek = "cursor_xray"`) and no camera follow (`camera_follow = "off"`):
+with the Enhanced preset in the unlocked view, the painted front of a
+building dissolves around the pointer, so a person behind it can be clicked
+from afar.
+
+For an A/B build of one hub layer, `MF_HUB_UPPER_LEVELS=pockets` (or
+`relocate`, `auto`) overrides the file's `upper_levels` without editing it;
+`MF_HUB_ARRIVAL_CUTAWAY=off` builds without the arrival cutaway.
+
 **Playing.** A hub needs a real new game (the town map and the world map
 exist only there; `--preview` sessions have no world state):
 
 ```sh
-scripts/play.sh target/engine-wave2a5/target/release/vault-platform "$HOME/games/fallout2" out/<dir> megaton --viewport unlocked_widescreen --zoom 0.75
+scripts/play.sh target/engine-wave2b1/target/release/vault-platform "$HOME/games/fallout2" out/<dir> megaton --viewport unlocked_widescreen --zoom 0.75
 ```
 
 The game starts at the start map's entrance (by the gate). Walk onto a

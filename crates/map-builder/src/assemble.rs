@@ -643,6 +643,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             other => other,
         })?;
     }
+    crate::links::retarget_to_entrances(&mut plans);
     // Islands, diagnosed before anything is closed (crate notes, "Reach").
     let diagnoses: Vec<Vec<Vec<crate::reach::IslandDiagnosis>>> = plans
         .iter()

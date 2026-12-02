@@ -25,7 +25,7 @@ use vault_formats::geometry::HexGrid;
 use crate::config::{ConvertError, Inputs};
 
 /// Bumped whenever the stage's output for the same inputs would change.
-const STAGE_VERSION: &str = "map-9";
+const STAGE_VERSION: &str = "map-10";
 /// Land textures are filtered one mip level finer than the pixel footprint
 /// asks for: crisper cracks and grain, judged on engine frames.
 pub(crate) const GROUND_LOD_BIAS: f32 = -1.0;
@@ -285,6 +285,11 @@ pub(crate) fn cache_key(
         // Bumped whenever the catalogue's output for the same tables changes.
         hasher.update(b"loot=on catalogue-3");
         hasher.update(inputs.rebalance()?.digest().as_bytes());
+    }
+    // With the sim on, the catalogue defines the lock keys and the items the
+    // scripts name (`transpile::items`): the transpiler's revision.
+    if inputs.sim_on() {
+        hasher.update(crate::sim::TRANSPILER_REVISION.as_bytes());
     }
     // The critter stage's index names every sprite set by content key.
     let critters = inputs.critters_dir().join("index.json");

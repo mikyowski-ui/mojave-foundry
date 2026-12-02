@@ -1,0 +1,67 @@
+{
+  "layer": "out/hub-v1.1/megaton-hub",
+  "map": "megaton",
+  "preset": "enhanced",
+  "surface": [
+    1280,
+    720
+  ],
+  "wide_map_clicks": true,
+  "enhanced": {
+    "viewport_mode": "unlocked_widescreen",
+    "default_zoom": 0.75,
+    "smooth_camera": false,
+    "roof_peek": "cursor_xray",
+    "ui_scale": null,
+    "camera_follow": "off"
+  },
+  "steps": [
+    {
+      "name": "new game: Megaton, at its gate (the cursor X-ray on, as the hub layer's manifest asks)",
+      "do": "new_game",
+      "wait": 300,
+      "frame": "x1-spawn"
+    },
+    {
+      "do": "on_map",
+      "map": "megaton",
+      "hex": "start",
+      "wait": 0
+    },
+    {
+      "name": "Lucas Simms back on his written spot, the world paused",
+      "do": "summon",
+      "target": "editor:LucasSimmsRef",
+      "pause": true,
+      "wait": 4
+    },
+    {
+      "name": "the pointer on Lucas Simms behind the house: the facade dissolves",
+      "do": "point_at",
+      "target": "editor:LucasSimmsRef",
+      "wait": 4,
+      "frame": "x2-pointer-on-simms"
+    },
+    {
+      "name": "talk to Lucas Simms from the gate (no walk, no player teleport)",
+      "do": "talk",
+      "target": "editor:LucasSimmsRef",
+      "pause": true,
+      "aim": "body",
+      "wait": 30,
+      "frame": "x3-after-click"
+    },
+    {
+      "do": "wait",
+      "wait": 470,
+      "frame": "x4-lucas-dialogue"
+    },
+    {
+      "name": "leave the dialogue",
+      "do": "key",
+      "key": "Escape",
+      "wait": 60,
+      "frame": "x5-after-dialogue"
+    }
+  ]
+}

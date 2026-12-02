@@ -374,7 +374,14 @@ pub(crate) fn resolve(
         for (e, elevation) in plan.elevations.iter().enumerate() {
             grids.insert((m, e), elevation.candidate_grids());
             let walkable = &elevation.walkable;
-            components.insert((m, e), islands::components(|h| walkable[h as usize]));
+            // Hub maps: a room behind an inner door is its own component,
+            // so an arrival lands where the partner door's grids are without
+            // opening a door (crate notes, "Door links").
+            let inner = &elevation.inner_doors;
+            components.insert(
+                (m, e),
+                islands::components(|h| walkable[h as usize] && !inner.contains(&h)),
+            );
         }
     }
     let mut doors_at: BTreeMap<String, Vec<DoorAt>> = BTreeMap::new();
@@ -450,8 +457,43 @@ pub(crate) fn resolve(
                 };
                 let target_plan = &plans[dm];
                 let finite = point.iter().all(|v| v.is_finite());
-                let (around, keep_off, prefer) = match partner {
-                    Some((_, _, hex)) => {
+                // A hub interior whose partner door opens the town map (the
+                // way back is the town map, not this door): the arrival is the
+                // interior's own entrance, the one the town map lands on, so
+                // a traveller never starts in a side room the interior's
+                // entrance does not share (crate notes, "Door links").
+                let partner_key = door.teleport.door.to_string();
+                let town_partner = partner.and_then(|_| {
+                    // The partner opens the town map: named so, or it leads
+                    // back to a pocket (a hub exterior cell).
+                    let from_pocket = plan.elevations[e]
+                        .options
+                        .hub
+                        .as_ref()
+                        .is_some_and(|h| h.pocket.is_some());
+                    let to_town =
+                        target_plan.elevations[de]
+                            .options
+                            .hub
+                            .as_ref()
+                            .is_some_and(|h| {
+                                h.pocket.is_none()
+                                    && (from_pocket || h.town_doors.contains(&partner_key))
+                            });
+                    // Where the map's entrance is sought (its target, as
+                    // the entrance rule takes it).
+                    let at = target_plan
+                        .entrance_near
+                        .map(|(p, _)| p)
+                        .unwrap_or(target_plan.window_centre);
+                    let entrance = target_plan.frame.hex_of_source(at[0], at[1]);
+                    entrance.filter(|_| to_town)
+                });
+                let (around, keep_off, prefer) = match (partner, town_partner) {
+                    (Some((_, _, hex)), Some(entrance)) => {
+                        (Some(entrance), vec![hex], vec![entrance])
+                    }
+                    (Some((_, _, hex)), None) => {
                         let partner_grids: Vec<i32> = target_plan.elevations[de]
                             .doors
                             .iter()
@@ -460,7 +502,7 @@ pub(crate) fn resolve(
                             .collect();
                         (Some(hex), vec![hex], partner_grids)
                     }
-                    None => (
+                    (None, _) => (
                         finite
                             .then(|| {
                                 target_plan
@@ -472,7 +514,7 @@ pub(crate) fn resolve(
                         Vec::new(),
                     ),
                 };
-                let target = if finite {
+                let target = if finite && town_partner.is_none() {
                     point
                 } else {
                     match around.and_then(|h| target_plan.frame.hex_centre_tile(h)) {
@@ -521,6 +563,7 @@ pub(crate) fn resolve(
                         grid: door.grid.clone(),
                         steps: door.steps,
                         to: (dm, de as u8, hex, orientation),
+                        to_entrance: town_partner.is_some(),
                     }),
                 ));
             }
@@ -582,6 +625,7 @@ pub(crate) fn resolve(
                         grid,
                         steps,
                         to: (tm, te as u8, hex, orientation_towards(around, hex)),
+                        to_entrance: false,
                     }),
                     None => Err(skip(format!(
                         "no walkable hex for the arrival on {} elevation {te} within \
@@ -615,6 +659,38 @@ pub(crate) fn resolve(
         }
     }
     Ok(())
+}
+
+/// Door links marked [`PlannedLink::to_entrance`] land on their target
+/// map's entrance hex, once phase C has chosen it (on its entrance
+/// elevation; elsewhere the arrival found before stays), and the target's
+/// arrival list follows.
+pub(crate) fn retarget_to_entrances(plans: &mut [MapPlan]) {
+    let mut moves: Vec<(usize, usize, usize, i32)> = Vec::new();
+    for (m, plan) in plans.iter().enumerate() {
+        for (e, elevation) in plan.elevations.iter().enumerate() {
+            for (k, link) in elevation.links.iter().enumerate() {
+                let (dm, de, _, _) = link.to;
+                if !link.to_entrance || usize::from(de) != plans[dm].entrance_elevation {
+                    continue;
+                }
+                if let Some(hex) = plans[dm].entrance_hex() {
+                    moves.push((m, e, k, hex));
+                }
+            }
+        }
+    }
+    for (m, e, k, hex) in moves {
+        let link = &mut plans[m].elevations[e].links[k];
+        let (dm, de, old, facing) = link.to;
+        link.to = (dm, de, hex, facing);
+        let what = format!("arrival of {}", link.from);
+        for arrival in &mut plans[dm].elevations[usize::from(de)].arrivals {
+            if arrival.0 == old && arrival.1 == what {
+                arrival.0 = hex;
+            }
+        }
+    }
 }
 
 /// The town-map exits of a hub map ([`crate::hub`] notes, "Exits"): the
@@ -875,6 +951,7 @@ fn seam_links(
                             grid: chunk,
                             steps: 0,
                             to: (dm, e as u8, hex, orientation_towards(around, hex)),
+                            to_entrance: false,
                         },
                     ));
                 }

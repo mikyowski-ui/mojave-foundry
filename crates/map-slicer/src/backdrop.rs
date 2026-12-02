@@ -429,6 +429,53 @@ pub(crate) fn paint(
             .and_then(|h| c.get(h).copied())
             .unwrap_or(false)
     };
+    // The arrival cutaway (module notes, "Arrival cutaway"): the corridor
+    // hexes' screen centres and the pixels a storey of height lifts a point.
+    let arrival = settings
+        .arrival_cutaway
+        .as_ref()
+        .filter(|a| !a.hexes.is_empty());
+    let arrival_centres: Vec<[f32; 2]> = arrival
+        .map(|a| {
+            a.hexes
+                .iter()
+                .filter_map(|h| hex::center(*h))
+                .map(|c| [c[0] as f32, c[1] as f32])
+                .collect()
+        })
+        .unwrap_or_default();
+    let storey_up = projection.screen_vectors()[2];
+    let storey_units = projection.storey_units();
+    // The cut at a flattened point `(x, y)` (heights above the plane), or
+    // infinity outside every corridor hex's columns.
+    let arrival_cap = |x: f32, y: f32| -> f32 {
+        let Some(a) = arrival else {
+            return f32::INFINITY;
+        };
+        let st = plane.tile_of_source([f64::from(x), f64::from(y)]);
+        let g = projection.screen([st[0] as f32, st[1] as f32, 0.0]);
+        // Pixels down the screen per unit of height (the lift is up).
+        let per_unit = -storey_up[1] / storey_units;
+        if per_unit <= 0.0 {
+            return f32::INFINITY;
+        }
+        let mut cap = f32::INFINITY;
+        for c in &arrival_centres {
+            // A point at height z draws at g.y - z * per_unit (with the
+            // column's slant, x moves by z * up.x / storey: small, taken at
+            // the ground column).
+            if (g[0] - c[0]).abs() > a.half_width_px {
+                continue;
+            }
+            let foot = c[1] + crate::config::ARRIVAL_FIGURE_FOOT_PX;
+            if g[1] < c[1] - a.figure_px {
+                continue;
+            }
+            let enter = ((g[1] - foot) / per_unit).max(a.min_cut_z);
+            cap = cap.min(enter);
+        }
+        cap
+    };
     let shared_index: BTreeMap<&str, usize> = prepared
         .meshes
         .iter()
@@ -738,6 +785,7 @@ pub(crate) fn paint(
         world[1][3] = y;
         world[2][3] = z;
         let band_flat = interior.map_or(band_outdoors, |indoors| indoors.floor_band);
+        let arrival_cut = arrival.is_some_and(|a| a.references.contains(&r.form.to_string()));
         let flattened = |reference: &FloorReference,
                          m: &StaticMesh,
                          top: Option<f32>,
@@ -746,7 +794,14 @@ pub(crate) fn paint(
             let (baked, warped) = flat::bake(m, &world, reference);
             let top = top.unwrap_or(f32::INFINITY);
             let clear = clearance.filter(|_| corridor_rule);
+            let opened = corridor_rule && arrival_cut;
             let cut_at = |p: [f32; 3]| -> [f32; 2] {
+                let arch = if opened {
+                    arrival_cap(p[0], p[1])
+                } else {
+                    f32::INFINITY
+                };
+                let top = top.min(arch);
                 match clear {
                     Some(c) if on_corridor(p[0], p[1]) => {
                         let c = top.min(c);
@@ -773,7 +828,7 @@ pub(crate) fn paint(
                 &slice_settings,
                 config.floor_min_up,
                 &cut_at,
-                if clear.is_some() {
+                if clear.is_some() || opened {
                     projection.tile_units()
                 } else {
                     f32::INFINITY

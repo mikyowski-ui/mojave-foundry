@@ -221,3 +221,21 @@ fn invalid_layers_are_refused_before_writing() {
     assert!(matches!(layer.write(&dir), Err(EmitError::Manifest(_))));
     assert!(!dir.exists());
 }
+
+#[test]
+fn a_hub_layer_carries_the_cursor_x_ray_and_no_follow_and_others_nothing() {
+    let plain = layer("plain", b"rock01.frm\n");
+    let text = plain.manifest_text().unwrap();
+    assert!(!text.contains("[enhanced]"), "{text}");
+    let mut hub = layer("hub", b"rock01.frm\n");
+    hub.set_hub(49, [1400, 1500]);
+    let text = hub.manifest_text().unwrap();
+    let back = ModManifest::parse(&text).unwrap();
+    let enhanced = back.enhanced.expect("an [enhanced] table");
+    assert_eq!(enhanced.roof_peek.as_deref(), Some(emit::HUB_ROOF_PEEK));
+    assert_eq!(
+        enhanced.camera_follow.as_deref(),
+        Some(emit::HUB_CAMERA_FOLLOW)
+    );
+    assert_eq!(enhanced.preset, None, "the player's preset is left alone");
+}

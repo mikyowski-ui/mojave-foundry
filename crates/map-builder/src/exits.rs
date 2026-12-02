@@ -234,14 +234,25 @@ pub const DOOR_FRONT_MAX_DEG: f64 = 45.0;
 /// neighbour. Then, when the grid would be the only way between walkable
 /// hexes on its two sides (a through path past the door), it shrinks to
 /// the one hex nearest the ray; the second value says whether a through
-/// path still crosses it.
+/// path still crosses it. With `primary` (the hexes of the elevation's
+/// main component when inner doors are closed, [`primary_component`]),
+/// only the neighbours on it are taken when any is: the grid lies where a
+/// traveller arriving through the door stands, never in a room behind an
+/// inner door.
 pub(crate) fn front_of_door(
     frame: &Frame,
     door_hex: i32,
     outward: Option<[f64; 2]>,
     walkable: &[bool],
     all: Vec<i32>,
+    primary: Option<&[bool]>,
 ) -> (Vec<i32>, bool) {
+    let all = match primary {
+        Some(on) if all.iter().any(|h| on[*h as usize]) => {
+            all.into_iter().filter(|h| on[*h as usize]).collect()
+        }
+        _ => all,
+    };
     let (Some(u), Some(door)) = (outward, frame.hex_centre_tile(door_hex)) else {
         let cut = splits(walkable, &all);
         return (all, cut);
@@ -270,6 +281,34 @@ pub(crate) fn front_of_door(
     }
     let cut = splits(walkable, &front);
     (front, cut)
+}
+
+/// The hexes of an elevation's main component with its inner doors
+/// (`barriers`: doors that do not teleport, closed in the written map)
+/// taken out: the largest component of `walkable` less them. A room
+/// behind an inner door is not on it (the engine's walker does not pass a
+/// closed door, and a locked one never opens).
+pub fn primary_component(walkable: &[bool], barriers: &BTreeSet<i32>) -> Vec<bool> {
+    let parts = crate::islands::components(|h| {
+        walkable.get(h as usize).copied().unwrap_or(false) && !barriers.contains(&h)
+    });
+    (0..HEXES as i32).map(|h| parts.of(h) == Some(0)).collect()
+}
+
+/// The hexes of the doors among `placements` that do not teleport (inner
+/// doors), by `cells`' references.
+pub(crate) fn inner_doors(placements: &[Placement], cells: &[CellDoc]) -> BTreeSet<i32> {
+    let teleporting: BTreeSet<String> = cells
+        .iter()
+        .flat_map(|c| c.references.iter())
+        .filter(|r| r.teleport.is_some())
+        .map(|r| r.form.to_string())
+        .collect();
+    placements
+        .iter()
+        .filter(|p| p.role == Role::Door && !teleporting.contains(&p.reference))
+        .map(|p| p.hex)
+        .collect()
 }
 
 /// Whether taking `grid` out of `walkable` parts walkable hexes that are
@@ -339,6 +378,7 @@ pub(crate) fn door_grids(
     let mut unknown = 0;
     let mut doors = Vec::new();
     let mut through = Vec::new();
+    let primary = front_only.then(|| primary_component(&walkable, &inner_doors(placements, cells)));
     for (index, placement) in placements.iter().enumerate() {
         if placement.role != Role::Door {
             continue;
@@ -383,7 +423,14 @@ pub(crate) fn door_grids(
                 (length > 1e-6).then(|| [d[0] / length, d[1] / length])
             });
         if front_only && !grid.is_empty() {
-            let (front, cut) = front_of_door(frame, placement.hex, outward, &walkable, grid);
+            let (front, cut) = front_of_door(
+                frame,
+                placement.hex,
+                outward,
+                &walkable,
+                grid,
+                primary.as_deref(),
+            );
             grid = front;
             grid.sort_unstable();
             if cut {
@@ -600,11 +647,11 @@ mod tests {
         let d = [a[0] - c[0], a[1] - c[1]];
         let length = d[0].hypot(d[1]);
         let outward = Some([d[0] / length, d[1] / length]);
-        let (front, cut) = front_of_door(&frame, door, outward, &walkable, all.clone());
+        let (front, cut) = front_of_door(&frame, door, outward, &walkable, all.clone(), None);
         assert_eq!(front, vec![ahead]);
         assert!(!cut, "open ground all round: a walker passes beside it");
         // Without a ray every walkable neighbour stays.
-        let (every, _) = front_of_door(&frame, door, None, &walkable, all.clone());
+        let (every, _) = front_of_door(&frame, door, None, &walkable, all.clone(), None);
         assert_eq!(every.len(), 6);
         // A one-hex corridor through the hex in front: it is a through walk.
         let mut corridor = vec![false; HEXES];
@@ -613,9 +660,62 @@ mod tests {
         for h in [ahead, behind, beyond] {
             corridor[h as usize] = true;
         }
-        let (front, cut) = front_of_door(&frame, door, outward, &corridor, vec![ahead]);
+        let (front, cut) = front_of_door(&frame, door, outward, &corridor, vec![ahead], None);
         assert_eq!(front, vec![ahead]);
         assert!(cut);
+    }
+
+    #[test]
+    fn a_door_grid_and_its_arrival_side_stay_out_of_a_locked_inner_room() {
+        // A main hall (a disc of 6 steps) and, through an inner door on
+        // one of its rim hexes, a small room (a disc of 1 step) beyond.
+        let frame = frame();
+        let hall = STUB_ENTRY;
+        let mut walkable = vec![false; HEXES];
+        for h in hexes_around(hall, 6, false) {
+            walkable[h as usize] = true;
+        }
+        let inner = HexGrid::step(hall, 0, 7).unwrap();
+        let room = HexGrid::step(hall, 0, 9).unwrap();
+        walkable[inner as usize] = true;
+        for h in hexes_around(room, 1, false) {
+            walkable[h as usize] = true;
+        }
+        let barriers = BTreeSet::from([inner]);
+        let primary = primary_component(&walkable, &barriers);
+        assert!(primary[hall as usize]);
+        assert!(!primary[room as usize], "the room behind the inner door");
+        // Without the barrier the room joins the hall.
+        let joined = primary_component(&walkable, &BTreeSet::new());
+        assert!(joined[room as usize]);
+        // A teleport door on the hall's rim next to the room: its outward
+        // ray points into the room, yet its grid stays in the hall.
+        let door = (0..6u8)
+            .filter_map(|o| HexGrid::neighbor(inner, o).ok().flatten())
+            .find(|h| {
+                !walkable[*h as usize]
+                    && neighbours(*h).any(|n| primary[n as usize])
+                    && neighbours(*h).any(|n| walkable[n as usize] && !primary[n as usize])
+            })
+            .expect("a wall hex between the hall and the room");
+        let all: Vec<i32> = neighbours(door).filter(|h| walkable[*h as usize]).collect();
+        let c = frame.hex_centre_tile(door).unwrap();
+        let r = frame.hex_centre_tile(room).unwrap();
+        let d = [r[0] - c[0], r[1] - c[1]];
+        let length = d[0].hypot(d[1]);
+        let outward = Some([d[0] / length, d[1] / length]);
+        let (front, _) = front_of_door(
+            &frame,
+            door,
+            outward,
+            &walkable,
+            all.clone(),
+            Some(&primary),
+        );
+        assert!(!front.is_empty());
+        assert!(front.iter().all(|h| primary[*h as usize]), "{front:?}");
+        let (unruled, _) = front_of_door(&frame, door, outward, &walkable, all, None);
+        assert!(unruled.iter().any(|h| !primary[*h as usize]), "{unruled:?}");
     }
 
     #[test]

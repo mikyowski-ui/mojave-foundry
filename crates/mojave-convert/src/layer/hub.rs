@@ -229,6 +229,34 @@ pub struct HubOptions {
     pub upper_levels: UpperLevels,
 }
 
+/// The environment variable that overrides a hub layer's `[hub_options]
+/// upper_levels` for one build (`auto`, `pockets` or `relocate`), so an A/B
+/// build needs no edit of the tracked layer file.
+pub const UPPER_LEVELS_ENV: &str = "MF_HUB_UPPER_LEVELS";
+
+/// `options` with [`UPPER_LEVELS_ENV`] applied when it is set.
+pub(super) fn with_override(options: HubOptions) -> Result<HubOptions, String> {
+    match std::env::var(UPPER_LEVELS_ENV) {
+        Ok(text) => apply_override(options, &text),
+        Err(_) => Ok(options),
+    }
+}
+
+/// `options` with `upper_levels` set from `text`.
+fn apply_override(mut options: HubOptions, text: &str) -> Result<HubOptions, String> {
+    options.upper_levels = match text.trim() {
+        "auto" => UpperLevels::Auto,
+        "pockets" => UpperLevels::Pockets,
+        "relocate" => UpperLevels::Relocate,
+        other => {
+            return Err(format!(
+                "{UPPER_LEVELS_ENV} = {other:?}: expected \"auto\", \"pockets\" or \"relocate\""
+            ));
+        }
+    };
+    Ok(options)
+}
+
 /// The dim of the picture beneath an upper pocket's deck (the lower-level
 /// tone's dim, lighter than the profile's 0.55 so the world below reads).
 pub(super) const BELOW_DECK_DIM: f64 = 0.3;
@@ -284,6 +312,8 @@ pub(super) struct HubState {
     pub(super) reached: BTreeMap<u8, Vec<[f64; 2]>>,
     spacing: f64,
     pub(super) lowest: u8,
+    /// The start level (`start_level`): its pocket is the start map.
+    pub(super) start: u8,
     pub(super) lines: Vec<String>,
 }
 
@@ -473,7 +503,6 @@ pub(super) fn plan_maps(
         });
         pockets.push(map);
     }
-    // The interiors.
     for map in &mut plan.maps {
         if let Some(build) = hub_plan.interior_build(&map.stem) {
             map.build_options.hub = Some(build);
@@ -539,12 +568,175 @@ pub(super) fn plan_maps(
         reached: BTreeMap::new(),
         spacing: input.spacing,
         lowest,
+        start,
         lines,
     });
     Ok(())
 }
 
-/// One reference moved down to the ground pocket.
+/// The storeys of an interior that are built ([`drop_dead_storeys`]): of
+/// `count`, those a traveller arrives on (`arrivals`: the entrance's, a
+/// door's in from the town or another map, a stair's landing); all of them
+/// when none is known to be arrived on.
+pub(super) fn kept_storeys(count: usize, arrivals: &BTreeSet<usize>) -> Vec<usize> {
+    let kept: Vec<usize> = (0..count).filter(|e| arrivals.contains(e)).collect();
+    if kept.is_empty() {
+        (0..count).collect()
+    } else {
+        kept
+    }
+}
+
+/// A hub interior's storeys nothing arrives on (no door in from the town
+/// or another map of the layer, no stair landing; the entrance's storey by
+/// its first door's height only when neither is known) are not built (contracts 12.6, "Interiors"): an unreachable elevation would hold
+/// one dead hex for the walker, and its people and objects could never be
+/// reached. The kept runs are renumbered from 0 in order, with the map's
+/// entrance elevation, the stairs' landings and the lower-storey contexts
+/// (dropped with their source); the map's notes name what went.
+/// [`drop_dead_storeys`] over every hub interior, after the coherent
+/// routes (whose collapsed stairs lead nowhere in the build); whether a
+/// storey went (the caller plans the routes again).
+pub(super) fn drop_all_dead_storeys(plan: &mut Plan) -> bool {
+    let Some(state) = &plan.hub else {
+        return false;
+    };
+    let interiors: Vec<(String, BTreeSet<String>)> = state
+        .plan
+        .interiors
+        .iter()
+        .map(|i| {
+            (
+                i.stem.clone(),
+                i.town_doors
+                    .iter()
+                    .chain(&i.linked_doors)
+                    .cloned()
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut any = false;
+    for m in 0..plan.maps.len() {
+        let Some((_, arriving)) = interiors
+            .iter()
+            .find(|(stem, _)| *stem == plan.maps[m].stem)
+        else {
+            continue;
+        };
+        let collapsed: BTreeSet<String> = plan.maps[m]
+            .build_options
+            .routes
+            .as_ref()
+            .map(|r| {
+                r.collapsed_stairs()
+                    .iter()
+                    .map(|s| s.label.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        any |= drop_dead_storeys(plan, m, arriving, &collapsed);
+    }
+    any
+}
+
+/// One map of [`drop_all_dead_storeys`]: `collapsed` are the stairs (by
+/// label) the routes leave out, which bring no traveller. Whether a storey
+/// went.
+pub(super) fn drop_dead_storeys(
+    plan: &mut Plan,
+    m: usize,
+    arriving: &BTreeSet<String>,
+    collapsed: &BTreeSet<String>,
+) -> bool {
+    let map = &plan.maps[m];
+    if map.interior.is_none() || map.runs.len() < 2 {
+        return false;
+    }
+    let mut arrivals: BTreeSet<usize> = BTreeSet::new();
+    for (e, run) in map.runs.iter().enumerate() {
+        if run
+            .doors
+            .as_ref()
+            .is_some_and(|d| d.iter().any(|k| arriving.contains(k)))
+        {
+            arrivals.insert(e);
+        }
+    }
+    for stair in plan.stairs.iter().filter(|s| !collapsed.contains(&s.label)) {
+        for end in &stair.ends {
+            if end.map == m {
+                arrivals.insert(usize::from(end.elevation));
+            }
+        }
+    }
+    // The storey the interior's entrance was first put on (by its first
+    // door's height) counts only when no door in and no stair says where
+    // travellers arrive.
+    if arrivals.is_empty()
+        && let Some(e) = map.entrance_elevation
+    {
+        arrivals.insert(usize::from(e));
+    }
+    let kept = kept_storeys(map.runs.len(), &arrivals);
+    if kept.len() == map.runs.len() {
+        return false;
+    }
+    let new_of = |old: usize| kept.iter().position(|k| *k == old);
+    let map = &mut plan.maps[m];
+    let old_runs = std::mem::take(&mut map.runs);
+    let mut dropped = Vec::new();
+    for (old, mut run) in old_runs.into_iter().enumerate() {
+        let Some(new) = new_of(old) else {
+            dropped.push(format!(
+                "{} ({}, {} references)",
+                run.label,
+                run.what,
+                run.references.len()
+            ));
+            continue;
+        };
+        run.label = run
+            .label
+            .replace(&format!("elevation {old}"), &format!("elevation {new}"));
+        run.elevation = new as u8;
+        run.context = run.context.take().and_then(|mut c| {
+            c.source = new_of(c.source)?;
+            Some(c)
+        });
+        map.runs.push(run);
+    }
+    // An entrance on a dropped storey moves to the first kept one.
+    map.entrance_elevation = map
+        .entrance_elevation
+        .map(|e| new_of(usize::from(e)).unwrap_or(0) as u8);
+    map.split_lines.push(format!(
+        "hub interior: {} storeys nothing arrives on not built (no door in, no stair \
+         landing the routes keep): {}; the {} kept renumbered from elevation 0",
+        dropped.len(),
+        dropped.join("; "),
+        kept.len()
+    ));
+    // A stair to a dropped storey goes with it (the routes collapsed it).
+    plan.stairs.retain(|stair| {
+        stair
+            .ends
+            .iter()
+            .all(|end| end.map != m || new_of(usize::from(end.elevation)).is_some())
+    });
+    for stair in &mut plan.stairs {
+        for end in &mut stair.ends {
+            if end.map == m
+                && let Some(new) = new_of(usize::from(end.elevation))
+            {
+                end.elevation = new as u8;
+            }
+        }
+    }
+    true
+}
+
+/// One reference moved down to the ground pocket./// One reference moved down to the ground pocket.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Relocated {
     pub(super) reference: String,
@@ -1008,6 +1200,330 @@ pub(super) fn configure(plan: &mut Plan) -> Result<(), ConvertError> {
     Ok(())
 }
 
+/// The arrival cutaway (contracts 12.6, "Arrival cutaway"): the corridor's
+/// half width in hexes around the walk from the arrival to the way out.
+pub(super) const ARRIVAL_CORRIDOR_HEXES: u32 = 1;
+/// The farthest way out (in walk steps from the arrival) the corridor runs
+/// to.
+pub(super) const ARRIVAL_CORRIDOR_STEPS: u32 = 24;
+/// A walker's figure box over a corridor hex: half its width and its height
+/// above the hex centre, pixels.
+pub(super) const ARRIVAL_FIGURE_HALF_WIDTH_PX: f32 = 18.0;
+pub(super) const ARRIVAL_FIGURE_HEIGHT_PX: f32 = 64.0;
+/// The share of the corridor's figure pixels that painted pieces in front
+/// must cover for the cutaway to open it, and the least share one piece
+/// must cover to be cut.
+pub(super) const ARRIVAL_OCCLUSION_MAX: f64 = 0.3;
+pub(super) const ARRIVAL_OCCLUDER_MIN_SHARE: f64 = 0.05;
+/// The lowest cut of the cutaway, units above the floor (kerbs, steps and
+/// the floor itself stay).
+pub(super) const ARRIVAL_MIN_CUT_Z: f32 = 24.0;
+/// `MF_HUB_ARRIVAL_CUTAWAY=off`: build without the cutaway (to measure the
+/// occlusion before it).
+pub const ARRIVAL_CUTAWAY_ENV: &str = "MF_HUB_ARRIVAL_CUTAWAY";
+
+/// The arrival corridor of a pocket: the hexes within
+/// [`ARRIVAL_CORRIDOR_HEXES`] of the shortest walks (over `open`) from the
+/// arrival hex to every way-out hex within [`ARRIVAL_CORRIDOR_STEPS`]
+/// steps, the arrival hex included.
+pub(super) fn arrival_corridor(open: &[bool], arrival: i32, outs: &[i32]) -> Vec<i32> {
+    let n = map_builder::walk::HEXES;
+    let ok = |h: i32| {
+        usize::try_from(h)
+            .ok()
+            .and_then(|i| open.get(i))
+            .copied()
+            .unwrap_or(false)
+    };
+    // Breadth-first over the open hexes from the arrival, with parents.
+    let mut parent = vec![-1i32; n];
+    let mut dist = vec![u32::MAX; n];
+    let mut queue = std::collections::VecDeque::new();
+    if (0..n as i32).contains(&arrival) {
+        dist[arrival as usize] = 0;
+        queue.push_back(arrival);
+    }
+    while let Some(h) = queue.pop_front() {
+        let next = dist[h as usize] + 1;
+        if next > ARRIVAL_CORRIDOR_STEPS {
+            continue;
+        }
+        for m in map_builder::walk::neighbours(h) {
+            if ok(m) && dist[m as usize] == u32::MAX {
+                dist[m as usize] = next;
+                parent[m as usize] = h;
+                queue.push_back(m);
+            }
+        }
+    }
+    let mut path: BTreeSet<i32> = BTreeSet::from([arrival]);
+    for &out in outs {
+        // The way-out hex itself, or its nearest reached neighbour.
+        let end = std::iter::once(out)
+            .chain(map_builder::walk::neighbours(out))
+            .filter(|h| (0..n as i32).contains(h) && dist[*h as usize] != u32::MAX)
+            .min_by_key(|h| (dist[*h as usize], *h));
+        let Some(mut h) = end else { continue };
+        while h >= 0 {
+            path.insert(h);
+            h = parent[h as usize];
+        }
+    }
+    let d = steps_from(path.iter().copied(), ARRIVAL_CORRIDOR_HEXES);
+    (0..n as i32)
+        .filter(|h| d[*h as usize] != u32::MAX && ok(*h))
+        .collect()
+}
+
+/// A corridor hex's figure box in map screen pixels: `[x0, y0, x1, y1]`.
+fn figure_box(hex: i32) -> Option<[f32; 4]> {
+    let c = vault_formats::HexGrid::default().hex_center(hex).ok()?;
+    let (x, y) = (c[0] as f32, c[1] as f32);
+    Some([
+        x - ARRIVAL_FIGURE_HALF_WIDTH_PX,
+        y - ARRIVAL_FIGURE_HEIGHT_PX,
+        x + ARRIVAL_FIGURE_HALF_WIDTH_PX,
+        y + map_slicer::ARRIVAL_FIGURE_FOOT_PX,
+    ])
+}
+
+/// The measured occlusion of a corridor on a finished elevation: of the
+/// pixels of every corridor hex's figure box, how many are painted upright
+/// by a group in front of that hex (depth `g + 1` with `g` above the hex),
+/// and how many there are.
+pub(super) fn arrival_occlusion(planes: &backdrop::Planes, corridor: &[i32]) -> (usize, usize) {
+    let (mut covered, mut total) = (0usize, 0usize);
+    let w = i64::from(planes.width);
+    let h = i64::from(planes.height);
+    for &hex in corridor {
+        let Some(b) = figure_box(hex) else { continue };
+        for y in b[1] as i64..b[3] as i64 {
+            for x in b[0] as i64..b[2] as i64 {
+                total += 1;
+                let (px, py) = (
+                    x - i64::from(planes.origin[0]),
+                    y - i64::from(planes.origin[1]),
+                );
+                if px < 0 || py < 0 || px >= w || py >= h {
+                    continue;
+                }
+                let at = (py * w + px) as usize;
+                let depth = planes.depth.get(at).copied().unwrap_or(0);
+                if planes.colour.get(at).copied().unwrap_or(0) != 0
+                    && depth > 0
+                    && i32::from(depth) - 1 > hex
+                {
+                    covered += 1;
+                }
+            }
+        }
+    }
+    (covered, total)
+}
+
+/// The arrival cutaway of every hub pocket (contracts 12.6, "Arrival
+/// cutaway"): the corridor from the pocket's arrival hex to its ways out
+/// (portal doors and crossing exits on its level) within
+/// [`ARRIVAL_CORRIDOR_STEPS`]; each painted static whose screen box, where
+/// it stands in front of a corridor hex, covers at least
+/// [`ARRIVAL_OCCLUDER_MIN_SHARE`] of the corridor's figure pixels is an
+/// occluder; when the occluders together cover at least
+/// [`ARRIVAL_OCCLUSION_MAX`], they get the slicer's local cutaway
+/// (`map_slicer::ArrivalCutaway`, with cut caps on). The estimate reads the
+/// pieces' boxes; `map-report.md` prints the corridor and the occlusion
+/// measured on the finished planes.
+pub(super) fn arrival_cutaways(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
+    let Some(state) = &plan.hub else {
+        return Ok(());
+    };
+    let off = std::env::var(ARRIVAL_CUTAWAY_ENV).is_ok_and(|v| v == "off");
+    let portals: Vec<(String, [f32; 3])> = state
+        .plan
+        .portals
+        .iter()
+        .map(|p| (p.map.clone(), p.position))
+        .collect();
+    let patches: Vec<(u8, [f32; 3])> = state
+        .plan
+        .patches
+        .iter()
+        .map(|p| (p.level, p.point))
+        .collect();
+    let mut boxes: BTreeMap<String, Option<[[f32; 3]; 2]>> = BTreeMap::new();
+    for map in plan.maps.iter_mut() {
+        let Some(level) = map.hub.as_ref().and_then(|h| h.level) else {
+            continue;
+        };
+        let frame = map_builder::walk::Frame::new(&map.window, &map.projection).map_err(stage)?;
+        let Some(arrival) = map
+            .build_options
+            .entrance_near
+            .and_then(|[x, y]| frame.hex_of_source(f64::from(x), f64::from(y)))
+        else {
+            continue;
+        };
+        let keep: BTreeSet<String> = map
+            .build_options
+            .interactive
+            .iter()
+            .chain(map.build_options.hidden.iter())
+            .cloned()
+            .collect();
+        let up = map.projection.screen_vectors()[2];
+        let storey = map.projection.storey_units();
+        let stem = map.stem.clone();
+        let Some(run) = map.runs.first_mut() else {
+            continue;
+        };
+        let mut open = vec![false; map_builder::walk::HEXES];
+        for h in run.slicer_config.landmark_walkers.iter().flatten() {
+            if let Some(slot) = usize::try_from(*h).ok().and_then(|i| open.get_mut(i)) {
+                *slot = true;
+            }
+        }
+        let outs: Vec<i32> = portals
+            .iter()
+            .filter(|(m, _)| *m == stem)
+            .map(|(_, p)| *p)
+            .chain(patches.iter().filter(|(l, _)| *l == level).map(|(_, p)| *p))
+            .filter_map(|p| frame.hex_of_source(f64::from(p[0]), f64::from(p[1])))
+            .collect();
+        let corridor = arrival_corridor(&open, arrival, &outs);
+        let figures: Vec<(i32, [f32; 4])> = corridor
+            .iter()
+            .filter_map(|h| figure_box(*h).map(|b| (*h, b)))
+            .collect();
+        // The figure pixels as one mask over their bounding rectangle.
+        let Some(bound) = figures.iter().map(|(_, b)| *b).reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        }) else {
+            continue;
+        };
+        let (bx, by) = (bound[0].floor() as i64, bound[1].floor() as i64);
+        let bw = (bound[2].ceil() as i64 - bx).max(1) as usize;
+        let bh = (bound[3].ceil() as i64 - by).max(1) as usize;
+        // Per mask pixel: the lowest corridor hex whose figure holds it
+        // (the piece must stand in front of that hex).
+        let mut owner = vec![i32::MAX; bw * bh];
+        for (hex, b) in &figures {
+            for y in b[1] as i64..b[3] as i64 {
+                for x in b[0] as i64..b[2] as i64 {
+                    let at = (y - by) as usize * bw + (x - bx) as usize;
+                    owner[at] = owner[at].min(*hex);
+                }
+            }
+        }
+        let total = owner.iter().filter(|o| **o != i32::MAX).count();
+        let mut covered = vec![false; bw * bh];
+        let mut occluders = BTreeSet::new();
+        for r in &run.references {
+            let key = r.form.to_string();
+            if keep.contains(&key)
+                || !matches!(r.base_kind.as_deref(), Some("STAT" | "SCOL" | "MSTT"))
+            {
+                continue;
+            }
+            let Some(hash) = r.mesh.as_ref() else {
+                continue;
+            };
+            let local = *boxes
+                .entry(hash.clone())
+                .or_insert_with(|| mir.mesh(hash).ok().and_then(|m| super::mesh_box(&m)));
+            let Some(local) = local else { continue };
+            let b = super::placed_box(local, &r.transform.matrix());
+            // Its screen rectangle (heights from its own bottom: the floor
+            // it stands on) and the frontmost hex of its foot.
+            let mut rect = [
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+            ];
+            let mut front = i32::MIN;
+            for c in 0..8 {
+                let x = b[c & 1][0];
+                let y = b[(c >> 1) & 1][1];
+                let z = b[(c >> 2) & 1][2] - b[0][2];
+                let g = frame.screen_of_tile(frame.tile_of_source(f64::from(x), f64::from(y)));
+                let px = g[0] as f32 + up[0] * z / storey;
+                let py = g[1] as f32 + up[1] * z / storey;
+                rect = [
+                    rect[0].min(px),
+                    rect[1].min(py),
+                    rect[2].max(px),
+                    rect[3].max(py),
+                ];
+                if c < 4
+                    && let Some(h) = frame.hex_of_source(f64::from(x), f64::from(y))
+                {
+                    front = front.max(h);
+                }
+            }
+            let x0 = (rect[0].floor() as i64).max(bx);
+            let y0 = (rect[1].floor() as i64).max(by);
+            let x1 = (rect[2].ceil() as i64).min(bx + bw as i64);
+            let y1 = (rect[3].ceil() as i64).min(by + bh as i64);
+            let mut own = 0usize;
+            let mut cells = Vec::new();
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let at = (y - by) as usize * bw + (x - bx) as usize;
+                    if owner[at] != i32::MAX && front > owner[at] {
+                        own += 1;
+                        cells.push(at);
+                    }
+                }
+            }
+            if total > 0 && own as f64 >= ARRIVAL_OCCLUDER_MIN_SHARE * total as f64 {
+                occluders.insert(key);
+                for at in cells {
+                    covered[at] = true;
+                }
+            }
+        }
+        let share = if total == 0 {
+            0.0
+        } else {
+            covered.iter().filter(|c| **c).count() as f64 / total as f64
+        };
+        let opens = !off && share >= ARRIVAL_OCCLUSION_MAX && !occluders.is_empty();
+        map.split_lines.push(format!(
+            "arrival corridor of {}: {} hexes from the arrival hex {arrival} to {} ways out; \
+             estimated occlusion {:.1} % by {} pieces in front (cutaway at {:.0} %): {}",
+            run.label,
+            corridor.len(),
+            outs.len(),
+            100.0 * share,
+            occluders.len(),
+            100.0 * ARRIVAL_OCCLUSION_MAX,
+            if off {
+                format!("off ({ARRIVAL_CUTAWAY_ENV}=off)")
+            } else if opens {
+                "opened".to_owned()
+            } else {
+                "not needed".to_owned()
+            }
+        ));
+        run.arrival_corridor = corridor.clone();
+        if opens && let Some(config) = run.slicer_config.backdrop.as_mut() {
+            config.cut_caps = true;
+            config.arrival_cutaway = Some(map_slicer::ArrivalCutaway {
+                hexes: corridor,
+                references: occluders,
+                half_width_px: ARRIVAL_FIGURE_HALF_WIDTH_PX,
+                figure_px: ARRIVAL_FIGURE_HEIGHT_PX,
+                min_cut_z: ARRIVAL_MIN_CUT_Z,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Most hex steps a ladder spans between its two inset landings.
 pub(super) const LADDER_MAX_HEXES: u32 = 16;
 /// Hex steps a ladder's landing keeps from the other side's walkable
@@ -1288,15 +1804,49 @@ pub(super) fn joins(plan: &Plan) -> Result<Joins, ConvertError> {
                         .and_then(|e| before[e as usize])
                         .zip(before[hex as usize])
                         .is_some_and(|(a, b)| a == b);
+                    // The audit: how far its ground lies from the reached
+                    // ground, how large it is, and whether a door of the
+                    // hub stands on it (a way in the town map could take).
+                    let reached: Vec<i32> = (0..map_builder::walk::HEXES as i32)
+                        .filter(|h| ground.part[*h as usize] == Some(main))
+                        .collect();
+                    let d = steps_from(reached, u32::MAX - 1);
+                    let size = ground.part.iter().filter(|p| **p == Some(perch)).count();
+                    let gap = (0..map_builder::walk::HEXES)
+                        .filter(|i| ground.part[*i] == Some(perch))
+                        .map(|i| d[i])
+                        .min()
+                        .unwrap_or(u32::MAX);
+                    let door_on = state
+                        .plan
+                        .doors
+                        .iter()
+                        .filter(|d| d.level == level)
+                        .any(|d| {
+                            position.get(&d.reference).is_some_and(|q| {
+                                ground
+                                    .frame
+                                    .hex_of_source(f64::from(q[0]), f64::from(q[1]))
+                                    .and_then(|h| ground.near(h))
+                                    == Some(perch)
+                            })
+                        });
                     out.notes.push(format!(
                         "`{}`: {name} (hex {hex}) stands on ground the entrance does not reach, \
-                         more than {} steps from it: no ladder ({})",
+                         more than {} steps from it: no ladder ({}); audit: its ground is {size} \
+                         walkable hexes, {gap} steps across non-walkable hexes from the reached \
+                         ground, {}; not connected to a built pocket, left where it is",
                         map.stem,
                         LADDER_MAX_HEXES + 2 * LADDER_INSET,
                         if joined_before {
                             "the levels pass joins them; the painted walls or blocked hexes cut it"
                         } else {
-                            "apart in the levels pass too"
+                            "apart in the levels pass too: no navmesh joins them on this level"
+                        },
+                        if door_on {
+                            "a door of the hub stands on it but leads in only from elsewhere"
+                        } else {
+                            "no door of the hub on it"
                         }
                     ));
                     if person {
@@ -1743,31 +2293,8 @@ impl TextureSource for Textures<'_> {
     }
 }
 
-/// A piece's plan box (`x0, y0, x1, y1`) and its height.
-fn plan_box(mesh: &nif::StaticMesh, m: &[[f32; 4]; 3]) -> ([f32; 4], f32) {
-    let mut b = [
-        f32::INFINITY,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-        f32::NEG_INFINITY,
-    ];
-    let mut z = [f32::INFINITY, f32::NEG_INFINITY];
-    for prim in &mesh.primitives {
-        for v in &prim.positions {
-            let q = [0, 1, 2].map(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2] + m[r][3]);
-            b = [
-                b[0].min(q[0]),
-                b[1].min(q[1]),
-                b[2].max(q[0]),
-                b[3].max(q[1]),
-            ];
-            z = [z[0].min(q[2]), z[1].max(q[2])];
-        }
-    }
-    (b, z[1] - z[0])
-}
-
-/// The structures holding a door at `p` (the outline rule): pieces taller
+/// The structures holding a door at `p` (the overhead rule's portal
+/// exemption, `crate::overhead::Piece::whole`): pieces taller
 /// than [`HOLDER_MIN_HEIGHT`] whose plan box, grown by
 /// [`HOLDER_REACH`], holds the door, smaller than [`HOLDER_MAX_SIDE`]
 /// across (not the ground or a wall around the whole town).
@@ -1822,6 +2349,61 @@ pub(super) fn town_region(
         ];
     }
     Some([b[0] - margin, b[1] - margin, b[2] + margin, b[3] + margin])
+}
+
+/// The convex hull of `points` (counter-clockwise), each corner moved
+/// `margin` away from the hull's centroid; `None` for fewer than three
+/// distinct points or a flat set.
+pub(super) fn region_hull(points: &[[f32; 2]], margin: f32) -> Option<Vec<[f32; 2]>> {
+    let mut p: Vec<[f32; 2]> = points
+        .iter()
+        .copied()
+        .filter(|q| q[0].is_finite() && q[1].is_finite())
+        .collect();
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    p.dedup();
+    if p.len() < 3 {
+        return None;
+    }
+    let cross = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| {
+        f64::from(a[0] - o[0]) * f64::from(b[1] - o[1])
+            - f64::from(a[1] - o[1]) * f64::from(b[0] - o[0])
+    };
+    let mut hull: Vec<[f32; 2]> = Vec::new();
+    for pass in 0..2 {
+        let start = hull.len();
+        let iter: Box<dyn Iterator<Item = &[f32; 2]>> = if pass == 0 {
+            Box::new(p.iter())
+        } else {
+            Box::new(p.iter().rev())
+        };
+        for q in iter {
+            while hull.len() >= start + 2
+                && cross(hull[hull.len() - 2], hull[hull.len() - 1], *q) <= 0.0
+            {
+                hull.pop();
+            }
+            hull.push(*q);
+        }
+        hull.pop();
+    }
+    if hull.len() < 3 {
+        return None;
+    }
+    let n = hull.len() as f32;
+    let c = [
+        hull.iter().map(|q| q[0]).sum::<f32>() / n,
+        hull.iter().map(|q| q[1]).sum::<f32>() / n,
+    ];
+    Some(
+        hull.into_iter()
+            .map(|q| {
+                let d = [q[0] - c[0], q[1] - c[1]];
+                let l = d[0].hypot(d[1]).max(1e-3);
+                [q[0] + d[0] / l * margin, q[1] + d[1] / l * margin]
+            })
+            .collect(),
+    )
 }
 
 /// The marker anchor (`city.txt` x, y) whose triangle's middle lies on
@@ -1883,14 +2465,9 @@ fn town_picture(
                 })
         })
         .collect();
-    let boxes: Vec<([f32; 4], f32, u32)> = pieces
-        .iter()
-        .map(|p| {
-            let (b, h) = plan_box(p.mesh, &p.transform);
-            (b, h, p.structure)
-        })
-        .collect();
-    // Outlines: only the structures holding an interior's entrance.
+    // Outlines: an interior's entrance only, its structures chosen by the
+    // renderer (`EntranceOutline::Owner`: the structures owning the
+    // entrance at its anchor); the region holds every entrance's anchor.
     let mut outlined: Vec<[f32; 4]> = Vec::new();
     let entrances: Vec<TownEntrance> = report
         .entrances
@@ -1903,33 +2480,26 @@ fn town_picture(
                 .iter()
                 .find(|p| p.label == e.label)
                 .is_some_and(|p| p.kind == EntranceKind::Interior);
-            let ids = if interior {
-                holders(&boxes, anchor)
-            } else {
-                Vec::new()
-            };
-            for id in &ids {
-                if let Some((b, _, _)) = boxes.iter().find(|(_, _, i)| i == id) {
-                    outlined.push(*b);
-                }
-            }
+            outlined.push([anchor[0], anchor[1], anchor[0], anchor[1]]);
             TownEntrance {
                 anchor,
-                outline: if ids.is_empty() {
-                    EntranceOutline::None
+                outline: if interior {
+                    EntranceOutline::Owner
                 } else {
-                    EntranceOutline::Structures(ids)
+                    EntranceOutline::None
                 },
             }
         })
         .collect();
-    // The region: the ground each pocket's entrance reaches (all of its
-    // level's samples when the joins found none).
+    // The region: the ground the start pocket's entrance reaches (all of
+    // its level's samples when the joins found none) and every entrance's
+    // anchor: the town the player arrives in and every place the town map
+    // leads to, not a shore or a ruin another pocket's level also walks.
     let built: BTreeSet<u8> = state.plan.pockets.iter().map(|p| p.level).collect();
     let samples: Vec<&[[f64; 2]]> = state
         .samples
         .iter()
-        .filter(|(l, _)| built.contains(l))
+        .filter(|(l, _)| **l == state.start)
         .map(|(l, s)| {
             state
                 .reached
@@ -1940,7 +2510,17 @@ fn town_picture(
         .collect();
     let b = town_region(&samples, &outlined, REGION_MARGIN.max(state.spacing as f32))
         .ok_or_else(|| stage("hub: no walkable ground for the town picture"))?;
-    let region = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+    // The region polygon: the convex hull of those samples and anchors,
+    // each corner pushed out by the margin (a long diagonal hull frames a
+    // ship, where its box would take in the shore beside it).
+    let mut points: Vec<[f32; 2]> = samples
+        .iter()
+        .flat_map(|s| s.iter())
+        .map(|p| [p[0] as f32, p[1] as f32])
+        .collect();
+    points.extend(outlined.iter().map(|o| [o[0], o[1]]));
+    let region = region_hull(&points, REGION_MARGIN.max(state.spacing as f32))
+        .unwrap_or_else(|| vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]);
     // Markers at least a triangle's width apart (the engine's is 25 by 13),
     // moved up to 40 pixels: entrances arrived at through one door (a
     // market and the decks under it) would otherwise sit on each other.
@@ -1981,14 +2561,19 @@ fn town_picture(
     )
     .map_err(|e| stage(format!("hub: town picture: {e}")))?;
     let mut lines = vec![format!(
-        "town picture: {} pieces, region {:.0} by {:.0} units (the walkable ground the \
-         entrances of {} pockets reach and {} outlined structures, {:.0} units around), land {}",
+        "town picture: {} pieces, region {:.0} by {:.0} units (the walkable ground the start \
+         pocket's entrance reaches, of {} pockets, and {} entrance anchors, {:.0} units \
+         around), {} structures outlined, land {}",
         pieces.len(),
         b[2] - b[0],
         b[3] - b[1],
         built.len(),
         outlined.len(),
         REGION_MARGIN.max(state.spacing as f32),
+        town.outlines
+            .iter()
+            .map(|o| o.structures.len())
+            .sum::<usize>(),
         if land.is_some() { "drawn" } else { "none" }
     )];
     lines.push(town.stats.to_markdown(&town.transform));
@@ -2742,6 +3327,45 @@ mod tests {
         };
         assert_eq!(choose_upper_levels(&moored, 64.0).0, UpperLevels::Pockets);
         assert_eq!(start_level(&moored, 64.0), 0);
+    }
+
+    #[test]
+    fn upper_levels_override_applies_and_refuses_unknown_text() {
+        let o = HubOptions::default();
+        assert_eq!(
+            apply_override(o, "pockets").unwrap().upper_levels,
+            UpperLevels::Pockets
+        );
+        assert_eq!(
+            apply_override(o, " relocate ").unwrap().upper_levels,
+            UpperLevels::Relocate
+        );
+        assert!(apply_override(o, "both").is_err());
+    }
+
+    #[test]
+    fn only_the_storeys_arrived_on_are_kept() {
+        // Upper deck: content on storey 1 only (its entrance and door).
+        assert_eq!(kept_storeys(2, &BTreeSet::from([1])), vec![1]);
+        // A storey reached by a stair landing stays.
+        assert_eq!(kept_storeys(3, &BTreeSet::from([0, 2])), vec![0, 2]);
+        // Nothing known: everything is built.
+        assert_eq!(kept_storeys(2, &BTreeSet::new()), vec![0, 1]);
+    }
+
+    #[test]
+    fn the_region_hull_holds_its_points_and_grows_by_the_margin() {
+        let pts = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+            [5.0, 5.0],
+        ];
+        let hull = region_hull(&pts, 1.0).unwrap();
+        assert_eq!(hull.len(), 4, "the inner point is no corner");
+        assert!(hull.iter().all(|q| q[0] < 0.0 || q[0] > 10.0));
+        assert!(region_hull(&pts[..2], 1.0).is_none());
     }
 
     #[test]

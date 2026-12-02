@@ -422,15 +422,39 @@ impl WalkMap {
     /// [`WalkMap::route_to`] from `from` instead of the entry: a walk
     /// that continues from where an earlier one ended. `None` when `from`
     /// is blocked or off the grid.
+    ///
+    /// The walk also keeps one hex off every exit grid where it can (the
+    /// engine's own path between two waypoints may cut a corner across a
+    /// grid that lies next to the way): with the grids' neighbours avoided
+    /// too when `requested` is still reached so, else with the grids alone.
     pub fn route_between(&self, from: i32, requested: i32) -> Option<Route> {
-        let mut avoid = self.exit_mask();
-        if in_grid(requested) {
-            avoid[requested as usize] = false;
+        let grids = self.exit_mask();
+        let mut wide = grids.clone();
+        for e in &self.exits {
+            for n in neighbours(e.hex) {
+                if in_grid(n) {
+                    wide[n as usize] = true;
+                }
+            }
         }
-        if in_grid(from) {
-            avoid[from as usize] = false;
-        }
-        let parent = flood(&self.blocked, &avoid, from);
+        let open = |mut avoid: Vec<bool>| {
+            if in_grid(requested) {
+                avoid[requested as usize] = false;
+            }
+            if in_grid(from) {
+                avoid[from as usize] = false;
+            }
+            avoid
+        };
+        let wide = open(wide);
+        let wide_parent = flood(&self.blocked, &wide, from);
+        let (avoid, parent) = if in_grid(requested) && reached(&wide_parent, requested) {
+            (wide, wide_parent)
+        } else {
+            let avoid = open(grids);
+            let parent = flood(&self.blocked, &avoid, from);
+            (avoid, parent)
+        };
         if !reached(&parent, from) {
             return None;
         }

@@ -366,6 +366,11 @@ pub struct BackdropConfig {
     /// the floor reference bends under it; only the walk surfaces are
     /// flattened. Empty (the default): nothing changes.
     pub rigid: BTreeSet<String>,
+    /// A local cutaway over a hub pocket's arrival corridor
+    /// ([`ArrivalCutaway`]): flattened, the listed references are cut where
+    /// they would stand in front of a walker on a corridor hex. `None` (the
+    /// default): nothing changes.
+    pub arrival_cutaway: Option<ArrivalCutaway>,
     /// The authoritative floorplate ([`crate::Floorplate`]): its walkable
     /// hexes are the ground truth for floor (nothing but floor paints depth
     /// 0 over them), and their boundary gets the contact-shadow kerb and
@@ -403,6 +408,35 @@ pub struct BackdropConfig {
     pub cut_caps: bool,
 }
 
+/// A local archway cut over a corridor (the `backdrop` module, "Arrival
+/// cutaway"). Each corridor hex has a figure box on screen: its centre's
+/// column `half_width_px` either side, from `figure_px` above the centre to
+/// [`ARRIVAL_FIGURE_FOOT_PX`] below it (where a walker standing there is
+/// drawn). A point of a listed reference whose ground lies in front of the
+/// hex (lower on screen) within the box's columns is cut at the height at
+/// which it would rise into the box (at least `min_cut_z` above the plane);
+/// a point over the hex itself at `min_cut_z`. The cut follows the
+/// reference's own geometry (split along the varying height, the opened
+/// faces drawn as cut caps), so a gateway or a wall in front of the way is
+/// opened there only and stands whole elsewhere.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ArrivalCutaway {
+    /// The corridor's hexes (any order).
+    pub hexes: Vec<i32>,
+    /// The references the cut applies to (form keys as printed).
+    pub references: BTreeSet<String>,
+    /// Half the figure box's width, pixels.
+    pub half_width_px: f32,
+    /// The figure box's height above the hex centre, pixels.
+    pub figure_px: f32,
+    /// The lowest cut, source units above the plane.
+    pub min_cut_z: f32,
+}
+
+/// How far below a corridor hex's centre its figure box reaches, pixels
+/// (the hex's lower half: a walker's feet).
+pub const ARRIVAL_FIGURE_FOOT_PX: f32 = 8.0;
+
 /// A shape [`BackdropConfig::drop_bare_shapes`] leaves out: every texture
 /// slot empty, no shader property, no alpha property, and vertex colours.
 pub fn is_bare_shape(primitive: &nif::Primitive) -> bool {
@@ -422,6 +456,7 @@ impl Default for BackdropConfig {
             lighting: foundry_render::Lighting::IDENTITY,
             interactive: BTreeSet::new(),
             rigid: BTreeSet::new(),
+            arrival_cutaway: None,
             interactive_kinds: strings(&["TERM"]),
             floor_z: None,
             dither_strength: quantize::Dither::DEFAULT_STRENGTH,

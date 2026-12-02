@@ -94,7 +94,7 @@ scenarios reads it.
 
 Exit status 0 when every check passes, 1 otherwise, 2 on a usage error.
 Install paths come from the environment or the git-ignored gate.env
-(F2_DIR); the engine defaults to target/engine-wave2a5/target/release/
+(F2_DIR); the engine defaults to target/engine-wave2b1/target/release/
 vault-platform, the converter to target/release/mojave-convert.
 """
 import fnmatch
@@ -619,7 +619,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     env = gate_env()
     engine = opt.get("engine") or os.environ.get("TB_ENGINE") or env.get("TB_ENGINE") \
-        or os.path.join(ROOT, "target/engine-wave2a5/target/release/vault-platform")
+        or os.path.join(ROOT, "target/engine-wave2b1/target/release/vault-platform")
     converter = opt.get("converter") or os.path.join(ROOT, "target/release/mojave-convert")
     h = Harness(spec, layer, out, os.path.join(ROOT, engine), os.path.join(ROOT, converter),
                 not opt.get("no-frames"))

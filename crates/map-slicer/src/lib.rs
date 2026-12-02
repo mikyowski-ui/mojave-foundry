@@ -238,8 +238,9 @@ mod tests;
 
 pub use classify::{Class, ClassKind, Footprint, MeshFacts, SkipReason, classify, masked_share};
 pub use config::{
-    BackdropConfig, Budget, BudgetLadder, FLAT_FILL_SPAN, SKIRT_MAX_RGB, SlicerConfig, WireRule,
-    adds, blends_onto_scene, fills_flat, is_bare_shape, is_shadow_skirt, multiplies,
+    ARRIVAL_FIGURE_FOOT_PX, ArrivalCutaway, BackdropConfig, Budget, BudgetLadder, FLAT_FILL_SPAN,
+    SKIRT_MAX_RGB, SlicerConfig, WireRule, adds, blends_onto_scene, fills_flat, is_bare_shape,
+    is_shadow_skirt, multiplies,
 };
 pub use declutter::{
     ClutterRules, Cutaway, DecalMode, DeclutterProfile, DensityRule, DoorStub, OverhangRule,

@@ -99,7 +99,7 @@ pub use frm::{
 pub use gam::GamVar;
 pub use icon::ItemArt;
 pub use items::{AmmoSpec, ArmorSpec, DamageType, DrugSpec, KeySpec, MiscSpec, Skill, WeaponSpec};
-pub use layer::ModLayer;
+pub use layer::{HUB_CAMERA_FOLLOW, HUB_ROOF_PEEK, ModLayer};
 pub use lst::LstLine;
 pub use map::{
     CritterPlacement, MapEntry, ObjectScript, ScriptAttachment, ScriptSite, attach_scripts,

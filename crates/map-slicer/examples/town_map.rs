@@ -112,6 +112,8 @@ fn main() {
     let mut meshes: BTreeMap<String, Option<StaticMesh>> = BTreeMap::new();
     let mut placed: Vec<(String, [[f32; 4]; 3], u32)> = Vec::new();
     let mut doors: Vec<[f32; 3]> = Vec::new();
+    let mut door_names: Vec<String> = Vec::new();
+    let mut names: BTreeMap<u32, String> = BTreeMap::new();
     let mut region_lo = [f32::INFINITY; 2];
     let mut region_hi = [f32::NEG_INFINITY; 2];
     let mut lands: Vec<(i32, i32, mir::LandDoc)> = Vec::new();
@@ -155,8 +157,18 @@ fn main() {
             {
                 continue;
             }
-            if r.teleport.is_some() && near(p[0], p[1]) {
+            if let Some(t) = &r.teleport
+                && near(p[0], p[1])
+            {
                 doors.push(p);
+                door_names.push(format!(
+                    "{} -> {}",
+                    r.form,
+                    t.cell
+                        .as_ref()
+                        .and_then(|c| c.editor_id.clone())
+                        .unwrap_or_default()
+                ));
             }
             let kind = r.base_kind.as_deref().unwrap_or("");
             if !KINDS.contains(&kind) {
@@ -170,6 +182,15 @@ fn main() {
             meshes
                 .entry(hash.clone())
                 .or_insert_with(|| mir.mesh(hash).ok());
+            names.insert(
+                index,
+                format!(
+                    "{} {} {}",
+                    r.form,
+                    kind,
+                    r.base_editor_id.as_deref().unwrap_or("?")
+                ),
+            );
             placed.push((hash.clone(), r.transform.matrix(), index));
         }
     }
@@ -331,19 +352,81 @@ fn main() {
             (b, z[1] - z[0], p.structure)
         })
         .collect();
+    if args.iter().any(|a| a == "--holders") {
+        // Probe: the converter's outline rule (`hub::holders`: taller than
+        // 150, each side under 1400, plan box within 48 of the door).
+        // `--holders-all`: every piece whose plan box is within 48.
+        let all = args.iter().any(|a| a == "--holders-all");
+        for (d, name) in doors.iter().zip(&door_names) {
+            println!("door {name} at ({:.0}, {:.0}, {:.0})", d[0], d[1], d[2]);
+            for (b, height, id) in &boxes {
+                if (all || (*height > 150.0 && (b[2] - b[0]) < 1400.0 && (b[3] - b[1]) < 1400.0))
+                    && d[0] >= b[0] - 48.0
+                    && d[0] <= b[2] + 48.0
+                    && d[1] >= b[1] - 48.0
+                    && d[1] <= b[3] + 48.0
+                {
+                    let inside = d[0] >= b[0] && d[0] <= b[2] && d[1] >= b[1] && d[1] <= b[3];
+                    println!(
+                        "  holder {id}: {} box {:.0} x {:.0}, height {:.0}{}",
+                        names.get(id).map_or("?", String::as_str),
+                        b[2] - b[0],
+                        b[3] - b[1],
+                        height,
+                        if inside { ", door inside" } else { "" }
+                    );
+                }
+            }
+        }
+    }
     let inside_region = |p: [f32; 3]| {
         p[0] >= region[0][0] && p[0] <= region[2][0] && p[1] >= region[0][1] && p[1] <= region[2][1]
     };
-    let entrances: Vec<TownEntrance> = doors
+    // `--doors form,form,...`: these doors, in this order (a form may
+    // repeat: interiors entered through one door share its anchor), as the
+    // hub's entrances; default every door in the region.
+    let chosen: Vec<[f32; 3]> = match get("--doors") {
+        Some(list) => list
+            .split(',')
+            .map(|form| {
+                let k = door_names
+                    .iter()
+                    .position(|n| n.starts_with(&format!("{form} ")))
+                    .unwrap_or_else(|| panic!("no door {form} in the region"));
+                doors[k]
+            })
+            .collect(),
+        None => doors
+            .iter()
+            .copied()
+            .filter(|d| inside_region(*d))
+            .collect(),
+    };
+    // `--outline holders|owner|none`: the converter's holders (default),
+    // the renderer's own owner rule, or none.
+    let mode = get("--outline").unwrap_or_else(|| "holders".into());
+    let entrances: Vec<TownEntrance> = chosen
         .iter()
-        .filter(|d| inside_region(**d))
         .map(|d| {
+            if mode == "owner" {
+                return TownEntrance {
+                    anchor: *d,
+                    outline: EntranceOutline::Owner,
+                };
+            }
+            if mode == "none" {
+                return TownEntrance {
+                    anchor: *d,
+                    outline: EntranceOutline::None,
+                };
+            }
             let holders: Vec<u32> = boxes
                 .iter()
                 .filter(|(b, height, _)| {
-                    let area = (b[2] - b[0]) * (b[3] - b[1]);
+                    // As the converter's `hub::holders`.
                     *height > 150.0
-                        && area < 1400.0 * 1400.0
+                        && (b[2] - b[0]) < 1400.0
+                        && (b[3] - b[1]) < 1400.0
                         && d[0] >= b[0] - 48.0
                         && d[0] <= b[2] + 48.0
                         && d[1] >= b[1] - 48.0
@@ -378,14 +461,29 @@ fn main() {
     .expect("town map");
     println!("rendered in {:.1} s", started.elapsed().as_secs_f32());
     print!("{}", town.stats.to_markdown(&town.transform));
+    for o in &town.outlines {
+        let list: Vec<&str> = o
+            .structures
+            .iter()
+            .map(|s| names.get(s).map_or("?", String::as_str))
+            .collect();
+        println!(
+            "entrance {} outlined ({} pixels): {}",
+            o.entrance,
+            o.structure_pixels,
+            list.join("; ")
+        );
+    }
     for (e, m) in town.markers.iter().enumerate() {
         println!(
-            "entrance {e}: true ({:.1}, {:.1}) placed ({:.1}, {:.1}) shift {:.1}{}",
+            "entrance {e}: true ({:.1}, {:.1}) placed ({:.1}, {:.1}) shift {:.1} axis ({:.2}, {:.2}){}",
             m.true_px[0],
             m.true_px[1],
             m.placed_px[0],
             m.placed_px[1],
             m.shift_px,
+            m.axis[0],
+            m.axis[1],
             if m.pulled_inside {
                 " (pulled inside)"
             } else {
