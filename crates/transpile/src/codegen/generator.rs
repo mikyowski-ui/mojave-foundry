@@ -89,10 +89,14 @@ pub(crate) struct Ctx<'a> {
     pub group_of_parent: BTreeMap<FormKey, SimId>,
     /// Groups of each child reference, with the opposite flag.
     pub groups_of_child: BTreeMap<FormKey, Vec<(SimId, bool)>>,
-    /// Source units per hex of the layer's maps (`GetDistance` returns hex
-    /// distances times this); [`crate::packages::UNITS_PER_HEX`] unless
-    /// [`crate::ir::SimConfig::units_per_hex`] says otherwise.
+    /// Source units per hex of a map with no spacing of its own
+    /// ([`crate::ir::SimConfig::units_per_hex`], else
+    /// [`crate::packages::UNITS_PER_HEX`]).
     pub units_per_hex: i32,
+    /// Source units per hex of each map, by stem
+    /// ([`crate::ir::SimConfig::units_per_hex_on`], rounded): `GetDistance`
+    /// returns hex distances times the spacing of the map it runs on.
+    pub units_by_map: BTreeMap<String, i32>,
     /// Actor bases another program's code may activate (`X.Activate`,
     /// `use_obj`): their programs get a `use_p_proc` that runs their
     /// `OnActivate` blocks with that program's object as the action
@@ -172,6 +176,7 @@ impl<'a> Ctx<'a> {
             group_of_parent,
             groups_of_child,
             units_per_hex: crate::packages::UNITS_PER_HEX,
+            units_by_map: BTreeMap::new(),
             activated,
         }
     }

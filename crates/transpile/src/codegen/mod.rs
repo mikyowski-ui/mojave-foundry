@@ -7,6 +7,8 @@
 //! - [`words`]: the host words used, with their stack effects.
 //! - `generator`: expressions, conditions, variables, references, statements.
 //! - `calls`: the function lowering of spec 5.9 and 4.8.
+//! - `places`: `GetInCell`, `GetInWorldspace` and `GetDistance`'s spacing,
+//!   per map.
 //! - `dialogue`, `world`, `quest`, `packages`, `programs`: the procedures
 //!   of each construct and each program kind.
 //!
@@ -22,6 +24,7 @@ mod calls;
 mod dialogue;
 mod generator;
 mod packages;
+mod places;
 mod programs;
 mod quest;
 pub mod words;

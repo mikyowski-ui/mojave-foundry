@@ -25,6 +25,7 @@ pub mod diag;
 pub mod dialogue;
 mod error;
 pub mod ir;
+pub mod items;
 pub mod lower;
 #[path = "ir/lowered.rs"]
 pub mod lowered;

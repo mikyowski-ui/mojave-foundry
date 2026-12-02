@@ -16,6 +16,7 @@
 
 use super::asm::Proc;
 use super::generator::{Gen, Section, Ty, locals};
+use super::places::PlaceKind;
 use super::words::{self as hw};
 use crate::ir::{
     ActorValue, Call, CmpOp, Expr, FormKey, Func, RefExpr, SimId, SimKind, Stat, quest_sub,
@@ -700,8 +701,8 @@ impl Gen<'_, '_> {
                         p.store_local(a);
                         self.object(p, &other);
                         p.store_local(b);
-                        // Both present: hexes times the map's units per
-                        // hex (70 by default); else far away.
+                        // Both present: hexes times the units per hex of
+                        // the map it runs on (`places`); else far away.
                         let far = p.label();
                         let end = p.label();
                         p.branch_false(&far, |p| p.fetch_local(a));
@@ -709,13 +710,12 @@ impl Gen<'_, '_> {
                         p.fetch_local(a);
                         p.fetch_local(b);
                         p.host(hw::TILE_DISTANCE_OBJS);
-                        p.push_i(self.ctx.units_per_hex);
+                        self.push_units(p);
                         p.binary("mul");
                         p.jump(&end);
                         p.place(&far);
                         p.push_i(1_000_000);
                         p.place(&end);
-                        compiled(self);
                     }
                     None => {
                         self.fallback("GetDistance to something that is no reference");
@@ -723,6 +723,8 @@ impl Gen<'_, '_> {
                     }
                 }
             }
+            "GetInCell" => self.in_place(p, call, PlaceKind::Cell),
+            "GetInWorldspace" => self.in_place(p, call, PlaceKind::Worldspace),
             "IsInCombat" => {
                 p.host(hw::COMBAT_IS_INITIALIZED);
                 compiled(self);
@@ -816,7 +818,7 @@ impl Gen<'_, '_> {
 
     /// The maps a program runs on: its own map, or the maps of the objects
     /// that run it.
-    fn program_maps(&self) -> std::collections::BTreeSet<String> {
+    pub(super) fn program_maps(&self) -> std::collections::BTreeSet<String> {
         use crate::numbering::ProgramKey;
         match &self.key {
             ProgramKey::Map(m) => std::iter::once(m.clone()).collect(),

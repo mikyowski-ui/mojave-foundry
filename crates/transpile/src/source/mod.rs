@@ -451,6 +451,33 @@ pub struct SourceRef {
     /// The cell it stands in.
     #[serde(default)]
     pub cell: Option<FormKey>,
+    /// The exterior grid cell its position lies in, when [`Self::cell`] is
+    /// the worldspace's persistent cell (a persistent reference of an
+    /// exterior is filed there, not in its grid cell); left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_cell: Option<FormKey>,
+}
+
+impl SourceRef {
+    /// The cell the reference stands in for `GetInCell`: its grid cell
+    /// when it is filed in a persistent cell, else its own cell.
+    pub fn standing_cell(&self) -> Option<&FormKey> {
+        self.grid_cell.as_ref().or(self.cell.as_ref())
+    }
+}
+
+/// A cell (`CELL`) a reference of the slice stands in.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SourceCell {
+    /// Editor id, as stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_id: Option<String>,
+    /// The worldspace of an exterior cell (its persistent cell included).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worldspace: Option<FormKey>,
+    /// An interior cell.
+    #[serde(default)]
+    pub interior: bool,
 }
 
 /// A message (`MESG`).
@@ -558,6 +585,10 @@ pub struct SimSource {
     /// `IsInList` (spec 4.8).
     #[serde(default)]
     pub form_lists: BTreeMap<FormKey, Vec<FormKey>>,
+    /// The cells the slice's references stand in ([`SourceRef::cell`] and
+    /// [`SourceRef::grid_cell`]), for `GetInCell` and `GetInWorldspace`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cells: BTreeMap<FormKey, SourceCell>,
 }
 
 impl SimSource {

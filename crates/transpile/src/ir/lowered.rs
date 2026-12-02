@@ -32,6 +32,53 @@ pub struct LowerFacts {
     pub base_scripts: BTreeMap<FormKey, SimId>,
     /// Map stems that are interiors (`IsInInterior`).
     pub interiors: BTreeSet<String>,
+    /// The source cells each map stands for, by map stem (`GetInCell`,
+    /// `GetInWorldspace`): the cells its own references stand in. A
+    /// district or hub pocket holds several, an interior one; a stub map
+    /// none. Empty: the lowering knows no cells and reads both as 0,
+    /// reported as a fallback.
+    pub map_cells: BTreeMap<String, BTreeSet<FormKey>>,
+    /// What is known of the cells of [`Self::map_cells`] and of the cells
+    /// the module's code names.
+    pub cells: BTreeMap<FormKey, CellFact>,
+}
+
+/// A source cell as the lowering sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CellFact {
+    /// Its editor id, when it has one (`GetInCell` matches by prefix).
+    pub editor_id: Option<String>,
+    /// The worldspace of an exterior cell.
+    pub worldspace: Option<FormKey>,
+    /// An interior.
+    pub interior: bool,
+}
+
+impl CellFact {
+    /// Whether a reference standing in this cell (`at`, this fact's form)
+    /// is "in" `cell` (`wanted`, with its fact) by `GetInCell`'s rule: the
+    /// same cell, or a cell whose editor id begins with `wanted`'s
+    /// (compared without case). A wanted cell with no editor id matches
+    /// itself only.
+    pub fn in_cell(
+        at: &FormKey,
+        fact: Option<&CellFact>,
+        wanted: &FormKey,
+        of: Option<&CellFact>,
+    ) -> bool {
+        if at == wanted {
+            return true;
+        }
+        let (Some(have), Some(want)) = (
+            fact.and_then(|f| f.editor_id.as_deref()),
+            of.and_then(|f| f.editor_id.as_deref()),
+        ) else {
+            return false;
+        };
+        !want.is_empty()
+            && have.len() >= want.len()
+            && have.as_bytes()[..want.len()].eq_ignore_ascii_case(want.as_bytes())
+    }
 }
 
 impl LowerFacts {
@@ -40,6 +87,65 @@ impl LowerFacts {
         Self {
             placement: slice.placement.clone(),
             ..Self::default()
+        }
+    }
+
+    /// The references that stand for their maps' cells in
+    /// [`Self::add_cells`]: every placed object that is neither a
+    /// presence copy (it stands in for an actor of another map) nor a
+    /// marker (a marker may lie outside the map's cells), as
+    /// `(map stem, reference)`, sorted.
+    pub fn cell_references(&self) -> Vec<(String, FormKey)> {
+        let mut out: Vec<(String, FormKey)> = self
+            .placement
+            .objects
+            .iter()
+            .filter(|o| !o.presence && !o.marker)
+            .filter_map(|o| Some((o.map.clone(), o.reference.clone()?)))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Fills [`Self::map_cells`] and [`Self::cells`]: each map's cells are
+    /// those `references` (map stem, reference) stand in
+    /// ([`crate::source::SourceRef::standing_cell`]); the cells the
+    /// module's `GetInCell` and `GetInWorldspace` calls name get their
+    /// editor id from the plugin list's names.
+    pub fn add_cells(
+        &mut self,
+        source: &crate::source::SimSource,
+        module: &crate::ir::Module,
+        references: impl IntoIterator<Item = (String, FormKey)>,
+    ) {
+        let fact = |cell: &crate::source::SourceCell| CellFact {
+            editor_id: cell.editor_id.clone().filter(|e| !e.is_empty()),
+            worldspace: cell.worldspace.clone(),
+            interior: cell.interior,
+        };
+        for (map, reference) in references {
+            let Some(cell) = source.refs.get(&reference).and_then(|r| r.standing_cell()) else {
+                continue;
+            };
+            self.map_cells.entry(map).or_default().insert(cell.clone());
+            if let Some(c) = source.cells.get(cell) {
+                self.cells.entry(cell.clone()).or_insert_with(|| fact(c));
+            }
+        }
+        let named = crate::items::cells_named(module);
+        if named.is_empty() {
+            return;
+        }
+        for name in &source.names {
+            if name.sig == "CELL" && named.contains(&name.form) {
+                self.cells
+                    .entry(name.form.clone())
+                    .or_insert_with(|| CellFact {
+                        editor_id: Some(name.editor_id.clone()).filter(|e| !e.is_empty()),
+                        ..CellFact::default()
+                    });
+            }
         }
     }
 }

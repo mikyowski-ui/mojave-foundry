@@ -19,7 +19,9 @@
 //!   on several), anchored at the actor's own hex when it stands there; near the editor location, the actor's own hex; near the
 //!   current location, where it stands; the linked reference's hex; near
 //!   the player's reference, wherever the player stands. The
-//!   radius is `ceil(radius / 70)` hexes (at least 10 for a whole cell).
+//!   radius is `ceil(radius / u)` hexes at the map's own spacing `u`
+//!   (`SimConfig::units_per_hex_on`; at least 10 for a whole cell on any
+//!   map).
 //!   Sandbox candidates: up to 16 walkable hexes within the radius in the
 //!   anchor's component, sorted by distance then hex, every k-th
 //!   ([`sample`]), from the map stage's walkable masks
@@ -93,6 +95,10 @@ pub const CANDIDATES: usize = 16;
 /// Source units per hex (contracts section 4: a hex is half a floor
 /// square of 140 units).
 pub const UNITS_PER_HEX: i32 = 70;
+
+/// The fewest hexes of a place that is a whole cell (`InCell`), on any
+/// map whatever its spacing.
+pub const WHOLE_CELL_HEXES: u32 = 10;
 
 /// Hexes of a radius in source units: `ceil(radius / 70)`.
 pub fn radius_hexes(radius: i32) -> u32 {
@@ -458,7 +464,6 @@ fn slot(
     walkable: &BTreeMap<(String, u8), BTreeSet<u32>>,
     no_walk: &mut BTreeSet<String>,
 ) -> RunSlot {
-    let units = pass.config.units_per_hex_or_default();
     let mut runner = package.kind.runner();
     let mut fallback: Option<String> = None;
     if runner == Runner::None {
@@ -516,6 +521,7 @@ fn slot(
                 .iter()
                 .find_map(|r| pass.source.refs.get(r).and_then(|s| s.linked_ref.clone()))
         });
+    let whole_cell = matches!(package.location, Some(Location::InCell { .. }));
     let resolved: Option<(Vec<Spot>, i32)> = match &package.location {
         None => None,
         // Near the player: wherever the player stands, on each of the
@@ -559,7 +565,7 @@ fn slot(
                     None => (map, Anchor::Hex(hex), Some(hex)),
                 })
                 .collect();
-            Some((list, (*radius).max((10.0 * units) as i32)))
+            Some((list, *radius))
         }
         Some(Location::NearEditor { radius }) => Some((
             actor_maps
@@ -614,8 +620,12 @@ fn slot(
     };
     if let Some((list, radius)) = &resolved {
         for (map, anchor, at) in list {
-            // Each map converts at its own spacing.
-            let hexes = radius_hexes_at(*radius, pass.config.units_per_hex_on(map));
+            // Each map converts at its own spacing; a whole cell is at
+            // least 10 hexes on any map.
+            let mut hexes = radius_hexes_at(*radius, pass.config.units_per_hex_on(map));
+            if whole_cell {
+                hexes = hexes.max(WHOLE_CELL_HEXES);
+            }
             let candidates = match (runner, at) {
                 (Runner::Sandbox, Some(at)) => {
                     let found: Vec<HexAt> = walkable

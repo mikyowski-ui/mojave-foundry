@@ -69,7 +69,7 @@ pub const SIM_VERSION: &str = "sim-1";
 
 /// The transpiler revision the key names. `transpile` exposes no version
 /// of its own; this constant moves with every change of its output.
-pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix1 (2026-11-26)";
+pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix2 (2026-12-01): places, spacing, items";
 
 /// The report's name, beside `map-report.md`.
 pub const REPORT_FILE: &str = "sim-report.md";
@@ -704,9 +704,34 @@ impl SimInputs {
         format!("{SIM_VERSION}:{}", digest(&lines))
     }
 
+    /// The references that stand for each map's source cells
+    /// (`LowerFacts::add_cells`): every placed entry that is not a presence
+    /// copy, and every marker of the map's own cells (a marker outside
+    /// them, named by a package, is left out), as (map stem, reference).
+    pub fn cell_references(&self) -> Vec<(String, IrKey)> {
+        let mut out: Vec<(String, IrKey)> = self
+            .index
+            .placed
+            .iter()
+            .filter(|p| p.presence_of.is_none())
+            .filter_map(|p| Some((p.map.clone(), IrKey(p.reference.clone()?))))
+            .chain(
+                self.index
+                    .markers
+                    .iter()
+                    .filter(|m| m.source == placements::MarkerSource::Cell)
+                    .map(|m| (m.map.clone(), IrKey(m.reference.clone()))),
+            )
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// The facts the lowering reads beyond the module.
-    fn lower_facts(&self, source: &transpile::source::SimSource) -> LowerFacts {
+    fn lower_facts(&self, source: &transpile::source::SimSource, module: &Module) -> LowerFacts {
         let mut facts = LowerFacts::of_slice(&self.slice);
+        facts.add_cells(source, module, self.cell_references());
         if let Some(stage) = &self.facts {
             for (item, pid) in &stage.items {
                 facts.pids.insert(IrKey(item.clone()), *pid);
@@ -822,7 +847,7 @@ pub fn build(inputs: &SimInputs) -> Built {
             }
         }
     };
-    let facts = inputs.lower_facts(&source);
+    let facts = inputs.lower_facts(&source, &module);
     let lowered = {
         let _t = crate::timings::span("lower (transpile::lower_layer)");
         lower(&module, &facts, &inputs.base, &inputs.config)

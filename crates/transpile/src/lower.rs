@@ -93,6 +93,11 @@ pub fn lower_layer(
     let numbers = numbering::number(module, facts, base, &mut diagnostics).map_err(failed)?;
     let mut ctx = Ctx::new(module, &numbers, facts);
     ctx.units_per_hex = config.units_per_hex_or_default().round() as i32;
+    ctx.units_by_map = numbers
+        .maps
+        .keys()
+        .map(|stem| (stem.clone(), config.units_per_hex_on(stem).round() as i32))
+        .collect();
 
     let mut programs: Vec<Program> = Vec::with_capacity(numbers.programs.len());
     for number in &numbers.programs {

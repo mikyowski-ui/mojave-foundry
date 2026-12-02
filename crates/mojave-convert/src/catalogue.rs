@@ -4,7 +4,13 @@
 //! **Items.** Every distinct base of: a reference the slicer placed as an
 //! item; an item inside a container the slicer placed (its base's
 //! inventory, leveled lists drawn); an item a placed person carries (the
-//! inventory of the actor that supplies it through its templates). Each
+//! inventory of the actor that supplies it through its templates); and,
+//! when the simulation stage runs (`sim = true`), the key a lock of the
+//! window names and an item the slice's code names
+//! (`transpile::items::named_items` over what the slicer placed and the
+//! people: what its scripts, dialogue results and conditions, quest stages,
+//! package conditions and terminal items give, take, count or test), so
+//! that every lowered item call and every keyed lock finds a PID. Each
 //! becomes an `emit::rebalance` source struct filled from the records'
 //! tables (`weapons`, `armors`, `ammo`, `ingestibles` and their effects,
 //! `misc_items`), then a Fallout 2 spec through the run's rebalance
@@ -1690,7 +1696,8 @@ pub struct ItemEntry {
     pub name: String,
     pub kind: &'static str,
     pub summary: String,
-    /// Where it was found: `placed`, `container`, `person`, `ammunition`.
+    /// Where it was found: `placed`, `container`, `person`, `ammunition`,
+    /// `lock` (a lock's key), `code` (the slice's code names it).
     pub found: String,
     /// The ground art (indexed, shift) and the icon, when known.
     pub ground: Option<(Vec<u8>, u32, u32)>,
@@ -1944,6 +1951,68 @@ pub fn weapon_codes(
     Ok(out)
 }
 
+/// The kind the simulation build gives a placed reference, by its base's
+/// signature (contracts 11.2 `kind`).
+fn placed_kind(base_kind: Option<&str>) -> transpile::ir::PlacedKind {
+    use transpile::ir::PlacedKind as K;
+    match base_kind {
+        Some("NPC_" | "CREA" | "LVLN" | "LVLC") => K::Critter,
+        Some("DOOR") => K::Door,
+        Some("CONT") => K::Container,
+        Some("TERM") => K::Terminal,
+        Some(
+            "WEAP" | "ARMO" | "AMMO" | "MISC" | "ALCH" | "BOOK" | "KEYM" | "NOTE" | "CLOT" | "INGR"
+            | "CHIP" | "CMNY" | "CCRD" | "CDCK" | "IMOD" | "RCPE",
+        ) => K::Item,
+        _ => K::Scenery,
+    }
+}
+
+/// The items the slice's code names (`transpile::items::named_items`):
+/// the simulation module of `references` (what the layer places), built
+/// with the default `[sim]` options so that the map stage's key does not
+/// depend on them, and every base its scripts, dialogue results and
+/// conditions, quest stages, package conditions and terminal items give,
+/// take, count or test, and every key its locks name. A build that fails
+/// adds a note and no item.
+fn code_items(mir: &Mir, references: &[&mir::Reference], notes: &mut Vec<String>) -> Vec<FormKey> {
+    use transpile::ir::{FormKey as IrKey, PlacedObject, Placement, SimConfig, SimSlice};
+    if references.is_empty() {
+        return Vec::new();
+    }
+    let _t = crate::timings::span("items the slice's code names");
+    let mut placement = Placement {
+        objects: references
+            .iter()
+            .map(|r| PlacedObject {
+                map: "layer".to_owned(),
+                kind: placed_kind(r.base_kind.as_deref()),
+                reference: Some(IrKey::from(&r.form)),
+                base: Some(IrKey::from(&r.base)),
+                ..PlacedObject::default()
+            })
+            .collect(),
+    };
+    placement.sort();
+    let slice = SimSlice {
+        name: "items".to_owned(),
+        placement,
+        ..SimSlice::default()
+    };
+    match transpile::items::named_items(mir, &slice, &SimConfig::default()) {
+        Ok(items) => items
+            .iter()
+            .filter_map(|k| k.as_str().parse::<FormKey>().ok())
+            .collect(),
+        Err(e) => {
+            notes.push(format!(
+                "items the slice's code names: the simulation build failed ({e}); none added"
+            ));
+            Vec::new()
+        }
+    }
+}
+
 /// Builds the catalogue (module notes).
 pub fn build(input: &CatalogueInput<'_>) -> Result<Built, ConvertError> {
     let records = input.mir.records().map_err(stage)?;
@@ -2049,6 +2118,28 @@ pub fn build(input: &CatalogueInput<'_>) -> Result<Built, ConvertError> {
             want(&weapon, "person", &mut wanted);
         }
         people.push((placement, reference, doc, inventory));
+    }
+    // With the simulation stage on (`sim = true`), what its code needs: the
+    // key every lock of the window names, wherever the key lies (often in
+    // no container of the window, or nowhere in it at all), and the items
+    // the slice's code gives, takes, counts or tests. A layer without the
+    // stage keeps the catalogue it had.
+    if input.inputs.sim_on() {
+        for reference in by_key.values() {
+            if let Some(key) = reference.lock.as_ref().and_then(|l| l.key.as_ref()) {
+                want(key, "lock", &mut wanted);
+            }
+        }
+        let code_refs: Vec<&mir::Reference> = by_key
+            .iter()
+            .filter(|(key, _)| {
+                roles.contains_key(key.as_str()) || critter_refs.contains_key(key.as_str())
+            })
+            .map(|(_, r)| *r)
+            .collect();
+        for item in code_items(input.mir, &code_refs, &mut report.notes) {
+            want(&item, "code", &mut wanted);
+        }
     }
     report.leveled_lists = tally.lists;
     report.empty_draws = tally.empty;

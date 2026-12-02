@@ -317,6 +317,7 @@ pub fn load(mir: &mir::Mir, slice: &SimSlice) -> Result<SimSource> {
     let (mut l, mut source) = common(&records)?;
     load_scripts(&mut l, &mut source)?;
     load_refs(&mut l, &mut source, slice)?;
+    load_cells(&l, &mut source)?;
     load_actors(&mut l, &mut source)?;
     load_quests(&mut l, &mut source)?;
     load_globals(&mut l, &mut source)?;
@@ -567,6 +568,7 @@ fn load_ref(l: &Loader<'_>, form: &FormKey) -> Result<Option<SourceRef>> {
                     .and_then(|v| v.parse::<i64>().ok())
                     .map(|level| (level.clamp(0, 255) as u8, r[9].clone().and_then(key))),
                 cell: r[10].clone().and_then(key),
+                grid_cell: None,
             })
         },
         11,
@@ -626,6 +628,121 @@ fn load_refs(l: &mut Loader<'_>, source: &mut SimSource, slice: &SimSlice) -> Re
                     script: object.script.as_ref().map(FormKey::from),
                 },
             );
+        }
+    }
+    Ok(())
+}
+
+/// One `cells` row: editor id, worldspace, an interior, the worldspace's
+/// persistent cell.
+type CellRow = (Option<String>, Option<FormKey>, bool, bool);
+
+fn cell_row(l: &Loader<'_>, cell: &FormKey) -> Result<Option<CellRow>> {
+    let sql = format!(
+        "SELECT editor_id, worldspace, interior, persistent FROM cells WHERE form = '{}'",
+        cell.as_str().replace('\'', "")
+    );
+    let rows = l.rows(
+        "cell",
+        &sql,
+        |r| {
+            Some((
+                r[0].clone(),
+                r[1].clone().and_then(key),
+                r[2].as_deref().is_some_and(|v| v != "0"),
+                r[3].as_deref().is_some_and(|v| v != "0"),
+            ))
+        },
+        4,
+    )?;
+    Ok(rows.into_iter().next())
+}
+
+/// The exterior grid cell of a reference filed in its worldspace's
+/// persistent cell, from its position (`mir::cell_of`).
+fn grid_cell_of(l: &Loader<'_>, reference: &FormKey) -> Result<Option<FormKey>> {
+    let sql = format!(
+        "SELECT worldspace, x, y FROM placed_refs WHERE form = '{}'",
+        reference.as_str().replace('\'', "")
+    );
+    let Some((world, x, y)) = l
+        .rows(
+            "reference position",
+            &sql,
+            |r| {
+                Some((
+                    r[0].clone()?,
+                    r[1].as_deref()?.parse::<f32>().ok()?,
+                    r[2].as_deref()?.parse::<f32>().ok()?,
+                ))
+            },
+            3,
+        )?
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    let (gx, gy) = mir::cell_of(&[x, y, 0.0]);
+    let sql = format!(
+        "SELECT form FROM cells WHERE worldspace = '{}' AND persistent = 0 AND interior = 0 \
+         AND x = {gx} AND y = {gy} ORDER BY form",
+        world.replace('\'', "")
+    );
+    Ok(
+        l.rows("grid cell", &sql, |r| r[0].clone().and_then(key), 1)?
+            .into_iter()
+            .next(),
+    )
+}
+
+/// The cells the slice's references stand in (`SimSource::cells`), and
+/// the grid cell of each one filed in a persistent cell.
+fn load_cells(l: &Loader<'_>, source: &mut SimSource) -> Result<()> {
+    let mut persistent_cells: BTreeSet<FormKey> = BTreeSet::new();
+    let mut missing: BTreeSet<FormKey> = BTreeSet::new();
+    let forms: Vec<FormKey> = source.refs.keys().cloned().collect();
+    for form in forms {
+        let Some(cell) = source.refs.get(&form).and_then(|r| r.cell.clone()) else {
+            continue;
+        };
+        if !source.cells.contains_key(&cell) && !missing.contains(&cell) {
+            let Some((editor_id, worldspace, interior, persistent)) = cell_row(l, &cell)? else {
+                missing.insert(cell);
+                continue;
+            };
+            source.cells.insert(
+                cell.clone(),
+                super::SourceCell {
+                    editor_id,
+                    worldspace,
+                    interior,
+                },
+            );
+            if persistent {
+                persistent_cells.insert(cell.clone());
+            }
+        }
+        if !persistent_cells.contains(&cell) {
+            continue;
+        }
+        let Some(grid) = grid_cell_of(l, &form)? else {
+            continue;
+        };
+        if !source.cells.contains_key(&grid)
+            && let Some((editor_id, worldspace, interior, _)) = cell_row(l, &grid)?
+        {
+            source.cells.insert(
+                grid.clone(),
+                super::SourceCell {
+                    editor_id,
+                    worldspace,
+                    interior,
+                },
+            );
+        }
+        if let Some(r) = source.refs.get_mut(&form) {
+            r.grid_cell = Some(grid);
         }
     }
     Ok(())
