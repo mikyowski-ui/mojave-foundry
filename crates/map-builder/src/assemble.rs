@@ -381,6 +381,88 @@ fn component_report(
     }
 }
 
+/// Target B: one elevation's written objects with every door taken as open
+/// (the engine opens a door on use, and a closed door rightly separates
+/// two rooms): its walkable components, against `closed` (the elevation's
+/// [`ComponentReport`] with the doors closed), and the people outside the
+/// entrance's component even so. `None` when the elevation holds no door.
+fn door_components(
+    objects: &[MapObject],
+    walkable: &[bool],
+    main_hex: Option<i32>,
+    critters: &[PlacedCritter],
+    sources: &[crate::CritterPlacement],
+    closed: &ComponentReport,
+) -> Option<String> {
+    let is_door = |o: &MapObject| {
+        matches!(
+            o.state,
+            ObjectState::Other {
+                detail: ObjectDetail::Door(_),
+                ..
+            }
+        )
+    };
+    let doors: BTreeSet<i32> = objects
+        .iter()
+        .filter(|o| is_door(o))
+        .filter_map(|o| o.hex)
+        .collect();
+    if doors.is_empty() {
+        return None;
+    }
+    let others: Vec<MapObject> = objects.iter().filter(|o| !is_door(o)).cloned().collect();
+    let blocked = islands::engine_blocked(&others);
+    let comps = islands::components(|h| !blocked[h as usize])
+        .retain_holding(|h| walkable[h as usize] && !doors.contains(&h));
+    let main = match main_hex {
+        Some(hex) => comps.of(hex),
+        None => (!comps.is_empty()).then_some(0),
+    };
+    let sizes: Vec<String> = comps
+        .sizes()
+        .iter()
+        .take(6)
+        .map(ToString::to_string)
+        .collect();
+    let mut outside: Vec<String> = critters
+        .iter()
+        .filter(|c| main.is_none() || comps.around(c.hex) != main)
+        .map(|c| {
+            let name = sources
+                .get(c.index)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+            if name.is_empty() {
+                c.reference.clone()
+            } else {
+                format!("{name} ({})", c.reference)
+            }
+        })
+        .collect();
+    outside.sort();
+    Some(format!(
+        "walkable components with the doors open: {} (largest {}), the entrance's holds {} \
+         hexes; with the doors closed: {}; people outside the entrance's component with the \
+         doors open: {}",
+        comps.len(),
+        if sizes.is_empty() {
+            "none".to_owned()
+        } else {
+            sizes.join(", ")
+        },
+        main.and_then(|m| comps.sizes().get(m))
+            .copied()
+            .unwrap_or(0),
+        closed.sizes.len(),
+        if outside.is_empty() {
+            "none".to_owned()
+        } else {
+            outside.join(", ")
+        }
+    ))
+}
+
 fn header_name(stem: &str) -> Result<String, BuildError> {
     let name = format!("{}.MAP", stem.to_ascii_uppercase());
     if name.len() > MAP_NAME_BYTES {
@@ -644,6 +726,37 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         })?;
     }
     crate::links::retarget_to_entrances(&mut plans);
+    // Target B: a way through every inner door's frame (crate::exits,
+    // `door_passages`), before reach is judged.
+    for plan in &mut plans {
+        let audits = crate::exits::door_passages(plan);
+        if audits.is_empty() {
+            continue;
+        }
+        let joins = audits
+            .iter()
+            .filter(|a| a.verdict == crate::exits::DoorVerdict::Joins)
+            .count();
+        let around = audits
+            .iter()
+            .filter(|a| a.verdict == crate::exits::DoorVerdict::AlreadyJoined)
+            .count();
+        let opened: usize = audits.iter().map(|a| a.opened.len()).sum();
+        let walls = audits.iter().filter(|a| a.wall_on_hex).count();
+        plan.notes.push(format!(
+            "inner doors: {} on painted elevations; {joins} join two walkable sides ({opened} \
+             hexes opened across their frames), {around} stand where the ground joins both \
+             sides without them, {} connect no two walkable sides; {walls} wall blockers taken \
+             off door hexes",
+            audits.len(),
+            audits.len() - joins - around
+        ));
+        plan.notes
+            .extend(audits.iter().map(crate::exits::DoorAudit::line));
+    }
+    // Hub maps: every arrival keeps a way out and off the exit grids
+    // (crate::hub notes, "Arrivals").
+    crate::links::settle_hub_arrivals(&mut plans);
     // Islands, diagnosed before anything is closed (crate notes, "Reach").
     let diagnoses: Vec<Vec<Vec<crate::reach::IslandDiagnosis>>> = plans
         .iter()
@@ -1806,6 +1919,25 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     components.leaked
                 ));
             }
+            if elevation.input.backdrop.is_some()
+                && let Some(line) = door_components(
+                    &per_objects[e],
+                    &elevation.walkable,
+                    main_hex,
+                    &elevation_critters[e],
+                    plan.input.critters,
+                    &components,
+                )
+            {
+                report.notes.push(format!(
+                    "{}{line}",
+                    if plan.elevations.len() > 1 && e > 0 {
+                        format!("elevation {e}: ")
+                    } else {
+                        String::new()
+                    }
+                ));
+            }
             if elevation.moved_off_links > 0 {
                 report.notes.push(format!(
                     "{}moved off link hexes: {}",
@@ -2379,6 +2511,12 @@ fn hub_built(
             }
         }
     }
+    notes.extend(
+        plan.notes
+            .iter()
+            .filter(|n| n.starts_with(crate::links::ARRIVAL_PROBLEM))
+            .cloned(),
+    );
     for p in &hub.portals {
         if !objects.iter().any(|o| o.reference == p.reference) {
             notes.push(format!(

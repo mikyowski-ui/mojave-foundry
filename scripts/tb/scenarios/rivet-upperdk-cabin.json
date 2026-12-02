@@ -1,0 +1,50 @@
+{
+ "layer": "out/hub-v2/rivet-city-hub",
+ "map": "upperdk",
+ "preset": "enhanced",
+ "enhanced": {
+  "viewport_mode": "fixed_640x480",
+  "default_zoom": 1.0,
+  "smooth_camera": false,
+  "roof_peek": "vanilla",
+  "ui_scale": null,
+  "camera_follow": "step"
+ },
+ "steps": [
+  {
+   "name": "new game on the Upper Deck",
+   "do": "new_game",
+   "wait": 300,
+   "frame": "upperdk-cabin-01-start"
+  },
+  {
+   "do": "on_map",
+   "map": "upperdk",
+   "hex": "start",
+   "wait": 0,
+   "elevation": 1
+  },
+  {
+   "name": "walk along the corridor to the clinic door",
+   "do": "walk_near",
+   "target": "fallout3.esm:0a1bf7",
+   "wait_per_hop": 160,
+   "wait": 120,
+   "frame": "upperdk-cabin-02-at-door"
+  },
+  {
+   "name": "open the clinic door (command-mode click on it)",
+   "do": "talk",
+   "target": "fallout3.esm:0a1bf7",
+   "wait": 240,
+   "frame": "upperdk-cabin-03-door-open"
+  },
+  {
+   "name": "walk into the cabin",
+   "do": "walk",
+   "hex": 16288,
+   "wait": 300,
+   "frame": "upperdk-cabin"
+  }
+ ]
+}

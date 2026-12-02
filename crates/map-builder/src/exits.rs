@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mir::{CellDoc, CellLocation, Reference};
 use vault_formats::HexGrid;
 
-use crate::walk::{Frame, HEXES, Verdict, neighbours};
+use crate::walk::{self, Frame, HEXES, Verdict, neighbours};
 use crate::{Placement, Role, SkippedTeleport};
 
 /// How far from the door the return hex may be.
@@ -606,6 +606,352 @@ pub fn plan(
     (exits, skipped, unknown)
 }
 
+/// The most hexes [`door_passages`] opens on one side of a doorway, from
+/// the door's neighbour outwards, to reach the side's walkable ground.
+pub const DOOR_SIDE_MAX: usize = 2;
+
+/// What [`door_passages`] found for one inner door of a painted elevation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoorAudit {
+    pub elevation: usize,
+    pub reference: String,
+    pub hex: i32,
+    /// A wall blocker stood on the door's own hex (taken off).
+    pub wall_on_hex: bool,
+    pub verdict: DoorVerdict,
+    /// Hexes made walkable across the door's frame (front and back), sorted.
+    pub opened: Vec<i32>,
+}
+
+/// How an inner door stands between walkable ground.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoorVerdict {
+    /// Walkable ground of two components on opposite sides of the door:
+    /// opening it joins them.
+    Joins,
+    /// Walkable ground on opposite sides, already one component without the
+    /// door (a way round it): opening it joins nothing new.
+    AlreadyJoined,
+    /// No two opposite sides reach walkable ground within
+    /// [`DOOR_SIDE_MAX`] openable hexes; the reason says what is in the way.
+    NoTwoSides(String),
+}
+
+impl DoorAudit {
+    /// One line for the map's notes.
+    pub fn line(&self) -> String {
+        let opened = if self.opened.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; {} hexes opened across its frame {:?}",
+                self.opened.len(),
+                self.opened
+            )
+        };
+        let wall = if self.wall_on_hex {
+            "; a wall blocker on its hex taken off"
+        } else {
+            ""
+        };
+        let what = match &self.verdict {
+            DoorVerdict::Joins => "joins two walkable sides".to_owned(),
+            DoorVerdict::AlreadyJoined => {
+                "walkable on both sides, which the ground joins without it".to_owned()
+            }
+            DoorVerdict::NoTwoSides(why) => format!("does NOT connect two walkable sides: {why}"),
+        };
+        format!(
+            "door {} on elevation {} hex {}: {what}{opened}{wall}",
+            self.reference, self.elevation, self.hex
+        )
+    }
+}
+
+/// Every hex within `radius` steps of `centre`, with its step count.
+fn steps_from(centre: i32, radius: u32) -> BTreeMap<i32, u32> {
+    let mut distance: BTreeMap<i32, u32> = BTreeMap::from([(centre, 0)]);
+    let mut ring = vec![centre];
+    for step in 1..=radius {
+        let mut next = Vec::new();
+        for h in &ring {
+            for n in neighbours(*h) {
+                if let std::collections::btree_map::Entry::Vacant(slot) = distance.entry(n) {
+                    slot.insert(step);
+                    next.push(n);
+                }
+            }
+        }
+        ring = next;
+    }
+    distance
+}
+
+/// One side of a doorway: the hexes to open (from the door's neighbour
+/// outwards) and the walkable hex reached.
+struct Side {
+    open: Vec<i32>,
+    reached: i32,
+}
+
+/// The shortest way from `start` (a neighbour of the door) outwards to a
+/// walkable hex, every step one hex farther from the door (`distance`),
+/// through at most [`DOOR_SIDE_MAX`] hexes `openable` accepts.
+fn door_side(
+    start: i32,
+    distance: &BTreeMap<i32, u32>,
+    walkable: &impl Fn(i32) -> bool,
+    openable: &impl Fn(i32) -> bool,
+) -> Option<Side> {
+    if walkable(start) {
+        return Some(Side {
+            open: Vec::new(),
+            reached: start,
+        });
+    }
+    if !openable(start) {
+        return None;
+    }
+    let mut parent: BTreeMap<i32, i32> = BTreeMap::from([(start, start)]);
+    let mut frontier = vec![start];
+    for _ in 0..DOOR_SIDE_MAX {
+        let mut next = Vec::new();
+        let mut found: Option<i32> = None;
+        for &h in &frontier {
+            let d = distance.get(&h).copied().unwrap_or(u32::MAX);
+            for n in neighbours(h) {
+                if parent.contains_key(&n) || distance.get(&n).is_none_or(|dn| *dn != d + 1) {
+                    continue;
+                }
+                if walkable(n) {
+                    if found.is_none_or(|f| n < f) {
+                        found = Some(n);
+                        parent.insert(n, h);
+                    }
+                } else if openable(n) {
+                    parent.insert(n, h);
+                    next.push(n);
+                }
+            }
+        }
+        if let Some(reached) = found {
+            let mut open = Vec::new();
+            let mut at = parent[&reached];
+            loop {
+                open.push(at);
+                if at == start {
+                    break;
+                }
+                at = parent[&at];
+            }
+            open.reverse();
+            return Some(Side { open, reached });
+        }
+        next.sort_unstable();
+        next.dedup();
+        frontier = next;
+        if frontier.is_empty() {
+            break;
+        }
+    }
+    None
+}
+
+/// What keeps a door neighbour from being a way through.
+fn in_the_way(
+    elevation: &crate::plan::ElevationPlan,
+    hex: i32,
+    free: &[Verdict],
+    walls: &BTreeSet<i32>,
+) -> &'static str {
+    let h = hex as usize;
+    if elevation.placements.iter().any(|p| {
+        p.hex == hex && p.role != Role::Door && crate::plan::effective_blocking(p.role, p.blocking)
+    }) {
+        "a blocking object"
+    } else if elevation.footprints.hexes.contains(&hex) {
+        "a furniture footprint"
+    } else if elevation.input.blocked_hexes.contains(&hex) {
+        "the slicer's blocked hexes"
+    } else if free[h] == Verdict::OffGrid {
+        "off the grid"
+    } else if walls.contains(&hex) {
+        "painted wall"
+    } else {
+        "ground that does not walk"
+    }
+}
+
+/// Target B (crate notes, "Doors"): every inner door (a door that does not
+/// teleport) of a painted elevation gets a way through its frame. A wall
+/// blocker on the door's own hex is taken off. Of the three axes through
+/// the door (a neighbour and the one opposite it), the one whose two sides
+/// reach walkable ground of two different components is taken (then the
+/// fewest hexes to open, then the lowest direction); each side may open up
+/// to [`DOOR_SIDE_MAX`] hexes outwards that only a painted wall or the
+/// sealing border keeps from walking (no object, no footprint, none of the
+/// slicer's blocked hexes, on the grid, owned by the district). The opened
+/// hexes and the door's own hex become walkable in the plan (the door
+/// object still blocks while closed), so reach through links counts the
+/// room behind it. A door whose sides are one component already, or that
+/// has no two walkable sides, is left as it is and reported. Elevations
+/// of the tile target are not touched. Returns the audit of every door.
+pub(crate) fn door_passages(plan: &mut crate::plan::MapPlan) -> Vec<DoorAudit> {
+    let mut audits = Vec::new();
+    for e in 0..plan.elevations.len() {
+        if plan.elevations[e].input.backdrop.is_none() {
+            continue;
+        }
+        let inner = inner_doors(&plan.elevations[e].placements, plan.input.cells);
+        let exits: BTreeSet<i32> = {
+            let elevation = &plan.elevations[e];
+            elevation
+                .door_exits
+                .iter()
+                .map(|x| x.door_hex)
+                .chain(elevation.links.iter().filter_map(|l| l.door_hex))
+                .chain(elevation.town_exits.iter().filter_map(|t| t.door_hex))
+                .collect()
+        };
+        let mut doors: Vec<(i32, String)> = plan.elevations[e]
+            .placements
+            .iter()
+            .filter(|p| p.role == Role::Door && inner.contains(&p.hex) && !exits.contains(&p.hex))
+            .map(|p| (p.hex, p.reference.clone()))
+            .collect();
+        doors.sort();
+        doors.dedup_by_key(|d| d.0);
+        if doors.is_empty() {
+            continue;
+        }
+        let free = {
+            let elevation = &plan.elevations[e];
+            walk::verdicts(
+                &plan.frame,
+                elevation.input.sampler,
+                plan.input.cells,
+                &[],
+                &elevation.options,
+            )
+            .0
+        };
+        let door_set: BTreeSet<i32> = doors.iter().map(|d| d.0).collect();
+        let elevation = &mut plan.elevations[e];
+        let mut walls: BTreeSet<i32> = elevation.wall_hexes.iter().copied().collect();
+        let blocking: BTreeSet<i32> = elevation
+            .placements
+            .iter()
+            .filter(|p| p.role != Role::Door && crate::plan::effective_blocking(p.role, p.blocking))
+            .map(|p| p.hex)
+            .collect();
+        let slicer: BTreeSet<i32> = elevation.input.blocked_hexes.iter().copied().collect();
+        let mut changed = false;
+        for (door, reference) in doors {
+            let wall_on_hex = walls.remove(&door);
+            if wall_on_hex {
+                changed = true;
+            }
+            let distance = steps_from(door, DOOR_SIDE_MAX as u32 + 1);
+            let comps = crate::islands::components(|h| {
+                elevation.walkable[h as usize] && !door_set.contains(&h)
+            });
+            let walkable = |h: i32| elevation.walkable[h as usize] && !door_set.contains(&h);
+            let owned = |h: i32| elevation.owned.as_ref().is_none_or(|o| o[h as usize]);
+            let openable = |h: i32| {
+                !door_set.contains(&h)
+                    && !blocking.contains(&h)
+                    && !elevation.footprints.hexes.contains(&h)
+                    && !slicer.contains(&h)
+                    && free[h as usize] != Verdict::OffGrid
+                    && owned(h)
+            };
+            // (opened hexes, different components, direction)
+            let mut best: Option<(Vec<i32>, bool, u8)> = None;
+            let mut sides_seen = [false; 6];
+            for k in 0..3u8 {
+                let (Ok(Some(a)), Ok(Some(b))) =
+                    (HexGrid::neighbor(door, k), HexGrid::neighbor(door, k + 3))
+                else {
+                    continue;
+                };
+                let sa = door_side(a, &distance, &walkable, &openable);
+                let sb = door_side(b, &distance, &walkable, &openable);
+                sides_seen[k as usize] = sa.is_some();
+                sides_seen[k as usize + 3] = sb.is_some();
+                let (Some(sa), Some(sb)) = (sa, sb) else {
+                    continue;
+                };
+                let apart = comps.of(sa.reached) != comps.of(sb.reached);
+                let mut open: Vec<i32> = sa.open.iter().chain(&sb.open).copied().collect();
+                open.sort_unstable();
+                open.dedup();
+                let better = match &best {
+                    None => true,
+                    Some((o, ap, _)) => (!apart, open.len()) < (!*ap, o.len()),
+                };
+                if better {
+                    best = Some((open, apart, k));
+                }
+            }
+            let (verdict, opened) = match best {
+                Some((open, true, _)) => {
+                    for &h in open.iter().chain([door].iter()) {
+                        let i = h as usize;
+                        elevation.walkable[i] = true;
+                        elevation.verdicts[i] = Verdict::Walkable;
+                        if h != door {
+                            elevation.engine_blocked[i] = false;
+                            elevation.placement_blocks[i] = false;
+                            walls.remove(&h);
+                            elevation.opened.insert(h);
+                        }
+                    }
+                    changed = true;
+                    (DoorVerdict::Joins, open)
+                }
+                Some((_, false, _)) => (DoorVerdict::AlreadyJoined, Vec::new()),
+                None => {
+                    let mut why: Vec<String> = Vec::new();
+                    for (k, seen) in sides_seen.iter().enumerate() {
+                        let Ok(Some(n)) = HexGrid::neighbor(door, k as u8) else {
+                            why.push(format!("direction {k}: off the map"));
+                            continue;
+                        };
+                        if *seen {
+                            why.push(format!("direction {k}: hex {n} reaches walkable ground"));
+                        } else {
+                            why.push(format!(
+                                "direction {k}: hex {n} ({}) reaches no walkable ground within {} \
+                                 hexes",
+                                in_the_way(elevation, n, &free, &walls),
+                                DOOR_SIDE_MAX
+                            ));
+                        }
+                    }
+                    (DoorVerdict::NoTwoSides(why.join("; ")), Vec::new())
+                }
+            };
+            audits.push(DoorAudit {
+                elevation: e,
+                reference,
+                hex: door,
+                wall_on_hex,
+                verdict,
+                opened,
+            });
+        }
+        if changed {
+            elevation.wall_hexes = walls.into_iter().collect();
+            elevation.border = walk::sealing_border(
+                &elevation.walkable,
+                &elevation.engine_blocked,
+                &elevation.open,
+            );
+        }
+    }
+    audits
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,6 +1062,32 @@ mod tests {
         assert!(front.iter().all(|h| primary[*h as usize]), "{front:?}");
         let (unruled, _) = front_of_door(&frame, door, outward, &walkable, all, None);
         assert!(unruled.iter().any(|h| !primary[*h as usize]), "{unruled:?}");
+    }
+
+    #[test]
+    fn a_door_side_opens_outwards_only_and_at_most_two_hexes() {
+        let door = 100 * 200 + 100;
+        let distance = steps_from(door, DOOR_SIDE_MAX as u32 + 1);
+        let line = |d: u8, n: i32| HexGrid::step(door, d, n).unwrap();
+        // Walkable right beside the door: nothing to open.
+        let walk = [line(0, 1)];
+        let side = door_side(line(0, 1), &distance, &|h| walk.contains(&h), &|_| true).unwrap();
+        assert!(side.open.is_empty());
+        assert_eq!(side.reached, line(0, 1));
+        // Two openable hexes, then walkable ground: both opened, in order.
+        let walk = [line(0, 3)];
+        let side = door_side(line(0, 1), &distance, &|h| walk.contains(&h), &|_| true).unwrap();
+        assert_eq!(side.open, vec![line(0, 1), line(0, 2)]);
+        assert_eq!(side.reached, line(0, 3));
+        // Three would be too many.
+        let walk = [line(0, 4)];
+        assert!(door_side(line(0, 1), &distance, &|h| walk.contains(&h), &|_| true).is_none());
+        // Never back towards the door: ground behind it does not count.
+        let walk = [line(3, 1)];
+        assert!(door_side(line(0, 1), &distance, &|h| walk.contains(&h), &|_| true).is_none());
+        // A neighbour nothing may open is no side.
+        let walk = [line(0, 2)];
+        assert!(door_side(line(0, 1), &distance, &|h| walk.contains(&h), &|_| false).is_none());
     }
 
     #[test]
