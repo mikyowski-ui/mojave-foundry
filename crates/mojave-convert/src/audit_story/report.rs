@@ -65,7 +65,8 @@ fn blocker_table(out: &mut String, title: &str, rows: &[&FunctionUsage]) {
     );
     let _ = writeln!(out, "|---|---:|---:|---|---:|---:|---|");
     for f in rows {
-        let reason = f.reasons.first().map_or("", |(r, _)| r.as_str());
+        // The commonest reason among the row's blocker calls.
+        let reason = f.blocker_reasons.first().map_or("", |(r, _)| r.as_str());
         let _ = writeln!(
             out,
             "| {} | {} | {} | {} | {} | {} | {} |",

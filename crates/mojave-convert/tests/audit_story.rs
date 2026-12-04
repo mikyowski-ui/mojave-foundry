@@ -6,8 +6,8 @@
 
 use fnv_esm::fixture::{CellSpec, PLUGIN_VERSION, PluginBuilder, WorldSpec};
 use fnv_esm::{
-    Cell, Comparison, Condition, Creature, FormId, Global, GlobalType, Info, Message, MiscItem,
-    Note, Npc, PlacedKind, PlacedRef, Quest, QuestLogEntry, QuestObjective, QuestStage,
+    Cell, Comparison, Condition, Creature, Faction, FormId, Global, GlobalType, Info, Message,
+    MiscItem, Note, Npc, PlacedKind, PlacedRef, Quest, QuestLogEntry, QuestObjective, QuestStage,
     QuestTarget, RawRecord, RawSubrecord, Response, Script, ScriptBody, ScriptReference, Static,
     Terminal, TerminalMenuItem, Topic, World,
 };
@@ -25,6 +25,7 @@ const MESSAGE: u32 = 0x821;
 const NOTE: u32 = 0x822;
 const MARKER: u32 = 0x823;
 const DOOR: u32 = 0x824;
+const FACTION: u32 = 0x825;
 const QUEST_A: u32 = 0x830;
 const QUEST_A_SCRIPT: u32 = 0x831;
 const QUEST_B: u32 = 0x832;
@@ -163,7 +164,11 @@ fn plugin() -> Vec<u8> {
             targets: Vec::new(),
         },
     ];
+    // A quest condition gates the quest's dialogue: it is probed as the
+    // speaker's, as the lowering folds it per speaker.
+    a.conditions = vec![Condition::float(71, Comparison::Equal, 1.0).with_params(FACTION, 0)];
     p.add(a);
+    p.add(Faction::new(FACTION, "AsFaction"));
     let mut b = Quest::new(QUEST_B, "AsQuestB", "Quest B");
     b.stages = vec![QuestStage {
         index: 10,
@@ -343,6 +348,9 @@ fn the_audit_reads_quests_references_and_classes() {
         ["supported_given_facts"]
     );
     assert_eq!(classes(a, "condition", "GetStage"), ["supported"]);
+    // The quest's own condition is folded on the speaker, not read in the
+    // quest dispatcher (where "on another actor" would be a fallback).
+    assert_eq!(classes(a, "condition", "GetInFaction"), ["supported"]);
     assert_eq!(classes(a, "condition", "(index 999)"), ["unknown"]);
     assert_eq!(classes(a, "script", "AddTopic"), ["supported"]);
 
@@ -354,6 +362,18 @@ fn the_audit_reads_quests_references_and_classes() {
         .find(|f| f["name"] == "SetStage")
         .expect("SetStage");
     assert_eq!(set_stage["calls"], 3);
+    // A blocker row's reason is its blocker calls' own: the one dropped in
+    // MenuMode, not a supported call's.
+    let blocker_reasons = set_stage["blocker_reasons"]
+        .as_array()
+        .expect("blocker reasons");
+    assert_eq!(blocker_reasons.len(), 1, "{blocker_reasons:?}");
+    assert!(
+        blocker_reasons[0][0]
+            .as_str()
+            .is_some_and(|r| r.contains("MenuMode")),
+        "{blocker_reasons:?}"
+    );
     assert_eq!(set_stage["by_class"]["dropped"], 1);
 
     // The creature's skeleton, the worldspace and the interior cluster.

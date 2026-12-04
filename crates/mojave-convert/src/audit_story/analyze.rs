@@ -398,10 +398,15 @@ pub fn analyze(loaded: &Loaded, names: &NameTable, auditor: &Auditor, jobs: usiz
         let key = loaded.key(*id);
         let quest_id = SimId::of(SimKind::Quest, &key);
         let editor_id = quest.common.editor_id.clone().unwrap_or_default();
+        // A quest's own conditions gate its dialogue: the lowering adds
+        // them to every INFO of the quest and folds them per speaker, in
+        // the speaker's program (`transpile::dialogue::quest_terms`, added
+        // to each INFO's condition by `speaker_dialogue`); the quest
+        // dispatcher never evaluates them. Probed as an INFO's condition.
         for c in &quest.conditions {
             conditions.push((
                 Owner::Quest(*id),
-                Host::Quest,
+                Host::Object,
                 quest_id.clone(),
                 condition(loaded, c),
             ));
@@ -701,6 +706,7 @@ pub fn usage(analysis: &Analysis, kind: Kind, quest_owners: &HashMap<Owner, Vec<
         by_class: BTreeMap<Class, u64>,
         cosmetic: u64,
         reasons: BTreeMap<String, u64>,
+        blocker_reasons: BTreeMap<String, u64>,
         quests: BTreeSet<u32>,
         quests_blocked: BTreeSet<u32>,
         quests_gameplay_blocked: BTreeSet<u32>,
@@ -736,6 +742,9 @@ pub fn usage(analysis: &Analysis, kind: Kind, quest_owners: &HashMap<Owner, Vec<
         a.cosmetic += u64::from(cosmetic);
         let reason = reason_of(site);
         if !reason.is_empty() {
+            if class.is_blocker() && !cosmetic {
+                *a.blocker_reasons.entry(reason.clone()).or_default() += 1;
+            }
             *a.reasons.entry(reason).or_default() += 1;
         }
         if let Some(quests) = quest_owners.get(owner) {
@@ -765,9 +774,14 @@ pub fn usage(analysis: &Analysis, kind: Kind, quest_owners: &HashMap<Owner, Vec<
             .distinct_by_class
             .entry(class.name().to_owned())
             .or_default() += 1;
-        let mut reasons: Vec<(String, u64)> = a.reasons.into_iter().collect();
-        reasons.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
-        reasons.truncate(3);
+        let top = |map: BTreeMap<String, u64>| {
+            let mut out: Vec<(String, u64)> = map.into_iter().collect();
+            out.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
+            out.truncate(3);
+            out
+        };
+        let reasons = top(a.reasons);
+        let blocker_reasons = top(a.blocker_reasons);
         let blocker_calls: u64 = a
             .by_class
             .iter()
@@ -787,6 +801,7 @@ pub fn usage(analysis: &Analysis, kind: Kind, quest_owners: &HashMap<Owner, Vec<
             quests: a.quests.len() as u64,
             quests_blocked: a.quests_blocked.len() as u64,
             reasons,
+            blocker_reasons,
             cosmetic_noop_calls: a.cosmetic,
             gameplay_blocker_calls: blocker_calls - a.cosmetic,
             quests_gameplay_blocked: a.quests_gameplay_blocked.len() as u64,

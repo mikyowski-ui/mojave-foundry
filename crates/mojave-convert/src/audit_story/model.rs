@@ -45,8 +45,14 @@ pub struct FunctionUsage {
     pub quests: u64,
     /// Quests that use it in a blocker class.
     pub quests_blocked: u64,
-    /// The commonest reasons with their counts, at most three.
+    /// The commonest reasons with their counts, at most three, over every
+    /// call (a supported call's reason included).
     pub reasons: Vec<(String, u64)>,
+    /// The commonest reasons of its gameplay blocker calls only (blocker
+    /// class, not `cosmetic_noop`), at most three: what a blocker table
+    /// shows, so that a row never names the reason of its lowered calls.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocker_reasons: Vec<(String, u64)>,
     /// Of its blocker calls, those reported as `cosmetic_noop` (script
     /// calls only).
     #[serde(skip_serializing_if = "is_zero")]
