@@ -481,6 +481,12 @@ pub struct WorldCity {
     pub city: HubCity,
     /// Its `start_state`: known at a new game.
     pub known: bool,
+    /// Its entrances may lead to maps an earlier city of the list owns (a
+    /// marker's own area entered on a map another area was made for): the
+    /// lowest area naming a map owns it (SPEC-018 §5.2), so loading that
+    /// map puts the party at the owner's world position. Otherwise every
+    /// entrance's map must be this city's own.
+    pub shared: bool,
 }
 
 /// How [`write_cities`] treats the base table.
@@ -752,7 +758,8 @@ pub fn write_cities(
         }
         for (slot, map) in list.iter().enumerate() {
             let owner = parsed.area_of_map(*map as i32);
-            if owner != *area as i32 {
+            let ours = owner >= 0 && numbers.contains(&(owner as u32)) && owner <= *area as i32;
+            if owner != *area as i32 && !(c.shared && ours) {
                 return Err(bad(format!(
                     "{} entrance_{slot}'s map {map} belongs to area {owner} (a lower area names \
                      it), not area {area}",
@@ -1177,6 +1184,7 @@ mod tests {
                 }],
             },
             known,
+            shared: false,
         }
     }
 
@@ -1215,6 +1223,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out, again);
+    }
+
+    #[test]
+    fn a_shared_world_city_may_enter_an_earlier_citys_map() {
+        let mut second = world_city("Gate Post", [600, 900], "Gate", false);
+        let cities = vec![
+            world_city("Gate Town", [300, 300], "Gate", true),
+            second.clone(),
+        ];
+        let error = write_cities(
+            BASE.as_bytes(),
+            MAPS.as_bytes(),
+            &cities,
+            &CitiesOptions::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("belongs to area 2"), "{error}");
+        second.shared = true;
+        second.city.entrances[0].hex = 12345;
+        second.city.entrances[0].elevation = 0;
+        let cities = vec![world_city("Gate Town", [300, 300], "Gate", true), second];
+        let out = write_cities(
+            BASE.as_bytes(),
+            MAPS.as_bytes(),
+            &cities,
+            &CitiesOptions::default(),
+        )
+        .unwrap();
+        let table = parse(&out.bytes);
+        assert_eq!(table.area_of_map(2), 2, "the first city owns the map");
+        assert_eq!(table.get(5).unwrap().entrances[0].unwrap().tile, 12345);
     }
 
     #[test]

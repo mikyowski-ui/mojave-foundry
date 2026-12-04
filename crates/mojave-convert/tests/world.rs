@@ -328,13 +328,19 @@ fn the_world_is_partitioned_by_markers_worldspaces_and_clusters() {
     let names: BTreeSet<&str> = p.areas.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(
         names,
-        ["Alpha Town", "Beta Town", "Inner Court", "North Post"]
-            .into_iter()
-            .collect(),
-        "the two Alpha markers share one window; the test world is skipped"
+        [
+            "Alpha Gate",
+            "Alpha Town",
+            "Beta Town",
+            "Inner Court",
+            "North Post"
+        ]
+        .into_iter()
+        .collect(),
+        "one area per marker (Alpha Gate shares Alpha's window); the test world is skipped"
     );
     let alpha = area(&p, "Alpha Town");
-    assert_eq!(alpha.markers.len(), 2, "Alpha Gate is an alias");
+    assert_eq!(alpha.markers.len(), 1);
     assert_eq!(alpha.kind, Kind::Hub, "{}", alpha.kind_from);
     let m = alpha.measure.as_ref().unwrap();
     assert!(m.covered_share > 0.2 && m.covered_share < 0.3, "{m:?}");
@@ -393,7 +399,7 @@ fn the_world_is_partitioned_by_markers_worldspaces_and_clusters() {
     // The start: Alpha's first entrance, Alpha known.
     assert_eq!(p.maps[0].stem, p.start);
     assert!(alpha.start_known && !beta.start_known);
-    // Every marker of a kept area marks it.
+    // Every marker marks its own area.
     assert_eq!(p.marker_areas.len(), 4);
     // Stems: distinct, 1 to 8 letters and digits.
     let stems: BTreeSet<&str> = p.maps.iter().map(|m| m.stem.as_str()).collect();
@@ -562,8 +568,8 @@ fn the_partition_and_its_files_are_deterministic() {
     let text_b = world::layer_text(&b, &config(), &BTreeMap::new()).unwrap();
     assert_eq!(text_a, text_b);
     assert_eq!(
-        serde_json::to_string(&world::areas_file(&a, None)).unwrap(),
-        serde_json::to_string(&world::areas_file(&b, None)).unwrap()
+        serde_json::to_string(&world::areas_file(&a, None, &BTreeMap::new())).unwrap(),
+        serde_json::to_string(&world::areas_file(&b, None, &BTreeMap::new())).unwrap()
     );
     assert!(!text_a.contains('\\'), "no host path in the layer file");
 }
@@ -595,8 +601,12 @@ fn the_written_layer_file_reads_back_as_a_world_layer() {
         "maps of two worldspaces"
     );
     assert_eq!(layer.maps[0].slice.map_stem(), p.start);
+    // Every exterior has its way off to the town map; no interior does.
+    for m in &layer.maps {
+        assert_eq!(m.slice.world_exit == Some(true), m.slice.interior.is_none());
+    }
     // `world-areas.json` numbers the areas after the base's.
-    let file = world::areas_file(&p, None);
+    let file = world::areas_file(&p, None, &BTreeMap::new());
     assert_eq!(file.areas[0].area, 49);
     assert!(!file.built);
     assert!(file.isolated_maps.iter().any(|s| s == "dreamvau"));
@@ -666,4 +676,57 @@ fn a_view_border_refusal_names_every_map() {
     let text = world::layer_text(&q, &config(), &BTreeMap::new()).unwrap();
     assert!(text.contains("entrance = [10.0, 20.0]"), "{text}");
     assert!(text.contains("storeys = \"one\""));
+}
+
+#[test]
+fn a_marker_in_another_markers_window_has_its_own_area() {
+    let f = facts();
+    let mut p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let a = p.areas.iter().position(|a| a.name == "Alpha Town").unwrap();
+    let g = p.areas.iter().position(|a| a.name == "Alpha Gate").unwrap();
+    let gate = &p.areas[g];
+    assert_eq!(gate.satellite_of, Some(a));
+    assert!(
+        g > a,
+        "after its primary, so the shared map is the primary's"
+    );
+    assert_eq!(gate.markers, vec![key(0x11)]);
+    assert_eq!(gate.entrance_marker.as_deref(), Some(key(0x11).as_str()));
+    // Its one entrance is Alpha's exterior map; the interiors stay Alpha's.
+    assert_eq!(gate.entrances, vec![p.areas[a].entrances[0].clone()]);
+    assert!(gate.maps.is_empty());
+    assert_eq!(p.areas[a].entrances.len(), 1 + 8);
+    // ShowMap of each marker marks its own area.
+    assert_eq!(p.marker_areas[&key(0x11)], g);
+    assert_eq!(p.marker_areas[&key(0x10)], a);
+    assert!(
+        p.left_out
+            .markers_sharing
+            .iter()
+            .any(|(m, _)| m == &key(0x11))
+    );
+    // Its own place on the world map, north-east of Alpha's marker.
+    let report = project::project(&mut p, &f, [1400, 1500]);
+    assert!(report.unplaced.is_empty());
+    let (ga, aa) = (p.areas[g].map_xy, p.areas[a].map_xy);
+    assert_ne!(ga, aa);
+    assert!((ga[0] - aa[0]).abs() <= 40 && (ga[1] - aa[1]).abs() <= 40);
+    // A subset naming only the satellite keeps its primary for the map.
+    let q = run(
+        &f,
+        &config(),
+        &limits(),
+        &BTreeMap::new(),
+        &["Alpha Gate".to_owned()],
+    )
+    .unwrap();
+    let names: BTreeSet<&str> = q.areas.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["Alpha Gate", "Alpha Town"].into_iter().collect());
+    let sat = q.areas.iter().find(|a| a.name == "Alpha Gate").unwrap();
+    assert_eq!(q.areas[sat.satellite_of.unwrap()].name, "Alpha Town");
+    // The written areas file puts the satellite at its marker's place.
+    let at: BTreeMap<usize, (i32, i32)> = [(g, (0, 12345))].into_iter().collect();
+    let file = world::areas_file(&p, None, &at);
+    assert_eq!(file.areas[g].entrances[0].hex, 12345);
+    assert_eq!(file.areas[g].marker.as_deref(), Some(key(0x11).as_str()));
 }

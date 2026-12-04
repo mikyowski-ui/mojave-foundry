@@ -167,6 +167,16 @@ pub struct Area {
     pub start_known: bool,
     /// The override that settled it, if any.
     pub override_of: Option<String>,
+    /// A marker's own area on another area's exterior map (its marker
+    /// stands in that area's window): the primary area's index. Its one
+    /// entrance is that map, at the marker (`entrance_marker`); the
+    /// window's interiors stay the primary's.
+    #[serde(default)]
+    pub satellite_of: Option<usize>,
+    /// The marker whose place on the entrance map is this area's entrance
+    /// (a satellite's own marker); `None`: the map's own entrance.
+    #[serde(default)]
+    pub entrance_marker: Option<String>,
 }
 
 /// Something left out of the world, and why.
@@ -183,8 +193,9 @@ pub struct LeftOut {
     pub worlds_skipped: Vec<(String, u64)>,
     /// Interior cells not built: (editor id or form, reason).
     pub interiors: Vec<(String, String)>,
-    /// Markers folded into another area's window (form, area name).
-    pub markers_merged: Vec<(String, String)>,
+    /// Markers standing in another marker's window (form, the window's
+    /// area): each has its own area, entered on that window's map.
+    pub markers_sharing: Vec<(String, String)>,
     /// Markers of skipped worldspaces.
     pub markers_skipped: u64,
     /// Areas dropped (name, reason).
@@ -858,6 +869,9 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
     let mut window_area: Vec<usize> = vec![usize::MAX; windows.len()];
     // Fixed windows of one override share one area.
     let mut override_area: BTreeMap<usize, usize> = BTreeMap::new();
+    // (marker, primary area, window) of every marker standing in another
+    // marker's window: one area each, made after the primaries.
+    let mut satellites: Vec<(usize, usize, usize)> = Vec::new();
     for (k, w) in windows.iter().enumerate() {
         if w.seeds.is_empty() {
             continue;
@@ -868,7 +882,7 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
             window_area[k] = a;
             for &s in &w.seeds {
                 if !areas[a].markers.contains(&facts.markers[s].form) {
-                    areas[a].markers.push(facts.markers[s].form.clone());
+                    satellites.push((s, a, k));
                 }
             }
             continue;
@@ -907,10 +921,7 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
             .unwrap_or_else(|| marker_name(first));
         let area = Area {
             name,
-            markers: seeds
-                .iter()
-                .map(|&s| facts.markers[s].form.clone())
-                .collect(),
+            markers: vec![facts.markers[first].form.clone()],
             editor_id: facts.markers[first]
                 .editor_id
                 .clone()
@@ -927,13 +938,14 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
             moved_px: 0.0,
             start_known: false,
             override_of: over.map(|o| o.area.clone()),
+            satellite_of: None,
+            entrance_marker: None,
         };
-        for &s in &seeds[1..] {
-            left.markers_merged
-                .push((facts.markers[s].form.clone(), area.name.clone()));
-        }
         areas.push(area);
         window_area[k] = areas.len() - 1;
+        for &s in &seeds[1..] {
+            satellites.push((s, areas.len() - 1, k));
+        }
         if let Some(o) = w.from_override {
             override_area.insert(o, areas.len() - 1);
         }
@@ -963,6 +975,8 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
             moved_px: 0.0,
             start_known: false,
             override_of: over.map(|o| config.overrides[o].area.clone()),
+            satellite_of: None,
+            entrance_marker: None,
         });
         for &k in list {
             window_area[k] = areas.len() - 1;
@@ -1005,9 +1019,49 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
             moved_px: 0.0,
             start_known: false,
             override_of: over.map(|x| x.area.clone()),
+            satellite_of: None,
+            entrance_marker: None,
         });
         window_area[k] = areas.len() - 1;
         override_area.insert(o, areas.len() - 1);
+    }
+
+    // One area per marker: a marker standing in another marker's window
+    // gets its own area, named after it, at its own place on the world
+    // map, its `ShowMap` marking it; its one entrance is the window's map
+    // at the marker's own place. The window's interiors stay its primary
+    // area's (the area the window was made for). Satellites come after
+    // every primary, so a shared map belongs to its primary (the lowest
+    // area naming a map owns it, SPEC-018 5.2).
+    satellites.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+    let mut satellite_window: Vec<(usize, usize)> = Vec::new();
+    for (s, primary, k) in satellites {
+        let m = &facts.markers[s];
+        left.markers_sharing
+            .push((m.form.clone(), areas[primary].name.clone()));
+        areas.push(Area {
+            name: marker_name(s),
+            markers: vec![m.form.clone()],
+            editor_id: m.editor_id.clone().unwrap_or_else(|| m.form.clone()),
+            worldspace: editor_of(&windows[k].world),
+            kind: Kind::Open,
+            kind_from: format!(
+                "its marker stands on the exterior map of {}",
+                areas[primary].name
+            ),
+            measure: None,
+            maps: Vec::new(),
+            entrances: Vec::new(),
+            no_entrance: Vec::new(),
+            world_xy: None,
+            map_xy: [0, 0],
+            moved_px: 0.0,
+            start_known: false,
+            override_of: None,
+            satellite_of: Some(primary),
+            entrance_marker: Some(m.form.clone()),
+        });
+        satellite_window.push((areas.len() - 1, k));
     }
 
     // Exterior maps, with stems.
@@ -1213,6 +1267,9 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
 
     // Kinds.
     for (a, area) in areas.iter_mut().enumerate() {
+        if area.satellite_of.is_some() {
+            continue;
+        }
         let first = maps.iter().find(|m| m.area == Some(a) && m.is_exterior());
         let over = area
             .override_of
@@ -1329,6 +1386,10 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
         area.entrances = entrances;
         area.no_entrance = no_entrance;
     }
+    // A satellite's one entrance: its window's map.
+    for (a, k) in &satellite_window {
+        areas[*a].entrances = vec![maps[*k].stem.clone()];
+    }
     // An area without an entrance cannot be a city: its maps stay, as
     // maps of no area.
     let mut keep_area: Vec<bool> = areas.iter().map(|a| !a.entrances.is_empty()).collect();
@@ -1355,6 +1416,15 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
             )));
         }
     }
+    // A kept satellite keeps its primary: its entrance is the primary's
+    // map.
+    for a in 0..areas.len() {
+        if keep_area[a]
+            && let Some(p) = areas[a].satellite_of
+        {
+            keep_area[p] = true;
+        }
+    }
     let subset = !request.filter.is_empty();
     // Renumber the kept areas; maps of dropped areas go (a subset), or stay
     // as maps of no area (no entrance).
@@ -1369,6 +1439,9 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
         }
     }
     let mut areas = kept_areas;
+    for area in &mut areas {
+        area.satellite_of = area.satellite_of.and_then(|p| new_index[p]);
+    }
     let mut kept_maps: Vec<PlannedMap> = Vec::new();
     for mut m in maps {
         match m.area {

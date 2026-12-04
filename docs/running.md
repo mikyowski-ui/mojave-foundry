@@ -806,8 +806,10 @@ mojave-convert world ... --plan-only                                            
 hand-written layer file (contracts 14): one `[Area NN]` per map marker of
 the world map's worldspace and per enclosed worldspace (test and
 development worldspaces skipped), one exterior map per marker window (never
-one per wilderness cell; markers whose windows would overlap share one
-area), one map per interior cell (an interior with no door out is still
+one per wilderness cell; a marker standing in another's window shares its
+map but keeps its own area, entered on that map at the marker), a town-map
+exit beside every exterior map's entrance (the way to the world map),
+one map per interior cell (an interior with no door out is still
 registered, so that a script's `MoveTo` resolves), each area on the world
 map at its true place, `ShowMap` of a marker marking its own area. An area
 is a **hub** (town map first: every free interior an entrance) or **open**

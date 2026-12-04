@@ -5536,9 +5536,56 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     // A whole-world layer (`world = ...`, `crate::world`): the areas, the
     // lookup names, the shared town picture and the city table.
     let world_done = match &layer.world {
-        Some(plan) => {
+        Some(plan_text) => {
             let _t = crate::timings::span("world areas");
-            Some(crate::world::finish(inputs, plan, &mut built)?)
+            // A marker's place on a built map: its elevation, and the
+            // walkable hex nearest it inside the engine's view border.
+            let mut places: BTreeMap<(String, String), (i32, i32)> = BTreeMap::new();
+            for (stem, marker) in crate::world::entrance_markers(plan_text) {
+                let Some(m) = plan.maps.iter().position(|m| m.stem == stem) else {
+                    continue;
+                };
+                let map = &plan.maps[m];
+                let Some(r) = map.references.iter().find(|r| r.form.to_string() == marker) else {
+                    continue;
+                };
+                let e = marker_elevation(map, r);
+                let Ok(frame) = map_builder::walk::Frame::new(&map.window, &map.projection) else {
+                    continue;
+                };
+                let [x, y, _] = r.transform.position;
+                let Some(centre) = frame.hex_of_source(f64::from(x), f64::from(y)) else {
+                    continue;
+                };
+                let Some(walkable) = built
+                    .maps
+                    .get(m)
+                    .and_then(|b| b.walkable.get(usize::from(e)))
+                else {
+                    continue;
+                };
+                let found = (0..=12).find_map(|radius| {
+                    map_builder::exits::hexes_around(centre, radius, true)
+                        .into_iter()
+                        .filter(|h| {
+                            walkable.get(*h as usize).copied().unwrap_or(false)
+                                && map_builder::inside_view_border(*h)
+                        })
+                        .min()
+                });
+                if let Some(h) = found {
+                    places.insert((stem, marker), (i32::from(e), h));
+                }
+            }
+            let marker_hex = |stem: &str, marker: &str| {
+                places.get(&(stem.to_owned(), marker.to_owned())).copied()
+            };
+            Some(crate::world::finish(
+                inputs,
+                plan_text,
+                &mut built,
+                &marker_hex,
+            )?)
         }
         None => None,
     };

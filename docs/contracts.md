@@ -4496,10 +4496,29 @@ from the start map's links), `world-plan.json` (the partition, serde of
 `Partition`), `world-areas.json`, `world-report.md`. Without `--plan-only`
 the layer is built as `all` builds a layer file, with the mode flags given.
 
+- **One area per marker** (owner decision, 2026-12-04). A marker standing
+  in another marker's window (it shares that window: the placement could not
+  give it its own) still gets its own area: named after it, at its own
+  projected place on the world map, its `ShowMap` marking it, after every
+  window's primary area in the table (`Area::satellite_of`). Its one
+  entrance is the window's exterior map at the marker
+  (`Area::entrance_marker`): the walkable hex nearest the marker inside the
+  engine's view border, on the marker's elevation (`layer` computes it before
+  `world::finish`; without one, the map's own entrance). The window's
+  interiors stay with its primary area (the area the window was placed for);
+  no interior is split between the areas of one window. The map belongs to
+  the primary (the lowest area naming a map owns it, SPEC-018 §5.2:
+  arriving there puts the party at the primary's world position);
+  `emit::city::write_cities` allows such a shared entrance map for a city
+  marked `shared`. A subset keeps a kept satellite's primary.
 - **Generated maps.** An exterior: its window's centre (`map_center`),
   its cells with one cell of margin (`x`, `y`), `levels = "auto"` (a deck
   over a shore, walkways over a crater: each walk its own elevation, so
-  that every door finds its ground) and `entrance` at the window's centre (a
+  that every door finds its ground), `world_exit = true` (slice key,
+  `map_builder::BuildOptions::world_exit`, default off elsewhere: one
+  town-map exit beside the entrance, the way off the map that
+  `test-story`'s `travel_area` takes; the town map's Town/World button leads
+  to the world map) and `entrance` at the window's centre (a
   door on the window's edge can lie outside the engine's view border, and a
   map whose entry hex does is refused at load). An interior: `interior` (the
   extract's interior id), `storeys = "auto"`, `place_disabled`, and

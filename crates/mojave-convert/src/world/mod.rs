@@ -184,8 +184,13 @@ pub fn area_numbers(p: &Partition) -> Vec<u32> {
 }
 
 /// `world-areas.json` of a partition; `built` gives each entrance map's
-/// (number, elevation, hex) after the build.
-pub fn areas_file(p: &Partition, built: Option<&BTreeMap<String, (u32, i32, i32)>>) -> AreasFile {
+/// (number, elevation, hex) after the build, and `at` a satellite area's
+/// (by index) own (elevation, hex) on its entrance map.
+pub fn areas_file(
+    p: &Partition,
+    built: Option<&BTreeMap<String, (u32, i32, i32)>>,
+    at: &BTreeMap<usize, (i32, i32)>,
+) -> AreasFile {
     let numbers = area_numbers(p);
     let label_of: BTreeMap<&str, &str> = p
         .maps
@@ -202,7 +207,8 @@ pub fn areas_file(p: &Partition, built: Option<&BTreeMap<String, (u32, i32, i32)
             .areas
             .iter()
             .zip(&numbers)
-            .map(|(a, n)| AreaRow {
+            .enumerate()
+            .map(|(k, (a, n))| AreaRow {
                 area: *n,
                 name: a.name.clone(),
                 marker: a.markers.first().cloned(),
@@ -216,9 +222,12 @@ pub fn areas_file(p: &Partition, built: Option<&BTreeMap<String, (u32, i32, i32)
                     .iter()
                     .enumerate()
                     .map(|(index, stem)| {
-                        let (number, elevation, hex) = built
+                        let (number, mut elevation, mut hex) = built
                             .and_then(|b| b.get(stem))
                             .map_or((-1, -1, -1), |(n, e, h)| (*n as i32, *e, *h));
+                        if let Some((e, h)) = at.get(&k).filter(|_| index == 0) {
+                            (elevation, hex) = (*e, *h);
+                        }
                         EntranceRow {
                             index,
                             map: stem.clone(),
@@ -749,7 +758,8 @@ pub fn plan(run: &WorldRun<'_>) -> Result<Planned, ConvertError> {
     let plan_path = run.out.join(PLAN_FILE);
     std::fs::write(&plan_path, json(&p)?).map_err(io(&plan_path))?;
     let areas_path = run.out.join(AREAS_FILE);
-    std::fs::write(&areas_path, json(&areas_file(&p, None))?).map_err(io(&areas_path))?;
+    std::fs::write(&areas_path, json(&areas_file(&p, None, &BTreeMap::new()))?)
+        .map_err(io(&areas_path))?;
     let report_path = run.out.join(REPORT_FILE);
     let text = report::markdown(&p, &projection, &summary, &layers, world_px, None);
     std::fs::write(&report_path, text).map_err(io(&report_path))?;
@@ -817,6 +827,10 @@ pub fn layer_text(
                 // crater) become levels, each its own elevation, so that a
                 // door on any of them finds its ground.
                 t.insert("levels".into(), toml::Value::String("auto".into()));
+                // A way off the map: a town-map exit beside its entrance
+                // (the town map's Town/World button leads on to the world
+                // map; `test-story`'s `travel_area` takes it).
+                t.insert("world_exit".into(), toml::Value::Boolean(true));
                 // The entrance is sought by the window's centre, never at
                 // a door on its edge (outside the engine's view border, the
                 // map would not load).
@@ -956,6 +970,10 @@ pub fn layer_text(
     Ok(text)
 }
 
+/// A marker's place on a built map, (elevation, hex), from its entrance
+/// map's stem and its form key.
+pub type MarkerHex<'a> = dyn Fn(&str, &str) -> Option<(i32, i32)> + 'a;
+
 /// What [`finish`] did, for the map report.
 #[derive(Debug, Clone, Default)]
 pub struct Finished {
@@ -974,6 +992,7 @@ pub fn finish(
     inputs: &Inputs,
     plan_text: &str,
     built: &mut map_builder::BuiltLayer,
+    marker_hex: &MarkerHex<'_>,
 ) -> Result<Finished, ConvertError> {
     let mut p: Partition =
         serde_json::from_str(plan_text).map_err(|e| fail(format!("{PLAN_FILE}: {e}")))?;
@@ -1079,9 +1098,29 @@ pub fn finish(
         "town picture `{}` (flat, shared by every area), interface row {}",
         picture.path, picture.row
     ));
+    // A marker's own area (a satellite) enters its window's map at the
+    // marker: the walkable hex nearest it inside the view border.
+    let mut at: BTreeMap<usize, (i32, i32)> = BTreeMap::new();
+    let mut unplaced_entrances = 0usize;
+    for (k, area) in p.areas.iter().enumerate() {
+        if let (Some(marker), Some(stem)) = (&area.entrance_marker, area.entrances.first()) {
+            match marker_hex(stem, marker) {
+                Some(place) => {
+                    at.insert(k, place);
+                }
+                None => unplaced_entrances += 1,
+            }
+        }
+    }
+    let satellites = p.areas.iter().filter(|a| a.satellite_of.is_some()).count();
+    lines.push(format!(
+        "marker areas entered on another area's map at their marker: {satellites} ({} at the \
+         marker's nearest walkable hex, {unplaced_entrances} at the map's own entrance)",
+        at.len()
+    ));
     // The cities.
     let mut cities = Vec::new();
-    for area in &p.areas {
+    for (a, area) in p.areas.iter().enumerate() {
         let entrances: Vec<emit::city::HubEntrance> = area
             .entrances
             .iter()
@@ -1091,13 +1130,14 @@ pub fn finish(
                 // Markers in rows of four on the shared picture.
                 let col = (k % 4) as i32;
                 let row = (k / 4) as i32;
+                let (elevation, hex) = at.get(&a).copied().filter(|_| k == 0).unwrap_or((-1, -1));
                 emit::city::HubEntrance {
                     known: true,
                     x: 40 + col * 100,
                     y: 30 + row * 50,
                     lookup_name: names.get(&number).cloned().unwrap_or_else(|| stem.clone()),
-                    elevation: -1,
-                    hex: -1,
+                    elevation,
+                    hex,
                     orientation: -1,
                 }
             })
@@ -1111,6 +1151,7 @@ pub fn finish(
                 entrances,
             },
             known: area.start_known,
+            shared: area.satellite_of.is_some(),
         });
     }
     let city_base = inputs.f2_file(emit::city::CITY_PATH)?;
@@ -1150,7 +1191,7 @@ pub fn finish(
     ));
     let entrances: usize = cities.iter().map(|c| c.city.entrances.len()).sum();
     lines.push(format!("entrances: {entrances}"));
-    let file = areas_file(&p, Some(&by_stem));
+    let file = areas_file(&p, Some(&by_stem), &at);
     let path = inputs.out.join(AREAS_FILE);
     std::fs::write(&path, json(&file)?).map_err(io(&path))?;
     Ok(Finished { lines })
@@ -1192,6 +1233,11 @@ pub fn drop_unbuilt(p: &mut Partition, built: &BTreeSet<String>) -> Vec<String> 
         }
     }
     p.areas = kept;
+    for area in &mut p.areas {
+        area.satellite_of = area
+            .satellite_of
+            .and_then(|a| new_index.get(a).copied().flatten());
+    }
     for m in &mut p.maps {
         m.area = m.area.and_then(|a| new_index.get(a).copied().flatten());
     }
@@ -1202,6 +1248,19 @@ pub fn drop_unbuilt(p: &mut Partition, built: &BTreeSet<String>) -> Vec<String> 
         .flat_map(|(a, area)| area.markers.iter().map(move |m| (m.clone(), a)))
         .collect();
     lines
+}
+
+/// The (entrance map stem, marker form key) of every area of a plan whose
+/// entrance is sought at its marker (a satellite area): what
+/// `crate::layer` places before [`finish`].
+pub fn entrance_markers(plan_text: &str) -> Vec<(String, String)> {
+    let Ok(p) = serde_json::from_str::<Partition>(plan_text) else {
+        return Vec::new();
+    };
+    p.areas
+        .iter()
+        .filter_map(|a| Some((a.entrances.first()?.clone(), a.entrance_marker.clone()?)))
+        .collect()
 }
 
 /// The marker-to-area table of a built world layer's `world-areas.json`

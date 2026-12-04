@@ -242,6 +242,18 @@ pub fn markdown(
         );
     }
     out.push('\n');
+    let hubs: Vec<&str> = p
+        .areas
+        .iter()
+        .filter(|a| a.kind == super::config::Kind::Hub)
+        .map(|a| a.name.as_str())
+        .collect();
+    if !hubs.is_empty() {
+        let _ = writeln!(out, "## Hub areas in a world layer\n");
+        let _ = writeln!(out, "Hubs: {}.\n", hubs.join(", "));
+        out.push_str(HUB_NOTE);
+        out.push('\n');
+    }
     let _ = writeln!(out, "## Maps\n");
     let _ = writeln!(out, "Start map: `{}`.\n", p.start);
     let _ = writeln!(out, "| Stem | Area | What | Where |\n|---|---|---|---|");
@@ -316,10 +328,10 @@ pub fn markdown(
     );
     let _ = writeln!(
         out,
-        "- map markers sharing another marker's window (their ShowMap marks that area): {}",
-        l.markers_merged.len()
+        "- map markers standing in another marker's window (each its own area, entered on that window's map at the marker; the window's interiors stay with the first area): {}",
+        l.markers_sharing.len()
     );
-    for (m, a) in &l.markers_merged {
+    for (m, a) in &l.markers_sharing {
         let _ = writeln!(out, "  - {m} -> {a}");
     }
     let _ = writeln!(out, "- interior cells not built: {}", l.interiors.len());
@@ -368,3 +380,24 @@ pub fn markdown(
     }
     out
 }
+
+/// What a hub area is and lacks in a world layer (the town-map hub
+/// machinery, `crate::layer`'s `hub = true`, builds one hub per layer, its
+/// first map and start).
+pub const HUB_NOTE: &str = "\
+A hub area of a world layer has: its exterior window as one map (`levels = \"auto\"`: \
+each stacked walk its own elevation, joined by stair grids), every interior with an \
+unlocked door to the outside as a town-map entrance (town map first), every door linked \
+both ways, and a `[Area NN]` with those entrances. It lacks what the town-map hub \
+machinery (`hub = true`, contracts 12.6) builds for one hub per layer, which must be the \
+layer's first map and its start:\n\
+- no plaza vignette: the exterior is the whole window, every outdoor person and object \
+placed where it stands, nothing moved onto a plaza, nothing faded;\n\
+- no pocket maps: the levels are elevations of one map, not single-elevation pockets \
+joined by town-map exits; upper-level content is not relocated;\n\
+- no town-map exits on the exterior (its edges and ways up lead nowhere; the town map is \
+reached from the world map only), no pocket fallback exit;\n\
+- no painted town picture: every area shares one flat picture, the entrance markers in \
+rows of four, not at their buildings;\n\
+- no hub arrival check (`settle_hub_arrivals`), no ladders between parts, no hub play \
+settings (`roof_peek`, `camera_follow` in `vault-mod.toml`), no `hub-report.md`.\n";

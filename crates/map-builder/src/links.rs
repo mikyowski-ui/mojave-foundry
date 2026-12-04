@@ -1102,6 +1102,9 @@ pub(crate) fn settle_hub_arrivals(plans: &mut [MapPlan]) {
 fn town_exits(plan: &mut MapPlan) {
     use crate::hub::TownExitKind;
     let Some(hub) = plan.input.options.hub.as_ref() else {
+        if plan.input.options.world_exit {
+            world_exit(plan);
+        }
         return;
     };
     let reach = plan.input.options.door_reach.max(2);
@@ -1245,6 +1248,79 @@ fn town_exits(plan: &mut MapPlan) {
                 ),
             }),
         }
+    }
+}
+
+/// A whole-world layer's map ([`crate::BuildOptions::world_exit`]): one
+/// town-map exit on its entrance elevation, beside its entrance (its hex
+/// when chosen, else the walkable hex nearest the point it is sought near),
+/// off the entrance and its ring; a map with no walkable hex there gets
+/// none and says so.
+fn world_exit(plan: &mut MapPlan) {
+    use crate::hub::TownExitKind;
+    let reach = plan.input.options.door_reach.max(2);
+    let e = usize::from(plan.entrance_elevation as u8).min(plan.elevations.len().saturating_sub(1));
+    if plan.elevations.is_empty() {
+        return;
+    }
+    let source_of = |h: i32| {
+        plan.frame
+            .hex_centre_tile(h)
+            .map(|t| plan.frame.source_of_tile(t))
+    };
+    let at = plan.entrance_hex().and_then(source_of).or_else(|| {
+        let p = plan
+            .entrance_near
+            .map(|(p, _)| p)
+            .or(plan.exterior_entrance)?;
+        plan.elevations[e]
+            .walkable
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| **w)
+            .filter_map(|(h, _)| source_of(h as i32))
+            .min_by(|a, b| {
+                let d = |q: &[f64; 2]| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
+                d(a).total_cmp(&d(b))
+            })
+    });
+    let Some(p) = at else {
+        plan.elevations[e].skipped.push(SkippedTeleport {
+            door: "world map exit".into(),
+            reason: "no entrance point to put a town-map exit beside".into(),
+        });
+        return;
+    };
+    let point = [p[0] as f32, p[1] as f32, 0.0];
+    let elevation = &plan.elevations[e];
+    let mut exclude = elevation.candidate_grids();
+    if let Some(h) = plan.entrance_hex() {
+        exclude.insert(h);
+        exclude.extend(crate::walk::neighbours(h));
+    }
+    let found = landing_grids(
+        &plan.frame,
+        &elevation.walkable,
+        point,
+        point,
+        &exclude,
+        reach,
+    );
+    let elevation = &mut plan.elevations[e];
+    match found {
+        Some((grid, _)) => elevation.town_exits.push(PlannedTown {
+            kind: TownExitKind::Door,
+            from: "world map exit".to_owned(),
+            door_hex: None,
+            grid,
+        }),
+        None => elevation.skipped.push(SkippedTeleport {
+            door: "world map exit".into(),
+            reason: format!(
+                "no walkable hex for a town-map exit within {reach} steps of ({:.0}, {:.0})",
+                point[0], point[1]
+            ),
+        }),
     }
 }
 

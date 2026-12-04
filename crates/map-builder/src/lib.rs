@@ -829,6 +829,12 @@ pub struct BuildOptions {
     /// `lookup_name`. Needs [`LayerOptions::link_doors`]. Default `None`:
     /// nothing changes.
     pub hub: Option<hub::HubMapBuild>,
+    /// A map of a whole-world layer (not a hub map): one town-map exit
+    /// beside its entrance, on the entrance elevation, so that a player
+    /// (and `mojave-convert test-story`'s `travel_area`) can leave it for
+    /// the town map and from there the world map. Needs
+    /// [`LayerOptions::link_doors`]. Default `false`: nothing changes.
+    pub world_exit: bool,
 }
 
 /// The engine's knocked-out bit of a critter's combat result word
@@ -1138,6 +1144,7 @@ impl Default for BuildOptions {
             walk_only: None,
             entrance_in_main: false,
             hub: None,
+            world_exit: false,
         }
     }
 }

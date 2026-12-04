@@ -189,6 +189,12 @@ pub struct SliceSpec {
     /// Default off (the slope rule there, as before).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navmesh_only: Option<bool>,
+    /// A whole-world layer's exterior (`crate::world`): `world_exit =
+    /// true` puts a town-map exit beside the map's entrance
+    /// (`map_builder::BuildOptions::world_exit`), the way off the map to
+    /// the town map and the world map. Default off: nothing changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_exit: Option<bool>,
     /// Exterior only: the darkest a land vertex colour may make the
     /// ground, 0 to 1 (`map_terrain::TerrainOptions::vertex_color_floor`;
     /// 0.4 on Megaton, whose crater's vertex shade quantizes to black).
@@ -332,6 +338,7 @@ impl Default for SliceSpec {
             sight: None,
             entrance_sight: None,
             navmesh_only: None,
+            world_exit: None,
             vertex_color_floor: None,
             coverage_bridges: None,
             close_unreached: None,
