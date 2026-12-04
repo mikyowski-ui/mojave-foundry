@@ -1,0 +1,399 @@
+//! `audit-story` on a small synthetic New Vegas master built in code: two
+//! quests with stages, objectives and variables, an item, an NPC, a
+//! creature with a skeleton, a terminal, a message, a dialogue topic, a
+//! map marker and an interior behind a door; calls of every class. Every
+//! record is invented.
+
+use fnv_esm::fixture::{CellSpec, PLUGIN_VERSION, PluginBuilder, WorldSpec};
+use fnv_esm::{
+    Cell, Comparison, Condition, Creature, FormId, Global, GlobalType, Info, Message, MiscItem,
+    Note, Npc, PlacedKind, PlacedRef, Quest, QuestLogEntry, QuestObjective, QuestStage,
+    QuestTarget, RawRecord, RawSubrecord, Response, Script, ScriptBody, ScriptReference, Static,
+    Terminal, TerminalMenuItem, Topic, World,
+};
+use mojave_convert::Install;
+use mojave_convert::audit_story::{self, JSON, MARKDOWN};
+
+const GLOBAL: u32 = 0x800;
+const ITEM: u32 = 0x801;
+const KEY: u32 = 0x802;
+const TRADER: u32 = 0x810;
+const TRADER_SCRIPT: u32 = 0x811;
+const BEAST: u32 = 0x812;
+const TERMINAL: u32 = 0x820;
+const MESSAGE: u32 = 0x821;
+const NOTE: u32 = 0x822;
+const MARKER: u32 = 0x823;
+const DOOR: u32 = 0x824;
+const QUEST_A: u32 = 0x830;
+const QUEST_A_SCRIPT: u32 = 0x831;
+const QUEST_B: u32 = 0x832;
+const TOPIC: u32 = 0x840;
+const INFO: u32 = 0x841;
+const WORLD: u32 = 0x900;
+const EXTERIOR: u32 = 0x901;
+const INTERIOR: u32 = 0x902;
+const R_TRADER: u32 = 0xA01;
+const R_BEAST: u32 = 0xA02;
+const R_MARKER: u32 = 0xA03;
+const R_DOOR_OUT: u32 = 0xA04;
+const R_DOOR_IN: u32 = 0xA05;
+
+fn zstr(text: &str) -> Vec<u8> {
+    let mut bytes = text.as_bytes().to_vec();
+    bytes.push(0);
+    bytes
+}
+
+fn body(source: &str, references: &[u32]) -> ScriptBody {
+    ScriptBody {
+        references: references
+            .iter()
+            .map(|&r| ScriptReference::Form(FormId(r)))
+            .collect(),
+        ..ScriptBody::from_source(source)
+    }
+}
+
+fn named(mut r: PlacedRef, editor_id: &str) -> PlacedRef {
+    r.common.editor_id = Some(editor_id.to_owned());
+    r
+}
+
+/// The synthetic master's bytes.
+fn plugin() -> Vec<u8> {
+    let mut p = PluginBuilder::new();
+    p.version(PLUGIN_VERSION)
+        .master_file(true)
+        .author("audit-story test");
+    p.add(Global::new(GLOBAL, "AsGlobal", GlobalType::Short, 0.0));
+    p.add(MiscItem::new(ITEM, "AsItem", "Item", "", 1, 1.0));
+    p.add_raw(RawRecord::new(b"KEYM", KEY).with(b"EDID", zstr("AsKey")));
+    let mut trader = Npc::new(TRADER, "AsTrader", "Trader");
+    trader.common.script = Some(FormId(TRADER_SCRIPT));
+    p.add(trader);
+    p.add(Creature::new(
+        BEAST,
+        "AsBeast",
+        "Beast",
+        "Creatures\\Beast\\Skeleton.nif",
+    ));
+    let mut item = TerminalMenuItem::new("Open", "Opened.");
+    item.script = body("SetStage AsQuestA 20", &[QUEST_A]);
+    let mut terminal = Terminal::new(TERMINAL, "AsTerminal", "Terminal", "HELLO");
+    terminal.items = vec![item];
+    p.add(terminal);
+    p.add(Message::new(MESSAGE, "AsMessage", "Title", "Text."));
+    p.add(Note::text(NOTE, "AsNote", "Title", "Text."));
+    p.add(Static::new(MARKER, "MapMarker", ""));
+    p.add_raw(RawRecord::new(b"DOOR", DOOR).with(b"EDID", zstr("AsDoor")));
+
+    let trader_script = Script::new(
+        TRADER_SCRIPT,
+        "AsTraderScript",
+        "scn AsTraderScript\nshort mood\nbegin OnActivate\nset mood to 1\nend\n",
+    );
+    p.add(trader_script);
+    // Supported: GetStage, SetObjectiveDisplayed. Given facts: AddItem (a
+    // PID). Fallback: MoveTo. Dropped: PlaySound. Unknown: an invented
+    // function. Dropped too: everything in a MenuMode block.
+    let source = "scn AsQuestAScript\nshort count\nlong total\nfloat rate\nref target\n\
+                  begin GameMode\n\
+                  if GetStage AsQuestA >= 10\n\
+                  set count to AsGlobal\n\
+                  SetObjectiveDisplayed AsQuestA 10 1\n\
+                  player.AddItem AsItem 1\n\
+                  AsTraderRef.MoveTo player\n\
+                  PlaySound AsItem\n\
+                  AsNoSuchFunction 3\n\
+                  endif\n\
+                  end\n\
+                  begin MenuMode\n\
+                  SetStage AsQuestA 20\n\
+                  end\n";
+    let mut quest_script = Script::new(QUEST_A_SCRIPT, "AsQuestAScript", source);
+    if let Some(header) = &mut quest_script.body.header {
+        header.script_type = 1;
+    }
+    quest_script.body.references = vec![
+        ScriptReference::Form(FormId(QUEST_A)),
+        ScriptReference::Form(FormId(GLOBAL)),
+        ScriptReference::Form(FormId(ITEM)),
+        ScriptReference::Form(FormId(R_TRADER)),
+    ];
+    p.add(quest_script);
+
+    let mut a = Quest::new(QUEST_A, "AsQuestA", "Quest A");
+    a.common.script = Some(FormId(QUEST_A_SCRIPT));
+    let mut gated = QuestLogEntry::new("Gated.");
+    // GetIsID AsTrader on the subject: supported.
+    gated.conditions = vec![Condition::float(72, Comparison::Equal, 1.0).with_params(TRADER, 0)];
+    let done = QuestLogEntry {
+        script: body("SetStage AsQuestB 10", &[QUEST_B]),
+        ..QuestLogEntry::new("Done.")
+    };
+    a.stages = vec![
+        QuestStage {
+            index: 10,
+            entries: vec![gated],
+        },
+        QuestStage {
+            index: 20,
+            entries: vec![done],
+        },
+    ];
+    a.objectives = vec![
+        QuestObjective {
+            index: 10,
+            description: Some("First.".into()),
+            targets: vec![QuestTarget {
+                target: FormId(R_TRADER),
+                flags: 0,
+                conditions: Vec::new(),
+            }],
+        },
+        QuestObjective {
+            index: 20,
+            description: Some("Second.".into()),
+            targets: Vec::new(),
+        },
+    ];
+    p.add(a);
+    let mut b = Quest::new(QUEST_B, "AsQuestB", "Quest B");
+    b.stages = vec![QuestStage {
+        index: 10,
+        entries: vec![QuestLogEntry::new("Begun.")],
+    }];
+    p.add(b);
+
+    let mut info = Info::new(INFO, QUEST_A, vec![Response::new(1, "Hello.")]);
+    info.speaker = Some(FormId(TRADER));
+    info.conditions = vec![
+        Condition::float(58, Comparison::Equal, 10.0).with_params(QUEST_A, 0),
+        // A condition function index with no row in the table.
+        Condition::float(575, Comparison::Equal, 1.0).with_params(QUEST_B, 0),
+    ];
+    info.result_begin = body("AddTopic AsTopic", &[TOPIC]);
+    p.topic(Topic::new(TOPIC, "AsTopic", "Topic", QUEST_A), vec![info]);
+
+    let marker = named(
+        PlacedRef {
+            unknown: vec![RawSubrecord::new(b"XMRK", Vec::new())],
+            ..PlacedRef::new(
+                PlacedKind::Object,
+                R_MARKER,
+                MARKER,
+                [100.0, 100.0, 0.0],
+                [0.0; 3],
+            )
+        },
+        "AsMarkerRef",
+    );
+    let mut outside = CellSpec::new(Cell::exterior(EXTERIOR, 0, 0));
+    outside.temporary = vec![
+        named(
+            PlacedRef::new(
+                PlacedKind::Npc,
+                R_TRADER,
+                TRADER,
+                [200.0, 200.0, 0.0],
+                [0.0; 3],
+            ),
+            "AsTraderRef",
+        ),
+        PlacedRef::new(
+            PlacedKind::Creature,
+            R_BEAST,
+            BEAST,
+            [300.0, 300.0, 0.0],
+            [0.0; 3],
+        ),
+        marker,
+        PlacedRef::new(
+            PlacedKind::Object,
+            R_DOOR_OUT,
+            DOOR,
+            [400.0, 400.0, 0.0],
+            [0.0; 3],
+        )
+        .with_teleport(R_DOOR_IN, [0.0; 3], [0.0; 3]),
+    ];
+    p.world(WorldSpec::new(World::new(WORLD, "AsWorld")).with_cell(outside));
+    let mut inside = CellSpec::new(Cell::interior(INTERIOR, "AsInterior"));
+    inside.temporary = vec![
+        PlacedRef::new(PlacedKind::Object, R_DOOR_IN, DOOR, [0.0; 3], [0.0; 3]).with_teleport(
+            R_DOOR_OUT,
+            [400.0, 400.0, 0.0],
+            [0.0; 3],
+        ),
+    ];
+    p.interior(inside);
+    p.build()
+}
+
+fn install() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let data = dir.path().join("Data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    std::fs::write(data.join("FalloutNV.esm"), plugin()).expect("plugin");
+    dir
+}
+
+fn function<'a>(
+    quest: &'a serde_json::Value,
+    kind: &str,
+    name: &str,
+) -> Vec<&'a serde_json::Value> {
+    quest["functions"]
+        .as_array()
+        .expect("functions")
+        .iter()
+        .filter(|f| f["kind"] == kind && f["name"] == name)
+        .collect()
+}
+
+fn classes(quest: &serde_json::Value, kind: &str, name: &str) -> Vec<String> {
+    function(quest, kind, name)
+        .iter()
+        .map(|f| f["class"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_audit_reads_quests_references_and_classes() {
+    let dir = install();
+    let out = dir.path().join("out");
+    let outcome = audit_story::run(&Install::new_vegas(dir.path()), &out, 2).expect("audit");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join(JSON)).expect("json"))
+            .expect("parses");
+    assert_eq!(json["game"], "falloutnv");
+    assert_eq!(json["plugin"], "falloutnv.esm");
+    let quests = json["quests"].as_array().expect("quests");
+    assert_eq!(quests.len(), 2);
+    let a = &quests[0];
+    assert_eq!(a["editor_id"], "AsQuestA");
+    assert_eq!(a["stages"], serde_json::json!([10, 20]));
+    assert_eq!(a["objectives"], serde_json::json!([10, 20]));
+    assert_eq!(a["stage_entries"], 2);
+    let vars: Vec<(String, String)> = a["variables"]
+        .as_array()
+        .expect("variables")
+        .iter()
+        .map(|v| {
+            (
+                v["name"].as_str().unwrap_or_default().to_owned(),
+                v["ty"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        vars,
+        [
+            ("count".to_owned(), "short".to_owned()),
+            ("total".to_owned(), "long".to_owned()),
+            ("rate".to_owned(), "float".to_owned()),
+            ("target".to_owned(), "ref".to_owned()),
+        ]
+    );
+    let ids = |list: &str| -> Vec<String> {
+        a[list]
+            .as_array()
+            .expect("list")
+            .iter()
+            .map(|r| r["editor_id"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert_eq!(ids("globals"), ["AsGlobal"]);
+    assert_eq!(ids("characters"), ["AsTrader"]);
+    assert_eq!(ids("items"), ["AsItem"]);
+    assert!(
+        ids("locations").contains(&"AsWorld".to_owned()),
+        "{:?}",
+        ids("locations")
+    );
+    assert_eq!(a["infos"], 1);
+    assert_eq!(a["topics"], 1);
+
+    // Script calls of every class, by the real lowering.
+    assert_eq!(classes(a, "script", "GetStage"), ["supported"]);
+    assert_eq!(classes(a, "script", "SetObjectiveDisplayed"), ["supported"]);
+    assert_eq!(classes(a, "script", "AddItem"), ["supported_given_facts"]);
+    assert_eq!(classes(a, "script", "MoveTo"), ["fallback"]);
+    assert_eq!(classes(a, "script", "PlaySound"), ["dropped"]);
+    assert_eq!(classes(a, "script", "AsNoSuchFunction"), ["unknown"]);
+    // SetStage: once in a stage script (supported), once in MenuMode
+    // (dropped: the block is not run).
+    assert_eq!(classes(a, "script", "SetStage"), ["supported", "dropped"]);
+    // A stage-entry condition runs in the quest dispatcher: the subject's
+    // identity needs the placement.
+    assert_eq!(
+        classes(a, "condition", "GetIsID"),
+        ["supported_given_facts"]
+    );
+    assert_eq!(classes(a, "condition", "GetStage"), ["supported"]);
+    assert_eq!(classes(a, "condition", "(index 575)"), ["unknown"]);
+    assert_eq!(classes(a, "script", "AddTopic"), ["supported"]);
+
+    // Whole-game usage counts the terminal's SetStage as well.
+    let set_stage = json["scripts"]["functions"]
+        .as_array()
+        .expect("functions")
+        .iter()
+        .find(|f| f["name"] == "SetStage")
+        .expect("SetStage");
+    assert_eq!(set_stage["calls"], 3);
+    assert_eq!(set_stage["by_class"]["dropped"], 1);
+
+    // The creature's skeleton, the worldspace and the interior cluster.
+    let skeletons = json["creature_skeletons"].as_array().expect("skeletons");
+    assert_eq!(skeletons.len(), 1);
+    assert_eq!(
+        skeletons[0]["path"],
+        "meshes\\creatures\\beast\\skeleton.nif"
+    );
+    assert_eq!(skeletons[0]["creatures"], 1);
+    assert_eq!(skeletons[0]["placed"], 1);
+    let interiors = &json["interiors"];
+    assert_eq!(interiors["cells"], 1);
+    assert_eq!(interiors["clusters"], 1);
+    assert_eq!(interiors["isolated_clusters"], 0);
+    assert_eq!(
+        interiors["anchors"][0]["marker"]["editor_id"],
+        "AsMarkerRef"
+    );
+    assert_eq!(
+        interiors["anchors"][0]["worldspace"]["editor_id"],
+        "AsWorld"
+    );
+    let limits = &json["engine_limits"];
+    assert_eq!(limits["quests"], 2);
+    assert_eq!(limits["quest_stages"], 3);
+    assert_eq!(limits["dialogue_infos"], 1);
+    // Quest state: A = 2 + 2 + 2 objectives, B = 2 + 2.
+    assert_eq!(limits["globals"]["quest_state"], 10);
+    assert_eq!(limits["globals"]["source_globals"], 1);
+    assert_eq!(outcome.audit.quests.len(), 2);
+    let markdown = std::fs::read_to_string(out.join(MARKDOWN)).expect("markdown");
+    assert!(markdown.contains("| AsQuestA |"), "{markdown}");
+    assert!(markdown.contains("**supported_given_facts**"));
+}
+
+#[test]
+fn two_runs_are_byte_identical_whatever_the_jobs() {
+    let dir = install();
+    let one = dir.path().join("one");
+    let two = dir.path().join("two");
+    audit_story::run(&Install::new_vegas(dir.path()), &one, 1).expect("first run");
+    audit_story::run(&Install::any(dir.path(), None), &two, 3).expect("second run");
+    for file in [MARKDOWN, JSON] {
+        let a = std::fs::read(one.join(file)).expect("first");
+        let b = std::fs::read(two.join(file)).expect("second");
+        assert!(a == b, "{file} differs between runs");
+        let text = String::from_utf8(a).expect("utf-8");
+        assert!(
+            !text.contains(&dir.path().display().to_string()),
+            "{file} holds a path"
+        );
+    }
+}

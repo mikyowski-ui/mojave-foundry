@@ -3,6 +3,7 @@
 //! thin argument parser over these stages, so integration tests can run
 //! either.
 
+pub mod audit_story;
 pub mod backdrop_stage;
 pub mod cache;
 pub mod catalogue;

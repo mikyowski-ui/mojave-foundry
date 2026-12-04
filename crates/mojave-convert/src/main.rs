@@ -404,6 +404,35 @@ enum Command {
     /// Read-only checks of the parsers against real files. Prints tallies only.
     #[command(subcommand)]
     Probe(Probe),
+    /// A whole-master audit of the storyline: every quest, script, dialogue
+    /// line and condition classified by what the transpiler lowers, with the
+    /// creature skeletons, worldspaces, interior clusters and engine-limit
+    /// totals. Writes <out>/storyline-audit.md and storyline-audit.json. No
+    /// Fallout 2 install needed; read-only on the install.
+    AuditStory(AuditStoryArgs),
+}
+
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("source").required(true).args(["game_dir", "fnv", "fo3"])))]
+struct AuditStoryArgs {
+    /// The source install directory (or its Data directory).
+    #[arg(long, value_name = "DIR")]
+    game_dir: Option<PathBuf>,
+    /// The source game, when the install should not decide it: fo3 or fnv.
+    #[arg(long, value_name = "GAME")]
+    game: Option<String>,
+    /// A Fallout: New Vegas install: --game-dir with --game fnv.
+    #[arg(long, value_name = "DIR")]
+    fnv: Option<PathBuf>,
+    /// A Fallout 3 install: --game-dir with --game fo3.
+    #[arg(long, value_name = "DIR")]
+    fo3: Option<PathBuf>,
+    /// Output directory. Keep it outside git.
+    #[arg(long)]
+    out: PathBuf,
+    /// Worker threads. Output never depends on this.
+    #[arg(long)]
+    jobs: Option<usize>,
 }
 
 #[derive(Args)]
@@ -817,7 +846,48 @@ fn run(cli: Cli) -> Result<(), String> {
             hop,
             from,
         }) => probe::walk(&layer, &map, elevation, hop, &from),
+        Command::AuditStory(args) => audit_story_cli(&args),
     }
+}
+
+fn audit_story_cli(args: &AuditStoryArgs) -> Result<(), String> {
+    let asked = match &args.game {
+        Some(text) => Some(
+            text.parse::<GameVariant>()
+                .map_err(|_| format!("--game {text}: expected fo3 or fnv"))?,
+        ),
+        None => None,
+    };
+    let install = match (&args.game_dir, &args.fnv, &args.fo3) {
+        (Some(dir), None, None) => Install::any(dir, asked),
+        (None, Some(dir), None) => Install::new_vegas(dir),
+        (None, None, Some(dir)) => Install::fallout3(dir),
+        _ => return Err("give exactly one of --game-dir, --fnv and --fo3".to_owned()),
+    };
+    if let (Some(asked), Some(fixed)) = (asked, install.game)
+        && asked != fixed
+    {
+        return Err(format!(
+            "{} is a {} install, but --game asks for {}",
+            install.flag,
+            fixed.display_name(),
+            asked.display_name()
+        ));
+    }
+    let jobs = args
+        .jobs
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().min(8)));
+    let started = std::time::Instant::now();
+    let outcome =
+        mojave_convert::audit_story::run(&install, &args.out, jobs).map_err(|e| e.to_string())?;
+    for line in mojave_convert::audit_story::console_lines(&outcome) {
+        println!("{line}");
+    }
+    for (step, took) in &outcome.timings {
+        println!("  {:>7.2}s  {step}", took.as_secs_f64());
+    }
+    println!("time: {:.1} s", started.elapsed().as_secs_f64());
+    Ok(())
 }
 
 impl Command {

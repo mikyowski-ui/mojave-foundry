@@ -18,6 +18,7 @@
 //! Malformed source never stops a build: it is a diagnostic.
 
 pub mod actor_state;
+pub mod audit;
 pub mod build;
 pub mod codegen;
 pub mod cond;
