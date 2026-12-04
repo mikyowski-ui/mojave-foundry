@@ -2527,6 +2527,111 @@ holodisk global.
 **Converter labels 33 to 36:** "More", "Terminal locked.", "Terminal
 locked out.", "Full text".
 
+### 11.10 Package bus, arrivals, presence moves and groups of one (2026-12-04)
+
+What one program asks of an actor another program runs, or of another
+map (`transpile::package_bus`, a middle pass after `actor_state`;
+`codegen::package_bus`, `codegen::travel`). Spec 5.9's `MoveTo` row and
+7.6, and the package rows of 5.9, become real lowerings.
+
+**The globals** (all `GlobalPurpose::Actor`, so they are numbered with
+the other actor globals, contracts 11.4):
+
+| Global | Id | `vault13.gam` name | Initial | Who gets one |
+|---|---|---|---:|---|
+| Package bus | `SimId(Ref, reference, 0x300)` | `MF_ACTOR_<reference>_PKG` | 0 | a placed critter with a runner (1 to 255 package slots) that some code names from outside: a package call or read run on a placed reference or the linked reference of one, in a script, a result script or a condition |
+| Presence move | `SimId(Ref, reference, 0x301)` | `MF_ACTOR_<reference>_AT` | 0 | a named actor (one placement) that a `MoveTo` moves to a target on another map where the map stage placed a presence copy of it |
+| Arrival | `SimId(Global, converter, 0x100)` | `MF_ACTOR_ARRIVAL` | -1 | one per layer of two or more maps whose code moves the player to a placed target |
+
+A layer whose code does none of this gains none of them.
+
+**The package bus.** One global per actor packs: bit 0 "re-evaluate",
+bit 1 "reset" (the running package's behaviour restarts: `L_PHASE`,
+`L_STUCK` to 0, with re-evaluate), bits 2 to 9 the script package's slot
+ordinal (0 none), bits 10 to 17 the slot the runner last selected.
+- Writers, from any program: `EvaluatePackage` sets bit 0; `ResetAI` bits
+  0 and 1; `AddScriptPackage p` stores p's ordinal in the actor's run and
+  sets bit 0; `RemoveScriptPackage` clears the ordinal and sets bit 0. A
+  call on the running actor uses its own global when it has one, else its
+  locals (`L_SCRIPTPKG`, `L_EVP`; `ResetAI` also `L_PHASE`, `L_STUCK`), as
+  before. A call on a `ref` variable matches the object against every
+  actor with a bus global on the current map. An actor with no package is
+  folded (nothing to change).
+- The consumer `pk_bus`, in the actor's program, runs in `map_enter_p_proc`
+  and first in each `critter_p_proc` tick: `L_SCRIPTPKG` from bits 2 to 9;
+  a request bit sets `L_EVP` (and the reset), and the request bits are
+  cleared. Several placements of one base each test `L_SLOT`.
+- The runner publishes each new selection in bits 10 to 17.
+  `GetIsCurrentPackage p` run on another actor reads that field against p's
+  ordinal (0, folded, for a package not in the actor's run: it can never be
+  current); `GetCurrentAIPackage` maps the slot to its package type number
+  (-1 none).
+- **Script packages.** The source stage loads every package a loaded
+  script, result script or package event names (`source::load`,
+  `load_script_packages`). A package `AddScriptPackage` gives an actor and
+  that is not in the actor's own list is an extra slot of its run, after
+  its own, with `RunSlot::script_only` (serialised only when true): the
+  schedule walk skips it; it runs only while a script holds it.
+
+**Arrivals** (spec 5.9, gap M). The player moved (`MoveTo`, `MoveToMarker`,
+`MoveToMarkerWithFade`) to a target placed on another built map:
+`MF_ACTOR_ARRIVAL = map * 262144 + hex * 4 + elevation`, then
+`load_map(map, 0)`. Every built map has a map script when the arrival
+exists; its `map_enter_p_proc` reads the arrival first: when it is at least
+0 and `arrival / 262144` is the map's own number, `override_map_start(x, y,
+elevation, 0)` (hex `y * 200 + x`, from `(arrival / 4) mod 65536`, elevation
+`arrival mod 4`); then it sets the arrival to -1 on any map, so a stale
+arrival never moves the player. On the target's own map the move stays a
+`move_to`.
+
+**Presence moves** (spec 7.6, decision 5). An actor moved to another map
+where it has a presence copy: its presence global takes the same packing
+(`map * 262144 + hex * 4 + elevation`), and its object on the current map
+hides (or, on the target's map, moves and shows at once). The actor's
+program applies the global itself in `map_enter_p_proc` (before its group
+state) and first in each tick: on another map it hides; on the target map
+an instance not yet there moves onto the hex, shows itself and stores
+`map * 262144 + 3` (elevation 3: settled); at map entry a settled
+instance shows itself. An actor with no copy on the target's map stays
+where it is (a counted fallback, gap P); so does an object that is no
+critter (objects do not travel). A target on a map the layer does not
+build is a counted fallback (gap M); a target or a subject known only at
+run time keeps the old same-map move, counted.
+
+**Groups of one** (spec 8.1). Every placed reference with no enable parent
+that some script or condition runs `Enable`, `Disable`, `MarkForDelete` or
+`GetDisabled` on (a placed reference, the linked reference of one, or the
+running object: the references whose base runs the script) is its own
+group, whatever its start state (before: only one that starts disabled
+and that a script enables). Its global `MF_GRP_<reference>` starts at its
+enabled state; it is applied by every map script's table (`start`,
+`map_enter_p_proc`, `map_update_p_proc`) and by the calling program's
+`grp_<n>` exactly as other groups are, so the state holds across maps and
+saves and `GetDisabled` reads it from any script. A critter switched on its
+own map also shows or hides at once. `MarkForDelete` lowers as a permanent
+`Disable`. A child of a real group stays as it was (applied on the current
+map only, counted).
+
+**Measured** (2026-12-04, storyline audit, blocker calls before and
+after, Fallout 3 / New Vegas): `EvaluatePackage` 842 / 1,887 to 16 / 16;
+`AddScriptPackage` 209 / 904 to 3 / 34; `RemoveScriptPackage` 49 / 96 to
+2 / 2; `ResetAI` 8 / 347 to 0 / 0; `MoveTo` 741 / 982 to 255 / 211;
+`MoveToMarkerWithFade` (New Vegas) 225 to 36; `Enable` 162 / 428 to
+96 / 181; `Disable` 476 / 1,081 to 153 / 407; `MarkForDelete` 25 / 329 to
+18 / 194; `GetDisabled` (scripts) 31 / 92 to 13 / 19, (conditions) 36 / 60
+to 3 / 23; `GetIsCurrentPackage` (conditions) 376 / 0 to 0 / 0. What stays:
+calls in block types the lowering does not run; a `MoveTo` whose target
+is a `ref` variable (a marker has no slot, so a variable cannot name
+one); and `Enable`/`Disable` of a child of a real group, or run on the
+running object of a program one of whose placements is such a child (the
+audit's object stand-in always is). On the Megaton hub (15 maps) the
+layer gains 29 globals (2,040 to 2,069): 19 groups of one, 6 package
+buses, 1 presence move and 3 quest variables that the newly compiled
+script packages' event scripts read; no arrival (no player `MoveTo` there
+targets a reference the hub places). The Rivet City hub gains 30 (2,181
+to 2,211): 12 groups of one, 14 package buses, 1 presence move and 3
+quest variables. Every program of both passes the stack model.
+
 ## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
 
 Engine pin: `c35b55c` (Engine Wave 2B-2b, 2026-12-02: the data-driven

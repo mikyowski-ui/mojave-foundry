@@ -656,6 +656,10 @@ impl Gen<'_, '_> {
         p.jump(&chosen);
         p.place(&none_scripted);
         for (i, slot) in slots.iter().enumerate() {
+            if slot.script_only {
+                // Selected only while a script holds it.
+                continue;
+            }
             self.scope.owner = slot.package.form.to_string();
             let mark = p.mark();
             let next = p.label();
@@ -689,6 +693,7 @@ impl Gen<'_, '_> {
             },
         );
         self.set_local_with(&mut p, locals::PKG, |_, p| p.fetch_local(selected));
+        self.publish_package(&mut p, selected);
         self.set_local(&mut p, locals::PHASE, 0);
         self.set_local(&mut p, locals::STUCK, 0);
         self.slot_switch(

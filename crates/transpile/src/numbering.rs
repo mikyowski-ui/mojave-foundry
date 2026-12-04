@@ -564,6 +564,17 @@ pub fn number(
                 .filter(|(_, rows)| !rows.is_empty())
                 .map(|(map, _)| map.clone()),
         )
+        // With an arrival global every built map takes the player's
+        // arrival in its map script (`crate::package_bus`).
+        .chain(
+            maps.keys()
+                .filter(|_| {
+                    module
+                        .globals
+                        .contains_key(&crate::package_bus::arrival_global())
+                })
+                .cloned(),
+        )
         .filter(|map| maps.contains_key(map))
         .collect();
     for map in map_needs {

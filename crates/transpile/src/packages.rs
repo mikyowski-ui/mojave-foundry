@@ -279,6 +279,7 @@ pub fn compile(pass: &mut Pass<'_>) {
         .collect();
     let mut no_walk: BTreeSet<String> = BTreeSet::new();
     let mut teams: BTreeSet<FormKey> = BTreeSet::new();
+    let script_packages = crate::package_bus::script_packages(pass);
     for base in actors {
         let facts = crate::dialogue::facts(pass, &base, &dynamic);
         let actor = pass.module.actors[&base].clone();
@@ -305,6 +306,28 @@ pub fn compile(pass: &mut Pass<'_>) {
                 &walkable,
                 &mut no_walk,
             );
+            slots.push(slot);
+        }
+        // The script packages other code gives the actor
+        // (`AddScriptPackage`, `crate::package_bus`) that are not in its own
+        // list: selected only while a script holds one.
+        for package_id in script_packages.get(&base).into_iter().flatten() {
+            if actor.packages.contains(package_id) {
+                continue;
+            }
+            let Some(package) = pass.module.packages.get(package_id).cloned() else {
+                continue;
+            };
+            let mut slot = slot(
+                pass,
+                &actor.base,
+                &package,
+                &objects,
+                &facts,
+                &walkable,
+                &mut no_walk,
+            );
+            slot.script_only = true;
             slots.push(slot);
         }
         // A place on another pocket of a town-map hub ends at the exit
@@ -724,6 +747,7 @@ fn slot(
         places,
         target,
         fallback,
+        script_only: false,
     }
 }
 

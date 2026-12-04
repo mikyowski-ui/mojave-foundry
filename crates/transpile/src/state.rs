@@ -230,7 +230,7 @@ fn users(pass: &mut Pass<'_>) {
             let Func::Known(id) = &call.func else {
                 continue;
             };
-            if !matches!(id.name(), "Enable" | "Disable") {
+            if !matches!(id.name(), "Enable" | "Disable" | "MarkForDelete") {
                 continue;
             }
             let targets: Vec<FormKey> = match &call.on {

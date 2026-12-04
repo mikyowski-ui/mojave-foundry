@@ -131,18 +131,33 @@ impl Builder<'_> {
 
     /// Enable-parent groups (spec 8.1): each parent with a child in the
     /// slice, flattened to the root of a chain with the opposite flags
-    /// multiplied; and a group of one for a reference that starts disabled
-    /// with no parent and that some script enables or disables.
+    /// multiplied; and a group of one for a reference with no parent that
+    /// some script or condition enables, disables, deletes or reads the
+    /// state of (`Enable`, `Disable`, `MarkForDelete`, `GetDisabled`;
+    /// [`crate::package_bus::state_targets`]), whatever its start state.
     pub(super) fn groups(&mut self) {
         let source = self.source;
         let mut groups: BTreeMap<FormKey, Vec<(FormKey, bool)>> = BTreeMap::new();
         let mut lonely: Vec<FormKey> = Vec::new();
+        let targets = crate::package_bus::state_targets(
+            &self.module,
+            |r| source.refs.get(r).and_then(|row| row.linked_ref.clone()),
+            |script| {
+                self.placed
+                    .keys()
+                    .filter(|r| self.names.ref_script(r) == Some(&script.form))
+                    .cloned()
+                    .collect()
+            },
+        );
         for reference in self.placed.keys() {
             let Some(row) = source.refs.get(reference) else {
                 continue;
             };
             let Some((parent, opposite)) = &row.enable_parent else {
-                if row.initially_disabled && self.uses.enabled.contains(reference) {
+                if (row.initially_disabled && self.uses.enabled.contains(reference))
+                    || targets.contains(reference)
+                {
                     lonely.push(reference.clone());
                 }
                 continue;

@@ -10,15 +10,18 @@
 //! the slice's bases; packages; INFOs and their result scripts; terminals;
 //! quests (those the slice's code and dialogue name, then
 //! [`SimConfig::quest_depth`] more levels of the quests their scripts
-//! name); topics; notes; globals; references; enable groups; actors.
+//! name); the other loaded packages that code gives an actor with
+//! `AddScriptPackage`; topics; notes; globals; references; enable groups;
+//! actors.
 //!
 //! Then the middle passes, each a module of its own taking a [`Pass`]:
 //! [`crate::quest`] (quest state, variables, Pip-Boy rows, ordering
 //! reports), [`crate::state`] (groups from the placement, the per-map
 //! tables, actor globals), [`crate::terminals`] (terminal programs, locks,
 //! holodisks, messages), [`crate::dialogue`] (per-speaker dialogues, checks,
-//! once-flags), [`crate::packages`] (runners, teams, presence) and
-//! [`crate::actor_state`] (linked references, actor values used as state).
+//! once-flags), [`crate::packages`] (runners, teams, presence),
+//! [`crate::actor_state`] (linked references, actor values used as state)
+//! and [`crate::package_bus`] (package bus, presence and arrival globals).
 //! Lowering is task T8's.
 
 mod records;
@@ -121,6 +124,7 @@ pub fn build_module(
     crate::dialogue::compile(&mut pass);
     crate::packages::compile(&mut pass);
     crate::actor_state::compile(&mut pass);
+    crate::package_bus::compile(&mut pass);
     module.leveled = crate::items::leveled_of(&module, &source.leveled);
     module.texts = texts.into_texts();
     module.diagnostics.sort();
@@ -205,10 +209,11 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn run(&mut self) {
         self.object_scripts();
-        self.packages();
+        self.packages(false);
         self.infos();
         self.terminals();
         self.quests();
+        self.packages(true);
         self.topics();
         self.notes();
         self.globals();

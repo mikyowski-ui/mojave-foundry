@@ -32,6 +32,7 @@ pub mod lower;
 pub mod lowered;
 pub mod numbering;
 pub mod obscript;
+pub mod package_bus;
 pub mod packages;
 pub mod quest;
 pub mod source;

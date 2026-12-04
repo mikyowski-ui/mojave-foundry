@@ -96,6 +96,11 @@ pub struct World {
     pub used: Vec<u32>,
     /// `attack_setup` calls: (attacker, target).
     pub attacks: Vec<(u32, u32)>,
+    /// `load_map` calls: (map, entrance).
+    pub map_loads: Vec<(i32, i32)>,
+    /// `override_map_start` calls: (x, y, elevation, orientation); each
+    /// also places the player on hex `y * 200 + x`.
+    pub map_starts: Vec<(i32, i32, i32, i32)>,
     /// What each `mod_reader_open` gives, in order (the modal reader's
     /// result, stubbed); -1 (cannot open) when it runs out.
     pub reader_results: VecDeque<i32>,
@@ -354,6 +359,15 @@ impl VmHost for World {
                     o.elevation = call.int(0);
                 }
                 int(vm, 0)?;
+            }
+            "load_map" => self.map_loads.push((call.int(1), call.int(0))),
+            "override_map_start" => {
+                let start = (call.int(3), call.int(2), call.int(1), call.int(0));
+                self.map_starts.push(start);
+                if let Some(o) = self.objects.get_mut(&DUDE) {
+                    o.hex = start.1 * 200 + start.0;
+                    o.elevation = start.2;
+                }
             }
             "mod_reader_open" => {
                 let id = match call.text(1) {

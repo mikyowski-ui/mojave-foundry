@@ -668,11 +668,16 @@ impl Gen<'_, '_> {
                         compiled(self);
                     }
                     _ => {
-                        self.fallback("GetIsCurrentPackage outside the actor's program; read as 0");
-                        p.push_i(0);
+                        if self.current_package_elsewhere(p, call).is_none() {
+                            self.fallback(
+                                "GetIsCurrentPackage outside the actor's program; read as 0",
+                            );
+                            p.push_i(0);
+                        }
                     }
                 }
             }
+            "GetCurrentAIPackage" => self.current_ai_package(p, call),
             "GetHealthPercentage" => {
                 let t = p.temp();
                 self.subject(p, &call.on);
@@ -920,6 +925,17 @@ impl Gen<'_, '_> {
     fn get_disabled(&mut self, p: &mut Proc, on: &Option<RefExpr>) {
         let form = match on {
             Some(RefExpr::Placed(form)) => Some(form.clone()),
+            Some(RefExpr::Linked(inner)) => match &**inner {
+                RefExpr::Placed(form) => self.linked_target(form),
+                _ => None,
+            },
+            // The running object's own reference, when it has one.
+            None | Some(RefExpr::SelfRef) if self.scope.has_self => {
+                match self.own_references().as_slice() {
+                    [only] => Some(only.clone()),
+                    _ => None,
+                }
+            }
             _ => None,
         };
         if let Some(form) = &form {
@@ -1038,6 +1054,11 @@ impl Gen<'_, '_> {
                 self.enable(p, &call.on, name == "Enable");
                 compiled(self);
             }
+            // A permanent disable: the reference never comes back.
+            "MarkForDelete" => {
+                self.enable(p, &call.on, false);
+                compiled(self);
+            }
             "AddItem" => match self.item_units(call, "AddItem") {
                 Some(units) => {
                     let count = call.args.get(1).cloned().unwrap_or(Expr::Int(1));
@@ -1141,34 +1162,7 @@ impl Gen<'_, '_> {
                 }
                 None => self.fallback("AddTopic of no topic; dropped"),
             },
-            "MoveTo" => {
-                let target = match call.args.first() {
-                    Some(Expr::Ref(r)) => Some(r.clone()),
-                    _ => None,
-                };
-                let Some(target) = target else {
-                    self.fallback("MoveTo of no reference; dropped");
-                    return;
-                };
-                let d = p.temp();
-                self.object(p, &target);
-                p.store_local(d);
-                self.with_object(p, &call.on, |_, p, t| {
-                    let skip = p.label();
-                    p.branch_false(&skip, |p| p.fetch_local(d));
-                    p.fetch_local(t);
-                    p.fetch_local(d);
-                    p.host(hw::TILE_NUM);
-                    p.fetch_local(d);
-                    p.host(hw::ELEVATION);
-                    p.host_stmt(hw::MOVE_TO);
-                    p.place(&skip);
-                });
-                self.count(
-                    Outcome::Fallback,
-                    "MoveTo: same map only; a target on another map is skipped (gap M)",
-                );
-            }
+            "MoveTo" | "MoveToMarker" | "MoveToMarkerWithFade" => self.move_to(p, call),
             "Kill" => {
                 self.with_object(p, &call.on, |_, p, t| {
                     p.fetch_local(t);
@@ -1178,29 +1172,7 @@ impl Gen<'_, '_> {
                 compiled(self);
             }
             "EvaluatePackage" | "ResetAI" | "AddScriptPackage" | "RemoveScriptPackage" => {
-                let on_self = matches!(call.on, None | Some(RefExpr::SelfRef));
-                if self.actor.is_none() || !on_self {
-                    self.fallback(&format!(
-                        "{name} on another actor: runner state is per program; dropped"
-                    ));
-                    return;
-                }
-                match name {
-                    "AddScriptPackage" => {
-                        match self.package_ordinal(form_arg(call, 0)) {
-                            Some(n) => self.set_local(p, locals::SCRIPTPKG, n),
-                            None => {
-                                self.fallback("AddScriptPackage of a package not in the actor's list; dropped");
-                                return;
-                            }
-                        }
-                    }
-                    "RemoveScriptPackage" => self.set_local(p, locals::SCRIPTPKG, 0),
-                    _ => {}
-                }
-                self.set_local(p, locals::EVP, 1);
-                self.count_in(Section::Packages, Outcome::Compiled, "");
-                compiled(self);
+                self.package_call(p, call, name);
             }
             "StartCombat" => {
                 let target = match call.args.first() {

@@ -217,11 +217,20 @@ impl Gen<'_, '_> {
         self.apply_self_groups(&mut p);
         self.asm.add(p);
 
+        // The package bus consumer and the presence move
+        // (`crate::package_bus`).
+        let bus = self.bus_procedure();
+        let presence = self.own_presence().is_some();
+
         // map_enter_p_proc
         let mut p = Proc::new("map_enter_p_proc");
         self.scope.temps.clear();
         self.store_self(&mut p);
         self.set_local(&mut p, locals::EVP, 1);
+        self.presence_check(&mut p, true);
+        if bus {
+            p.call_stmt("pk_bus");
+        }
         self.apply_self_groups(&mut p);
         let on_load = Self::blocks_of(&blocks, |e| *e == Event::OnLoad);
         self.run_blocks(&mut p, &on_load);
@@ -301,9 +310,14 @@ impl Gen<'_, '_> {
             || !combat_end.is_empty()
             || self.say_done_live
             || mailbox
+            || presence
         {
             let mut p = Proc::new("critter_p_proc");
             self.scope.temps.clear();
+            self.presence_check(&mut p, false);
+            if bus {
+                p.call_stmt("pk_bus");
+            }
             if mailbox {
                 // An activation another object left: cleared, then the
                 // `OnActivate` blocks run (`use_p_proc`), before anything
@@ -753,6 +767,10 @@ impl Gen<'_, '_> {
         let groups: Vec<SimId> = self.ctx.module.groups.keys().cloned().collect();
         for name in ["start", "map_enter_p_proc", "map_update_p_proc"] {
             let mut p = Proc::new(name);
+            if name == "map_enter_p_proc" {
+                // The player's arrival (`MoveTo` from another map).
+                self.arrival_check(&mut p, number);
+            }
             if name != "map_update_p_proc" {
                 for (var, hex, elevation, pid) in &statics {
                     p.push_i(*hex as i32);

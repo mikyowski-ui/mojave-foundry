@@ -159,6 +159,8 @@ pub static TABLE: &[Signature] = &[
     co("Enable", &[Int], 0),
     co("Disable", &[Int], 0),
     c("GetDisabled", &[]).cond(35),
+    // A permanent `Disable` (`crate::package_bus`).
+    c("MarkForDelete", &[]),
     // ---- items and notes
     co("AddItem", &[Form, Int, Int], 2),
     co("RemoveItem", &[Form, Int, Int], 2),
@@ -172,6 +174,9 @@ pub static TABLE: &[Signature] = &[
     c("GetButtonPressed", &[]),
     // ---- movement, death, AI
     co("MoveTo", &[Ref, Float, Float, Float], 1),
+    // `MoveTo` of a marker; the fade is not shown.
+    co("MoveToMarker", &[Ref, Float, Float, Float], 1),
+    co("MoveToMarkerWithFade", &[Ref, Float, Float, Float], 1),
     co("Kill", &[Ref, Int, Int], 0).alias(&["KillActor"]),
     c("GetDead", &[]).cond(46),
     c("GetDeadCount", &[Form]).cond(84),
@@ -179,6 +184,7 @@ pub static TABLE: &[Signature] = &[
     c("AddScriptPackage", &[Form]),
     co("RemoveScriptPackage", &[Form], 0),
     c("ResetAI", &[]),
+    c("GetCurrentAIPackage", &[]),
     co("StartCombat", &[Ref], 0),
     // The inactive state of a critter program (spec 5.9 lists it as
     // unsupported; `crate::actor_state` and `codegen` lower it as "stands

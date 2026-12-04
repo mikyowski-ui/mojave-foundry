@@ -125,6 +125,17 @@ impl Gen<'_, '_> {
 
     /// `Enable` / `Disable` (spec 8.3).
     pub fn enable(&mut self, p: &mut Proc, on: &Option<RefExpr>, enable: bool) {
+        let on = &match on {
+            // The linked reference of a placed one, when the slice knows it.
+            Some(RefExpr::Linked(inner)) => match &**inner {
+                RefExpr::Placed(form) => self
+                    .linked_target(form)
+                    .map(RefExpr::Placed)
+                    .or_else(|| on.clone()),
+                _ => on.clone(),
+            },
+            _ => on.clone(),
+        };
         if let Some(RefExpr::Placed(form)) = on
             && let Some(group) = self.group_of(form)
         {
@@ -132,7 +143,27 @@ impl Gen<'_, '_> {
                 self.set_global(p, g, i32::from(enable));
                 let proc = self.group_proc(&group);
                 p.call_stmt(&proc);
+                // A critter shows or hides itself at once when it stands
+                // here (its own program applies the state on its other
+                // maps).
+                let critter = self
+                    .ctx
+                    .numbers
+                    .slots
+                    .get(form)
+                    .is_some_and(|s| s.mobile && s.placed.is_some());
+                if critter {
+                    self.with_object(p, on, |_, p, t| {
+                        p.fetch_local(t);
+                        p.push_i(i32::from(!enable));
+                        p.host(hw::SET_OBJ_VISIBILITY);
+                    });
+                }
             }
+            self.count_in(Section::State, Outcome::Compiled, "");
+            return;
+        }
+        if matches!(on, None | Some(RefExpr::SelfRef)) && self.enable_self(p, enable) {
             self.count_in(Section::State, Outcome::Compiled, "");
             return;
         }
@@ -165,6 +196,66 @@ impl Gen<'_, '_> {
             Outcome::Fallback,
             "Enable/Disable of a reference in no group: applied on the current map only",
         );
+    }
+
+    /// `Enable` / `Disable` run on the running object: the group of its own
+    /// reference (a critter's instance by its slot). False, with nothing
+    /// emitted, when one of the program's references parents no group, or
+    /// an object program runs several (it keeps no slot).
+    fn enable_self(&mut self, p: &mut Proc, enable: bool) -> bool {
+        if !self.scope.has_self {
+            return false;
+        }
+        let own = self.own_references();
+        let mut groups: Vec<(u32, SimId)> = Vec::new();
+        for reference in &own {
+            let Some(group) = self.group_of(reference) else {
+                return false;
+            };
+            let k = self.ctx.numbers.slots.get(reference).map_or(0, |s| s.k);
+            groups.push((k, group));
+        }
+        let critter = self.actor.is_some();
+        match groups.as_slice() {
+            [] => return false,
+            [(_, group)] => {
+                let group = group.clone();
+                let Some(g) = self.ctx.numbers.global(&group) else {
+                    return false;
+                };
+                self.set_global(p, g, i32::from(enable));
+                let proc = self.group_proc(&group);
+                p.call_stmt(&proc);
+            }
+            _ if !critter || groups.iter().any(|(k, _)| *k == 0) => return false,
+            _ => {
+                let end = p.label();
+                for (k, group) in groups {
+                    let Some(g) = self.ctx.numbers.global(&group) else {
+                        continue;
+                    };
+                    let next = p.label();
+                    p.branch_false(&next, |p| {
+                        p.push_i(locals::SLOT as i32);
+                        p.host(hw::LOCAL_VAR);
+                        p.push_i(k as i32);
+                        p.binary("eq");
+                    });
+                    self.set_global(p, g, i32::from(enable));
+                    let proc = self.group_proc(&group);
+                    p.call_stmt(&proc);
+                    p.jump(&end);
+                    p.place(&next);
+                }
+                p.place(&end);
+            }
+        }
+        if critter {
+            p.host(hw::SELF_OBJ);
+            p.push_i(i32::from(!enable));
+            p.host(hw::SET_OBJ_VISIBILITY);
+        }
+        true
     }
 
     /// In a critter program: hide or show this instance by the groups its

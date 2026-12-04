@@ -74,10 +74,31 @@ impl Builder<'_> {
         }
     }
 
-    pub(super) fn packages(&mut self) {
+    /// The packages of the slice's actors; with `script_named`, the other
+    /// loaded packages that compiled code gives an actor with
+    /// `AddScriptPackage` (`crate::package_bus`), once that code is built.
+    pub(super) fn packages(&mut self, script_named: bool) {
         let source = self.source;
+        let listed: BTreeSet<&FormKey> = source
+            .actors
+            .values()
+            .flat_map(|a| a.packages.iter())
+            .collect();
+        let named: BTreeSet<FormKey> = if script_named {
+            crate::package_bus::script_package_forms(&self.module)
+        } else {
+            BTreeSet::new()
+        };
         for (form, package) in &source.packages {
             let id = SimId::of(SimKind::Package, form);
+            let wanted = if script_named {
+                named.contains(form) && !self.module.packages.contains_key(&id)
+            } else {
+                listed.contains(form)
+            };
+            if !wanted {
+                continue;
+            }
             let editor_id = package.editor_id.clone().unwrap_or_default();
             let condition = self.lower_cond(&package.conditions, &id);
             let mut events = Vec::new();

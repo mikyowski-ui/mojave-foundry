@@ -329,7 +329,53 @@ pub fn load(mir: &mir::Mir, slice: &SimSlice) -> Result<SimSource> {
     load_notes(&mut l, &mut source)?;
     load_terminals(&mut l, &mut source)?;
     load_dialogue(&mut l, &mut source)?;
+    load_script_packages(&mut l, &mut source)?;
     Ok(source)
+}
+
+/// The packages the loaded code names (`AddScriptPackage p`,
+/// `GetIsCurrentPackage p`, ...) that no actor of the slice lists: a script
+/// package becomes a slot of the actor it is given to
+/// (`crate::package_bus`).
+fn load_script_packages(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()> {
+    let packs: BTreeSet<&FormKey> = source
+        .names
+        .iter()
+        .filter(|n| n.sig == "PACK")
+        .map(|n| &n.form)
+        .collect();
+    let mut bodies: Vec<&SourceBody> = source.scripts.values().map(|s| &s.body).collect();
+    for quest in source.quests.values() {
+        for stage in &quest.stages {
+            bodies.extend(stage.entries.iter().filter_map(|e| e.script.as_ref()));
+        }
+    }
+    for info in source.infos.values() {
+        bodies.extend(info.begin.iter().chain(&info.end));
+    }
+    for terminal in source.terminals.values() {
+        bodies.extend(terminal.items.iter().filter_map(|i| i.script.as_ref()));
+    }
+    for package in source.packages.values() {
+        bodies.extend(package.events.iter().filter_map(|(_, b)| b.as_ref()));
+    }
+    let wanted: BTreeSet<FormKey> = bodies
+        .iter()
+        .flat_map(|b| b.references.iter())
+        .filter(|r| packs.contains(r) && !source.packages.contains_key(*r))
+        .cloned()
+        .collect();
+    for package in wanted {
+        if let Some(row) = mir_key(&package)
+            .map(|k| l.records.package(&k))
+            .transpose()?
+            .flatten()
+        {
+            let loaded = package_from_row(l, &row)?;
+            source.packages.insert(package, loaded);
+        }
+    }
+    Ok(())
 }
 
 /// Reads every script record and every embedded script of a plugin list,

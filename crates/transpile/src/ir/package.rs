@@ -269,6 +269,11 @@ pub struct RunSlot {
     pub target: Option<RunTarget>,
     /// Why the slot is a fallback (the actor stands), when it is one.
     pub fallback: Option<String>,
+    /// A script package (`AddScriptPackage`) that is not in the actor's
+    /// own package list: selected only while a script holds it, never by
+    /// the schedule walk (`crate::package_bus`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub script_only: bool,
 }
 
 /// A package location resolved on one map (spec 7.3, "Locations to
@@ -313,6 +318,10 @@ pub struct Place {
 
 fn is_zero(value: &u32) -> bool {
     *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// A hex at an elevation.
