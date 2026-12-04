@@ -13,7 +13,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-# Only for `examples/calibrate.rs`, which reads a real archive named by an
+# Only for `examples/nif_calibrate.rs`, which reads a real archive named by an
 # environment variable. No test uses it.
 fnv-bsa.workspace = true
 

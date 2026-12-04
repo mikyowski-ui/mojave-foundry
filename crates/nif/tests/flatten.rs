@@ -778,7 +778,7 @@ fn child_descriptions_cover_unknown_blocks() {
 }
 
 /// The rotation convention, settled on real meshes (see
-/// `examples/calibrate.rs`): the nine floats are stored row by row, and a
+/// `examples/nif_calibrate.rs`): the nine floats are stored row by row, and a
 /// row dotted with a column vector gives one component of the result. This
 /// test pins it at the byte level, without going through the builder's own
 /// idea of a matrix.

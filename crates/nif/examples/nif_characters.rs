@@ -4,7 +4,7 @@
 //! counts, extents, distances, block type names. It writes nothing.
 //!
 //! ```text
-//! MOJAVE_MESHES_BSA=/path/to/meshes.bsa cargo run -p nif --release --example characters
+//! MOJAVE_MESHES_BSA=/path/to/meshes.bsa cargo run -p nif --release --example nif_characters
 //! ```
 
 use std::collections::BTreeMap;

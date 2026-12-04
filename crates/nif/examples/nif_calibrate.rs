@@ -3,7 +3,7 @@
 //! tallies only: counts, flag values, block type names. It writes nothing.
 //!
 //! ```text
-//! MOJAVE_MESHES_BSA=/path/to/meshes.bsa cargo run -p nif --example calibrate
+//! MOJAVE_MESHES_BSA=/path/to/meshes.bsa cargo run -p nif --example nif_calibrate
 //! ```
 //!
 //! What it measures:
