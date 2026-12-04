@@ -3166,6 +3166,27 @@ through `build_ground_image_routed` (`GroundRoute`). `map-report.md`
 gets the `[routes]` line, `RoutePlan::to_markdown` and
 `RouteBuildReport::to_markdown` under the map.
 
+**Floors the stairs join** (`routes::join_floors`, step 3b of
+`plan_routes`, after the backbone and the fill; 2026-12-04). The pass judges
+reach from the map's own entrance only, so a floor reached only through
+another map (a door in from the next interior) was never "reached before":
+its only stair was on no backbone, filled nothing and guarded nothing, and
+collapsed (Rivet City's `upperdk`: the deck's one stair to the lower floor
+that holds the laboratory door and Doctor Li's start, reported as
+"redundant: the backbone crosses elsewhere"). Now, while two groups of the
+map's elevations that the kept crossings leave apart both hold something (an
+entrance, a listed destination or an occupied hex) and a crossing of the map
+joins them, the best such crossing is kept (`canonical`, why `joins floors:
+...`): the most landings reached from the entrance, then the most open
+(clearance at both arrivals), then the lowest stair index. Reach is not
+asked, and the caps (`max_crossings`) do not apply. A stair to a floor that
+holds nothing still collapses; a collapsed stair none of whose landings the
+entrance reaches says `unused: ...` instead of `redundant`.
+`RouteReport::joined` counts them (`map-report.md`: "N kept to join floors no
+other kept stair joins"). Kept, such a stair gets its landings as thresholds,
+keeps its storey from `hub::drop_dead_storeys`, and is written with grids on
+both floors.
+
 **Creatures.** On a painted map `map::critter_inputs_into` takes a
 `CreatureSink`: every `CREA` reference whose actor entry has a rendered set
 is placed through the people's path (index entry, `read_set`,
@@ -3345,6 +3366,24 @@ map under `## Target B`):
   one audit line per door. The frame hexes beside a door are not closed
   (owner decision pending): Rivet City's `upperdk` has six cabin doors
   that can be walked around through the open frame.
+- **Stair landings** (`map_builder::landings::join_landings`, Target B,
+  right after the door passages; 2026-12-04): a stair link's grids on a
+  painted elevation that stand on a component other than the elevation's
+  largest, of at most `links::DEAD_END_HEXES` (60) hexes (a landing pocket,
+  not a room), get a way onto the floor: the fewest hexes, at most
+  `LANDING_PASSAGE_MAX` (4), that are painted wall hexes over navmesh ground
+  (the tolerance coverage rule with nothing blocked) and nothing else keeps
+  from walking (no blocking object or door, no footprint, none of the
+  slicer's blocked hexes, not the border, owned by the district), from the
+  pocket to the largest component. They become walkable and lose their wall
+  blocker. The map's notes say `elevation E: the landing of stairs S (N
+  walkable hexes) joined to the floor through K painted wall hexes [..]`, or
+  that it `stays apart`. A hub ladder (both ends on one elevation of one
+  map) is left alone. Cause: the stairwell's wall blockers covered the mouth
+  of Rivet City's `upperdk` stair top (hex 15494 of elevation 1), so its
+  12-hex landing was an island the deck never reached, closed as unreached
+  once the stair collapsed; the logic-only build, whose walls do not block,
+  never showed it.
 - **Interior routes** take the storey entrance (`InteriorBuild::entrance_near`)
   as the routes' entrance; before, an interior planned its routes with
   none and listed every destination as unreachable.
@@ -3711,7 +3750,12 @@ linked_doors}`) and no stair landing the coherent routes keep (a collapsed stair
 renumbered from 0 with the entrance elevation, the stairs' landings and the
 lower-storey contexts; `map-report.md` names the storeys dropped (Rivet
 City's `upperdk` elevation 0: 68 walkable hexes, one dead hex for the
-walker, no way in).
+walker, no way in). Since the routes keep a stair that alone joins two
+floors holding something ("Floors the stairs join", 2026-12-04), such a
+storey is no longer dropped: Rivet City's `lowerdk` storey 0 (Belle Bonny,
+Trinnie) is built again, joined by its stair to the 89-hex room of storey 1
+that the entrance's 19 hexes do not reach (an existing island: the tolerance
+coverage rule would join it).
 
 **Arrival cutaway** (`hub::arrival_cutaways`, `map_slicer::ArrivalCutaway`,
 the `backdrop` module's flattened cut; owner decision 2026-12-01). Per pocket

@@ -754,6 +754,13 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         plan.notes
             .extend(audits.iter().map(crate::exits::DoorAudit::line));
     }
+    // Target B: a stair landing walled off from its floor gets a way out
+    // through the painted wall (crate::landings).
+    for (m, plan) in plans.iter_mut().enumerate() {
+        let joins = crate::landings::join_landings(plan, m);
+        plan.notes
+            .extend(joins.iter().map(crate::landings::LandingJoin::line));
+    }
     // Hub maps: every arrival keeps a way out and off the exit grids
     // (crate::hub notes, "Arrivals").
     crate::links::settle_hub_arrivals(&mut plans);

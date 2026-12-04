@@ -36,6 +36,12 @@
 //!    the spacing from every canonical one. Every other crossing is
 //!    **collapsed**: no exit grid, its hexes ordinary ground (or closed by
 //!    the reach rule when they lead nowhere).
+//!    **Floors stay joined** (3b, `join_floors`): while two groups of
+//!    elevations the kept crossings leave apart both hold something (an
+//!    entrance, a destination, an occupied hex) and a crossing joins them,
+//!    the best such crossing is kept, whether or not the entrance reaches
+//!    it: a floor reached only through another map's door keeps its only
+//!    stair to the rest of the map.
 //! 4. **Dead ends.** Per elevation, the open core (hexes whose clearance is
 //!    above half [`RouteOptions::dead_end_neck_hexes`], at least 1) is
 //!    widened back by the same radius; cores whose widened area holds more
@@ -341,6 +347,9 @@ pub struct RouteReport {
     pub restored: usize,
     /// Canonical by the fill (step 3).
     pub filled: usize,
+    /// Canonical because no other kept stair joins its two floors, both of
+    /// which hold something (step 3b).
+    pub joined: usize,
     pub foreign: usize,
     pub unusable: usize,
     /// The backbone needed more than `max_crossings`.
@@ -427,13 +436,15 @@ impl RoutePlan {
         let _ = writeln!(
             out,
             "- crossings: {} between this map's elevations in {} clusters: {} canonical ({} \
-             filled for spacing, {} kept so that something stays reachable), {} collapsed{}; \
-             {} to other maps, {} without a walkable landing",
+             filled for spacing, {} kept so that something stays reachable, {} kept to join \
+             floors no other kept stair joins), {} collapsed{}; {} to other maps, {} without a \
+             walkable landing",
             r.crossings,
             r.clusters,
             r.canonical,
             r.filled,
             r.restored,
+            r.joined,
             r.collapsed,
             if r.over_cap {
                 format!(
@@ -1091,6 +1102,62 @@ fn ensure(
     restored
 }
 
+/// Step 3b: while two groups of elevations that `kept` crossings leave
+/// apart both hold something (`holds`: an entrance, a destination or an
+/// occupied hex on that elevation) and some crossing of the map joins them,
+/// the best such crossing is kept: the most landings `before` reached, then
+/// the most open, then the lowest stair. Reach from this map's entrance is
+/// not asked: a floor may be reached only through another map (a door in),
+/// and its stair is then still the only way between it and the rest of the
+/// map. Returns the stairs kept here.
+fn join_floors(
+    net: &Net,
+    holds: &[bool],
+    before: &[bool],
+    openness: &dyn Fn(&Crossing) -> u32,
+    kept: &mut BTreeSet<usize>,
+) -> BTreeSet<usize> {
+    let mut joined = BTreeSet::new();
+    loop {
+        // Elevation groups under the kept crossings (one to three levels).
+        let mut group: Vec<usize> = (0..net.levels).collect();
+        let find = |group: &[usize], mut e: usize| {
+            while group[e] != e {
+                e = group[e];
+            }
+            e
+        };
+        for x in net.crossings.iter().filter(|x| kept.contains(&x.stair)) {
+            let (a, b) = (find(&group, x.elevations[0]), find(&group, x.elevations[1]));
+            group[a.max(b)] = a.min(b);
+        }
+        let holding =
+            |g: usize| (0..net.levels).any(|e| holds.get(e) == Some(&true) && find(&group, e) == g);
+        let best = net
+            .crossings
+            .iter()
+            .filter(|x| {
+                let (a, b) = (find(&group, x.elevations[0]), find(&group, x.elevations[1]));
+                a != b && holding(a) && holding(b)
+            })
+            .max_by_key(|x| {
+                (
+                    (0..2)
+                        .filter(|i| before[node(x.elevations[*i], x.arrival[*i])])
+                        .count(),
+                    openness(x),
+                    Reverse(x.stair),
+                )
+            });
+        let Some(x) = best else {
+            break;
+        };
+        kept.insert(x.stair);
+        joined.insert(x.stair);
+    }
+    joined
+}
+
 fn new_crossing_penalty(options: &RouteOptions) -> u32 {
     STEP_COST.saturating_mul(2 * options.min_crossing_spacing_hexes.max(0) as u32)
 }
@@ -1539,6 +1606,19 @@ pub fn plan_routes(input: &RouteInput) -> Result<RoutePlan, BuildError> {
         }
     }
 
+    // Step 3b: floors the map's stairs join stay joined.
+    let holds: Vec<bool> = {
+        let mut holds = vec![false; levels];
+        for n in entry
+            .iter()
+            .chain(targets.iter().filter(|t| !t.region).flat_map(|t| &t.nodes))
+        {
+            holds[split(*n).0] = true;
+        }
+        holds
+    };
+    let joined = join_floors(&net, &holds, &before, &openness, &mut kept);
+
     // Step 5 first on the graph without pockets.
     let mut closed: Vec<BTreeSet<i32>> = vec![BTreeSet::new(); levels];
     let mut reopened = false;
@@ -1702,6 +1782,12 @@ pub fn plan_routes(input: &RouteInput) -> Result<RoutePlan, BuildError> {
                 "restored: something is reached only through it".into()
             } else if filled.contains(&s) {
                 "filled: the most open crossing of its cluster, well spaced".into()
+            } else if joined.contains(&s) {
+                format!(
+                    "joins floors: no other kept stair of this map joins elevation {} to \
+                     elevation {}, and both hold something",
+                    contact.elevations[0], contact.elevations[1]
+                )
             } else if backbone.contains(&s) {
                 format!(
                     "backbone ({} destinations on it)",
@@ -1711,6 +1797,10 @@ pub fn plan_routes(input: &RouteInput) -> Result<RoutePlan, BuildError> {
                 "kept".into()
             };
         } else {
+            let reached = crossing_of.get(&s).is_some_and(|c| {
+                let x = &net.crossings[*c];
+                (0..2).any(|i| before[node(x.elevations[i], x.arrival[i])])
+            });
             contact.why = match contact.cluster {
                 Some(k)
                     if kept
@@ -1719,6 +1809,9 @@ pub fn plan_routes(input: &RouteInput) -> Result<RoutePlan, BuildError> {
                 {
                     format!("redundant: cluster {k} has a canonical crossing")
                 }
+                _ if !reached => "unused: no walk from this map's entrance reaches its \
+                                  landings, and no floor needs it"
+                    .into(),
                 _ => "redundant: the backbone crosses elsewhere".into(),
             };
         }
@@ -1734,6 +1827,7 @@ pub fn plan_routes(input: &RouteInput) -> Result<RoutePlan, BuildError> {
         collapsed: count(ContactState::Collapsed),
         restored: restored_set.len(),
         filled: filled.difference(&restored_set).count(),
+        joined: joined.len(),
         foreign: count(ContactState::Foreign),
         unusable: count(ContactState::Unusable),
         over_cap,

@@ -422,6 +422,7 @@ pub mod exits;
 pub mod furniture;
 pub mod hub;
 pub mod islands;
+mod landings;
 mod layer;
 pub mod levels;
 mod links;

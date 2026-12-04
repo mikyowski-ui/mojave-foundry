@@ -18,8 +18,8 @@ use map_builder::routes::{
 };
 use map_builder::walk::{self, Frame, HEXES};
 use map_builder::{
-    BuildOptions, BuiltLayer, ElevationInput, GroundTiles, InteriorBuild, Landing, LayerInput,
-    LayerOptions, LinkKind, MapInput, StairLink, build_layer,
+    BackdropBuild, BuildOptions, BuiltLayer, ElevationInput, GroundTiles, InteriorBuild, Landing,
+    LayerInput, LayerOptions, LinkKind, MapInput, StairLink, build_layer,
 };
 use mir::{CellDoc, CellLocation, FormKey, GroundSampler, NavTriangleDoc, NavmeshDoc};
 
@@ -90,6 +90,9 @@ struct Town {
     cells: Vec<CellDoc>,
     stairs: Vec<StairLink>,
     base: BTreeMap<String, Vec<u8>>,
+    entrance_elevation: u8,
+    /// Per elevation, painted walls (Target B), when any.
+    backdrops: [Option<BackdropBuild>; 2],
 }
 
 impl Town {
@@ -133,7 +136,7 @@ impl Town {
                 blocked_hexes: &[],
                 interior: Some(self.band(e)),
                 level: None,
-                backdrop: None,
+                backdrop: self.backdrops[e].clone(),
             })
             .collect();
         let options = BuildOptions {
@@ -151,7 +154,7 @@ impl Town {
                 window: self.window,
                 projection: &self.projection,
                 elevations,
-                entrance_elevation: Some(0),
+                entrance_elevation: Some(self.entrance_elevation),
                 cells: &self.cells,
                 critters: &[],
                 options,
@@ -185,6 +188,28 @@ fn stair(frame: &Frame, label: &str, low: i32, high: i32) -> StairLink {
 }
 
 fn town() -> Town {
+    let stairs = |frame: &Frame| {
+        vec![
+            // West: three stairs two hexes apart.
+            stair(frame, "west a", hex(64, 97), hex(64, 74)),
+            stair(frame, "west b", hex(66, 97), hex(66, 74)),
+            stair(frame, "west c", hex(68, 97), hex(68, 74)),
+            // East: three more.
+            stair(frame, "east a", hex(120, 97), hex(120, 74)),
+            stair(frame, "east b", hex(122, 97), hex(122, 74)),
+            stair(frame, "east c", hex(124, 97), hex(124, 74)),
+        ]
+    };
+    town_of(&ground(), &upper(), stairs, 0)
+}
+
+/// A two-storey interior of the given floors, stairs and entrance storey.
+fn town_of(
+    ground: &BTreeSet<i32>,
+    upper: &BTreeSet<i32>,
+    stairs: impl Fn(&Frame) -> Vec<StairLink>,
+    entrance_elevation: u8,
+) -> Town {
     let projection = projection();
     let window = window(&projection);
     let frame = frame(&window, &projection);
@@ -200,20 +225,10 @@ fn town() -> Town {
         references: Vec::new(),
         navmeshes: Vec::new(),
     };
+    cell.navmeshes.push(navmesh_of(&frame, 0x9001, ground, 0.0));
     cell.navmeshes
-        .push(navmesh_of(&frame, 0x9001, &ground(), 0.0));
-    cell.navmeshes
-        .push(navmesh_of(&frame, 0x9002, &upper(), DECK_Z));
-    let stairs = vec![
-        // West: three stairs two hexes apart.
-        stair(&frame, "west a", hex(64, 97), hex(64, 74)),
-        stair(&frame, "west b", hex(66, 97), hex(66, 74)),
-        stair(&frame, "west c", hex(68, 97), hex(68, 74)),
-        // East: three more.
-        stair(&frame, "east a", hex(120, 97), hex(120, 74)),
-        stair(&frame, "east b", hex(122, 97), hex(122, 74)),
-        stair(&frame, "east c", hex(124, 97), hex(124, 74)),
-    ];
+        .push(navmesh_of(&frame, 0x9002, upper, DECK_Z));
+    let stairs = stairs(&frame);
     Town {
         projection,
         window,
@@ -223,6 +238,8 @@ fn town() -> Town {
         cells: vec![cell],
         stairs,
         base: base_files(10),
+        entrance_elevation,
+        backdrops: [None, None],
     }
 }
 
@@ -690,4 +707,251 @@ fn the_build_restores_a_stair_its_own_grid_needs() {
     );
     assert!(routes.agrees());
     assert_eq!(HEXES, 40_000);
+}
+
+// --- floors the stairs join ---------------------------------------------------
+
+/// A deck with the entrance (elevation 1), a lower room under its west end
+/// (elevation 0), and the stair between them landing on a small patch of
+/// the deck storey that the deck's own floor does not reach: the lower
+/// room is reached through another map in a layer (a door in), never from
+/// this map's entrance, as an upper deck whose lower floor holds a
+/// laboratory door. `stairs` stairs, the first at the west end.
+fn split_deck(stairs: usize) -> Town {
+    let mut lower = BTreeSet::new();
+    rect(&mut lower, 60, 75, 96, 103);
+    let mut deck = BTreeSet::new();
+    rect(&mut deck, 100, 140, 60, 75); // the deck
+    rect(&mut deck, 58, 68, 70, 75); // the patch at the stair's top
+    town_of(
+        &lower,
+        &deck,
+        move |frame| {
+            (0..stairs as i32)
+                .map(|i| {
+                    stair(
+                        frame,
+                        &format!("deck stairs {i}"),
+                        hex(62 + 8 * i, 98),
+                        hex(60 + 6 * i, 72),
+                    )
+                })
+                .collect()
+        },
+        1,
+    )
+}
+
+fn deck_plan(t: &Town, lower_destination: bool, occupied: Vec<(u8, i32)>) -> RoutePlan {
+    let masks = t.masks();
+    let frame = t.frame();
+    let mut destinations = vec![RouteDestination {
+        hex: hex(130, 66),
+        elevation: 1,
+        kind: DestinationKind::Npc,
+        label: "Deckhand".into(),
+    }];
+    if lower_destination {
+        destinations.push(RouteDestination {
+            hex: hex(66, 100),
+            elevation: 0,
+            kind: DestinationKind::Npc,
+            label: "Scientist".into(),
+        });
+    }
+    plan_routes(&RouteInput {
+        map: 0,
+        frame: &frame,
+        walkable: &masks,
+        stairs: &t.stairs,
+        entrances: vec![(1, hex(120, 68))],
+        destinations,
+        occupied,
+        options: RouteOptions::default(),
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_only_stair_between_two_floors_that_hold_something_is_kept_unreached_or_not() {
+    let t = split_deck(1);
+    let plan = deck_plan(&t, true, Vec::new());
+    let scientist = plan
+        .destinations
+        .iter()
+        .find(|d| d.destination.label == "Scientist")
+        .unwrap();
+    // No walk from this map's entrance gets down there...
+    assert!(!scientist.reachable_before, "{}", plan.to_markdown());
+    // ...and still the stair stays: it is the only way between the floors.
+    let only = state_of(&plan, "deck stairs 0");
+    assert_eq!(
+        only.state,
+        ContactState::Canonical,
+        "{}",
+        plan.to_markdown()
+    );
+    assert!(only.why.starts_with("joins floors"), "{}", only.why);
+    assert_eq!(plan.report.joined, 1);
+    assert_eq!(plan.collapsed_stairs().len(), 0);
+    assert!(
+        plan.to_markdown()
+            .contains("1 kept to join floors no other kept stair joins"),
+        "{}",
+        plan.to_markdown()
+    );
+    // An occupied hex below holds something too.
+    let occupied = deck_plan(&t, false, vec![(0, hex(70, 101))]);
+    assert_eq!(
+        state_of(&occupied, "deck stairs 0").state,
+        ContactState::Canonical
+    );
+}
+
+#[test]
+fn a_stair_to_a_floor_that_holds_nothing_still_collapses_and_says_why() {
+    let t = split_deck(1);
+    let plan = deck_plan(&t, false, Vec::new());
+    let only = state_of(&plan, "deck stairs 0");
+    assert_eq!(
+        only.state,
+        ContactState::Collapsed,
+        "{}",
+        plan.to_markdown()
+    );
+    // Not "the backbone crosses elsewhere": nothing reached its landings.
+    assert!(only.why.starts_with("unused"), "{}", only.why);
+    assert_eq!(plan.report.joined, 0);
+}
+
+#[test]
+fn of_several_unreached_stairs_between_two_floors_one_is_kept() {
+    let t = split_deck(2);
+    let plan = deck_plan(&t, true, Vec::new());
+    let kept: Vec<&str> = plan
+        .contacts
+        .iter()
+        .filter(|c| c.state == ContactState::Canonical)
+        .map(|c| c.link.label.as_str())
+        .collect();
+    assert_eq!(kept.len(), 1, "{}", plan.to_markdown());
+    assert_eq!(plan.report.joined, 1);
+    // Deterministic.
+    assert_eq!(plan, deck_plan(&t, true, Vec::new()));
+}
+
+#[test]
+fn the_kept_floor_stair_is_written_with_walkable_landings_on_both_floors() {
+    let t = split_deck(1);
+    let plan = Arc::new(deck_plan(&t, true, Vec::new()));
+    let built = build_layer(&t.layer(Some(plan))).unwrap();
+    let map = &built.maps[0];
+    let routes = map.routes.as_ref().unwrap();
+    assert!(routes.collapsed.is_empty(), "{}", routes.to_markdown());
+    let stairs: Vec<_> = map
+        .links
+        .iter()
+        .filter(|l| l.kind == LinkKind::Stairs && l.from == "deck stairs 0")
+        .collect();
+    let elevations: BTreeSet<u8> = stairs.iter().map(|l| l.elevation).collect();
+    assert_eq!(elevations, BTreeSet::from([0, 1]), "{stairs:?}");
+    for link in &stairs {
+        let e = usize::from(link.elevation);
+        assert!(!link.grid_hexes.is_empty());
+        let grids: BTreeSet<i32> = link.grid_hexes.iter().copied().collect();
+        // A walkable hex beside a grid to step on from.
+        let beside = link.grid_hexes.iter().any(|g| {
+            walk::neighbours(*g).any(|n| !grids.contains(&n) && map.walkable[e][n as usize])
+        });
+        assert!(beside, "{link:?}");
+        // The arrival on the other floor is walkable.
+        assert!(map.walkable[usize::from(link.to_elevation)][link.to_hex as usize]);
+        assert!(link.returns, "{link:?}");
+    }
+}
+
+// --- stair landings walled off from their floor (Target B) -------------------
+
+/// A lower room and a deck; the stair's top lands on a patch at the deck's
+/// west end, its navmesh running on into the deck, but the painted walls
+/// of the stairwell cover the two columns between (98 and 99). With
+/// `void`, those columns have no navmesh at all.
+fn walled_landing(void: bool) -> Town {
+    let mut lower = BTreeSet::new();
+    rect(&mut lower, 60, 75, 96, 103);
+    let mut deck = BTreeSet::new();
+    rect(&mut deck, 100, 140, 60, 75);
+    rect(&mut deck, 92, 97, 70, 75); // the landing
+    if !void {
+        rect(&mut deck, 98, 99, 70, 75); // under the stairwell's wall
+    }
+    let mut t = town_of(
+        &lower,
+        &deck,
+        |frame| vec![stair(frame, "well stairs", hex(66, 99), hex(94, 72))],
+        1,
+    );
+    let mut walls = BTreeSet::new();
+    rect(&mut walls, 98, 99, 66, 79);
+    t.backdrops[1] = Some(BackdropBuild {
+        wall_hexes: walls.into_iter().collect(),
+        under_floor: None,
+    });
+    t
+}
+
+fn landing_component(built: &BuiltLayer, e: usize) -> (bool, Vec<i32>) {
+    let map = &built.maps[0];
+    let link = map
+        .links
+        .iter()
+        .find(|l| l.kind == LinkKind::Stairs && usize::from(l.elevation) == e)
+        .expect("the stair's grids");
+    let comps = map_builder::islands::components(|h| map.walkable[e][h as usize]);
+    let on_main = link.grid_hexes.iter().any(|g| comps.of(*g) == Some(0));
+    (on_main, link.grid_hexes.clone())
+}
+
+#[test]
+fn a_landing_walled_off_from_its_floor_is_joined_through_the_painted_wall() {
+    let t = walled_landing(false);
+    let built = build_layer(&t.layer(None)).unwrap();
+    let (on_main, grids) = landing_component(&built, 1);
+    assert!(on_main, "grids {grids:?}: {:?}", built.maps[0].report.notes);
+    let notes = &built.maps[0].report.notes;
+    let note = notes
+        .iter()
+        .find(|n| n.contains("landing of stairs well stairs"))
+        .expect("a landing note");
+    assert!(
+        note.contains("joined to the floor through 2 painted wall hexes"),
+        "{note}"
+    );
+    // Only wall hexes of the mouth opened: the rest of the wall stands.
+    let map = &built.maps[0];
+    for r in [66, 67, 68, 69, 76, 77, 78, 79] {
+        assert!(!map.walkable[1][hex(98, r) as usize]);
+    }
+    // The deck reaches the lower room through the stair: nothing closed.
+    assert!(map.elevations.iter().all(|e| e.closed.is_empty()));
+    // Deterministic.
+    let again = build_layer(&t.layer(None)).unwrap();
+    assert_eq!(again.layer.files(), built.layer.files());
+}
+
+#[test]
+fn a_landing_with_no_ground_under_the_wall_stays_apart_and_says_so() {
+    let t = walled_landing(true);
+    let built = build_layer(&t.layer(None)).unwrap();
+    let (on_main, _) = landing_component(&built, 1);
+    assert!(!on_main);
+    assert!(
+        built.maps[0]
+            .report
+            .notes
+            .iter()
+            .any(|n| n.contains("landing of stairs well stairs") && n.contains("stays apart")),
+        "{:?}",
+        built.maps[0].report.notes
+    );
 }
