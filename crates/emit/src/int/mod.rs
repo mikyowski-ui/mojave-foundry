@@ -191,7 +191,8 @@ pub enum Game {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Words {
     pub game: Game,
-    /// The manifest scripting words `0x8300..=0x8309` (SPEC-024a).
+    /// The manifest scripting words `0x8300..=0x830A` and the reader words
+    /// `0x8320..=0x8322` (SPEC-024a Revisions 5 and 7).
     pub mods: bool,
     /// The enhanced range `0x8200..=0x82FF`.
     pub enhanced: bool,
@@ -228,7 +229,7 @@ impl Words {
             Game::Fallout2 => 0x8183,
         };
         (0x8000..=last).contains(&word)
-            || (self.mods && (0x8300..=0x8309).contains(&word))
+            || (self.mods && words::MOD_RUNS.iter().any(|run| run.contains(&word)))
             || (self.enhanced && (0x8200..=0x82ff).contains(&word))
     }
 

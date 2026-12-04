@@ -166,7 +166,7 @@ fn the_mnemonic_tables_are_the_engines_names() {
     ] {
         let set = vm_words(&words);
         let mut checked = 0;
-        for word in 0x804c..=0x8309u16 {
+        for word in 0x804c..=0x83ffu16 {
             if !words.accepts(word) {
                 assert!(!set.accepts(word), "{word:#06x}");
                 continue;

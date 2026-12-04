@@ -294,7 +294,9 @@ pub(super) static FALLOUT2_HOST: &[(u16, &str)] = &[
     (0x8109, ""),
 ];
 
-/// SPEC-024a section 7.1: the manifest scripting words.
+/// SPEC-024a section 7.1: the manifest scripting words, `0x8300..=0x830A`
+/// (Revision 5 adds `mod_art_fid`) and the reader words `0x8320..=0x8322`
+/// (Revision 7).
 pub(super) static MOD_HOST: &[(u16, &str)] = &[
     (0x8300, "mod_api_version"),
     (0x8301, "mod_get_setting"),
@@ -306,4 +308,16 @@ pub(super) static MOD_HOST: &[(u16, &str)] = &[
     (0x8307, "mod_set_hook_arg"),
     (0x8308, "mod_set_hook_return"),
     (0x8309, "mod_game_mode"),
+    // category I, row I -> I (Revision 5).
+    (0x830a, "mod_art_fid"),
+    // object O, id S -> I; the program waits until the reader closes.
+    (0x8320, "mod_reader_open"),
+    // none -> S.
+    (0x8321, "mod_reader_last"),
+    // id S -> I.
+    (0x8322, "mod_reader_exists"),
 ];
+
+/// SPEC-024a section 7.1: the runs of `0x8300..=0x83FF` in the set with
+/// manifest scripting on; the gaps between them are refused at load.
+pub(super) const MOD_RUNS: [std::ops::RangeInclusive<u16>; 2] = [0x8300..=0x830a, 0x8320..=0x8322];

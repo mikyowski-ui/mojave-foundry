@@ -451,7 +451,18 @@ fn every_core_and_host_mnemonic_assembles_to_its_word() {
     );
     assert!(!Words::FALLOUT2.accepts(0x8303));
     assert!(Words::FALLOUT2.with_mods(true).accepts(0x8309));
-    assert!(!Words::FALLOUT2.with_mods(true).accepts(0x830a));
+    // Revision 5 adds 0x830A, Revision 7 the reader words 0x8320..=0x8322;
+    // the gaps between the runs stay refused.
+    for word in [0x830a, 0x8320, 0x8321, 0x8322] {
+        assert!(Words::FALLOUT2.with_mods(true).accepts(word), "{word:#06x}");
+        assert!(!Words::FALLOUT2.accepts(word), "{word:#06x}");
+    }
+    for word in [0x830b, 0x831f, 0x8323, 0x83ff] {
+        assert!(
+            !Words::FALLOUT2.with_mods(true).accepts(word),
+            "{word:#06x}"
+        );
+    }
     assert!(Words::FALLOUT2.with_enhanced(true).accepts(0x8213));
     assert!(!Words::FALLOUT2.accepts(0x8213));
     assert_eq!(Words::FALLOUT2.game, Game::Fallout2);
@@ -464,7 +475,7 @@ fn no_two_mnemonics_share_a_name_or_a_word_within_one_set() {
         Words::FALLOUT2.with_mods(true).with_enhanced(true),
     ] {
         let mut seen = BTreeMap::new();
-        for word in 0x8000..=0x8309u16 {
+        for word in 0x8000..=0x83ffu16 {
             if let Some(name) = words.name_of(word)
                 && let Some(other) = seen.insert(name, word)
             {
