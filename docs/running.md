@@ -680,6 +680,48 @@ change of the transpiler's output), the `--config` `[sim]` table, the
 layer's `sim-options.toml` and the options the build used. The interfaces
 are in `docs/contracts.md` section 11.
 
+**Readers** (2026-12-03, engine pin `c35b55c`, `TRANSPILER_REVISION`
+`fix5`). Terminals, message boxes with buttons and notes open as the engine's
+readers (contracts 11.9):
+- **Terminal:** a green-screen terminal, one reader per terminal record. A
+  locked one asks for a Science check (at the required skill it passes, 4
+  attempts) unless the player holds its password note.
+- **Message box:** a paper-style menu whose entries are the buttons; the
+  script reads the choice with `GetButtonPressed`.
+- **Note:** a document with "take a copy".
+
+The layer gets `data/readers/<id>.toml`, `text/english/game/rdr_<id>.msg`
+and a `[[readers]]` row per reader. `sim-report.md` has a `## Readers`
+section: the counts by kind and every text that was shortened. While a
+reader is open the world does not advance. The autoplay bot of the pinned
+engine has no handling for an open reader.
+
+### Storyline audit
+
+```
+mojave-convert audit-story --fo3 <Fallout 3 dir> --out out/audit/fo3
+mojave-convert audit-story --fnv <New Vegas dir> --out out/audit/fnv
+```
+
+A whole-master audit of the storyline (contracts 11.8). It reads the
+game's master plugin once and needs no Fallout 2 install. It classifies, with
+the transpiler's own front end and its real lowering (probed on small
+synthetic modules, without and with map facts):
+- every script call: every script record and every embedded result script;
+- every condition term.
+
+The classes are supported, supported given facts, fallback, dropped and
+unknown. The report also gives the creature skeletons, worldspaces, interior
+clusters and engine-limit totals.
+
+It writes `storyline-audit.md` (headline, the top blockers by calls and by
+quests, condition blockers, the skeletons, worldspaces, clusters, limits
+and every quest) and `storyline-audit.json` (everything, per quest and per
+function). Keep `--out` outside git.
+
+The output is byte-identical across runs and `--jobs` values. A whole game
+takes a few seconds on four threads (3 to 4 s here; 2,577 and 3,449 distinct probes).
+
 ## Building
 
 ```
@@ -687,8 +729,9 @@ cargo test --workspace
 ```
 
 `vault-formats` is a git dependency pinned by revision. The pin is now
-`2e632c2` (it was `3adeac9` before wave S1; `.cargo/config.toml.example`
-already names it). To resolve it from a local `vault-engine` checkout instead
+`c35b55c` (Engine Wave 2B-2b, 2026-12-02; `.cargo/config.toml.example`
+names it). The scripts' engine is
+`target/engine-wave2b2/target/release/vault-platform`. To resolve it from a local `vault-engine` checkout instead
 of the network, copy `.cargo/config.toml.example` to `.cargo/config.toml` and
 set the path.
 
@@ -856,8 +899,10 @@ a perch.
 the pin moved (`Cargo.toml`, `Cargo.lock`, `.cargo/config.toml`); the
 scripts' engine was `target/engine-wave2a5/target/release/vault-platform`
 (`scripts/target-b.sh`, `scripts/tb/*.py`; point `gate.env`'s `ENGINE` at it
-too; since 2026-12-01 the pin is `92c24dc`, Engine Wave 2B.1, and the
-scripts' engine `target/engine-wave2b1/target/release/vault-platform`); `map_builder::verify_layer`, `emit::backdrop` and `probe picks` read
+too; since 2026-12-02 the pin is `c35b55c`, Engine Wave 2B-2b (the
+terminal and document reader), and the scripts' engine
+`target/engine-wave2b2/target/release/vault-platform`, built from the source
+export `target/engine-wave2b2/src`; before it `92c24dc`, Engine Wave 2B.1); `map_builder::verify_layer`, `emit::backdrop` and `probe picks` read
 every file with the engine's own parser; `underfloor_plane` is the profile's
 default; the fallback floor tiles are cut only with `underfloor_plane =
 false`; the layers write `written as plane bit 3`; `target_b::key_text` is

@@ -1,0 +1,54 @@
+{
+ "layer": "out/wave-n1/megaton-hub",
+ "map": "megaton",
+ "preset": "enhanced",
+ "enhanced": {
+  "viewport_mode": "fixed_640x480",
+  "default_zoom": 1.0,
+  "smooth_camera": false,
+  "roof_peek": "vanilla",
+  "ui_scale": null,
+  "camera_follow": "step"
+ },
+ "steps": [
+  {
+   "name": "new game, taking the second premade (stealth): one Right on the selection screen",
+   "do": "new_game",
+   "premade": 1,
+   "wait": 300
+  },
+  {
+   "do": "on_map",
+   "map": "megaton",
+   "hex": "start",
+   "wait": 0
+  },
+  {
+   "name": "beside the bomb, hex 19516 (camera)",
+   "do": "teleport",
+   "hex": 19516,
+   "wait": 30
+  },
+  {
+   "name": "use the bomb",
+   "do": "talk",
+   "target": "fallout3.esm:014bc8",
+   "wait": 160,
+   "frame": "b01-menu"
+  },
+  {
+   "name": "[2] disarm",
+   "do": "key",
+   "key": "Digit2",
+   "wait": 240,
+   "frame": "b02-after-disarm"
+  },
+  {
+   "name": "Pip-Boy",
+   "do": "key",
+   "key": "KeyP",
+   "wait": 60,
+   "frame": "b03-pipboy-disarm"
+  }
+ ]
+}

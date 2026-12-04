@@ -99,6 +99,10 @@ pub fn lower_layer(
         .map(|stem| (stem.clone(), config.units_per_hex_on(stem).round() as i32))
         .collect();
 
+    // The layer's message boxes with buttons, as readers.
+    let (message_readers, message_book) = codegen::message_book(module, &numbers);
+    ctx.message_readers = message_readers;
+
     let mut programs: Vec<Program> = Vec::with_capacity(numbers.programs.len());
     for number in &numbers.programs {
         programs.push(codegen::program(&ctx, number).map_err(failed)?);
@@ -127,6 +131,19 @@ pub fn lower_layer(
     };
     diagnostics.extend(tables.diagnostics.iter().cloned());
     let mut files = tables.files;
+    // The readers (the `sim` stage registers them, with their text).
+    let mut readers = Vec::new();
+    let mut reader_notes = Vec::new();
+    for book in programs
+        .iter()
+        .filter_map(|p| p.book.as_ref())
+        .chain(std::iter::once(&message_book))
+    {
+        readers.extend(book.readers.iter().cloned());
+        reader_notes.extend(book.notes.iter().cloned());
+    }
+    readers.sort_by(|a, b| a.id.cmp(&b.id));
+    reader_notes.sort();
     let mut sources = BTreeMap::new();
     for program in &programs {
         files.insert(
@@ -246,6 +263,8 @@ pub fn lower_layer(
         global_scripts,
         hooks,
         script_rows,
+        readers,
+        reader_notes,
         leveled: module
             .leveled
             .iter()

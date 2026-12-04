@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::asm::Proc;
 use super::generator::{Gen, Section, locals};
 use super::words::{self as hw};
-use crate::ir::{FormKey, PlacedKind, RefExpr, SimId, Terminal};
+use crate::ir::{FormKey, PlacedKind, RefExpr, SimId};
 use crate::lowered::Outcome;
 
 /// One child of a group as the reference table of spec 8.3 holds it.
@@ -291,7 +291,7 @@ impl Gen<'_, '_> {
 
     /// The menus of a terminal program, each with the first menu that
     /// opens it.
-    fn menu_nodes(&self, menus: &[SimId]) -> Vec<(SimId, Option<usize>)> {
+    pub(super) fn menu_nodes(&self, menus: &[SimId]) -> Vec<(SimId, Option<usize>)> {
         menus
             .iter()
             .enumerate()
@@ -312,7 +312,7 @@ impl Gen<'_, '_> {
 
     /// The terminal and its sub-terminals, breadth first, with each node's
     /// parent.
-    fn terminal_nodes(&self, root: &SimId) -> Vec<(SimId, Option<usize>)> {
+    pub(super) fn terminal_nodes(&self, root: &SimId) -> Vec<(SimId, Option<usize>)> {
         let mut nodes: Vec<(SimId, Option<usize>)> = vec![(root.clone(), None)];
         let mut at = 0;
         while at < nodes.len() {
@@ -330,259 +330,6 @@ impl Gen<'_, '_> {
             at += 1;
         }
         nodes
-    }
-
-    /// The procedures of a terminal program (spec 9.1): `use_p_proc` and
-    /// `use_skill_on_p_proc` open a no-head dialogue whose nodes are the
-    /// terminal and its sub-terminals.
-    pub fn terminal(&mut self, root: &SimId) {
-        let program = self.ctx.module.terminal_programs.get(root).cloned();
-        let nodes = match &program {
-            Some(program) => self.menu_nodes(&program.menus),
-            None => self.terminal_nodes(root),
-        };
-        let hack = match &program {
-            Some(program) => program.hack.clone(),
-            None => self.ctx.module.terminals.get(root).and_then(|t| {
-                (t.flags & crate::terminals::UNLOCKED == 0).then(|| crate::ir::Hack {
-                    science: crate::terminals::hack_skill(t.difficulty),
-                    xp: self.ctx.settings.hack_xp[usize::from(t.difficulty.min(4))],
-                    password: t.password.clone(),
-                })
-            }),
-        };
-        let Some(top) = self.ctx.module.terminals.get(root).cloned() else {
-            return;
-        };
-        self.scope.section = Some(Section::Terminals);
-        let reply_var = self.asm.pvar("t_reply", 0);
-
-        // Opening.
-        for (proc_name, skill) in [("use_p_proc", false), ("use_skill_on_p_proc", true)] {
-            let mut p = Proc::new(proc_name);
-            let skip = p.label();
-            if skill {
-                p.branch_false(&skip, |p| {
-                    p.host(hw::ACTION_BEING_USED);
-                    p.push_i(12);
-                    p.binary("eq");
-                });
-            }
-            p.push_i(self.list);
-            p.host(hw::SELF_OBJ);
-            p.push_i(4);
-            p.push_i(-1);
-            p.push_i(-1);
-            p.host(hw::START_GDIALOG);
-            p.host(hw::GSAY_START);
-            p.push_i(0);
-            p.store_global(reply_var);
-            p.call_stmt("n_1");
-            p.host(hw::GSAY_END);
-            p.host(hw::END_DIALOGUE);
-            p.host(hw::SCRIPT_OVERRIDES);
-            p.place(&skip);
-            self.asm.add(p);
-        }
-
-        let _ = &top;
-        for (index, (id, parent)) in nodes.iter().enumerate() {
-            let Some(terminal) = self.ctx.module.terminals.get(id).cloned() else {
-                continue;
-            };
-            let lock = if index == 0 { hack.as_ref() } else { None };
-            self.terminal_node(index, &terminal, *parent, lock, &nodes, reply_var);
-        }
-        if let Some(hack) = &hack {
-            self.terminal_unlock(hack.xp);
-        }
-        self.count_in(Section::Terminals, Outcome::Compiled, "");
-    }
-
-    fn terminal_node(
-        &mut self,
-        index: usize,
-        terminal: &Terminal,
-        parent: Option<usize>,
-        lock: Option<&crate::ir::Hack>,
-        nodes: &[(SimId, Option<usize>)],
-        reply_var: u32,
-    ) {
-        let name = format!("n_{}", index + 1);
-        let mut p = Proc::new(&name);
-        let header = match terminal.header {
-            Some(text) => {
-                let text = self.text(text);
-                self.msg(&text)
-            }
-            None => self.label(1),
-        };
-        // Reply: a pending result text, else the header.
-        let plain = p.label();
-        let replied = p.label();
-        p.branch_false(&plain, |p| p.fetch_global(reply_var));
-        p.push_i(self.list);
-        p.fetch_global(reply_var);
-        p.host(hw::GSAY_REPLY);
-        p.jump(&replied);
-        p.place(&plain);
-        p.push_i(self.list);
-        p.push_i(header);
-        p.host(hw::GSAY_REPLY);
-        p.place(&replied);
-        p.push_i(0);
-        p.store_global(reply_var);
-
-        let menu = p.label();
-        if let Some(hack) = lock {
-            p.branch_false(&menu, |p| {
-                p.push_i(locals::UNLOCKED as i32);
-                p.host(hw::LOCAL_VAR);
-                p.push_i(0);
-                p.binary("eq");
-            });
-            if let Some(required) = hack.science {
-                let required = i32::from(required);
-                let skip = p.label();
-                p.branch_false(&skip, |p| {
-                    p.host(hw::DUDE_OBJ);
-                    p.push_i(12);
-                    p.host(hw::HAS_SKILL);
-                    p.push_i(required);
-                    p.binary("ge");
-                });
-                let open = self.label(12);
-                let close = self.label(13);
-                p.push_i(self.list);
-                self.message_str(&mut p, open);
-                p.push_i(required);
-                p.binary("add");
-                self.message_str(&mut p, close);
-                p.binary("add");
-                p.push_p("h_hack");
-                p.push_i(50);
-                p.host(hw::GSAY_OPTION);
-                p.place(&skip);
-            }
-            if let Some(note) = &hack.password
-                && let Some(g) = self.ctx.numbers.global(note)
-            {
-                let skip = p.label();
-                p.branch_false(&skip, |p| {
-                    p.push_i(g as i32);
-                    p.host(hw::GLOBAL_VAR);
-                });
-                let label = self.label(11);
-                p.push_i(self.list);
-                p.push_i(label);
-                p.push_p("h_password");
-                p.push_i(50);
-                p.host(hw::GSAY_OPTION);
-                p.place(&skip);
-            }
-            let exit = self.label(5);
-            p.push_i(self.list);
-            p.push_i(exit);
-            p.push_i(0);
-            p.push_i(50);
-            p.host(hw::GSAY_OPTION);
-            p.ret();
-        }
-        p.place(&menu);
-        for (i, item) in terminal.items.iter().enumerate() {
-            let mark = p.mark();
-            let skip = p.label();
-            self.cond_false(&mut p, &item.condition, &skip);
-            let text = self.text(item.text);
-            let id = self.msg(&text);
-            p.push_i(self.list);
-            p.push_i(id);
-            p.push_p(&format!("o_{}_{}", index + 1, i + 1));
-            p.push_i(50);
-            p.host(hw::GSAY_OPTION);
-            p.place(&skip);
-            p.release(mark);
-            self.terminal_item(index, i, item, nodes, reply_var);
-        }
-        match parent {
-            Some(parent) => {
-                let back = self.label(4);
-                p.push_i(self.list);
-                p.push_i(back);
-                p.push_p(&format!("n_{}", parent + 1));
-                p.push_i(50);
-                p.host(hw::GSAY_OPTION);
-            }
-            None => {
-                let exit = self.label(5);
-                p.push_i(self.list);
-                p.push_i(exit);
-                p.push_i(0);
-                p.push_i(50);
-                p.host(hw::GSAY_OPTION);
-            }
-        }
-        self.asm.add(p);
-    }
-
-    fn terminal_item(
-        &mut self,
-        node: usize,
-        index: usize,
-        item: &crate::ir::MenuItem,
-        nodes: &[(SimId, Option<usize>)],
-        reply_var: u32,
-    ) {
-        let mut p = Proc::new(&format!("o_{}_{}", node + 1, index + 1));
-        self.scope.temps.clear();
-        if let Some(script) = &item.script {
-            let body = self
-                .ctx
-                .module
-                .scripts
-                .get(script)
-                .and_then(|s| s.blocks.first())
-                .map(|b| b.body.clone());
-            if let Some(body) = body {
-                self.block(&mut p, &body);
-            }
-        }
-        if let Some(note) = &item.show_note
-            && item.add_note
-        {
-            self.add_note(&mut p, note);
-        }
-        let mut reply = item.result.map(|t| self.text(t));
-        if reply.is_none()
-            && let Some(note) = &item.show_note
-        {
-            reply = self.note_text(note);
-        }
-        if let Some(text) = reply {
-            let id = self.msg(&text);
-            p.push_i(id);
-            p.store_global(reply_var);
-        }
-        let next = item
-            .submenu
-            .as_ref()
-            .and_then(|sub| nodes.iter().position(|(n, _)| n == sub))
-            .unwrap_or(node);
-        p.call_stmt(&format!("n_{}", next + 1));
-        self.asm.add(p);
-    }
-
-    fn terminal_unlock(&mut self, xp: i32) {
-        for name in ["h_hack", "h_password"] {
-            let mut p = Proc::new(name);
-            self.set_local(&mut p, locals::UNLOCKED, 1);
-            if name == "h_hack" && xp > 0 {
-                p.push_i(xp);
-                p.host(hw::GIVE_EXP_POINTS);
-            }
-            p.call_stmt("n_1");
-            self.asm.add(p);
-        }
     }
 
     // ---- notes -------------------------------------------------------------
@@ -614,14 +361,5 @@ impl Gen<'_, '_> {
             }
         }
         lines.join(" ")
-    }
-
-    /// The note program: picking the item up adds the note.
-    pub fn note_program(&mut self, note: &SimId) {
-        self.scope.section = Some(Section::Terminals);
-        let mut p = Proc::new("pickup_p_proc");
-        self.add_note(&mut p, note);
-        self.asm.add(p);
-        self.count_in(Section::Terminals, Outcome::Compiled, "");
     }
 }

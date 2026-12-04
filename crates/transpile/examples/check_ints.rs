@@ -1,7 +1,10 @@
 //! Checks a directory of `.int` programs the way the engine checks a mod
-//! layer's scripts: each must load under the Fallout 2 word set
-//! (`vault_vm::IntProgram::parse_in`) and pass the SPEC-017 section 8 stack
-//! model (`vault_vm::stack_check`) with no finding. Prints one line per
+//! layer's scripts: each must load under the Fallout 2 word set with the
+//! manifest scripting words (`WordSet::FALLOUT2.with_mods(true)`: a layer
+//! with `[[scripts]]` or `[[readers]]` rows is scripted, so the reader words
+//! `0x8320..=0x8322` load; `vault_vm::IntProgram::parse_in`) and pass the
+//! SPEC-017 section 8 stack model (`vault_vm::stack_check`) with no
+//! finding. Prints one line per
 //! program and exits non-zero when any fails.
 //!
 //! ```text
@@ -38,13 +41,14 @@ fn programs(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 /// `Ok` with the procedure count, or why the program fails.
 fn check(path: &Path) -> Result<usize, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let program = IntProgram::parse_in(&bytes, &WordSet::FALLOUT2, false)
+    let words = WordSet::FALLOUT2.with_mods(true);
+    let program = IntProgram::parse_in(&bytes, &words, false)
         .map_err(|e| format!("refused by the loader: {e}"))?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let findings = stack_check::check(&name, &program, &Table::new(WordSet::FALLOUT2), &[]);
+    let findings = stack_check::check(&name, &program, &Table::new(words), &[]);
     if findings.is_empty() {
         Ok(program.procedures().len())
     } else {

@@ -43,6 +43,8 @@
 //!   the hub's area added), [`maps_table`] (`lookup_name`s on
 //!   `data/maps.txt` records), [`townmap`] (the town picture and marker
 //!   label widths), and [`ModLayer::set_hub`] for the write-time check.
+//! - [`reader`]: document and terminal readers (`[[readers]]`), written by
+//!   [`ModLayer::register_reader`] from a typed [`Reader`].
 
 /// The pinned Fallout 2 format crate every adapter here targets.
 pub use vault_formats;
@@ -69,6 +71,7 @@ pub mod msg;
 pub mod objects;
 mod overlay;
 pub mod proto;
+pub mod reader;
 pub mod rebalance;
 pub mod text;
 pub mod tile_remap;
@@ -108,6 +111,10 @@ pub use map::{
 pub use msg::{MsgEntry, MsgFile};
 pub use objects::{Loadout, LockState, ProtoSet, Stack};
 pub use proto::{CritterSpec, ProtoList, critter_prototype};
+pub use reader::{
+    Document, EntryCondition, Reader, ReaderAction, ReaderBlock, ReaderEntry, ReaderFiles,
+    ReaderStyle, SkillLock, Terminal,
+};
 pub use rebalance::Rebalance;
 pub use text::{Described, ProtoText, describe};
 pub use vault_formats::GamSection;

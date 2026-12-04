@@ -135,7 +135,14 @@ impl Gen<'_, '_> {
             p.call_stmt(&name);
         }
         p.call_stmt("pend");
+        let pending = self.pending_messages();
+        if pending.is_some() {
+            p.call_stmt("msg_pend");
+        }
         self.asm.add(p);
+        if let Some(pending) = pending {
+            self.asm.add(pending);
+        }
         for poll in std::mem::take(&mut self.polls) {
             self.asm.add(poll);
         }

@@ -12,6 +12,7 @@ mod support;
 
 use std::sync::OnceLock;
 
+use emit::{Reader, ReaderAction, ReaderBlock, Terminal};
 use support::{DUDE, Event, Instance, Obj, World, assert_program_ok, load_messages};
 use transpile::ir::{BaseFiles, GlobalPurpose, Module, SimConfig, SimId, SimKind};
 use transpile::lower_layer;
@@ -217,22 +218,112 @@ impl Run {
         self.bot_locals[L_FLAGS] & INACTIVE != 0
     }
 
-    /// Opens the terminal and returns its options.
-    fn open_terminal(&mut self) -> Vec<String> {
-        self.world.source_obj = DUDE;
-        let outcome = self.as_terminal(|w, t| t.call(w, "use_p_proc"));
-        assert_eq!(outcome, vault_vm::RunOutcome::Blocked, "the terminal waits");
-        self.world.option_texts()
+    /// The terminal's top reader in the plan.
+    fn terminal_reader() -> &'static Terminal {
+        let plan = program("terminal", Some(TERMINAL));
+        let id = format!("r{}-1", plan.row);
+        let spec = office()
+            .out
+            .plan
+            .readers
+            .iter()
+            .find(|r| r.id == id)
+            .unwrap_or_else(|| panic!("no reader {id}"));
+        let Reader::Terminal(t) = &spec.reader else {
+            panic!("{id} is no terminal")
+        };
+        t
     }
 
-    /// Chooses the terminal's first item, reads the reply, exits.
+    /// The top menu's entries the reader shows now: text and result.
+    fn visible(&self) -> Vec<(String, ReaderAction)> {
+        Self::terminal_reader()
+            .menu
+            .iter()
+            .filter(|e| {
+                e.condition
+                    .is_none_or(|c| self.world.globals[c.gvar as usize] >= c.min)
+            })
+            .map(|e| {
+                (
+                    String::from_utf8_lossy(&e.text).into_owned(),
+                    e.action.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// Opens the terminal (left at once: Esc) and returns its options.
+    fn open_terminal(&mut self) -> Vec<String> {
+        self.world.source_obj = DUDE;
+        self.world.reader_results = [0].into();
+        self.world.readers_opened.clear();
+        self.as_terminal(|w, t| t.call(w, "use_p_proc"));
+        assert_eq!(
+            self.world.readers_opened.len(),
+            1,
+            "the terminal reader opened"
+        );
+        self.visible().into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// Chooses the terminal's shown item, reads the text its document
+    /// reader shows, leaves.
     fn run_item(&mut self) -> String {
-        self.as_terminal(|w, t| {
-            assert!(t.choose_text(w, "Run the service cycle"));
-            let reply = w.replies().last().cloned().unwrap_or_default();
-            assert!(!t.choose_text(w, "Exit"));
-            reply
-        })
+        let first_paragraph = |blocks: &[ReaderBlock]| {
+            blocks
+                .iter()
+                .find_map(|b| match b {
+                    ReaderBlock::Paragraph(t) => Some(String::from_utf8_lossy(t).into_owned()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let (_, action) = self
+            .visible()
+            .into_iter()
+            .find(|(t, _)| t == "Run the service cycle")
+            .expect("the item is shown");
+        let code = match action {
+            // Text only: the reader shows it as a page and stays open.
+            ReaderAction::Page(blocks) => return first_paragraph(&blocks),
+            ReaderAction::Result(code) => code,
+            other => panic!("unexpected action {other:?}"),
+        };
+        // The terminal (the item), its text (closed on the last page), the
+        // terminal again (Esc).
+        self.world.reader_results = [code, 1, 0].into();
+        self.world.readers_opened.clear();
+        self.as_terminal(|w, t| t.call(w, "use_p_proc"));
+        let opened: Vec<String> = self
+            .world
+            .readers_opened
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect();
+        assert_eq!(opened.len(), 3, "{opened:?}");
+        let doc = office()
+            .out
+            .plan
+            .readers
+            .iter()
+            .find(|r| r.id == opened[1])
+            .unwrap_or_else(|| {
+                panic!(
+                    "the item's text reader: {opened:?} {:?}",
+                    office()
+                        .out
+                        .plan
+                        .readers
+                        .iter()
+                        .map(|r| &r.id)
+                        .collect::<Vec<_>>()
+                )
+            });
+        let Reader::Document(d) = &doc.reader else {
+            panic!("the item's text is a document")
+        };
+        first_paragraph(&d.body)
     }
 
     /// The terminal leaves the activation in the robot's mailbox (the
@@ -293,7 +384,7 @@ impl Run {
     /// reaches `Variable01 == 4`.
     fn switch_on_and_talk(&mut self) {
         let options = self.open_terminal();
-        assert_eq!(options, ["Run the service cycle", "Exit"]);
+        assert_eq!(options, ["Run the service cycle"]);
         assert_eq!(self.run_item(), "...starting");
         self.deliver_uses();
         self.until(60, |r| r.variable01() == 4);
@@ -384,7 +475,7 @@ fn the_terminal_turns_the_robot_on_through_its_linked_reference() {
     let mut run = Run::new(false);
     // Off: only the first item is shown.
     let options = run.open_terminal();
-    assert_eq!(options, ["Run the service cycle", "Exit"]);
+    assert_eq!(options, ["Run the service cycle"]);
     assert_eq!(run.run_item(), "...starting");
     assert!(run.world.used.is_empty(), "no use_obj on the robot");
     assert_eq!(
@@ -403,7 +494,7 @@ fn the_terminal_turns_the_robot_on_through_its_linked_reference() {
     // On: the second item only, which says the cycle is running.
     run.world.transcript.clear();
     let options = run.open_terminal();
-    assert_eq!(options, ["Run the service cycle", "Exit"]);
+    assert_eq!(options, ["Run the service cycle"]);
     assert_eq!(run.run_item(), "Service already running");
     assert!(run.world.used.is_empty());
     // Awake, the robot talks to the player.

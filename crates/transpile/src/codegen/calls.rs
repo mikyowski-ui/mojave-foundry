@@ -798,8 +798,15 @@ impl Gen<'_, '_> {
                 compiled(self);
             }
             "GetButtonPressed" => {
-                self.fallback("GetButtonPressed: message boxes are not lowered; read as -1");
-                p.push_i(-1);
+                if self.button_pressed(p) {
+                    compiled(self);
+                } else {
+                    self.count(
+                        Outcome::Folded,
+                        "GetButtonPressed with no message box with buttons in the slice: -1",
+                    );
+                    p.push_i(-1);
+                }
             }
             other => {
                 self.fallback(&format!("{other} has no value lowering; read as 0"));
@@ -1427,18 +1434,31 @@ impl Gen<'_, '_> {
                             .get(&SimId::of(SimKind::Message, f))
                     })
                     .cloned();
-                match message.and_then(|m| m.text.map(|t| (m.message_box, t))) {
-                    Some((boxed, text)) => {
+                let with_buttons = message.as_ref().is_some_and(|m| !m.buttons.is_empty());
+                if with_buttons
+                    && let Some(m) = &message
+                    && self.show_message_reader(p, &m.id)
+                {
+                    self.count(
+                        Outcome::Compiled,
+                        "ShowMessage of a message box with buttons: a reader menu",
+                    );
+                    return;
+                }
+                match message.and_then(|m| m.text.map(|t| (m.buttons.is_empty(), t))) {
+                    Some((plain, text)) => {
+                        // A message without buttons (or one whose reader is
+                        // missing): a notice. Format codes stay as written.
                         let text = self.text(text);
                         let id = self.msg(&text);
                         self.display(p, None, id);
-                        if boxed {
+                        if plain {
+                            compiled(self);
+                        } else {
                             self.count(
                                 Outcome::Fallback,
-                                "ShowMessage of a message box: shown as a notice, buttons not lowered",
+                                "ShowMessage of a message box with buttons and no reader: a notice",
                             );
-                        } else {
-                            compiled(self);
                         }
                     }
                     None => {

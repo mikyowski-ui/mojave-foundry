@@ -72,8 +72,7 @@ pub const SIM_VERSION: &str = "sim-1";
 
 /// The transpiler revision the key names. `transpile` exposes no version
 /// of its own; this constant moves with every change of its output.
-pub const TRANSPILER_REVISION: &str =
-    "transpile pass-2 fix3 (2026-12-02): manifest script rows, leveled lists, clock globals";
+pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix5 (2026-12-03): readers for terminals, message boxes and notes; GetButtonPressed answers the message's caller";
 
 /// The report's name, beside `map-report.md`.
 pub const REPORT_FILE: &str = "sim-report.md";
@@ -736,7 +735,7 @@ impl SimInputs {
     fn lower_facts(&self, source: &transpile::source::SimSource, module: &Module) -> LowerFacts {
         let mut facts = LowerFacts::of_slice(&self.slice);
         facts.add_cells(source, module, self.cell_references());
-        // Gap S is closed (engine `92c24dc`): the programs' rows are
+        // Gap S is closed (since engine `92c24dc`; pin `c35b55c`): the programs' rows are
         // `[[scripts]]` rows in a block of the layer's own, no whole
         // `scripts.lst` ships.
         facts.script_rows = transpile::lowered::ScriptRows::Manifest {
@@ -998,6 +997,16 @@ fn write_layer(
             .register_script(&row.file, row.index, row.local_vars)
             .map_err(|e| fail(MANIFEST, e))?;
     }
+    // The readers (SPEC-024a Revision 7): definition, message file and
+    // manifest row each.
+    let mut reader_files: BTreeSet<String> = BTreeSet::new();
+    for reader in &out.plan.readers {
+        let files = layer
+            .register_reader(&reader.id, &reader.reader, "english")
+            .map_err(|e| fail(format!("reader {}", reader.id), e))?;
+        reader_files.insert(files.definition_path);
+        reader_files.insert(files.messages_path);
+    }
     for row in &out.plan.global_scripts {
         layer
             .add_global_script(&row.file, row.repeat, row.kind)
@@ -1024,7 +1033,9 @@ fn write_layer(
         written.insert(readme.to_owned(), hash(&bytes));
     }
     for (path, bytes) in layer.files() {
-        let ours = out.lowered.files.contains_key(path) || inputs.pristine.files.contains_key(path);
+        let ours = out.lowered.files.contains_key(path)
+            || inputs.pristine.files.contains_key(path)
+            || reader_files.contains(path);
         if ours {
             written.insert(path.clone(), hash(bytes));
         }
@@ -1087,6 +1098,10 @@ pub struct SimReport {
     pub manifest_rows: Vec<String>,
     /// Each leveled item list an item call names, as resolved: one line.
     pub leveled: Vec<String>,
+    /// The readers by kind: terminals, item texts, message boxes, notes.
+    pub readers: BTreeMap<&'static str, usize>,
+    /// What the readers could not express or had to shorten: one line each.
+    pub reader_notes: Vec<String>,
     /// Engine gaps the build ran into: letter, count, an example.
     pub gaps: Vec<(char, usize, String)>,
     /// Inputs: placed entries, markers, triggers; maps with walk data.
@@ -1269,6 +1284,36 @@ impl SimReport {
                 .unwrap_or_default(),
             maps,
             manifest_rows,
+            readers: built
+                .lowered
+                .as_ref()
+                .map(|l| {
+                    let mut out: BTreeMap<&'static str, usize> = BTreeMap::new();
+                    for r in &l.plan.readers {
+                        let what = match r.what {
+                            transpile::lowered::ReaderWhat::Terminal => "terminal menus",
+                            transpile::lowered::ReaderWhat::ItemText => "terminal item texts",
+                            transpile::lowered::ReaderWhat::MessageBox => {
+                                "message boxes with buttons"
+                            }
+                            transpile::lowered::ReaderWhat::Note => "notes",
+                        };
+                        *out.entry(what).or_default() += 1;
+                    }
+                    out
+                })
+                .unwrap_or_default(),
+            reader_notes: built
+                .lowered
+                .as_ref()
+                .map(|l| {
+                    l.plan
+                        .reader_notes
+                        .iter()
+                        .map(|(owner, what)| format!("{owner}: {what}"))
+                        .collect()
+                })
+                .unwrap_or_default(),
             leveled: built
                 .lowered
                 .as_ref()
@@ -1540,6 +1585,27 @@ impl SimReport {
             let _ = writeln!(t, "\nManifest rows:\n");
             for row in &self.manifest_rows {
                 let _ = writeln!(t, "- `{row}`");
+            }
+        }
+
+        if !self.readers.is_empty() {
+            let _ = writeln!(
+                t,
+                "\n## Readers\n\nTerminals, message boxes with buttons and notes as the \
+                 engine's readers (`[[readers]]`); an item or button under a condition shows \
+                 while its visibility global, set from the condition as the reader opens, is 1.\n"
+            );
+            let _ = writeln!(t, "| readers | count |\n|---|---:|");
+            for (what, count) in &self.readers {
+                let _ = writeln!(t, "| {what} | {count} |");
+            }
+            if self.reader_notes.is_empty() {
+                let _ = writeln!(t, "\nNothing the readers could not express.");
+            } else {
+                let _ = writeln!(t, "\nShortened or not expressed:\n");
+                for line in &self.reader_notes {
+                    let _ = writeln!(t, "- {line}");
+                }
             }
         }
 

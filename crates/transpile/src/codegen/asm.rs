@@ -258,6 +258,12 @@ impl Proc {
         self.change(0, 1);
     }
 
+    /// Pushes a string literal ([`ProgramAsm::literal`]'s label).
+    pub fn push_s(&mut self, label: &str) {
+        self.line(format!("push.s {label}"));
+        self.change(0, 1);
+    }
+
     pub fn push_n(&mut self, name: &str) {
         self.line(format!("push.n {name}"));
         self.change(0, 1);
@@ -514,6 +520,8 @@ pub(crate) struct ProgramAsm {
     names: Vec<String>,
     /// Names exported in the initial stream.
     exports: Vec<String>,
+    /// String literals (`.literal`): label and text, ASCII.
+    literals: Vec<(String, String)>,
     /// The largest [`Proc::frame_values`] of the procedures, and whose.
     deepest: (usize, String),
     /// Each procedure's instance locals, by name.
@@ -535,6 +543,17 @@ impl ProgramAsm {
         if !self.names.iter().any(|n| n == name) {
             self.names.push(name.to_owned());
         }
+    }
+
+    /// The label of a string literal, added on first use (ASCII; a byte
+    /// outside printable ASCII is written as `?`).
+    pub fn literal(&mut self, text: &str) -> String {
+        if let Some((label, _)) = self.literals.iter().find(|(_, t)| t == text) {
+            return label.clone();
+        }
+        let label = format!("s_{}", self.literals.len() + 1);
+        self.literals.push((label.clone(), text.to_owned()));
+        label
     }
 
     /// Exports `name` in the initial stream.
@@ -605,6 +624,18 @@ impl ProgramAsm {
         }
         for name in &self.names {
             let _ = writeln!(out, ".name {name}");
+        }
+        for (label, text) in &self.literals {
+            let text: String = text
+                .chars()
+                .map(|c| match c {
+                    '"' => "\\\"".to_owned(),
+                    '\\' => "\\\\".to_owned(),
+                    ' '..='~' => c.to_string(),
+                    _ => "?".to_owned(),
+                })
+                .collect();
+            let _ = writeln!(out, ".literal {label} \"{text}\"");
         }
         let _ = writeln!(out, ".entry init");
         let _ = writeln!(out, "init:");

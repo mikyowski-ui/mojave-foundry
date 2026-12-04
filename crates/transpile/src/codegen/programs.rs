@@ -684,7 +684,7 @@ impl Gen<'_, '_> {
         let mut p = Proc::new("start");
         self.init_guard(&mut p, |_, _| {});
         self.asm.add(p);
-        self.terminal(terminal);
+        self.terminal_readers(terminal);
     }
 
     /// A note item's program (spec 9.2).
@@ -694,7 +694,7 @@ impl Gen<'_, '_> {
         self.local_count = 0;
         let p = Proc::new("start");
         self.asm.add(p);
-        self.note_program(note);
+        self.note_reader_program(note);
     }
 
     /// A map's script (spec 5.8, 8.3): exports the map's slots, resolves the

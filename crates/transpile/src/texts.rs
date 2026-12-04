@@ -41,7 +41,30 @@ pub const LABELS: &[(u32, &str)] = &[
     (30, "Agility"),
     (31, "Luck"),
     (32, "(Waits for you to speak.)"),
+    (33, "More"),
+    (34, "Terminal locked."),
+    (35, "Terminal locked out."),
+    (36, "Full text"),
 ];
+
+/// A reader menu's "More" entry (more than nine items).
+pub const MORE_LABEL: u32 = 33;
+/// A locked terminal's screen text, and the notice of a password-only
+/// terminal opened without its note.
+pub const LOCKED_LABEL: u32 = 34;
+/// A locked-out terminal's screen text.
+pub const LOCKED_OUT_LABEL: u32 = 35;
+/// A reader's entry showing a whole text that did not fit (a header, a
+/// button line) as a page.
+pub const FULL_TEXT_LABEL: u32 = 36;
+
+/// The text of converter label `number` (empty when there is none).
+pub fn label_text(number: u32) -> &'static str {
+    LABELS
+        .iter()
+        .find(|(n, _)| *n == number)
+        .map_or("", |(_, t)| t)
+}
 
 /// The label said when no greeting INFO passes (spec 4.9): the reply
 /// above the hub.

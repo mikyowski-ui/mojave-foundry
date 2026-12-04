@@ -1,6 +1,7 @@
 //! Code generation (spec 5.10, task T8): IR to assembler text under the
-//! Fallout 2 word set (`emit::int::Words::FALLOUT2`, no sfall word, no
-//! manifest scripting word), then to `.int` bytes with `emit::int::assemble`.
+//! Fallout 2 word set with the manifest scripting words
+//! ([`WORDS`]: no sfall word; of the manifest words only the reader words),
+//! then to `.int` bytes with `emit::int::assemble`.
 //!
 //! - [`asm`]: procedures and programs with the stack discipline that makes
 //!   the engine's stack model (SPEC-017 section 8) find nothing.
@@ -27,6 +28,7 @@ mod packages;
 mod places;
 mod programs;
 mod quest;
+mod readers;
 pub mod words;
 mod world;
 
@@ -38,6 +40,11 @@ use crate::numbering::{ProgramKey, ProgramNumber};
 
 pub(crate) use dialogue::DialoguePlan;
 pub(crate) use generator::Ctx;
+pub(crate) use readers::message_book;
+
+/// The word set programs are assembled under: Fallout 2 with the manifest
+/// scripting words (the layer is scripted; SPEC-024a section 2.1).
+pub const WORDS: emit::int::Words = emit::int::Words::FALLOUT2.with_mods(true);
 
 /// The most program variables (the global area, kept on the value stack
 /// for the program's life) a program may have.
@@ -60,6 +67,8 @@ pub struct Program {
     pub messages: BTreeMap<i32, String>,
     /// Its row's local variable count.
     pub local_vars: u32,
+    /// Its readers and their message file (`text/<language>/game/`).
+    pub(crate) book: Option<readers::ReaderBook>,
     /// Its procedures in record order.
     pub procedures: Vec<String>,
     /// The `scripts.lst` comment.
@@ -93,7 +102,7 @@ pub(crate) fn program(ctx: &Ctx<'_>, number: &ProgramNumber) -> Result<Program, 
     }
     check_locals(&number.stem, &number.key, gw.local_count, &gw.asm)?;
     let source = gw.asm.text(&title);
-    let bytes = emit::int::assemble(&source, &emit::int::Words::FALLOUT2)
+    let bytes = emit::int::assemble(&source, &WORDS)
         .map_err(|e| format!("{}: assembling: {e}", number.stem))?;
     Ok(Program {
         key: number.key.clone(),
@@ -102,6 +111,7 @@ pub(crate) fn program(ctx: &Ctx<'_>, number: &ProgramNumber) -> Result<Program, 
         source,
         bytes,
         messages: gw.msgs,
+        book: gw.book,
         local_vars: gw.local_count,
         procedures: gw.asm.procedure_names(),
         editor_id,

@@ -356,52 +356,112 @@ fn the_lock_opens_with_the_key_or_the_skill() {
     }
 }
 
-#[test]
-fn the_terminal_hacks_open_and_its_sub_menu_goes_back() {
-    let plan = program("terminal", Some(forms::TERMINAL));
-    let mut world = world_for(plan);
-    world.self_obj = object_of(forms::R_TERMINAL);
-    world.skills[12] = 30;
-    let mut terminal = load(plan, &mut world);
-    assert_eq!(
-        terminal.call(&mut world, "use_p_proc"),
-        vault_vm::RunOutcome::Blocked
-    );
-    assert_eq!(world.replies(), ["WELCOME, CITIZEN"]);
-    assert_eq!(world.option_texts(), ["[Science 25] Hack", "Exit"]);
-    assert!(terminal.choose_text(&mut world, "Hack"));
-    assert!(world.transcript.contains(&Event::Xp(30)));
-    assert_eq!(
-        world.option_texts(),
-        ["Read the log", "Maintenance", "Exit"]
-    );
-    assert!(terminal.choose_text(&mut world, "Maintenance"));
-    assert_eq!(world.replies().last().unwrap(), "MAINTENANCE");
-    assert_eq!(world.option_texts(), ["Run diagnostics", "Back"]);
-    assert!(terminal.choose_text(&mut world, "Run diagnostics"));
-    assert_eq!(world.replies().last().unwrap(), "All systems nominal.");
-    assert!(terminal.choose_text(&mut world, "Back"));
-    assert_eq!(world.replies().last().unwrap(), "WELCOME, CITIZEN");
-    assert!(!terminal.choose_text(&mut world, "Exit"));
-    assert!(world.transcript.contains(&Event::EndDialogue));
-    // Opened once, it stays open.
-    world.transcript.clear();
-    terminal.call(&mut world, "use_p_proc");
-    assert!(world.option_texts().contains(&"Maintenance".to_owned()));
+/// The terminal's readers in the plan, by id.
+fn reader(id: &str) -> &'static transpile::lowered::ReaderSpec {
+    town()
+        .out
+        .plan
+        .readers
+        .iter()
+        .find(|r| r.id == id)
+        .unwrap_or_else(|| panic!("no reader {id}"))
+}
+
+fn lines(menu: &[emit::ReaderEntry]) -> Vec<String> {
+    menu.iter()
+        .map(|e| String::from_utf8_lossy(&e.text).into_owned())
+        .collect()
 }
 
 #[test]
-fn the_terminal_offers_the_password_to_the_holder_of_the_note() {
+fn the_terminal_is_a_locked_reader_whose_sub_menu_goes_back() {
+    let plan = program("terminal", Some(forms::TERMINAL));
+    let top = format!("r{}-1", plan.row);
+    let sub = format!("r{}-2", plan.row);
+    let terminal_id = SimId::of(SimKind::Terminal, &testkit::key(forms::TERMINAL));
+    let unlocked = global(&terminal_id.with_sub(transpile::terminals::TERMINAL_UNLOCKED));
+    let attempts = global(&terminal_id.with_sub(transpile::terminals::TERMINAL_ATTEMPTS));
+    let emit::Reader::Terminal(t) = &reader(&top).reader else {
+        panic!("a terminal")
+    };
+    assert_eq!(t.header, [b"WELCOME, CITIZEN".to_vec()]);
+    assert_eq!(
+        t.skill_lock,
+        Some(emit::SkillLock {
+            skill: 12,
+            modifier: 75
+        }),
+        "Science, at 25 the check passes"
+    );
+    assert_eq!(t.attempts, 4);
+    assert_eq!(t.attempts_gvar, Some(attempts as u32));
+    assert_eq!(t.unlocked_gvar, Some(unlocked as u32));
+    assert_eq!(
+        lines(&t.menu),
+        ["Read the log", "Unlock the door", "Maintenance"]
+    );
+    // The door item shows from stage 10 on: its visibility global.
+    let door = t.menu[1].condition.expect("a conditioned entry");
+    assert_eq!(door.min, 1);
+    let emit::Reader::Terminal(m) = &reader(&sub).reader else {
+        panic!("a terminal")
+    };
+    assert_eq!(m.header, [b"MAINTENANCE".to_vec()]);
+    assert_eq!(lines(&m.menu), ["Run diagnostics"]);
+    assert!(matches!(&m.menu[0].action, emit::ReaderAction::Page(_)));
+    assert!(m.skill_lock.is_none());
+
+    // Hacked open on the first open (the engine's skill check), then the
+    // sub-terminal, Esc back to the top, Esc out.
+    let maintenance = match t.menu[2].action {
+        emit::ReaderAction::Result(n) => n,
+        ref other => panic!("{other:?}"),
+    };
+    let mut world = world_for(plan);
+    world.self_obj = object_of(forms::R_TERMINAL);
+    let mut terminal = load(plan, &mut world);
+    world.reader_effects = [vec![(unlocked, 1)]].into();
+    world.reader_results = [maintenance, 0, 0].into();
+    terminal.call(&mut world, "use_p_proc");
+    let opened: Vec<(&str, u32)> = world
+        .readers_opened
+        .iter()
+        .map(|(id, o)| (id.as_str(), *o))
+        .collect();
+    let me = world.self_obj;
+    assert_eq!(
+        opened,
+        [(top.as_str(), me), (sub.as_str(), me), (top.as_str(), me)]
+    );
+    assert!(world.transcript.contains(&Event::Xp(30)), "the hack's XP");
+    assert!(world.transcript.contains(&Event::Overrides));
+    // The door entry is hidden before stage 10, shown from it.
+    assert_eq!(world.reader_globals[0][door.gvar as usize], 0);
+    let stage = global(&SimId::quest_state(&quest(), quest_sub::STAGE));
+    world.globals[stage] = 10;
+    world.readers_opened.clear();
+    world.reader_globals.clear();
+    world.reader_results = [0].into();
+    world.transcript.clear();
+    terminal.call(&mut world, "use_p_proc");
+    assert_eq!(world.reader_globals[0][door.gvar as usize], 1);
+    assert!(!world.transcript.contains(&Event::Xp(30)), "no XP twice");
+}
+
+#[test]
+fn the_password_note_unlocks_the_terminal_before_it_opens() {
     let plan = program("terminal", Some(forms::TERMINAL));
     let mut world = world_for(plan);
     world.self_obj = object_of(forms::R_TERMINAL);
     let note = global(&SimId::of(SimKind::Note, &testkit::key(forms::NOTE)));
+    let terminal_id = SimId::of(SimKind::Terminal, &testkit::key(forms::TERMINAL));
+    let unlocked = global(&terminal_id.with_sub(transpile::terminals::TERMINAL_UNLOCKED));
     world.globals[note] = 1;
     let mut terminal = load(plan, &mut world);
+    world.reader_results = [0].into();
     terminal.call(&mut world, "use_p_proc");
-    assert_eq!(world.option_texts(), ["[Password]", "Exit"]);
-    assert!(terminal.choose_text(&mut world, "[Password]"));
-    assert!(world.option_texts().contains(&"Read the log".to_owned()));
+    assert_eq!(world.reader_globals[0][unlocked], 1, "unlocked as it opens");
+    assert!(!world.transcript.contains(&Event::Xp(30)), "no hack, no XP");
 }
 
 #[test]

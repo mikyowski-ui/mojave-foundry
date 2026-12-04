@@ -19,10 +19,11 @@ use vault_formats::fid::{ART_DIRECTORIES, CRITTER_CATEGORY, HEAD_CATEGORY};
 use vault_formats::mod_manifest::{
     ART_INDEXES, ArtRegistration, CAPPED_ART_INDEXES, GlobalScriptRegistration, HookRegistration,
     MANIFEST, MAP_NUMBERS, MOD_API, MapRegistration, ModManifest, ModRegistry, PROTO_INDEXES,
-    ProtoRegistration, README, ScriptRegistration, TileRemapRegistration, is_list_name,
-    write_mod_folder,
+    ProtoRegistration, README, ReaderRegistration, ScriptRegistration, TileRemapRegistration,
+    is_list_name, write_mod_folder,
 };
 use vault_formats::pro::Category;
+use vault_formats::reader::ReaderDefinition;
 use vault_formats::tile_remap::TileRemap;
 use vault_formats::{LstKind, LstTable};
 
@@ -284,6 +285,79 @@ impl ModLayer {
                 procedure,
             });
         })
+    }
+
+    /// Register reader `id` (`[[readers]]`, SPEC-024a section 2.6): write
+    /// its definition file at `data/readers/<id>.toml` and its message file
+    /// at `text/<language>/game/rdr_<id>.msg` ([`crate::reader`] notes the
+    /// ids, the order and the rules), add both to the layer, and add the
+    /// manifest row. A script opens it with `mod_reader_open`. A
+    /// `[[readers]]` row makes the layer scripted, so the manifest scripting
+    /// words load for every program of the layer.
+    ///
+    /// Refused (`EmitError::Reader` or `EmitError::Manifest`, the layer
+    /// unchanged): every refusal of [`crate::reader::reader_files`], an id
+    /// already registered, and either file already in the layer. Layers
+    /// that register no reader are unchanged by this method's existence.
+    pub fn register_reader(
+        &mut self,
+        id: &str,
+        reader: &crate::reader::Reader,
+        language: &str,
+    ) -> Result<crate::reader::ReaderFiles, EmitError> {
+        let files = crate::reader::reader_files(id, reader, language)?;
+        if self.manifest.readers.iter().any(|row| row.id == id) {
+            return Err(EmitError::Reader {
+                id: id.to_owned(),
+                message: "already registered".into(),
+            });
+        }
+        let mut paths = Vec::new();
+        for path in [&files.definition_path, &files.messages_path] {
+            let canonical = self.check_insert(path)?;
+            if self.files.contains_key(&canonical) {
+                return Err(EmitError::Reader {
+                    id: id.to_owned(),
+                    message: format!("{canonical} is already in the layer"),
+                });
+            }
+            paths.push(canonical);
+        }
+        let row = ReaderRegistration {
+            id: id.to_owned(),
+            file: paths[0].clone(),
+        };
+        self.amend(|manifest| manifest.readers.push(row))?;
+        self.files
+            .insert(paths[0].clone(), files.definition.clone().into_bytes());
+        self.files.insert(paths[1].clone(), files.messages.clone());
+        Ok(files)
+    }
+
+    /// What [`ModLayer::write`] checks about `[[readers]]`: each row's file
+    /// is in the layer and the engine's parser accepts it.
+    fn check_readers(&self) -> Result<(), EmitError> {
+        for row in &self.manifest.readers {
+            let bad = |message: String| {
+                Err(EmitError::Reader {
+                    id: row.id.clone(),
+                    message,
+                })
+            };
+            let Some(bytes) = self.files.get(&row.file) else {
+                return bad(format!(
+                    "{} is registered and is not in the layer",
+                    row.file
+                ));
+            };
+            let Ok(text) = std::str::from_utf8(bytes) else {
+                return bad(format!("{} is not UTF-8 text", row.file));
+            };
+            if let Err(error) = ReaderDefinition::parse(text) {
+                return bad(format!("{}: {error}", row.file));
+            }
+        }
+        Ok(())
     }
 
     /// Remove every file whose canonical path `drop` selects (a writer
@@ -594,6 +668,7 @@ impl ModLayer {
             .collect();
         self.check_scripts()?;
         self.check_rows()?;
+        self.check_readers()?;
         if let Some((area, world)) = self.hub {
             crate::city::check_layer(&self.files, &self.manifest.art, area, world)?;
         }

@@ -18,12 +18,18 @@ use vault_vm::extensions::{self, HostCall};
 use vault_vm::stack_check::{self, Table};
 use vault_vm::{ExternalValue, IntProgram, RunOutcome, Value, Vm, VmError, VmHost, WordSet};
 
-/// Parses `bytes` under the Fallout 2 word set and runs the engine's stack
+/// The word set of a converted layer: Fallout 2 with the manifest
+/// scripting words (the layer is scripted).
+pub fn words() -> WordSet {
+    WordSet::FALLOUT2.with_mods(true)
+}
+
+/// Parses `bytes` under the layer's word set and runs the engine's stack
 /// model on it: both must accept it, with no finding.
 pub fn assert_program_ok(name: &str, bytes: &[u8]) -> IntProgram {
-    let program = IntProgram::parse_in(bytes, &WordSet::FALLOUT2, false)
+    let program = IntProgram::parse_in(bytes, &words(), false)
         .unwrap_or_else(|e| panic!("{name}: the loader refuses it: {e}"));
-    let findings = stack_check::check(name, &program, &Table::new(WordSet::FALLOUT2), &[]);
+    let findings = stack_check::check(name, &program, &Table::new(words()), &[]);
     assert!(
         findings.is_empty(),
         "{name}: stack model findings: {}",
@@ -90,6 +96,19 @@ pub struct World {
     pub used: Vec<u32>,
     /// `attack_setup` calls: (attacker, target).
     pub attacks: Vec<(u32, u32)>,
+    /// What each `mod_reader_open` gives, in order (the modal reader's
+    /// result, stubbed); -1 (cannot open) when it runs out.
+    pub reader_results: VecDeque<i32>,
+    /// The reader ids `mod_reader_open` was asked for, with the object.
+    pub readers_opened: Vec<(String, u32)>,
+    /// Global writes each open makes before it closes, in order (a skill
+    /// unlock, an attempt counted), as the engine's reader does.
+    pub reader_effects: VecDeque<Vec<(usize, i32)>>,
+    /// The globals at each open, as the reader saw them (its entry
+    /// conditions read them).
+    pub reader_globals: Vec<Vec<i32>>,
+    /// What `mod_reader_last` gives.
+    pub reader_last: String,
     in_dialogue: bool,
 }
 
@@ -153,7 +172,7 @@ fn int(vm: &mut Vm, value: i32) -> Result<(), VmError> {
 
 impl VmHost for World {
     fn extension(&mut self, opcode: u16, vm: &mut Vm) -> Result<(), VmError> {
-        let call = extensions::decode_in(vm, &WordSet::FALLOUT2, opcode)?;
+        let call = extensions::decode_in(vm, &words(), opcode)?;
         let name = call.spec.name;
         let obj = |i: usize| call.uint(i);
         match name {
@@ -336,6 +355,28 @@ impl VmHost for World {
                 }
                 int(vm, 0)?;
             }
+            "mod_reader_open" => {
+                let id = match call.text(1) {
+                    Some(text) => text.to_vec(),
+                    None => vm
+                        .host_string(call.args[1].value)?
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default(),
+                };
+                let id = String::from_utf8_lossy(&id).into_owned();
+                self.readers_opened.push((id, obj(0)));
+                self.reader_globals.push(self.globals.clone());
+                for (g, v) in self.reader_effects.pop_front().unwrap_or_default() {
+                    self.globals[g] = v;
+                }
+                let result = self.reader_results.pop_front().unwrap_or(-1);
+                int(vm, result)?;
+            }
+            "mod_reader_last" => {
+                let value = vm.intern(self.reader_last.as_bytes())?;
+                vm.value_stack.push(value)?;
+            }
+            "mod_reader_exists" => int(vm, 1)?,
             "critter_heal" | "create_object_sid" => int(vm, 0)?,
             "kill_critter"
             | "destroy_object"

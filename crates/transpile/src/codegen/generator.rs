@@ -97,6 +97,9 @@ pub(crate) struct Ctx<'a> {
     /// ([`crate::ir::SimConfig::units_per_hex_on`], rounded): `GetDistance`
     /// returns hex distances times the spacing of the map it runs on.
     pub units_by_map: BTreeMap<String, i32>,
+    /// The layer's message boxes with buttons as readers
+    /// ([`super::readers::message_book`]), by message.
+    pub message_readers: BTreeMap<SimId, super::readers::MessageReader>,
     /// Actor bases another program's code may activate (`X.Activate`,
     /// `use_obj`): their programs get a `use_p_proc` that runs their
     /// `OnActivate` blocks with that program's object as the action
@@ -177,6 +180,7 @@ impl<'a> Ctx<'a> {
             groups_of_child,
             units_per_hex: crate::packages::UNITS_PER_HEX,
             units_by_map: BTreeMap::new(),
+            message_readers: BTreeMap::new(),
             activated,
         }
     }
@@ -327,6 +331,8 @@ pub(crate) struct Gen<'c, 'a> {
     pub pending_floats: BTreeSet<usize>,
     /// The critter program runs `SayToDone` blocks after a floated line.
     pub say_done_live: bool,
+    /// The program's readers and their message file, when it has any.
+    pub book: Option<super::readers::ReaderBook>,
 }
 
 impl<'c, 'a> Gen<'c, 'a> {
@@ -350,6 +356,7 @@ impl<'c, 'a> Gen<'c, 'a> {
             polls: Vec::new(),
             pending_floats: BTreeSet::new(),
             say_done_live: false,
+            book: None,
         }
     }
 

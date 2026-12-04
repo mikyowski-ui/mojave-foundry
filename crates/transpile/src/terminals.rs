@@ -38,6 +38,21 @@ use crate::ir::{
 /// master: of 386 terminals the 231 with this bit all have difficulty 0.
 pub const UNLOCKED: u8 = 0x02;
 
+/// Whether a reader entry under `cond` needs a visibility global: any
+/// condition but one that is always true or always false.
+pub fn needs_visibility(cond: &crate::ir::Cond) -> bool {
+    !matches!(
+        cond,
+        crate::ir::Cond::True | crate::ir::Cond::False | crate::ir::Cond::Fallback { .. }
+    )
+}
+
+/// The sub-index of a terminal's [`SimId`] that keys its reader's failed
+/// attempts global.
+pub const TERMINAL_ATTEMPTS: u32 = 1;
+/// The sub-index that keys its reader's unlocked global.
+pub const TERMINAL_UNLOCKED: u32 = 2;
+
 /// The Science skill a terminal difficulty (0 to 4) needs; `None` for 5,
 /// password only.
 pub fn hack_skill(difficulty: u8) -> Option<u8> {
@@ -178,6 +193,53 @@ fn terminal_programs(pass: &mut Pass<'_>) {
                 )
                 .owned_by(&id),
             );
+        }
+        // An item shown under a condition: a global the program sets from
+        // the condition before it opens the reader, which shows the entry
+        // while the global is 1 (the reader's only test is a global's
+        // value). Keyed by the item's own id.
+        let editor = pass
+            .source
+            .terminals
+            .get(&base)
+            .and_then(|t| t.editor_id.clone())
+            .unwrap_or_else(|| base.as_str().to_owned());
+        for menu in &menus {
+            let Some(terminal) = pass.module.terminals.get(menu) else {
+                continue;
+            };
+            let conditioned: Vec<SimId> = terminal
+                .items
+                .iter()
+                .filter(|item| needs_visibility(&item.condition))
+                .map(|item| item.id.clone())
+                .collect();
+            for item in conditioned {
+                pass.module.globals.entry(item.clone()).or_insert(Global {
+                    name: global_name(&format!("{editor}_ITEM{}", item.sub)),
+                    id: item,
+                    purpose: GlobalPurpose::OnceFlag,
+                    ty: VarTy::Int,
+                    initial: 0,
+                });
+            }
+        }
+        if hack.is_some() {
+            // The reader's lock state (SPEC-024a Revision 7): failed
+            // attempts and the unlock, per terminal base.
+            for (sub, what) in [
+                (TERMINAL_ATTEMPTS, "ATTEMPTS"),
+                (TERMINAL_UNLOCKED, "UNLOCKED"),
+            ] {
+                let gid = id.with_sub(sub);
+                pass.module.globals.entry(gid.clone()).or_insert(Global {
+                    id: gid,
+                    purpose: GlobalPurpose::OnceFlag,
+                    name: global_name(&format!("{editor}_{what}")),
+                    ty: VarTy::Int,
+                    initial: 0,
+                });
+            }
         }
         pass.module.terminal_programs.insert(
             id.clone(),
@@ -405,6 +467,53 @@ fn messages(pass: &mut Pass<'_>) {
                 pass.texts.intern(&id, TextRole::MessageBox, label),
                 condition,
             ));
+        }
+        for (i, (_, condition)) in buttons.iter().enumerate() {
+            if needs_visibility(condition) {
+                let gid = id.with_sub(i as u32 + 1);
+                pass.module.globals.entry(gid.clone()).or_insert(Global {
+                    id: gid,
+                    purpose: GlobalPurpose::OnceFlag,
+                    name: global_name(&format!("{editor_id}_BUTTON{}", i + 1)),
+                    ty: VarTy::Int,
+                    initial: 0,
+                });
+            }
+        }
+        if !message.buttons.is_empty() {
+            // The pressed button (GetButtonPressed): -1 until a button is
+            // taken, then the index, read once by the caller that showed
+            // the message (BUTTON_OWNER).
+            pass.module
+                .globals
+                .entry(SimId::button())
+                .or_insert(Global {
+                    id: SimId::button(),
+                    purpose: GlobalPurpose::Actor,
+                    name: "BUTTON".to_owned(),
+                    ty: VarTy::Int,
+                    initial: -1,
+                });
+            pass.module
+                .globals
+                .entry(SimId::button_pending())
+                .or_insert(Global {
+                    id: SimId::button_pending(),
+                    purpose: GlobalPurpose::Actor,
+                    name: "BUTTON_PENDING".to_owned(),
+                    ty: VarTy::Int,
+                    initial: 0,
+                });
+            pass.module
+                .globals
+                .entry(SimId::button_owner())
+                .or_insert(Global {
+                    id: SimId::button_owner(),
+                    purpose: GlobalPurpose::Actor,
+                    name: "BUTTON_OWNER".to_owned(),
+                    ty: VarTy::Int,
+                    initial: 0,
+                });
         }
         pass.module.messages.insert(
             id.clone(),

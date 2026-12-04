@@ -23,7 +23,8 @@ centred).
 
 Every step is real input unless marked NOT A CLICK:
 
-  {"do": "new_game"}                    the keys above
+  {"do": "new_game"[, "premade": N]}   the keys above; N presses of Right
+        on the selection screen before T take the N-th next premade
   {"do": "wait", "wait": N}             N ticks of 16 ms
   {"do": "on_map", "map": STEM, "hex": H[, "elevation": E]}
         no input: the harness's map and camera (after a load that centres
@@ -215,11 +216,15 @@ class Run:
         label = f"{n + 1:2d} {step.get('name', kind)}"
         s = self.s
         if kind == "new_game":
-            for k in ("Space", "Space", "KeyN", "KeyT", "Space"):
+            # "premade": N presses Right on the selection screen first (the
+            # engine's premades in order: combat, stealth, diplomat).
+            nexts = ["ArrowRight"] * int(step.get("premade", 0))
+            keys = ["Space", "Space", "KeyN", *nexts, "KeyT", "Space"]
+            for k in keys:
                 s.ticks(100)
                 s.key(k)
                 s.ticks(1)
-            self.notes.append(f"{label}: keys Space, Space, N, T, Space")
+            self.notes.append(f"{label}: keys {', '.join(k.removeprefix('Key') for k in keys)}")
         elif kind == "wait":
             self.notes.append(f"{label}: wait")
         elif kind == "on_map":
@@ -454,7 +459,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     env = I.gate_env()
     f2 = os.environ.get("F2_DIR") or env.get("F2_DIR")
-    engine = os.path.join(ROOT, opt.get("engine") or "target/engine-wave2b1/target/release/vault-platform")
+    engine = os.path.join(ROOT, opt.get("engine") or "target/engine-wave2b2/target/release/vault-platform")
     converter = os.path.join(ROOT, opt.get("converter") or "target/release/mojave-convert")
     mod = os.path.join(layer, "mods", "mojave")
     start = os.path.join(layer, "mods", "play-start")

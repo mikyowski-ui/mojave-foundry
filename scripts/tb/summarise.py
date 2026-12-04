@@ -2,7 +2,7 @@
 """Writes <root>/summary.md of the Target B comparison.
 
     python3 -I scripts/tb/summarise.py --root out/target-b \
-        --engine target/engine-wave2a/target/release/vault-platform [--f2 DIR]
+        --engine target/engine-wave2b2/target/release/vault-platform [--f2 DIR]
 
 For each variant directory found under --root (in variants.conf order) it
 reads only what is there and says so when a part is missing:
@@ -39,7 +39,7 @@ import v2 as tbv2  # noqa: E402
 
 PLAY_FLAGS = "--viewport unlocked_widescreen --zoom 0.75 --camera-follow smooth"
 SECTION_WORDS = ("backdrop", "chunk", "district", "target b")
-DEFAULT_ENGINE = "target/engine-wave2a/target/release/vault-platform"
+DEFAULT_ENGINE = "target/engine-wave2b2/target/release/vault-platform"
 
 
 def load(name, filename, folder):

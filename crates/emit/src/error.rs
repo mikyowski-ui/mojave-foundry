@@ -63,6 +63,9 @@ pub enum EmitError {
     /// A mod manifest that cannot be written or registered.
     #[error("mod manifest: {0}")]
     Manifest(String),
+    /// A document or terminal reader that cannot be written (`reader`).
+    #[error("reader {id:?}: {message}")]
+    Reader { id: String, message: String },
     /// A VFS path that the engine would not accept.
     #[error("path {path:?}: {message}")]
     Path { path: String, message: String },

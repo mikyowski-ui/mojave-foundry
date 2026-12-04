@@ -294,7 +294,7 @@ fn locals_in_source(source: &str) -> Result<Vec<(String, i32)>, String> {
                 stack.push(operand.and_then(|v| v.parse().ok()));
                 continue;
             }
-            "push.f" | "push.a" | "push.p" | "push.n" | "r_to_v" => (0, 1),
+            "push.f" | "push.a" | "push.p" | "push.n" | "push.s" | "r_to_v" => (0, 1),
             "pop" | "jmp" | "v_to_r" | "export_var" | "critical_off" => (1, 0),
             "bz" | "call" | "store_local" | "store_global" | "store_external" => {
                 (2, usize::from(word == "call"))
@@ -319,6 +319,7 @@ fn locals_in_source(source: &str) -> Result<Vec<(String, i32)>, String> {
             other => {
                 let host = ALL
                     .iter()
+                    .chain(transpile::codegen::words::MOD)
                     .find(|w| w.name == other)
                     .ok_or_else(|| format!("{procedure}: word {other} not in the model"))?;
                 (usize::from(host.args), usize::from(host.push))

@@ -50,7 +50,7 @@ pub struct LowerFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptRows {
     /// `[[scripts]]` rows of the layer's manifest (gap S closed at engine
-    /// `92c24dc`): no `scripts.lst` ships, and each program's row is
+    /// `92c24dc`, kept at `c35b55c`): no `scripts.lst` ships, and each program's row is
     /// registered with its file and local count
     /// ([`LoweredPlan::script_rows`]). The rows start at
     /// [`crate::numbering::script_block`] of `key` (a stable name of the
@@ -69,6 +69,39 @@ impl Default for ScriptRows {
     fn default() -> Self {
         Self::Manifest { key: None }
     }
+}
+
+/// What a reader was made for (for the report).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReaderWhat {
+    /// A terminal record (the terminal or a sub-terminal).
+    Terminal,
+    /// A terminal item's text or note, shown after the item ran.
+    ItemText,
+    /// A message box with buttons.
+    MessageBox,
+    /// A note item, opened from the world or the inventory.
+    Note,
+}
+
+/// One reader the layer registers (`[[readers]]`, SPEC-024a Revision 7):
+/// its id and its typed description, which the `sim` stage hands to
+/// `emit::ModLayer::register_reader` (that writes the definition, the
+/// message file and the manifest row). The description keeps the writer's
+/// limits (module notes of `codegen::readers`), so registering it does not
+/// fail on real data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReaderSpec {
+    /// `[a-z0-9_-]`, 1 to 32 bytes: made from the program's script row (or
+    /// the layer's script block for a message box), so it is unique across
+    /// stacked converted layers.
+    pub id: String,
+    /// The source form it was made for.
+    pub owner: String,
+    /// What it was made for.
+    pub what: ReaderWhat,
+    /// The reader.
+    pub reader: emit::Reader,
 }
 
 /// A leveled item list as the lowering resolved it.
@@ -229,6 +262,11 @@ pub struct LoweredPlan {
     /// How each leveled item list an item call names was resolved
     /// ([`crate::items::resolve_leveled`]), by list.
     pub leveled: Vec<LeveledPlan>,
+    /// The readers the layer registers (`[[readers]]`, SPEC-024a Revision
+    /// 7): terminals, message boxes with buttons, notes; sorted by id.
+    pub readers: Vec<ReaderSpec>,
+    /// What the readers could not express, for the report: (owner, what).
+    pub reader_notes: Vec<(String, String)>,
     /// The report's counts (spec 10.5).
     pub counts: Counts,
     /// The report's summary line.

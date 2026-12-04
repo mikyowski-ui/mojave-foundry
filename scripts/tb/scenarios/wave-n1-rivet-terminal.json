@@ -1,0 +1,76 @@
+{
+ "layer": "out/wave-n1/rivet-city-hub",
+ "map": "upperdk",
+ "preset": "enhanced",
+ "enhanced": {
+  "viewport_mode": "fixed_640x480",
+  "default_zoom": 1.0,
+  "smooth_camera": false,
+  "roof_peek": "vanilla",
+  "ui_scale": null,
+  "camera_follow": "step"
+ },
+ "steps": [
+  {
+   "name": "new game on the Upper Deck",
+   "do": "new_game",
+   "wait": 300
+  },
+  {
+   "do": "on_map",
+   "map": "upperdk",
+   "hex": "start",
+   "elevation": 1,
+   "wait": 0
+  },
+  {
+   "name": "beside terminal 053d07 (camera)",
+   "do": "teleport",
+   "near": "fallout3.esm:053d07",
+   "elevation": 1,
+   "wait": 30
+  },
+  {
+   "name": "use the terminal",
+   "do": "talk",
+   "target": "fallout3.esm:053d07",
+   "wait": 120,
+   "frame": "r01-terminal"
+  },
+  {
+   "name": "[1]",
+   "do": "key",
+   "key": "Digit1",
+   "wait": 60,
+   "frame": "r02-after-1"
+  },
+  {
+   "name": "[1] again",
+   "do": "key",
+   "key": "Digit1",
+   "wait": 60,
+   "frame": "r03-after-1-1"
+  },
+  {
+   "name": "Esc",
+   "do": "key",
+   "key": "Escape",
+   "wait": 60,
+   "frame": "r04-back"
+  },
+  {
+   "name": "Esc",
+   "do": "key",
+   "key": "Escape",
+   "wait": 60,
+   "frame": "r05-back"
+  },
+  {
+   "name": "Esc",
+   "do": "key",
+   "key": "Escape",
+   "wait": 60,
+   "frame": "r06-closed"
+  }
+ ]
+}

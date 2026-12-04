@@ -286,6 +286,26 @@ impl SimId {
         Self::new(SimKind::Global, FormKey::converter(), 1)
     }
 
+    /// The pressed message box button (`GetButtonPressed`): -1 until a
+    /// button is taken.
+    pub fn button() -> Self {
+        Self::new(SimKind::Global, FormKey::converter(), 2)
+    }
+
+    /// The message box waiting to be shown (its reader's ordinal plus 1),
+    /// when it could not open at once (a dialogue was open); 0 for none.
+    pub fn button_pending() -> Self {
+        Self::new(SimKind::Global, FormKey::converter(), 3)
+    }
+
+    /// Who showed the message box whose button [`SimId::button`] holds
+    /// (the caller's program and, for an object program, its object's
+    /// tile): `GetButtonPressed` gives the button only to that caller, as
+    /// the source engine gives each script its own message box's button.
+    pub fn button_owner() -> Self {
+        Self::new(SimKind::Global, FormKey::converter(), 4)
+    }
+
     /// The same kind and form with another sub-index.
     #[must_use]
     pub fn with_sub(&self, sub: u32) -> Self {

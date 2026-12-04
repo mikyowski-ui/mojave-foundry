@@ -47,11 +47,12 @@ fn check_programs(layer: &BTreeMap<String, Vec<u8>>) -> (usize, Vec<String>) {
             continue;
         }
         count += 1;
-        match IntProgram::parse_in(bytes, &WordSet::FALLOUT2, false) {
+        // The layer is scripted: the manifest words (the readers') load.
+        let words = WordSet::FALLOUT2.with_mods(true);
+        match IntProgram::parse_in(bytes, &words, false) {
             Err(e) => failures.push(format!("{path}: refused: {e}")),
             Ok(program) => {
-                let findings =
-                    stack_check::check(path, &program, &Table::new(WordSet::FALLOUT2), &[]);
+                let findings = stack_check::check(path, &program, &Table::new(words.clone()), &[]);
                 if !findings.is_empty() {
                     failures.push(format!("{path}: {}", stack_check::summary(&findings)));
                 }
@@ -267,6 +268,21 @@ fn all_with_sim_writes_a_layer_the_engine_loads_and_reruns_change_nothing() {
         dialogues > 0,
         "the clerk's dialogue resolves through its row"
     );
+
+    // The store terminal is a reader: its `[[readers]]` row, its definition
+    // (the engine's parser reads it) and its message file are in the layer.
+    let mut terminals = 0;
+    for row in &manifest_now.readers {
+        let definition =
+            String::from_utf8(layer[&row.file].clone()).expect("a reader definition is text");
+        let parsed = vault_formats::reader::ReaderDefinition::parse(&definition)
+            .unwrap_or_else(|e| panic!("{}: {e}", row.file));
+        let messages = format!("text/english/game/{}", parsed.messages);
+        vault_formats::msg::MsgCatalog::parse_strict(&layer[&messages])
+            .unwrap_or_else(|e| panic!("{messages}: {e}"));
+        terminals += usize::from(parsed.kind == vault_formats::reader::ReaderKind::Terminal);
+    }
+    assert!(terminals > 0, "the store terminal's reader");
     GamFile::parse(&layer["data/vault13.gam"], GamSection::Campaign).expect("gam");
     let quests =
         lines::quests(&layer["data/quests.txt"], &mut Diagnostics::default()).expect("quests.txt");

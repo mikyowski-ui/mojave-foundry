@@ -5,8 +5,10 @@
 //! the last argument is the first popped. A test compares every row with
 //! the engine's own table (`tests/codegen_words.rs`).
 //!
-//! Only plain Fallout 2 words: no sfall word, no manifest scripting word
-//! (owner decision 6).
+//! Plain Fallout 2 words ([`ALL`]): no sfall word (owner decision 6). The
+//! only manifest scripting words are the reader words of SPEC-024a
+//! Revision 7 ([`MOD`]): a converted layer is scripted (it registers a
+//! global script, hooks and readers), so they load.
 
 /// One host word: the assembler mnemonic, the operand count, whether it
 /// pushes a result.
@@ -223,3 +225,19 @@ pub const ALL: &[HostWord] = &[
     GET_MONTH,
     GET_DAY,
 ];
+
+/// `mod_reader_open(id, object)`: opens reader `id` on `object` as a modal
+/// screen; the program waits and gets the reader's result (SPEC-024a
+/// Revision 7 section 2.6.5): a terminal's closing entry's `result`, 0 for
+/// Esc and `close`, -2 for a lockout; a document's 1, 0 or 2; -1 at once
+/// when it cannot open (no such reader, a hook member or session setup,
+/// another modal screen open: a reader, a message box or a game dialogue).
+pub const MOD_READER_OPEN: HostWord = w("mod_reader_open", 2, true);
+/// `mod_reader_last()`: the id of the last entry acted on in the most
+/// recent reader to close, or `""`.
+pub const MOD_READER_LAST: HostWord = w("mod_reader_last", 0, true);
+/// `mod_reader_exists(id)`: 1 when an enabled layer registers reader `id`.
+pub const MOD_READER_EXISTS: HostWord = w("mod_reader_exists", 1, true);
+
+/// The manifest scripting words code generation emits.
+pub const MOD: &[HostWord] = &[MOD_READER_OPEN, MOD_READER_LAST, MOD_READER_EXISTS];

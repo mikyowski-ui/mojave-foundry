@@ -43,7 +43,7 @@ import abconf  # noqa: E402
 ROOT = tbconf.ROOT
 V2_CONF = os.path.join(HERE, "variants-v2.conf")
 SCENARIOS = os.path.join(HERE, "scenarios")
-DEFAULT_ENGINE = "target/engine-wave2b1/target/release/vault-platform"
+DEFAULT_ENGINE = "target/engine-wave2b2/target/release/vault-platform"
 COLUMNS = ("before", "after")
 
 

@@ -1967,6 +1967,7 @@ own file is read and ours appended):
 | Path | Content | Base copy |
 |---|---|---|
 | `scripts/*.int` | every program | no |
+| `data/readers/<id>.toml`, `text/english/game/rdr_<id>.msg`, `vault-mod.toml` `[[readers]]` | one reader per terminal record, terminal item text, message box with buttons and note (11.9; `emit::reader`, 11.7) | no |
 | `vault-mod.toml` `[[scripts]]` | one row per program (`file`, `index`, `local_vars`; its dialogue list is index + 1) in a block of the layer's own: `transpile::numbering::script_block` (2026-12-02, gap S closed; no `scripts/scripts.lst` ships, the base one is read only to count its rows) | no |
 | `text/english/dialog/<stem>.msg` | one per speaker, terminal and message-box program | no |
 | `data/vault13.gam` | base globals, then ours (`MF_<KIND>_<NAME> := <value>;`) | yes |
@@ -2052,7 +2053,7 @@ provides locally until the engine brief lands.
 | Interface | Gap | Effect on the interface |
 |---|---|---|
 | `emit::int` and every `scripts/*.int` | A (INT assembler in `vault-vm`) | local adapter in `emit`; the assembler source text is the stable interface |
-| `Terminal`, `MenuItem`, `Note` | T (terminal and document reader) | lowered to no-head dialogue and holodisks; the IR is the modal's model, so only `terminals::lower` changes |
+| `Terminal`, `MenuItem`, `Note`, message boxes with buttons | T (terminal and document reader) | **closed 2026-12-03** (pin `c35b55c`): lowered to `[[readers]]` (11.9); notes are also holodisks |
 | `[[scripts]]` rows, `text/english/dialog/<stem>.msg` | S (dialogue files for `[[scripts]]` rows) | **closed 2026-12-02**: the engine reads a `[[scripts]]` row's dialogue list (index + 1); the layer registers its rows there and ships no `scripts.lst` (decision 7 superseded) |
 | `MoveTo` into another map; the map number and hex of the placement index | M (load a map at a hex, elevation and facing) | global plus `override_map_start` on entry |
 | `Package`, `Location`, presence copies, `RefEntry::mobile` | P (a critter leaving a map) | copies sharing the actor's globals (decision 5) |
@@ -2085,13 +2086,22 @@ pub enum Game { Fallout1, Fallout2 }                           // host words 0x8
 pub struct Words { pub game: Game, pub mods: bool, pub enhanced: bool }
 impl Words {
     pub const FALLOUT1: Self;  pub const FALLOUT2: Self;       // mods and enhanced off
-    pub const fn with_mods(self, mods: bool) -> Self;          // the manifest scripting words 0x8300..=0x8309
+    pub const fn with_mods(self, mods: bool) -> Self;          // the manifest scripting words 0x8300..=0x830A and 0x8320..=0x8322
     pub const fn with_enhanced(self, enhanced: bool) -> Self;  // the enhanced range 0x8200..=0x82FF
     pub fn accepts(&self, word: u16) -> bool;                  // as the loader's WordSet does
     pub fn word_named(&self, name: &str) -> Option<u16>;
     pub fn name_of(&self, word: u16) -> Option<&'static str>;
 }
 ```
+
+**Manifest scripting words** (`emit::int::words`, SPEC-024a section 7.1,
+with mods on): the runs `0x8300..=0x830A` and `0x8320..=0x8322`
+(`MOD_RUNS`); a word in the gaps between them is refused, as the engine's
+loader refuses it. Added at the pin `c35b55c` (2026-12-02):
+`0x830A mod_art_fid` (category I, row I -> I; Revision 5),
+`0x8320 mod_reader_open` (object O, id S -> I; the program waits until the
+reader closes), `0x8321 mod_reader_last` (none -> S: the id of the entry
+last acted on), `0x8322 mod_reader_exists` (id S -> I; Revision 7).
 
 `assemble` is deterministic (the bytes depend on the source text and the word
 set alone), never panics, and names the source line of a refusal; a word outside
@@ -2192,6 +2202,63 @@ pub fn add_hook(&mut self, point: &str, file: &str, procedure: &str) -> Result<(
 - `add_hook`: `procedure` of `scripts/<file>` on the engine hook `point`
   (`[[hooks]]`, a public hook name such as `HOOK_CALCAPCOST`).
 
+**Readers** (`emit::reader`, `ModLayer::register_reader`; SPEC-024a
+section 2.6 at the pin, 2026-12-02). A `Reader` is a typed description in
+text (`Document` or `Terminal`), not in message ids:
+
+```rust
+pub fn register_reader(&mut self, id: &str, reader: &emit::reader::Reader, language: &str)
+    -> Result<emit::reader::ReaderFiles, EmitError>;
+pub fn reader_files(id: &str, reader: &Reader, language: &str) -> Result<ReaderFiles, EmitError>;
+```
+
+- **Files**: reader `id` writes its definition `data/readers/<id>.toml`
+  (`definition_path`, the manifest row's `file`) and its message file
+  `text/<language>/game/rdr_<id>.msg` (`messages_path`, named by the
+  definition's `messages`), and adds the `[[readers]]` row (`id`, `file`). A
+  `[[readers]]` row makes the layer scripted. The engine's own parser
+  (`vault_formats::reader::ReaderDefinition::parse`) reads the definition
+  back before anything is stored, and again at `write` (`check_readers`:
+  each row's file is in the layer, UTF-8 and parses). Refused, with the layer
+  unchanged: every refusal below, an id already registered, a file already
+  in the layer.
+- **Message ids** from `FIRST_MESSAGE_ID` (100), each text the next id: a
+  document's title, then its body (one id per block, then `**END-DISK**`); a
+  terminal's header lines, footer, password, locked text and lockout text
+  (each only when present), then every entry's line in file order, then
+  every `Page` entry's body. A terminal's menus are a tree flattened depth
+  first (an entry, its sub-menu's entries, its next sibling); the engine
+  numbers a menu's entries in file order among that menu's entries.
+- **Entries** (`ReaderEntry`): id `[a-z0-9_-]`, 1 to 32 bytes, unique in the
+  terminal (what `mod_reader_last` gives); line text 1 to 60 bytes
+  (`ENTRY_TEXT_BYTES`: the 64-column grid less the `[n] ` prefix); at most 9
+  entries in a menu (`MAX_MENU_ENTRIES`), recursively; a condition only of
+  the form "campaign global `gvar` at least `min`" (`EntryCondition`);
+  actions `Menu` (a sub-menu), `Page` (blocks shown below the header),
+  `SetGvar` (the reader stays open), `Unlock { result }` (unlocks the object
+  it was opened on, then closes), `Result(n)` (closes with n, what
+  `mod_reader_open` gives) and `Close` (closes with 0).
+- **Terminals** (`Terminal`, style `terminal` by default): 0 to 12 header
+  paragraphs wrapping to at most 12 rows (`MAX_HEADER_ROWS`, at 64 columns,
+  `COLUMNS`); a footer of at most 64 bytes; an optional skill lock (skill
+  index 0 to 17 in the Fallout 2 order, 12 Science, and a modifier added to
+  the player's effective skill), passed before an optional password (1 to
+  16 printable ASCII bytes, compared without case); attempts 1 to 99
+  (default 3) counted in `attempts_gvar`, required with a lock or a
+  password; `unlocked_gvar` set to 1 once the gates are passed; the locked
+  and lockout texts must fit in the rows left below the header.
+- **Documents** (`Document`, style `paper` by default): a title of at most
+  64 bytes on the first row of every page, at most 499 body blocks
+  (`CONTENT_IDS` 500 less the closing marker), each a `Paragraph` (wraps at
+  the last space within 65 bytes, else cut at 64), a `Blank` row
+  (`**END-PAR**`) or a `PageBreak` (`**END-PAGE**`; 20 body rows to a page);
+  an optional `copy_gvar` that "take a copy", offered on the last page,
+  sets to 1.
+- **Text** is bytes of the game's single-byte encoding. Refused: a control
+  byte (below 0x20, or 0x7F), `}`, more than a message field's bytes, an
+  empty paragraph, a paragraph that is exactly an engine marker, and any
+  line the engine would cut on screen (so nothing is lost silently).
+
 **Write-time checks** (`ModLayer::write`, through `check_scripts`; a layer with
 a violation is not written): every registered file (`[[scripts]]`,
 `[[global_scripts]]`, `[[hooks]]`) is in the layer as `scripts/<file>`; no
@@ -2202,11 +2269,224 @@ every hook's program is readable by `emit::int::procedure_names` and holds the
 named procedure (compared without case). `write` replaces a previous output
 directory and gives byte-identical folders for identical layers.
 
+### 11.8 The storyline audit (`mojave-convert audit-story`, 2026-12-03)
+
+`mojave-convert audit-story --fo3|--fnv|--game-dir <dir> [--game fo3|fnv]
+--out <dir> [--jobs N]` (`mojave_convert::audit_story`) reads the game's
+master plugin whole, once (`audit_story::load`): every quest, script,
+dialogue topic and INFO, terminal, note, message, global, faction, NPC,
+creature, cell, worldspace and placed reference. It needs no Fallout 2
+install, is read-only on the install, and writes
+`<out>/storyline-audit.md` and `storyline-audit.json`. They hold no path,
+time or host name and are byte-identical across runs and `--jobs` values.
+
+**What is classified** (`audit_story::analyze`, `transpile::audit`):
+- every call of every script: each SCPT record and each embedded result
+  script (quest stages, dialogue INFOs, terminal items, package events),
+  compiled by the transpiler's own front end (lexer, parser, name
+  resolution against every editor id);
+- every condition term (CTDA) of quests, stage entries, objective targets,
+  INFOs, terminal items, packages and message buttons, each lowered alone
+  by the condition lowering (`cond::lower`).
+
+No list of functions is kept by hand: the front end's signature table
+(`obscript::functions`) and condition table (`cond::functions`) decide.
+Statements that do not parse and bare names that resolve to nothing are not
+counted as calls; the report gives their totals.
+
+**The five classes** (`transpile::audit::Class`):
+
+| Class | Meaning |
+|---|---|
+| `supported` | Lowered to real Fallout 2 words with no facts beyond the module (no placement index, no PIDs, no map cells), or folded by the front end into a plain expression; for a condition, also a variable read. |
+| `supported_given_facts` | Lowered to real words only when a built layer's map facts are given (placed references with slots and object ids, PIDs, the cells each map stands for); without them the call reads a constant or emits nothing. |
+| `fallback` | Lowered to a constant or a notice with a recorded reason, even with every fact given; for a condition, a term the condition table takes with a fixed value, or whose parameter or run-on target the lowering cannot name. |
+| `dropped` | The statement is removed (counted as dropped, or nothing emitted), even with every fact given; also every call in a block type the lowering does not run (`MenuMode`, `OnAdd`, the effect blocks, ...). |
+| `unknown` | The front end has no entry: a function not in the signature table, a call whose reference does not resolve, or a condition function index with no row in the condition table. |
+
+`fallback`, `dropped` and `unknown` are the **blockers**.
+
+**The probe** (the real lowerer, by capability).
+1. A kept call's arguments are mapped to stand-ins of the same record type
+   in a small synthetic module: a quest with stages, objectives and
+   variables and a quest script; an actor with an object script; a dialogue
+   topic, a terminal, a note, a message, a global, items, a leveled list, a
+   door, a container, a cell and its worldspace; and a placed reference of
+   each.
+2. The call is placed as at its call site: as a statement or as a value, in
+   the actor's object script, or for quest and stage scripts in the quest
+   script.
+3. The module is lowered by `transpile::lower_layer` twice: with
+   `LowerFacts::default()` (no facts, as a whole-game lowering without built
+   maps runs) and with every fact the stand-ins have.
+4. The lowering's counts (compiled, folded, dropped, fallback) and asm,
+   against the same module without the call, give each outcome:
+   - any new fallback → `fallback`;
+   - else any new drop → `dropped`;
+   - else compiled or folded, or changed code → `supported`;
+   - else a value read as a constant → `fallback`, a statement that emits
+     nothing → `dropped`.
+
+   The reason is the report line that grew most.
+5. Supported without facts → `supported`; supported only with facts →
+   `supported_given_facts` ("without map facts: <reason>"); else the
+   with-facts outcome. A lowering error → `unknown`.
+
+Probes are cached by their mapped form, so a whole game lowers a few
+thousand small modules (FO3 2,577, FNV 3,449).
+
+A condition term:
+- with no row in the condition table → `unknown`;
+- with a comparison code outside 0 to 5 → `fallback`;
+- that the table lowers with a fixed value (or whose run-on target or
+  parameter names nothing usable) → `fallback`;
+- one that lowers to a function call is probed like a script call;
+- else `supported` (a variable read).
+
+**A quest's scope:** its quest script, its stage result scripts, the INFOs
+whose QSTI names it (their result scripts and conditions), and its own,
+stage-entry and objective-target conditions. Its references are the forms
+its code and conditions name, its objective targets and its INFOs'
+speakers.
+
+**`audit_story::world`** adds:
+- **creature skeletons**: per skeleton, the creatures, those via template
+  lists, placements, and placements via leveled lists;
+- **worldspaces**: grid cells, cells with references, persistent references,
+  map markers;
+- **interior clusters**: interior cells joined by teleport doors, each hung
+  off the map marker nearest its doors to a worldspace;
+- **engine-limit totals**: maps at one per used exterior cell and per
+  interior, script records and embedded scripts by kind, the globals the
+  lowering would create, dialogue, items, actors, placed references,
+  terminals, notes, messages.
+
+**Results** (2026-12-03, final converter):
+
+| | Fallout 3 | New Vegas |
+|---|---|---|
+| Quests | 192 | 436 |
+| Script calls | 22,405 | 45,535 |
+| Script calls by class (supported / given facts / fallback / dropped / unknown) | 42.7 / 16.8 / 21.1 / 11.7 / 7.6 % | 43.6 / 11.3 / 19.6 / 14.1 / 11.5 % |
+| Condition terms | 49,429 | 64,821 |
+| Condition terms by class | 81.2 / 12.1 / 4.9 / 0.0 / 1.8 % | 86.7 / 3.9 / 2.4 / 0.0 / 7.0 % |
+
+### 11.9 Readers: terminals, message boxes and notes (2026-12-03)
+
+The transpiler lowers terminals, message boxes with buttons and notes to the
+engine's data-driven readers (SPEC-024a Revision 7, `[[readers]]`;
+`transpile::codegen::readers`, `terminals`). Each reader is an
+`emit::Reader` in the plan (`lowered::ReaderSpec`, with what it is:
+terminal, item text, message box, note); the `sim` stage registers each
+(`ModLayer::register_reader`, 11.7). `sim-report.md` has a `## Readers`
+section: the counts by kind and every text the readers shortened.
+`TRANSPILER_REVISION` is `fix5` (fix4 added the readers; fix5 the button owner). **Gap T is closed**: terminals are no
+longer no-head dialogues, and notes are no longer only holodisks.
+
+**Engine semantics relied on.** `mod_reader_open(id, object)` is modal: the
+program waits, the world does not advance, and the word gives the reader's
+result when it closes:
+- a terminal gives its closing entry's `result`: 0 for Esc and `close`, -2
+  for a lockout;
+- a document gives 1 when closed on its last page, 0 earlier, and 2 for
+  "take a copy", which sets `copy_gvar` to 1;
+- it gives -1 at once when it cannot open: no layer registers the id, the
+  caller is a hook member or session setup, or another modal screen is open
+  (a reader, a message box or a dialogue).
+
+**Reader ids:**
+- a program's reader: `r<script row>-<what>`;
+- a message box: `m<first script row>-<k>`, one per message box with
+  buttons, layer-wide;
+- entry ids within a reader: `i<n>` (an item), `b<n>` (a button), `more<n>`
+  (a "More" sub-menu), `d<code>` (an item text's document).
+
+**Terminals.**
+- **One reader per terminal record** of a terminal program: the terminal,
+  then each sub-terminal it reaches.
+- **Items:**
+  - An item whose only effect is text is a `page` entry.
+  - An item with a result script, a note to add or a sub-terminal is a
+    `result` entry with a code of its own. The program runs the item's
+    script, adds the note, shows its text as a document reader, then opens
+    the sub-terminal's reader, or the same one again.
+  - Esc goes back from a sub-terminal and closes from the top.
+- **Visibility globals.** An item shown under a condition (any condition but
+  true, false or a fallback, `terminals::needs_visibility`) gets one, a
+  once-flag named `<terminal editor id>_ITEM<n>` and keyed by the item's
+  own id. The program sets it from the lowered condition just before it
+  opens the reader, and the entry shows while it is 1 (`gvar >= 1`, the only
+  condition a reader takes). So every condition is exact when the reader
+  opens. An item false at build time is left out.
+- **More than 9 entries:** the ninth is a "More" sub-menu (label 33) holding
+  the rest, recursively.
+- **Locks.** A locked terminal has a Science skill lock (skill 12):
+  - its modifier is 100 minus the required skill (difficulty × 25; owner
+    decision 3: at the required skill the check passes);
+  - 4 attempts (`HACK_ATTEMPTS`);
+  - the attempts and unlocked globals are keyed by the terminal's id (sub 1
+    and 2);
+  - the locked and locked-out texts are labels 34 and 35;
+  - holding the password note unlocks it before it opens;
+  - a password-only terminal (difficulty 5) opens only with the note (label
+    34 as the notice otherwise); the reader's typed password is not used;
+  - the hack's XP is given when the unlocked global turns on during a visit.
+
+**Message boxes with buttons.**
+- **The reader:** one per message, a paper-style menu with the title and
+  text as its header and one `result` entry per button (result = button
+  index + 1). A conditioned button gets a visibility global
+  `<message editor id>_BUTTON<n>`, as an item does.
+- **Too tall:** a text too tall for the header keeps what fits, and a first
+  entry "Full text" (label 36) shows it whole as a page.
+- **The GetButtonPressed model:**
+  - `ShowMessage` opens the reader and stores the pressed button in the
+    converter global `button` (`SimId::button()`): result r > 0 gives
+    r - 1, and Esc counts as the last button.
+  - `ShowMessage` also stores the caller in `button_owner`
+    (`SimId::button_owner()`): `(program + 1) * 40001`, plus
+    `tile_num(self_obj) + 1` in an object program. This tells the placed
+    instances of one script apart. It is set before the reader opens and is
+    kept while the message waits.
+  - `GetButtonPressed` gives the button only when the caller's own owner
+    value matches. It then reads the global once and clears it to -1; any
+    other caller gets -1. This matches the source engine, which gives each
+    script its own message box's button.
+  - Traced cause (2026-12-03, a real-click run on the plaza): with one shared
+    global, a leaking pipe's `GameMode`, which polls `GetButtonPressed`
+    every frame, took the bomb's "Attempt to disarm" (button 1) and repaired
+    itself.
+  - A critter that moves between showing the message and reading the button
+    loses it.
+- **Deferral:** when the reader cannot open (a dialogue is open), the
+  message's ordinal + 1 waits in `button_pending` (`SimId::button_pending()`)
+  and `button` is -1. The quest dispatcher's `msg_pend` opens it on its next
+  run and stores the button, and `GetButtonPressed` gives -1 until then.
+
+**Notes.** A note item's program opens a document reader of the note
+(title, paragraphs) when the item is used; "take a copy" sets the note's
+holodisk global.
+
+**Writer limits kept** (`emit::reader`):
+- ids `[a-z0-9_-]`, at most 32 bytes;
+- entry lines 1 to 60 bytes;
+- titles at most 64 bytes (longer ones are cut, reported);
+- headers at most 12 lines and 12 wrapped rows;
+- records at most 1,023 bytes (paragraphs are cut at spaces);
+- bodies at most 499 blocks (the rest is cut, reported);
+- no empty paragraph.
+
+**Converter labels 33 to 36:** "More", "Terminal locked.", "Terminal
+locked out.", "Full text".
+
 ## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
 
-Engine pin: `92c24dc` (Engine Wave 2B.1, 2026-12-01: autoplay elevation
-reset, cross-visit exit memory, town-map entrance cycling, manifest script
-dialogue messages, lock opcode 0x830A; no change to `vault-formats` or
+Engine pin: `c35b55c` (Engine Wave 2B-2b, 2026-12-02: the data-driven
+terminal and document reader modal, words 0x8320 to 0x8322 and
+`[[readers]]` rows, 11.9; with Wave 2B-2a, Ogg Vorbis streaming and
+talking-head voice and lip sync). Before it `92c24dc` (Engine Wave 2B.1,
+2026-12-01: autoplay elevation reset, cross-visit exit memory, town-map
+entrance cycling, manifest script dialogue messages, word 0x830A; no change to `vault-formats` or
 `vault-vm` since `a6d8d5c`, Engine Wave 2A.5: the under-floor colour plane,
 plane bit 3, and picking through faded backdrop pixels; and the town-map
 markers reacting over their whole filled triangle). The engine's own description of the
