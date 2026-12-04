@@ -32,10 +32,10 @@ license = "Apache-2.0"
 [workspace.dependencies]
 # One-way dependency on vault-engine, pinned. Never patch it from here; a
 # feature this pipeline needs upstream goes in docs/vault-engine-briefs/.
-vault-formats = { git = "https://github.com/mikyowski-ui/vault-engine.git", rev = "c35b55c63695764d3507c9004904a2bd4f9452f6" }
+vault-formats = { git = "https://github.com/mikyowski-ui/vault-engine.git", rev = "73a02a7954fc32697b137b8537aa103dc472a1b6" }
 # Tests only (a dev-dependency of `transpile`): generated programs are parsed
 # and stack-checked by the engine's own VM. Same pinned revision.
-vault-vm = { git = "https://github.com/mikyowski-ui/vault-engine.git", rev = "c35b55c63695764d3507c9004904a2bd4f9452f6" }
+vault-vm = { git = "https://github.com/mikyowski-ui/vault-engine.git", rev = "73a02a7954fc32697b137b8537aa103dc472a1b6" }
 
 fnv-bsa = { path = "crates/fnv-bsa" }
 fnv-esm = { path = "crates/fnv-esm" }

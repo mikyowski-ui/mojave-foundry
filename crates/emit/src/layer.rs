@@ -386,6 +386,7 @@ impl ModLayer {
             category,
             file: file.to_ascii_lowercase(),
             index,
+            fidgets: [0; 3],
         };
         self.check_art(&row)?;
         self.amend(|manifest| manifest.art.push(row))

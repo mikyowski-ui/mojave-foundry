@@ -2306,6 +2306,30 @@ counted as calls; the report gives their totals.
 
 `fallback`, `dropped` and `unknown` are the **blockers**.
 
+**`cosmetic_noop`** (a report-level class, `audit_story::cosmetic`,
+2026-12-04). A script call is reported as `cosmetic_noop` when all of these
+hold:
+- its function is in the cosmetic table (one data table, by name or alias,
+  ignoring ASCII case): pure visual, audio and engine-effect functions that
+  change no quest, actor, inventory, AI or world state. `PlayGroup`,
+  `PlayIdle`, `PickIdle`, `Look`, `StopLook`, `SetRestrained`,
+  `ApplyImageSpaceModifier` (`IMod`), `RemoveImageSpaceModifier` (`RIMod`),
+  `SetCellImageSpace`, `PlayMagicShaderVisuals` (`PMS`),
+  `StopMagicShaderVisuals` (`SMS`), `TriggerScreenBlood`,
+  `TriggerScreenSplatter`, `ClearScreenSplatter`, `SetScreenSplatterFade`,
+  `SwapTexture`, `SetSecuritronExpression` (`SetSecExp`), `PlayBink`,
+  `SetLocationSpecificLoadScreensOnly`, `PlaySound`, `PlaySound3D`,
+  `PlayMusic`, `FadeSFX`, `SetNoActivationSound`, `ClearNoActivationSound`,
+  `AddAchievement`, `SetRumble`, `SetQuestDelay`, `PreloadMagicEffect`;
+- it is **non-gating**: written as a statement, so its result is never read.
+  A call used as a value (an `if`, a `set`, an argument) keeps its class
+  whatever its function;
+- its lowering class is a blocker. A supported call stays supported.
+
+Condition terms are never cosmetic. The raw totals keep every call in its
+lowering class; the **gameplay-effective** figures leave `cosmetic_noop`
+calls out of the denominator, and the blocker tables leave them out.
+
 **The probe** (the real lowerer, by capability).
 1. A kept call's arguments are mapped to stand-ins of the same record type
    in a small synthetic module: a quest with stages, objectives and
@@ -2361,6 +2385,28 @@ speakers.
   lowering would create, dialogue, items, actors, placed references,
   terminals, notes, messages.
 
+**The JSON's cosmetic fields** (added 2026-12-04; every older field is
+kept with its meaning, `schema` stays 1):
+- `scripts.shares` and `conditions.shares`: `supported_pct`,
+  `supported_or_given_facts_pct`, `blocker_pct` of every call (percent,
+  rounded to two decimals);
+- `scripts.gameplay`: `cosmetic_noop` (calls left out), `calls` (the rest),
+  `by_class` (the rest by lowering class) and `shares`; absent for
+  conditions;
+- per function in `scripts.functions` and `conditions.functions`:
+  `cosmetic_noop_calls` (omitted when 0), `gameplay_blocker_calls`,
+  `quests_gameplay_blocked` (`blocker_calls` and `quests_blocked` stay
+  raw);
+- per quest: `script_cosmetic_noop`, and `cosmetic_noop: true` on a
+  quest function row whose calls are cosmetic (its `class` stays the
+  lowering class);
+- `cosmetic_noop`: `definition`, `table` (`Name (Alias, ...)`), `calls`,
+  and `functions` (name, calls, calls by lowering class).
+
+The markdown's Headline gives the raw and gameplay-effective rows; the
+blocker tables count gameplay blockers; a table of the cosmetic functions
+follows the script blockers.
+
 **Results** (2026-12-03, final converter):
 
 | | Fallout 3 | New Vegas |
@@ -2368,6 +2414,8 @@ speakers.
 | Quests | 192 | 436 |
 | Script calls | 22,405 | 45,535 |
 | Script calls by class (supported / given facts / fallback / dropped / unknown) | 42.7 / 16.8 / 21.1 / 11.7 / 7.6 % | 43.6 / 11.3 / 19.6 / 14.1 / 11.5 % |
+| Of them, `cosmetic_noop` (2026-12-04, same lowering) | 1,119 | 2,339 |
+| Gameplay-effective script calls: supported / supported + given facts / blockers | 21,286: 45.0 / 62.7 / 37.3 % | 43,196: 46.0 / 57.8 / 42.2 % |
 | Condition terms | 49,429 | 64,821 |
 | Condition terms by class | 81.2 / 12.1 / 4.9 / 0.0 / 1.8 % | 86.7 / 3.9 / 2.4 / 0.0 / 7.0 % |
 

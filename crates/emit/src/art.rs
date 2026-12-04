@@ -261,6 +261,7 @@ impl ArtList {
                 category: self.category,
                 file: file.to_owned(),
                 index,
+                fidgets: [0; 3],
             })
             .collect()
     }

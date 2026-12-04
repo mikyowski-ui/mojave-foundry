@@ -96,7 +96,9 @@ fn plugin() -> Vec<u8> {
     p.add(trader_script);
     // Supported: GetStage, SetObjectiveDisplayed. Given facts: AddItem (a
     // PID). Fallback: MoveTo. Dropped: PlaySound. Unknown: an invented
-    // function. Dropped too: everything in a MenuMode block.
+    // function. Dropped too: everything in a MenuMode block. Cosmetic
+    // no-ops: PlaySound and PlayGroup (dropped) and stoplook (unknown, in
+    // lower case) as statements; PlaySound read as a value is gating.
     let source = "scn AsQuestAScript\nshort count\nlong total\nfloat rate\nref target\n\
                   begin GameMode\n\
                   if GetStage AsQuestA >= 10\n\
@@ -106,6 +108,9 @@ fn plugin() -> Vec<u8> {
                   AsTraderRef.MoveTo player\n\
                   PlaySound AsItem\n\
                   AsNoSuchFunction 3\n\
+                  PlayGroup Forward 1\n\
+                  stoplook\n\
+                  set rate to PlaySound AsItem\n\
                   endif\n\
                   end\n\
                   begin MenuMode\n\
@@ -320,7 +325,13 @@ fn the_audit_reads_quests_references_and_classes() {
     assert_eq!(classes(a, "script", "SetObjectiveDisplayed"), ["supported"]);
     assert_eq!(classes(a, "script", "AddItem"), ["supported_given_facts"]);
     assert_eq!(classes(a, "script", "MoveTo"), ["fallback"]);
-    assert_eq!(classes(a, "script", "PlaySound"), ["dropped"]);
+    let play_sound = classes(a, "script", "PlaySound");
+    assert!(
+        play_sound
+            .iter()
+            .all(|c| c != "supported" && c != "supported_given_facts"),
+        "{play_sound:?}"
+    );
     assert_eq!(classes(a, "script", "AsNoSuchFunction"), ["unknown"]);
     // SetStage: once in a stage script (supported), once in MenuMode
     // (dropped: the block is not run).
@@ -377,6 +388,177 @@ fn the_audit_reads_quests_references_and_classes() {
     let markdown = std::fs::read_to_string(out.join(MARKDOWN)).expect("markdown");
     assert!(markdown.contains("| AsQuestA |"), "{markdown}");
     assert!(markdown.contains("**supported_given_facts**"));
+}
+
+fn count(value: &serde_json::Value) -> u64 {
+    value.as_u64().unwrap_or(0)
+}
+
+fn pct(part: u64, whole: u64) -> f64 {
+    (part as f64 * 10_000.0 / whole as f64).round() / 100.0
+}
+
+#[test]
+fn cosmetic_calls_are_reported_apart_from_blockers() {
+    let dir = install();
+    let out = dir.path().join("out");
+    audit_story::run(&Install::new_vegas(dir.path()), &out, 2).expect("audit");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join(JSON)).expect("json"))
+            .expect("parses");
+    let a = &json["quests"][0];
+    assert_eq!(a["editor_id"], "AsQuestA");
+
+    // The statement PlaySound, PlayGroup and stoplook are cosmetic; the
+    // PlaySound read as a value is not.
+    let sounds = function(a, "script", "PlaySound");
+    assert_eq!(sounds.len(), 2, "{sounds:?}");
+    let cosmetic: Vec<bool> = sounds
+        .iter()
+        .map(|f| f["cosmetic_noop"].as_bool().unwrap_or(false))
+        .collect();
+    assert!(
+        cosmetic.contains(&true) && cosmetic.contains(&false),
+        "{sounds:?}"
+    );
+    for name in ["PlayGroup", "stoplook"] {
+        let rows = function(a, "script", name);
+        assert_eq!(rows.len(), 1, "{name}: {rows:?}");
+        assert_eq!(rows[0]["cosmetic_noop"], true, "{name}");
+    }
+    assert_eq!(classes(a, "script", "stoplook"), ["unknown"]);
+    // A gating blocker of a function outside the table stays a blocker.
+    let move_to = function(a, "script", "MoveTo");
+    assert!(move_to[0].get("cosmetic_noop").is_none(), "{move_to:?}");
+    assert_eq!(a["script_cosmetic_noop"], 3);
+
+    // The report-level class.
+    let c = &json["cosmetic_noop"];
+    assert_eq!(c["calls"], 3);
+    let names: Vec<&str> = c["functions"]
+        .as_array()
+        .expect("functions")
+        .iter()
+        .map(|f| f["name"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(names, ["PlayGroup", "PlaySound", "stoplook"]);
+    assert!(
+        c["table"]
+            .as_array()
+            .expect("table")
+            .iter()
+            .any(|t| t == "ApplyImageSpaceModifier (IMod)")
+    );
+
+    // Whole-plugin function rows: the cosmetic call is not a gameplay
+    // blocker.
+    let functions = json["scripts"]["functions"].as_array().expect("functions");
+    let row = |name: &str| {
+        functions
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let sound = row("PlaySound");
+    assert_eq!(sound["calls"], 2);
+    assert_eq!(sound["blocker_calls"], 2);
+    assert_eq!(sound["cosmetic_noop_calls"], 1);
+    assert_eq!(sound["gameplay_blocker_calls"], 1);
+    assert_eq!(row("PlayGroup")["gameplay_blocker_calls"], 0);
+    assert_eq!(row("PlayGroup")["quests_gameplay_blocked"], 0);
+    assert_eq!(row("PlayGroup")["quests_blocked"], 1);
+    assert!(row("MoveTo").get("cosmetic_noop_calls").is_none());
+    assert_eq!(row("MoveTo")["gameplay_blocker_calls"], 1);
+
+    // Both figures, raw and gameplay-effective.
+    let scripts = &json["scripts"];
+    let calls = count(&scripts["calls"]);
+    let by = |m: &serde_json::Value, k: &str| count(&m[k]);
+    let raw = &scripts["by_class"];
+    let g = &scripts["gameplay"];
+    assert_eq!(g["cosmetic_noop"], 3);
+    assert_eq!(count(&g["calls"]), calls - 3);
+    let gb = &g["by_class"];
+    assert_eq!(by(gb, "supported"), by(raw, "supported"));
+    assert_eq!(
+        by(gb, "supported_given_facts"),
+        by(raw, "supported_given_facts")
+    );
+    assert_eq!(
+        by(gb, "fallback") + by(gb, "dropped") + by(gb, "unknown") + 3,
+        by(raw, "fallback") + by(raw, "dropped") + by(raw, "unknown")
+    );
+    assert_eq!(by(gb, "unknown") + 1, by(raw, "unknown"));
+    let supported = by(raw, "supported");
+    let facts = by(raw, "supported_given_facts");
+    let blockers = calls - supported - facts;
+    assert_eq!(
+        scripts["shares"]["supported_pct"].as_f64(),
+        Some(pct(supported, calls))
+    );
+    assert_eq!(
+        scripts["shares"]["supported_or_given_facts_pct"].as_f64(),
+        Some(pct(supported + facts, calls))
+    );
+    assert_eq!(
+        scripts["shares"]["blocker_pct"].as_f64(),
+        Some(pct(blockers, calls))
+    );
+    assert_eq!(
+        g["shares"]["supported_pct"].as_f64(),
+        Some(pct(supported, calls - 3))
+    );
+    assert_eq!(
+        g["shares"]["supported_or_given_facts_pct"].as_f64(),
+        Some(pct(supported + facts, calls - 3))
+    );
+    assert_eq!(
+        g["shares"]["blocker_pct"].as_f64(),
+        Some(pct(blockers - 3, calls - 3))
+    );
+    // The fixture's exact figures.
+    assert_eq!((calls, supported, facts), (13, 5, 1));
+    assert_eq!(g["shares"]["supported_pct"].as_f64(), Some(50.0));
+    assert_eq!(
+        g["shares"]["supported_or_given_facts_pct"].as_f64(),
+        Some(60.0)
+    );
+    assert_eq!(g["shares"]["blocker_pct"].as_f64(), Some(40.0));
+    // Conditions have no cosmetic class.
+    assert!(json["conditions"].get("gameplay").is_none());
+    assert!(
+        json["conditions"]["shares"]["supported_pct"]
+            .as_f64()
+            .is_some()
+    );
+
+    // The markdown: both rows in the headline, the cosmetic table, and no
+    // cosmetic function among the blockers.
+    let markdown = std::fs::read_to_string(out.join(MARKDOWN)).expect("markdown");
+    assert!(
+        markdown.contains("| Script calls, raw | 13 |"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("| Script calls, gameplay-effective | 10 | 50.0% | 60.0% | 40.0% |"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("### Cosmetic no-ops (cosmetic_noop)"));
+    assert!(
+        markdown.contains("| PlayGroup | 1 | 0 | 1 | 0 |"),
+        "{markdown}"
+    );
+    let blockers_section = markdown
+        .split("## Script function blockers")
+        .nth(1)
+        .and_then(|s| s.split("### Top 15 supported given facts").next())
+        .expect("blocker section");
+    assert!(!blockers_section.contains("| PlayGroup |"));
+    assert!(!blockers_section.contains("| stoplook |"));
+    assert!(
+        blockers_section.contains("| PlaySound | 1 | 2 |"),
+        "{blockers_section}"
+    );
 }
 
 #[test]

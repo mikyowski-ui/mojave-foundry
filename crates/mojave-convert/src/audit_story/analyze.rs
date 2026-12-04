@@ -15,8 +15,12 @@ use transpile::source::{
 };
 use transpile::texts::TextTable;
 
+use super::cosmetic;
 use super::load::{ITEM_SIGS, Loaded, Placed};
-use super::model::{FormRef, FrontEnd, FunctionUsage, QuestAudit, QuestFunction, Usage, Variable};
+use super::model::{
+    CosmeticFunction, CosmeticNoop, FormRef, FrontEnd, FunctionUsage, Gameplay, QuestAudit,
+    QuestFunction, Shares, Usage, Variable,
+};
 
 /// The condition function `GetIsID`.
 const GET_IS_ID: u16 = 72;
@@ -695,26 +699,41 @@ pub fn usage(analysis: &Analysis, kind: Kind, quest_owners: &HashMap<Owner, Vec<
     struct Acc {
         spellings: BTreeMap<String, u64>,
         by_class: BTreeMap<Class, u64>,
+        cosmetic: u64,
         reasons: BTreeMap<String, u64>,
         quests: BTreeSet<u32>,
         quests_blocked: BTreeSet<u32>,
+        quests_gameplay_blocked: BTreeSet<u32>,
     }
     let mut acc: BTreeMap<String, Acc> = BTreeMap::new();
     let mut usage = Usage::default();
+    let mut gameplay = Gameplay::default();
     for class in Class::ALL {
         usage.by_class.insert(class.name().to_owned(), 0);
         usage.distinct_by_class.insert(class.name().to_owned(), 0);
+        gameplay.by_class.insert(class.name().to_owned(), 0);
     }
     for (site, (owner, k)) in analysis.sites.iter().zip(&analysis.tags) {
         if *k != kind {
             continue;
         }
         let class = class_of(site);
+        let cosmetic = cosmetic::site_is_cosmetic(kind, site);
         usage.calls += 1;
         *usage.by_class.entry(class.name().to_owned()).or_default() += 1;
+        if cosmetic {
+            gameplay.cosmetic_noop += 1;
+        } else {
+            gameplay.calls += 1;
+            *gameplay
+                .by_class
+                .entry(class.name().to_owned())
+                .or_default() += 1;
+        }
         let a = acc.entry(grouping_key(&site.name)).or_default();
         *a.spellings.entry(site.name.clone()).or_default() += 1;
         *a.by_class.entry(class).or_default() += 1;
+        a.cosmetic += u64::from(cosmetic);
         let reason = reason_of(site);
         if !reason.is_empty() {
             *a.reasons.entry(reason).or_default() += 1;
@@ -723,6 +742,9 @@ pub fn usage(analysis: &Analysis, kind: Kind, quest_owners: &HashMap<Owner, Vec<
             a.quests.extend(quests.iter().copied());
             if class.is_blocker() {
                 a.quests_blocked.extend(quests.iter().copied());
+                if !cosmetic {
+                    a.quests_gameplay_blocked.extend(quests.iter().copied());
+                }
             }
         }
     }
@@ -746,6 +768,12 @@ pub fn usage(analysis: &Analysis, kind: Kind, quest_owners: &HashMap<Owner, Vec<
         let mut reasons: Vec<(String, u64)> = a.reasons.into_iter().collect();
         reasons.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
         reasons.truncate(3);
+        let blocker_calls: u64 = a
+            .by_class
+            .iter()
+            .filter(|(c, _)| c.is_blocker())
+            .map(|(_, n)| n)
+            .sum();
         usage.functions.push(FunctionUsage {
             name,
             calls,
@@ -755,20 +783,62 @@ pub fn usage(analysis: &Analysis, kind: Kind, quest_owners: &HashMap<Owner, Vec<
                 .map(|(c, n)| (c.name().to_owned(), *n))
                 .collect(),
             class: class.name().to_owned(),
-            blocker_calls: a
-                .by_class
-                .iter()
-                .filter(|(c, _)| c.is_blocker())
-                .map(|(_, n)| n)
-                .sum(),
+            blocker_calls,
             quests: a.quests.len() as u64,
             quests_blocked: a.quests_blocked.len() as u64,
             reasons,
+            cosmetic_noop_calls: a.cosmetic,
+            gameplay_blocker_calls: blocker_calls - a.cosmetic,
+            quests_gameplay_blocked: a.quests_gameplay_blocked.len() as u64,
         });
     }
     usage.distinct = usage.functions.len() as u64;
     usage.functions.sort_by(|a, b| a.name.cmp(&b.name));
+    usage.shares = Shares::of(&usage.by_class, usage.calls);
+    if kind == Kind::Script {
+        gameplay.shares = Shares::of(&gameplay.by_class, gameplay.calls);
+        usage.gameplay = Some(gameplay);
+    }
     usage
+}
+
+/// The `cosmetic_noop` class over every script call.
+pub fn cosmetic_noop(analysis: &Analysis, scripts: &Usage) -> CosmeticNoop {
+    // Grouped as the script function list groups names, and shown with
+    // its spelling.
+    let shown: BTreeMap<String, &str> = scripts
+        .functions
+        .iter()
+        .map(|f| (grouping_key(&f.name), f.name.as_str()))
+        .collect();
+    let mut by_function: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+    let mut calls = 0;
+    for (site, (_, kind)) in analysis.sites.iter().zip(&analysis.tags) {
+        if !cosmetic::site_is_cosmetic(*kind, site) {
+            continue;
+        }
+        calls += 1;
+        let key = grouping_key(&site.name);
+        let name = shown.get(&key).map_or(site.name.as_str(), |s| s);
+        *by_function
+            .entry(name.to_owned())
+            .or_default()
+            .entry(class_of(site).name().to_owned())
+            .or_default() += 1;
+    }
+    CosmeticNoop {
+        definition: cosmetic::DEFINITION.to_owned(),
+        table: cosmetic::listing(),
+        calls,
+        functions: by_function
+            .into_iter()
+            .map(|(name, by_class)| CosmeticFunction {
+                name,
+                calls: by_class.values().sum(),
+                by_class,
+            })
+            .collect(),
+    }
 }
 
 /// The type words of a script's declarations, by lowercase name.
@@ -981,24 +1051,27 @@ pub fn quests(loaded: &Loaded, analysis: &Analysis, places: &Places<'_>) -> Vec<
                 _ => {}
             }
         }
-        let mut functions: BTreeMap<(String, String, Class), FunctionTally> = BTreeMap::new();
+        let mut functions: BTreeMap<(String, String, Class, bool), FunctionTally> = BTreeMap::new();
         let mut script_classes: BTreeMap<String, u64> = Class::ALL
             .iter()
             .map(|c| (c.name().to_owned(), 0))
             .collect();
         let mut condition_classes = script_classes.clone();
+        let mut script_cosmetic_noop = 0;
         for owner in &owners {
             for &i in by_owner.get(owner).map_or(&[][..], Vec::as_slice) {
                 let site = &analysis.sites[i];
                 let kind = analysis.tags[i].1;
                 let class = class_of(site);
+                let cosmetic = cosmetic::site_is_cosmetic(kind, site);
+                script_cosmetic_noop += u64::from(cosmetic);
                 let tally = match kind {
                     Kind::Script => &mut script_classes,
                     Kind::Condition => &mut condition_classes,
                 };
                 *tally.entry(class.name().to_owned()).or_default() += 1;
                 let entry = functions
-                    .entry((kind.name().to_owned(), site.name.clone(), class))
+                    .entry((kind.name().to_owned(), site.name.clone(), class, cosmetic))
                     .or_default();
                 entry.0 += 1;
                 let reason = reason_of(site);
@@ -1009,17 +1082,20 @@ pub fn quests(loaded: &Loaded, analysis: &Analysis, places: &Places<'_>) -> Vec<
         }
         let functions = functions
             .into_iter()
-            .map(|((kind, name, class), (calls, reasons))| QuestFunction {
-                kind,
-                name,
-                class: class.name().to_owned(),
-                calls,
-                reason: reasons
-                    .into_iter()
-                    .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
-                    .map(|(r, _)| r)
-                    .unwrap_or_default(),
-            })
+            .map(
+                |((kind, name, class, cosmetic_noop), (calls, reasons))| QuestFunction {
+                    kind,
+                    name,
+                    class: class.name().to_owned(),
+                    calls,
+                    reason: reasons
+                        .into_iter()
+                        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+                        .map(|(r, _)| r)
+                        .unwrap_or_default(),
+                    cosmetic_noop,
+                },
+            )
             .collect();
         let data = quest.data.unwrap_or_default();
         out.push(QuestAudit {
@@ -1041,6 +1117,7 @@ pub fn quests(loaded: &Loaded, analysis: &Analysis, places: &Places<'_>) -> Vec<
             infos: infos.len() as u32,
             topics: topics.len() as u32,
             script_classes,
+            script_cosmetic_noop,
             condition_classes,
             functions,
         });

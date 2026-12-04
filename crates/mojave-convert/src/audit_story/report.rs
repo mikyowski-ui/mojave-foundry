@@ -3,7 +3,8 @@
 
 use std::fmt::Write as _;
 
-use super::model::{Audit, FunctionUsage, Usage};
+use super::cosmetic;
+use super::model::{Audit, CosmeticNoop, FunctionUsage, Shares, Usage};
 
 /// How many rows the top-N tables show.
 pub const TOP: usize = 15;
@@ -69,10 +70,10 @@ fn blocker_table(out: &mut String, title: &str, rows: &[&FunctionUsage]) {
             out,
             "| {} | {} | {} | {} | {} | {} | {} |",
             cell(&f.name),
-            f.blocker_calls,
+            f.gameplay_blocker_calls,
             f.calls,
             f.class,
-            f.quests_blocked,
+            f.quests_gameplay_blocked,
             f.quests,
             cell(reason)
         );
@@ -83,19 +84,27 @@ fn blockers(out: &mut String, label: &str, usage: &Usage) {
     let mut by_calls: Vec<&FunctionUsage> = usage
         .functions
         .iter()
-        .filter(|f| f.blocker_calls > 0)
+        .filter(|f| f.gameplay_blocker_calls > 0)
         .collect();
     by_calls.sort_by(|a, b| {
-        b.blocker_calls
-            .cmp(&a.blocker_calls)
+        b.gameplay_blocker_calls
+            .cmp(&a.gameplay_blocker_calls)
             .then(a.name.cmp(&b.name))
     });
     let total = by_calls.len();
     by_calls.truncate(TOP);
+    let cosmetic_note = if usage.gameplay.is_some() {
+        format!(
+            " Calls in the {} class are left out of these tables (their own table is below).",
+            cosmetic::NAME
+        )
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         out,
         "\n## {label} blockers\n\n{total} distinct functions have calls in a blocker class \
-         (fallback, dropped or unknown); the full list is `{}` in the JSON.",
+         (fallback, dropped or unknown); the full list is `{}` in the JSON.{cosmetic_note}",
         if label.starts_with("Script") {
             "scripts.functions"
         } else {
@@ -106,12 +115,12 @@ fn blockers(out: &mut String, label: &str, usage: &Usage) {
     let mut by_quests: Vec<&FunctionUsage> = usage
         .functions
         .iter()
-        .filter(|f| f.quests_blocked > 0)
+        .filter(|f| f.quests_gameplay_blocked > 0)
         .collect();
     by_quests.sort_by(|a, b| {
-        b.quests_blocked
-            .cmp(&a.quests_blocked)
-            .then(b.blocker_calls.cmp(&a.blocker_calls))
+        b.quests_gameplay_blocked
+            .cmp(&a.quests_gameplay_blocked)
+            .then(b.gameplay_blocker_calls.cmp(&a.gameplay_blocker_calls))
             .then(a.name.cmp(&b.name))
     });
     by_quests.truncate(TOP);
@@ -163,6 +172,48 @@ fn blockers(out: &mut String, label: &str, usage: &Usage) {
     }
 }
 
+fn cosmetic_table(out: &mut String, c: &CosmeticNoop) {
+    let _ = writeln!(out, "\n### Cosmetic no-ops ({})\n", cosmetic::NAME);
+    let _ = writeln!(
+        out,
+        "{} script calls, written as statements, of pure visual, audio or engine-effect \
+         functions that the lowering does not carry (the table is `cosmetic_noop.table` in the \
+         JSON). They are counted in their lowering class in the raw totals and left out of the \
+         gameplay-effective figures and the blocker tables.\n",
+        c.calls
+    );
+    if c.functions.is_empty() {
+        let _ = writeln!(out, "None.");
+        return;
+    }
+    let mut rows: Vec<_> = c.functions.iter().collect();
+    rows.sort_by(|a, b| b.calls.cmp(&a.calls).then(a.name.cmp(&b.name)));
+    let _ = writeln!(
+        out,
+        "| Function | Cosmetic calls | Fallback | Dropped | Unknown |\n|---|---:|---:|---:|---:|"
+    );
+    for f in rows {
+        let get = |k: &str| f.by_class.get(k).copied().unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} |",
+            cell(&f.name),
+            f.calls,
+            get("fallback"),
+            get("dropped"),
+            get("unknown")
+        );
+    }
+}
+
+fn shares_row(out: &mut String, label: &str, calls: u64, s: &Shares) {
+    let _ = writeln!(
+        out,
+        "| {label} | {calls} | {:.1}% | {:.1}% | {:.1}% |",
+        s.supported_pct, s.supported_or_given_facts_pct, s.blocker_pct
+    );
+}
+
 /// The markdown summary.
 pub fn markdown(audit: &Audit, game_name: &str) -> String {
     let mut out = String::new();
@@ -183,6 +234,12 @@ pub fn markdown(audit: &Audit, game_name: &str) -> String {
     for c in &audit.classes {
         let _ = writeln!(out, "- **{}**: {}.", c.name, c.definition);
     }
+    let _ = writeln!(
+        out,
+        "\nAnd at the report level:\n\n- **{}**: {}.",
+        cosmetic::NAME,
+        audit.cosmetic_noop.definition
+    );
 
     let l = &audit.engine_limits;
     let _ = writeln!(out, "\n## Headline\n");
@@ -204,6 +261,10 @@ pub fn markdown(audit: &Audit, game_name: &str) -> String {
         ("Quest script variables", vars),
         ("INFOs belonging to a quest", quest_infos),
         ("Script calls (whole plugin)", audit.scripts.calls),
+        (
+            "Of them, cosmetic no-ops (cosmetic_noop)",
+            audit.cosmetic_noop.calls,
+        ),
         ("Condition terms (whole plugin)", audit.conditions.calls),
         ("Scripts compiled", audit.front_end.scripts),
         ("Distinct lowering probes", audit.front_end.probes),
@@ -221,8 +282,40 @@ pub fn markdown(audit: &Audit, game_name: &str) -> String {
         out,
         "\nA distinct function counts under the class most of its calls have."
     );
+    let _ = writeln!(
+        out,
+        "\nRaw and gameplay-effective support. The gameplay-effective row leaves the {} \
+         {} calls out of the denominator.\n",
+        audit.cosmetic_noop.calls,
+        cosmetic::NAME
+    );
+    let _ = writeln!(
+        out,
+        "| | Calls | Supported | Supported + given facts | Fallback, dropped, unknown |\n|---|---:|---:|---:|---:|"
+    );
+    shares_row(
+        &mut out,
+        "Script calls, raw",
+        audit.scripts.calls,
+        &audit.scripts.shares,
+    );
+    if let Some(g) = &audit.scripts.gameplay {
+        shares_row(
+            &mut out,
+            "Script calls, gameplay-effective",
+            g.calls,
+            &g.shares,
+        );
+    }
+    shares_row(
+        &mut out,
+        "Condition terms",
+        audit.conditions.calls,
+        &audit.conditions.shares,
+    );
 
     blockers(&mut out, "Script function", &audit.scripts);
+    cosmetic_table(&mut out, &audit.cosmetic_noop);
     blockers(&mut out, "Condition function", &audit.conditions);
 
     let f = &audit.front_end;
@@ -395,15 +488,16 @@ pub fn markdown(audit: &Audit, game_name: &str) -> String {
         "One row per quest. Script calls cover the quest script, its stage result scripts \
          and its INFOs' result scripts; condition terms the quest's, its stage entries', its \
          objective targets' and its INFOs' conditions. Supported counts both supported \
-         classes.\n"
+         classes. Cosmetic is the quest's cosmetic_noop script calls; the script Supported \
+         share and Blocked count leave them out, and so does the top blocker.\n"
     );
     let _ = writeln!(
         out,
-        "| Quest | Form | Pri | Stages | Obj | Vars | INFOs | Calls | Supported | Blocked | Terms | Supported | Blocked | Top blocker |"
+        "| Quest | Form | Pri | Stages | Obj | Vars | INFOs | Calls | Cosmetic | Supported | Blocked | Terms | Supported | Blocked | Top blocker |"
     );
     let _ = writeln!(
         out,
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"
     );
     for q in &audit.quests {
         let sum = |m: &std::collections::BTreeMap<String, u64>, names: &[&str]| -> u64 {
@@ -416,14 +510,16 @@ pub fn markdown(audit: &Audit, game_name: &str) -> String {
         let top = q
             .functions
             .iter()
-            .filter(|f| bad.contains(&f.class.as_str()))
+            .filter(|f| bad.contains(&f.class.as_str()) && !f.cosmetic_noop)
             .max_by(|a, b| a.calls.cmp(&b.calls).then(b.name.cmp(&a.name)))
             .map_or_else(String::new, |f| {
                 format!("{} ({} {}, {})", f.name, f.kind, f.class, f.calls)
             });
+        // Cosmetic calls are all in blocker classes.
+        let cosmetic = q.script_cosmetic_noop;
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             cell(q.editor_id.as_deref().unwrap_or("-")),
             q.form,
             q.priority,
@@ -432,8 +528,9 @@ pub fn markdown(audit: &Audit, game_name: &str) -> String {
             q.variables.len(),
             q.infos,
             calls,
-            pct(sum(&q.script_classes, &ok), calls),
-            sum(&q.script_classes, &bad),
+            cosmetic,
+            pct(sum(&q.script_classes, &ok), calls - cosmetic),
+            sum(&q.script_classes, &bad) - cosmetic,
             terms,
             pct(sum(&q.condition_classes, &ok), terms),
             sum(&q.condition_classes, &bad),

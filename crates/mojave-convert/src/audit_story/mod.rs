@@ -16,6 +16,7 @@
 //! and `--jobs` values.
 
 pub mod analyze;
+pub mod cosmetic;
 pub mod load;
 pub mod model;
 pub mod report;
@@ -87,6 +88,7 @@ fn method() -> Vec<String> {
     ]
     .into_iter()
     .map(str::to_owned)
+    .chain(std::iter::once(cosmetic::rule()))
     .collect()
 }
 
@@ -132,6 +134,7 @@ pub fn audit_plugin(
     let owners = analyze::quest_owners(&analysis, &loaded);
     let scripts = analyze::usage(&analysis, analyze::Kind::Script, &owners);
     let conditions = analyze::usage(&analysis, analyze::Kind::Condition, &owners);
+    let cosmetic_noop = analyze::cosmetic_noop(&analysis, &scripts);
     lap(&mut timings, "per-quest and whole-game tallies");
     let characters = analyze::quest_characters(&quests, &loaded);
     let creature_skeletons = world::skeletons(&loaded, &characters);
@@ -154,6 +157,7 @@ pub fn audit_plugin(
         front_end: analysis.front.clone(),
         scripts,
         conditions,
+        cosmetic_noop,
         quests,
         creature_skeletons,
         worldspaces,
@@ -263,6 +267,18 @@ pub fn console_lines(outcome: &Outcome) -> Vec<String> {
             pct(usage, "fallback"),
             pct(usage, "dropped"),
             pct(usage, "unknown"),
+        ));
+    }
+    if let Some(g) = &a.scripts.gameplay {
+        lines.push(format!(
+            "script calls, gameplay-effective: {} after {} {} calls (supported {:.1}%, \
+             supported + given facts {:.1}%, fallback/dropped/unknown {:.1}%)",
+            g.calls,
+            g.cosmetic_noop,
+            cosmetic::NAME,
+            g.shares.supported_pct,
+            g.shares.supported_or_given_facts_pct,
+            g.shares.blocker_pct,
         ));
     }
     lines.push(format!("report: {}", outcome.markdown.display()));

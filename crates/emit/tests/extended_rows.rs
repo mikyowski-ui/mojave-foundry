@@ -136,12 +136,14 @@ fn registrations_write_and_parse_back() {
             ArtRegistration {
                 category: 2,
                 file: "mf000001.frm".into(),
-                index: 5000
+                index: 5000,
+                fidgets: [0; 3],
             },
             ArtRegistration {
                 category: 1,
                 file: "mfcrit.frm".into(),
-                index: 4095
+                index: 4095,
+                fidgets: [0; 3],
             }
         ]
     );
