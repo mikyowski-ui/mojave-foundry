@@ -379,6 +379,35 @@ fn verified_written_read_back_identical_and_rerun() {
 }
 
 #[test]
+fn a_world_map_table_is_checked_for_encounter_chances() {
+    let mut scene = town();
+    scene.base = base_files(10);
+    let built = build_map(&scene.input()).unwrap();
+    let table = |chance: &str| {
+        format!(
+            "[Data]\nterrain_types=Desert:1\nNone=0%\nRare={chance}\n\n\
+             [Tile Data]\nnum_horizontal_tiles=1\n\n\
+             [Tile 0]\nart_idx=0\n0_0=Desert, No_Fill, Rare, None, None\n"
+        )
+    };
+    let mut quiet = built.layer.clone();
+    quiet
+        .insert(map_builder::WORLDMAP_TXT, table("0%").into_bytes())
+        .unwrap();
+    verify_layer(&quiet, &scene.base).unwrap();
+    let mut loud = built.layer.clone();
+    loud.insert(map_builder::WORLDMAP_TXT, table("4%").into_bytes())
+        .unwrap();
+    match verify_layer(&loud, &scene.base) {
+        Err(BuildError::Verify { file, message }) => {
+            assert_eq!(file, map_builder::WORLDMAP_TXT);
+            assert!(message.contains("subtile (0, 0)"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_floor_piece_lies_flat_blocks_nothing_and_is_never_cut() {
     let mut scene = town();
     let frame = scene.frame();

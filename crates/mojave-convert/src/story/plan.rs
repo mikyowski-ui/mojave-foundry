@@ -23,8 +23,21 @@ const PLAYER: u32 = 1;
 const TOWN_WORLD_BUTTON: (f64, f64) = (527.5, 446.5);
 /// Ticks a travel waits after its first world map order, by default.
 const TRAVEL_WAIT: u32 = 600;
-/// Ticks after the second order (the entry's wait is 300 ms).
+/// Ticks after the last order (the entry's wait is 300 ms).
 const ENTRY_TICKS: u32 = 60;
+/// The orders a travel gives after its first, each `ARRIVAL_TICKS` apart:
+/// the engine heads for a city at a point jittered by up to 16 pixels a
+/// side and enters it only when the party stands inside its circle
+/// (radius 7, 13 or 20), so a journey can end beside the circle. A player
+/// then clicks the town again: inside, it enters; outside, a short journey
+/// to a new point. A Small circle holds about one arrival in six; 30
+/// orders miss it about once in 200 runs. Once another screen is in front
+/// the order is refused, which leaves no line.
+const ARRIVAL_ORDERS: u32 = 30;
+/// Ticks between those orders: a short journey of up to 45 pixels over
+/// the slowest terrain (one pixel in three iterations, two iterations a
+/// 41 ms pass) and the entry's wait.
+const ARRIVAL_TICKS: u32 = 200;
 
 /// One layer of the run's mod stack: id, version, manifest bytes' FNV-1a.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -909,10 +922,15 @@ fn travel(
     log.bot(json!({"op": "travel_to", "place": a.number}));
     let wait = step.wait.unwrap_or(TRAVEL_WAIT);
     log.ticks(wait);
+    for _ in 1..ARRIVAL_ORDERS {
+        log.bot(json!({"op": "travel_to", "place": a.number}));
+        log.ticks(ARRIVAL_TICKS);
+    }
     log.bot(json!({"op": "travel_to", "place": a.number}));
     log.ticks(ENTRY_TICKS);
     words.push(format!(
-        "world map: travel to area {} \"{}\", {wait} ticks, again (entry)",
+        "world map: travel to area {} \"{}\", {wait} ticks, again until in it ({ARRIVAL_ORDERS} \
+         orders, {ARRIVAL_TICKS} ticks apart: entry)",
         a.number, a.name
     ));
     if let (Some(e), Some(marker)) = (taken, marker) {
@@ -1200,11 +1218,15 @@ mod tests {
         assert_eq!(plan.probe.areas, vec![0, 49]);
         assert!(plan.probe.current_area);
         // The way: the exit grid to the town map, the Town/World button,
-        // two travel orders, the town map's marker 1.
+        // the first travel order and the orders until in the area, the
+        // town map's marker 1.
         let log = plan.lines.join("\n");
         assert!(log.contains("\"hex\":20300"), "{log}");
         assert!(log.contains("\"kind\":\"pointer_button\""));
-        assert_eq!(log.matches("\"op\":\"travel_to\",\"place\":49").count(), 2);
+        assert_eq!(
+            log.matches("\"op\":\"travel_to\",\"place\":49").count() as u32,
+            1 + ARRIVAL_ORDERS
+        );
         assert!(
             log.contains("\"index\":1,\"op\":\"town_entrance\""),
             "{log}"

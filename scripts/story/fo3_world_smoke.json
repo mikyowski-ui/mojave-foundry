@@ -1,6 +1,6 @@
 {
   "name": "fo3_world_smoke",
-  "description": "The whole-world Fallout 3 layer (mojave-convert world, slices/world/fo3.toml), logic-only. A new game started in Megaton (start_map; Vault 101 is the one area known). Lucas Simms's line on the area outside Megaton (topic MegTownWasteland, an info whose result script runs ShowMap RivetCityMapMarker) makes Rivet City known; world map travel to it from Megaton's town-map exit; through the doors of the open Rivet City exterior into the marketplace (RCHangar), the upper deck (RCUpperDeckMid, down its stairs) and the Science Lab (RCHangarDeckAft). Doctor Li is seen there; with MQ03 at stage 20 her MQ03 topics (MQ03LiGreetDoIKnowYou, MQ03LiKnowFatherSeenHim, MQ03LiWhereFatherGone) lead to the old lab question (MQ03LiOldLabLocation, whose info runs SetStage MQ03 30). Steps that need the layer's programs: the ShowMap line and the known check after it, the travel (it needs the area known before), MQ03's stage steps (its state globals come from the simulation stage), Doctor Li shown in the lab (her lab copy is placed hidden and shown by her package's presence row) and the dialogue. The position of MegTownWasteland in Simms's menu (option 1 here) is to be confirmed on the first run with programs.",
+  "description": "The whole-world Fallout 3 layer (mojave-convert world, slices/world/fo3.toml), logic-only. A new game started in Megaton (start_map; Vault 101 is the one area known). Lucas Simms's line on the area outside Megaton (topic MegTownWasteland, an info whose result script runs ShowMap RivetCityMapMarker) makes Rivet City known; world map travel to it from Megaton's town-map exit; through the doors of the open Rivet City exterior into the marketplace (RCHangar), the upper deck (RCUpperDeckMid, down its stairs) and the Science Lab (RCHangarDeckAft). Doctor Li is seen there; with MQ03 at stage 20 her MQ03 topics (MQ03LiGreetDoIKnowYou, MQ03LiKnowFatherSeenHim, MQ03LiWhereFatherGone) lead to the old lab question (MQ03LiOldLabLocation, whose info runs SetStage MQ03 30). Steps that need the layer's programs: the ShowMap line and the known check after it, the travel (it needs the area known before), MQ03's stage steps (its state globals come from the simulation stage), Doctor Li shown in the lab (her lab copy is placed hidden and shown by her package's presence row) and the dialogue. A first meeting opens on Simms's greeting, two choices before his topics; MegTownWasteland is the second topic.",
   "game": "fo3",
   "start_map": "megaton",
   "premade": 1,
@@ -11,7 +11,9 @@
     {"do": "teleport", "name": "beside Lucas Simms (setup)", "near": "fallout3.esm:003b46"},
     {"do": "assert_visible", "name": "Lucas Simms is shown in Megaton", "target": "fallout3.esm:003b46"},
     {"do": "talk", "name": "talk to Lucas Simms", "target": "fallout3.esm:003b46", "wait": 600},
-    {"do": "dialogue", "name": "option 1 (MegTownWasteland: ShowMap RivetCityMapMarker)", "choice": 1, "wait": 180},
+    {"do": "dialogue", "name": "option 1 of his first greeting (Nice town you got here, sheriff)", "choice": 1, "wait": 180},
+    {"do": "dialogue", "name": "option 1 of his answer (Right. Message received.)", "choice": 1, "wait": 180},
+    {"do": "dialogue", "name": "option 2 of his topics (MegTownWasteland: ShowMap RivetCityMapMarker)", "choice": 2, "wait": 180},
     {"do": "dialogue", "name": "leave the dialogue (the result script runs at the end of its line)", "end": true, "wait": 60},
     {"do": "assert_area_known", "name": "Rivet City is known (ShowMap marks its own area)", "area": "RivetCityMapMarker", "known": true},
     {"do": "travel_area", "name": "world map travel to Rivet City", "area": "RivetCityMapMarker", "wait": 900},

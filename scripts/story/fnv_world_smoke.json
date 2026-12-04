@@ -1,29 +1,120 @@
 {
   "name": "fnv_world_smoke",
-  "description": "The whole-world New Vegas layer (mojave-convert world, slices/world/fnv.toml), logic-only. A new game starts in Goodsprings, the one area known. In the Prospector Saloon, Trudy's line on visitors (topic VFreeformGoodspringsGSTrudyTopic000, an info whose result script runs ShowMap PrimmMapMarker) makes Primm known; world map travel to Primm from Goodsprings' town-map exit; through the door of the Bison Steve hotel (its upper floor, PrimmBisonSteveHotel02) to Deputy Beagle (PrimmDeputy, of the quest My Kind of Town), seen and talked to; no refusal. Primm, not Novac or the Strip: no line said in Goodsprings makes Novac or the Strip known (Novac is shown by VMQ01's stage 40 script, which set_quest_stage does not run, and by Deputy Beagle's VMQ01BeagleJournal line). Steps that need the layer's programs: the ShowMap line, the check after it that Primm is known, and the travel (which needs the area known before). The position of Trudy's topic in her menu (option 1 here) is to be confirmed on the first run with programs.",
+  "description": "The whole-world New Vegas layer (mojave-convert world, slices/world/fnv.toml), logic-only. A new game starts in Goodsprings at 07:21, Goodsprings the one area known. In the Prospector Saloon, Sunny Smiles (GSSunnySmiles, of the quest Back in the Saddle, VCG02) is asked the way to Primm (topic VFreeformGoodspringsGSSunnySmilesTopic016, an info whose result script runs ShowMap PrimmMapMarker), which makes Primm known; world map travel to Primm from Goodsprings' town-map exit; through the door of the Bison Steve hotel (its upper floor, PrimmBisonSteveHotel02) to Deputy Beagle (PrimmDeputy, of the quest My Kind of Town), seen and talked to; no refusal. Primm, not Novac or the Strip: no line said in Goodsprings makes Novac or the Strip known (Novac is shown by VMQ01's stage 40 script, which set_quest_stage does not run, and by Deputy Beagle's VMQ01BeagleJournal line). Sunny, not Trudy: Trudy's reference starts disabled in the game data and is enabled only when Sunny's tutorial ends (an info of VCG02/VCG03 runs TrudyRef.Enable), so at a new game she is hidden everywhere.",
   "game": "fnv",
   "start_map": "goodspri",
   "premade": 1,
   "steps": [
-    {"do": "assert_map", "name": "the new game starts in Goodsprings", "map": "goodspri"},
-    {"do": "assert_area_known", "name": "Goodsprings is known at a new game", "area": "Goodsprings", "known": true},
-    {"do": "assert_area_known", "name": "Primm is not known yet", "area": "PrimmMapMarker", "known": false},
-    {"do": "exit", "name": "into the Prospector Saloon", "to": "saloon", "wait": 300},
-    {"do": "assert_map", "name": "in the saloon", "map": "saloon"},
-    {"do": "assert_visible", "name": "Trudy is shown in the saloon", "target": "falloutnv.esm:104c6d"},
-    {"do": "talk", "name": "talk to Trudy (the walk to the bar takes its time)", "target": "falloutnv.esm:104c6d", "wait": 900},
-    {"do": "dialogue", "name": "option 1 (GSTrudyTopic000: ShowMap PrimmMapMarker)", "choice": 1, "wait": 180},
-    {"do": "dialogue", "name": "leave the dialogue (the result script runs at the end of its line)", "end": true, "wait": 60},
-    {"do": "assert_area_known", "name": "Primm is known (ShowMap marks its own area)", "area": "PrimmMapMarker", "known": true},
-    {"do": "exit", "name": "back out to Goodsprings", "to": "goodspri", "wait": 300},
-    {"do": "travel_area", "name": "world map travel to Primm", "area": "PrimmMapMarker", "wait": 900},
-    {"do": "assert_map", "name": "on the Primm exterior", "map": "primm"},
-    {"do": "exit", "name": "into the Bison Steve hotel's upper floor", "to": "bisons02", "wait": 300},
-    {"do": "assert_map", "name": "in the hotel", "map": "bisons02"},
-    {"do": "teleport", "name": "beside Deputy Beagle (setup)", "near": "falloutnv.esm:0d7f59"},
-    {"do": "assert_visible", "name": "Deputy Beagle is shown in the hotel", "target": "falloutnv.esm:0d7f59"},
-    {"do": "talk", "name": "talk to Deputy Beagle", "target": "falloutnv.esm:0d7f59", "wait": 900},
-    {"do": "dialogue", "name": "leave the dialogue", "end": true, "wait": 60},
-    {"do": "assert_zero_refusals", "name": "no refusal from Goodsprings to the hotel"}
+    {
+      "do": "assert_map",
+      "name": "the new game starts in Goodsprings",
+      "map": "goodspri"
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Goodsprings is known at a new game",
+      "area": "Goodsprings",
+      "known": true
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Primm is not known yet",
+      "area": "PrimmMapMarker",
+      "known": false
+    },
+    {
+      "do": "exit",
+      "name": "into the Prospector Saloon",
+      "to": "saloon",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the saloon",
+      "map": "saloon"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Sunny Smiles is shown in the saloon",
+      "target": "falloutnv.esm:104e85"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Sunny Smiles",
+      "target": "falloutnv.esm:104e85",
+      "wait": 900
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 of her topics (GSSunnySmilesTopic016, the way to Primm: ShowMap PrimmMapMarker)",
+      "choice": 2,
+      "wait": 180
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue (the result script runs at the end of its line)",
+      "end": true,
+      "wait": 60
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Primm is known (ShowMap marks its own area)",
+      "area": "PrimmMapMarker",
+      "known": true
+    },
+    {
+      "do": "exit",
+      "name": "back out to Goodsprings",
+      "to": "goodspri",
+      "wait": 300
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to Primm",
+      "area": "PrimmMapMarker",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "on the Primm exterior",
+      "map": "primm"
+    },
+    {
+      "do": "exit",
+      "name": "into the Bison Steve hotel's upper floor",
+      "to": "bisons02",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the hotel",
+      "map": "bisons02"
+    },
+    {
+      "do": "teleport",
+      "name": "beside Deputy Beagle (setup)",
+      "near": "falloutnv.esm:0d7f59"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Deputy Beagle is shown in the hotel",
+      "target": "falloutnv.esm:0d7f59"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Deputy Beagle",
+      "target": "falloutnv.esm:0d7f59",
+      "wait": 900
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 60
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal from Goodsprings to the hotel"
+    }
   ]
 }

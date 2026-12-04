@@ -2,9 +2,10 @@
 //! layer's scripts: each must load under the Fallout 2 word set with the
 //! manifest scripting words (`WordSet::FALLOUT2.with_mods(true)`: a layer
 //! with `[[scripts]]` or `[[readers]]` rows is scripted, so the reader words
-//! `0x8320..=0x8322` load; `vault_vm::IntProgram::parse_in`) and pass the
-//! SPEC-017 section 8 stack model (`vault_vm::stack_check`) with no
-//! finding. Prints one line per
+//! `0x8320..=0x8322` load; `vault_vm::IntProgram::parse_in`), and under the
+//! sfall mode set (`WordSet::FALLOUT2_SFALL`) likewise, and pass the
+//! SPEC-017 section 8 stack model (`vault_vm::stack_check`, with the
+//! table's recorded exceptions) under both with no finding. Prints one line per
 //! program and exits non-zero when any fails.
 //!
 //! ```text
@@ -38,22 +39,44 @@ fn programs(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `Ok` with the procedure count, or why the program fails.
+/// `Ok` with the procedure count, or why the program fails under one of
+/// the two word sets a layer's scripts may load with: Fallout 2's, and
+/// Fallout 2's with sfall mode on (`WordSet::FALLOUT2_SFALL`, whose table
+/// pops and pushes some words differently). Each is checked as the engine
+/// checks a mod layer's script at load: decoded with every bit-15 word
+/// accepted, the stack model with the table's recorded exceptions, then
+/// parsed under the word set.
 fn check(path: &Path) -> Result<usize, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let words = WordSet::FALLOUT2.with_mods(true);
-    let program = IntProgram::parse_in(&bytes, &words, false)
-        .map_err(|e| format!("refused by the loader: {e}"))?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let findings = stack_check::check(&name, &program, &Table::new(words), &[]);
-    if findings.is_empty() {
-        Ok(program.procedures().len())
-    } else {
-        Err(format!("stack model: {}", stack_check::summary(&findings)))
+    let every = WordSet {
+        words: 0x8000..=0xffff,
+        mods: false,
+    };
+    let decoded =
+        IntProgram::parse_in(&bytes, &every, false).map_err(|e| format!("undecodable: {e}"))?;
+    let mut procedures = 0;
+    for (label, set) in [
+        ("", WordSet::FALLOUT2),
+        (" (sfall)", WordSet::FALLOUT2_SFALL),
+    ] {
+        let words = set.with_mods(true);
+        let table = Table::new(words.clone());
+        let findings = stack_check::check(&name, &decoded, &table, stack_check::exceptions(&words));
+        if !findings.is_empty() {
+            return Err(format!(
+                "stack model{label}: {}",
+                stack_check::summary(&findings)
+            ));
+        }
+        let program = IntProgram::parse_in(&bytes, &words, false)
+            .map_err(|e| format!("refused by the loader{label}: {e}"))?;
+        procedures = program.procedures().len();
     }
+    Ok(procedures)
 }
 
 fn main() -> ExitCode {

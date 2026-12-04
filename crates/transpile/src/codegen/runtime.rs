@@ -91,12 +91,6 @@ pub mod words {
         args: 1,
         push: true,
     };
-    /// `inven_cmds(who, 13, index)`: the inventory entry at `index`.
-    pub const INVEN_CMDS: HostWord = HostWord {
-        name: "inven_cmds",
-        args: 3,
-        push: true,
-    };
     /// `critter_injure(who, flags)`: sets crippled-limb and blind flags.
     pub const CRITTER_INJURE: HostWord = HostWord {
         name: "critter_injure",
@@ -140,7 +134,6 @@ pub mod words {
         PARTY_ADD,
         PARTY_REMOVE,
         OBJ_ITEM_SUBTYPE,
-        INVEN_CMDS,
         CRITTER_INJURE,
         CRITTER_DAMAGE,
         INVEN_UNWIELD,
@@ -1516,91 +1509,34 @@ impl Gen<'_, '_> {
         self.count(Outcome::Compiled, "");
     }
 
-    /// `X.RemoveAllTypedItems target retain unequip type`: every stack of
-    /// X's inventory of that type (`obj_item_subtype`, [`ITEM_TYPES`]) moves
-    /// to the target, or is destroyed with no target; the retain and
-    /// unequip flags are not kept.
-    fn remove_typed(&mut self, p: &mut Proc, call: &Call) {
+    /// `X.RemoveAllTypedItems target retain unequip type`: dropped, with
+    /// the reason counted. Moving one type of X's inventory needs a walk of
+    /// its entries, and the only plain Fallout 2 word that reads an entry
+    /// by index, `inven_cmds`, stands at `0x8156`, in the overlap
+    /// `0x8156..=0x8183` that the engine's sfall mode gives to SPEC-024b's
+    /// words (SPEC-017 section 4.1, Revision 4: it cannot be reached there).
+    /// Every engine run of a converted layer is in sfall mode (the play
+    /// script and `test-story` pass `--sfall`), where a program holding the
+    /// word fails the stack model and is refused at load whole. So no word
+    /// of the overlap is emitted (`tests/codegen_words.rs`), and this call,
+    /// which cannot be written without one, is dropped like the type codes
+    /// no Fallout 2 subtype holds ([`ITEM_TYPES`]).
+    fn remove_typed(&mut self, _p: &mut Proc, call: &Call) {
         let Some(code) = int_at(call, 3) else {
             self.fallback("RemoveAllTypedItems of a type that is not a literal; dropped");
             return;
         };
-        let Some(&(_, subtype)) = ITEM_TYPES.iter().find(|(c, _)| *c == code) else {
+        if !ITEM_TYPES.iter().any(|(c, _)| *c == code) {
             self.fallback(&format!(
                 "RemoveAllTypedItems of form type {code}, which no Fallout 2 item subtype \
                  holds; dropped"
             ));
             return;
-        };
-        let target = match call.args.first() {
-            Some(Expr::Ref(r)) => Some(r.clone()),
-            _ => None,
-        };
-        let dst = p.temp();
-        match &target {
-            Some(r) => self.object(p, r),
-            None => p.push_i(0),
         }
-        p.store_local(dst);
-        self.with_object(p, &call.on, |_, p, src| {
-            let i = p.temp();
-            let item = p.temp();
-            let n = p.temp();
-            p.fetch_local(src);
-            p.push_i(-2);
-            p.host(words::CRITTER_INVEN_OBJ);
-            p.store_local(i);
-            let top = p.label();
-            let end = p.label();
-            p.place(&top);
-            p.branch_false(&end, |p| {
-                p.fetch_local(i);
-                p.push_i(0);
-                p.binary("gt");
-            });
-            p.fetch_local(i);
-            p.push_i(1);
-            p.binary("sub");
-            p.store_local(i);
-            p.fetch_local(src);
-            p.push_i(13);
-            p.fetch_local(i);
-            p.host(words::INVEN_CMDS);
-            p.store_local(item);
-            let next = p.label();
-            p.branch_false(&next, |p| p.fetch_local(item));
-            p.branch_false(&next, |p| {
-                p.fetch_local(item);
-                p.host(words::OBJ_ITEM_SUBTYPE);
-                p.push_i(subtype);
-                p.binary("eq");
-            });
-            p.fetch_local(src);
-            p.fetch_local(item);
-            p.host(hw::OBJ_PID);
-            p.host(hw::OBJ_IS_CARRYING_OBJ_PID);
-            p.store_local(n);
-            p.fetch_local(src);
-            p.fetch_local(item);
-            p.fetch_local(n);
-            p.host_stmt(hw::RM_MULT_OBJS_FROM_INVEN);
-            let destroy = p.label();
-            let moved = p.label();
-            p.branch_false(&destroy, |p| p.fetch_local(dst));
-            p.fetch_local(dst);
-            p.fetch_local(item);
-            p.fetch_local(n);
-            p.host(hw::ADD_MULT_OBJS_TO_INVEN);
-            p.jump(&moved);
-            p.place(&destroy);
-            p.fetch_local(item);
-            p.host(hw::DESTROY_OBJECT);
-            p.place(&moved);
-            p.place(&next);
-            p.jump(&top);
-            p.place(&end);
-        });
-        self.count(Outcome::Compiled, "");
+        self.fallback(
+            "RemoveAllTypedItems needs an inventory walk (inven_cmds), which the \
+             engine's sfall mode cannot reach; dropped",
+        );
     }
 
     /// `X.Say topic` / `X.SayTo target topic` on another actor than the

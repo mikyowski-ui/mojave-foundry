@@ -36,7 +36,9 @@ fn writing(f2: &Path) -> SimOptions {
 }
 
 /// Every `.int` of a layer through `vault_vm`: loaded under the Fallout 2
-/// word set and checked by the stack model. Returns the failures.
+/// word set and under sfall mode's (every engine run of a converted layer
+/// has `--sfall`), and checked by the stack model under both. Returns the
+/// failures.
 fn check_programs(layer: &BTreeMap<String, Vec<u8>>) -> (usize, Vec<String>) {
     use vault_vm::stack_check::{self, Table};
     use vault_vm::{IntProgram, WordSet};
@@ -48,13 +50,24 @@ fn check_programs(layer: &BTreeMap<String, Vec<u8>>) -> (usize, Vec<String>) {
         }
         count += 1;
         // The layer is scripted: the manifest words (the readers') load.
-        let words = WordSet::FALLOUT2.with_mods(true);
-        match IntProgram::parse_in(bytes, &words, false) {
-            Err(e) => failures.push(format!("{path}: refused: {e}")),
-            Ok(program) => {
-                let findings = stack_check::check(path, &program, &Table::new(words.clone()), &[]);
-                if !findings.is_empty() {
-                    failures.push(format!("{path}: {}", stack_check::summary(&findings)));
+        for set in [WordSet::FALLOUT2, WordSet::FALLOUT2_SFALL] {
+            let sfall = set.sfall();
+            let words = set.with_mods(true);
+            match IntProgram::parse_in(bytes, &words, false) {
+                Err(e) => failures.push(format!("{path}: refused (sfall {sfall}): {e}")),
+                Ok(program) => {
+                    let findings = stack_check::check(
+                        path,
+                        &program,
+                        &Table::new(words.clone()),
+                        stack_check::exceptions(&words),
+                    );
+                    if !findings.is_empty() {
+                        failures.push(format!(
+                            "{path} (sfall {sfall}): {}",
+                            stack_check::summary(&findings)
+                        ));
+                    }
                 }
             }
         }

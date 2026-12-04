@@ -109,8 +109,14 @@ pub fn read(stderr: &str, exit_code: Option<i32>, timed_out: bool) -> Evidence {
             continue;
         }
         if message == "world diagnostic" {
-            e.diagnostics
-                .push(field(&record, "error").unwrap_or("").to_owned());
+            let error = field(&record, "error").unwrap_or("");
+            // A layer's script the engine refused at load (its stack model
+            // or word set): the whole program never runs, so it is a
+            // refusal as well as a diagnostic.
+            if error.contains("refused at load") {
+                e.refusals.push((n, error.chars().take(400).collect()));
+            }
+            e.diagnostics.push(error.to_owned());
             continue;
         }
         if message == "interactive map preview loaded" {
@@ -759,6 +765,7 @@ mod tests {
             r#"{"level":"WARN","fields":{"message":"debug command refused","command":"spawn","error":"no such PID"},"target":"vault_debug"}"#.to_owned(),
             r#"{"level":"WARN","fields":{"message":"world diagnostic","error":"x"},"target":"y"}"#.to_owned(),
             r#"{"level":"WARN","fields":{"message":"program refused: bad word"},"target":"y"}"#.to_owned(),
+            r#"{"level":"WARN","fields":{"message":"world diagnostic","error":"scripts/q.int: mod script from layer \"mods/m\" refused at load (fallout2 + sfall table): 1 finding: merge conflict x1"},"target":"y"}"#.to_owned(),
             line("story-probe: probe 1 begin"),
             line("story-probe: map 1 150 0 20100"),
             line("story-probe: g 1 700 20"),
@@ -774,8 +781,11 @@ mod tests {
         assert_eq!(e.maps_loaded, vec!["maps/town.map"]);
         assert_eq!(e.debug.len(), 2);
         assert!(!e.debug[0].0 && e.debug[1].0);
-        assert_eq!(e.refusals.len(), 1);
-        assert_eq!(e.diagnostics.len(), 1);
+        // The program refused, and the script refused at load (also a
+        // diagnostic).
+        assert_eq!(e.refusals.len(), 2);
+        assert!(e.refusals[1].1.contains("q.int"));
+        assert_eq!(e.diagnostics.len(), 2);
         let p = &e.probes[&1];
         assert!(p.complete);
         assert_eq!(p.map, Some((150, 0, 20100)));

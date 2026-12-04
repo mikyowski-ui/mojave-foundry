@@ -234,6 +234,8 @@ fn the_runtime_words_are_the_engines() {
         let number = emit::int::Words::FALLOUT2
             .word_named(word.name)
             .unwrap_or_else(|| panic!("{} does not assemble under Fallout 2", word.name));
+        // Below the overlap the engine's sfall mode gives to its own words.
+        assert!(number < 0x8156, "{} is in the sfall overlap", word.name);
         let spec = extensions::opcode_in(&WordSet::FALLOUT2, number)
             .unwrap_or_else(|| panic!("{} has no Fallout 2 row", word.name));
         assert!(spec.registered && !spec.variable, "{}", word.name);
@@ -333,12 +335,23 @@ fn stop_combat_teammates_and_equipment_run() {
 }
 
 #[test]
-fn remove_all_typed_items_moves_one_type() {
+fn remove_all_typed_items_is_a_reported_fallback_that_moves_nothing() {
+    // Its inventory walk needs `inven_cmds`, which the engine's sfall mode
+    // cannot reach (the overlap `0x8156..=0x8183`): dropped and counted, and
+    // the program around it still runs.
     let built = build(
         "if RtResult == 0\n\
          set RtResult to 1\n\
          RemoveAllTypedItems RtGuardRef 1 0 40\n\
          endif\n",
+    );
+    assert!(
+        built
+            .fallbacks()
+            .iter()
+            .any(|r| r.contains("RemoveAllTypedItems needs an inventory walk")),
+        "{:?}",
+        built.fallbacks()
     );
     let (mut world, mut merchant) = built.run_merchant();
     world
@@ -347,17 +360,14 @@ fn remove_all_typed_items_moves_one_type() {
     let me = object(f::R_MERCHANT);
     world.give(me, f::RIFLE);
     world.give(me, f::MISC);
-    world.give(me, f::PISTOL);
-    world.give(me, f::ARMOR);
     built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 1, "the program ran");
     assert_eq!(
         world.carried(me),
-        vec![pid(f::MISC) as i32, pid(f::ARMOR) as i32]
+        vec![pid(f::RIFLE) as i32, pid(f::MISC) as i32]
     );
-    let mut moved = world.carried(object(f::R_GUARD));
-    moved.sort_unstable();
-    assert_eq!(moved, vec![pid(f::RIFLE) as i32, pid(f::PISTOL) as i32]);
-    // A form type no Fallout 2 subtype holds: a reported fallback.
+    assert!(world.carried(object(f::R_GUARD)).is_empty());
+    // A form type no Fallout 2 subtype holds: its own reported fallback.
     let other = build("RemoveAllTypedItems RtGuardRef 1 0 33\n");
     assert!(other.fallbacks().iter().any(|r| r.contains("form type 33")));
 }

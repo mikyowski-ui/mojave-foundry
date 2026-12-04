@@ -1,7 +1,12 @@
 //! The host words code generation emits are the engine's: each assembles
 //! under `emit::int::Words::FALLOUT2` to a word whose Fallout 2 row
 //! (`vault_vm::extensions::opcode_in`) pops as many operands and pushes as
-//! the codegen table says; none is an sfall or manifest scripting word.
+//! the codegen table says; none is an sfall or manifest scripting word, and
+//! none stands in `0x8156..=0x8183`, the overlap the engine's sfall mode
+//! gives to SPEC-024b's words (where `inven_cmds` and the three
+//! `reg_anim_*` words of SPEC-017 section 4.1 cannot be reached): every
+//! engine run of a converted layer is in sfall mode (`--sfall`), so a word
+//! there would refuse its whole program at load.
 
 use transpile::codegen::words::ALL;
 use vault_vm::WordSet;
@@ -13,7 +18,13 @@ fn the_codegen_word_table_is_the_engines() {
         let number = emit::int::Words::FALLOUT2
             .word_named(word.name)
             .unwrap_or_else(|| panic!("{} does not assemble under Fallout 2", word.name));
-        assert!((0x80a1..=0x8183).contains(&number), "{}", word.name);
+        assert!((0x80a1..0x8156).contains(&number), "{}", word.name);
+        assert_eq!(
+            extensions::opcode_in(&WordSet::FALLOUT2_SFALL, number).map(|s| s.name),
+            Some(word.name),
+            "{} is not the same word under sfall mode",
+            word.name
+        );
         let spec = extensions::opcode_in(&WordSet::FALLOUT2, number)
             .unwrap_or_else(|| panic!("{} has no Fallout 2 row", word.name));
         assert!(spec.registered && !spec.variable, "{}", word.name);

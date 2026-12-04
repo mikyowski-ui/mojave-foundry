@@ -21,6 +21,8 @@ use crate::assemble::{EXIT_GRID_PID, MAPS_TXT};
 
 /// A hub layer's city table (written whole by the converter, [`crate::hub`]).
 pub const CITY_TXT: &str = "data/city.txt";
+/// The world map table a whole-world layer writes (encounters off).
+pub const WORLDMAP_TXT: &str = "data/worldmap.txt";
 use crate::islands;
 
 /// One map that parsed back.
@@ -321,6 +323,34 @@ pub fn verify_layer(
                     &mut Diagnostics::default(),
                 )
                 .map_err(|e| BuildError::verify(path, e))?;
+            }
+            // A whole-world layer's world map table (every random
+            // encounter off), read as the engine reads it over the
+            // layer's map table; no subtile may keep a chance.
+            Some("txt") if path == WORLDMAP_TXT => {
+                let maps = layer
+                    .files()
+                    .get(MAPS_TXT)
+                    .ok_or_else(|| BuildError::verify(path, "needs the layer's data/maps.txt"))?;
+                let maps = MapsTable::parse(maps, &mut Diagnostics::default())
+                    .map_err(|e| BuildError::verify(MAPS_TXT, e))?;
+                let table = vault_formats::fallout2::worldmap::WorldmapTable::parse(
+                    bytes,
+                    &maps,
+                    &mut Diagnostics::default(),
+                )
+                .map_err(|e| BuildError::verify(path, e))?;
+                let [columns, rows] = table.grid();
+                for c in 0..columns {
+                    for r in 0..rows {
+                        if table.subtile([c, r]).frequency != [0, 0, 0] {
+                            return Err(BuildError::verify(
+                                path,
+                                format!("subtile ({c}, {r}) keeps a random encounter chance"),
+                            ));
+                        }
+                    }
+                }
             }
             Some("txt") if path == MAPS_TXT => {
                 let table = MapsTable::parse(bytes, &mut Diagnostics::default())

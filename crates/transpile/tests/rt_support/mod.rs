@@ -437,16 +437,29 @@ pub fn words() -> WordSet {
     WordSet::FALLOUT2.with_mods(true)
 }
 
-/// Both the loader and the engine's stack model accept the program.
+/// Both the loader and the engine's stack model accept the program, under
+/// the Fallout 2 word set and under sfall mode's (`--sfall`, every engine
+/// run of a converted layer), as the engine checks a layer's script at load.
 pub fn assert_program_ok(name: &str, bytes: &[u8]) -> IntProgram {
+    let sfall = WordSet::FALLOUT2_SFALL.with_mods(true);
+    IntProgram::parse_in(bytes, &sfall, false)
+        .unwrap_or_else(|e| panic!("{name}: the sfall mode loader refuses it: {e}"));
     let program = IntProgram::parse_in(bytes, &words(), false)
         .unwrap_or_else(|e| panic!("{name}: the loader refuses it: {e}"));
-    let findings = stack_check::check(name, &program, &Table::new(words()), &[]);
-    assert!(
-        findings.is_empty(),
-        "{name}: stack model findings: {}",
-        stack_check::summary(&findings)
-    );
+    for set in [words(), sfall] {
+        let findings = stack_check::check(
+            name,
+            &program,
+            &Table::new(set.clone()),
+            stack_check::exceptions(&set),
+        );
+        assert!(
+            findings.is_empty(),
+            "{name}: stack model findings (sfall {}): {}",
+            set.sfall(),
+            stack_check::summary(&findings)
+        );
+    }
     program
 }
 

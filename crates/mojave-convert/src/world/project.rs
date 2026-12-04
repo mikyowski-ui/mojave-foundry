@@ -326,3 +326,94 @@ pub fn project(p: &mut Partition, facts: &WorldFacts, world_px: [i32; 2]) -> Pro
     }
     report
 }
+
+/// The radii an area's circle can take (`AreaSize`: Small, Medium, Large),
+/// largest first.
+const SIZES: [(vault_formats::fallout2::city::AreaSize, i32); 3] = [
+    (vault_formats::fallout2::city::AreaSize::Large, 20),
+    (vault_formats::fallout2::city::AreaSize::Medium, 13),
+    (vault_formats::fallout2::city::AreaSize::Small, 7),
+];
+
+/// Each area's circle size, from the areas' world map pixels (`points`, in
+/// area order): the largest whose radius is at most half (less one pixel)
+/// the distance to the nearest other area, keeps
+/// [`emit::city::CIRCLE_GAP`] clear of every circle the base areas can be
+/// parked as in the top-left corner (centre `(r, r)`, radius `r`, for each
+/// size), and stays inside the world; `Small` when none does (the
+/// projection keeps [`AREA_GAP_PX`] between centres for that).
+///
+/// The engine heads for a city at a position jittered by up to 16 pixels
+/// on each axis (SPEC-019 3.12.3) and enters it only when the journey ends
+/// inside its circle; a Small circle (radius 7) holds about one arrival in
+/// six, a Large one (radius 20) about 29 in 30. Two radii each at most half
+/// the distance less one never let two circles meet.
+pub fn area_sizes(
+    points: &[[i32; 2]],
+    world: [i32; 2],
+) -> Vec<vault_formats::fallout2::city::AreaSize> {
+    let dist = |a: [i32; 2], b: [i32; 2]| -> i32 {
+        let d = i64::from(a[0] - b[0]).pow(2) + i64::from(a[1] - b[1]).pow(2);
+        (d as f64).sqrt().floor() as i32
+    };
+    points
+        .iter()
+        .enumerate()
+        .map(|(i, &at)| {
+            let nearest = points
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, &other)| dist(at, other))
+                .min()
+                .unwrap_or(i32::MAX);
+            let edge = at[0].min(at[1]).min(world[0] - at[0]).min(world[1] - at[1]);
+            SIZES
+                .iter()
+                .find(|(_, r)| {
+                    2 * r < nearest
+                        && *r <= edge
+                        && SIZES.iter().all(|(_, base)| {
+                            dist(at, [*base, *base]) > base + r + emit::city::CIRCLE_GAP
+                        })
+                })
+                .map_or(vault_formats::fallout2::city::AreaSize::Small, |(s, _)| *s)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vault_formats::fallout2::city::AreaSize;
+
+    #[test]
+    fn each_circle_is_as_large_as_its_neighbours_allow() {
+        let world = [1400, 1500];
+        let points = [[500, 500], [900, 900], [930, 900], [700, 1200], [716, 1200]];
+        let sizes = area_sizes(&points, world);
+        assert_eq!(
+            sizes,
+            vec![
+                AreaSize::Large,
+                AreaSize::Medium,
+                AreaSize::Medium,
+                AreaSize::Small,
+                AreaSize::Small
+            ]
+        );
+        // No two circles meet (the engine's rule: centres at least the
+        // radii and one apart).
+        for i in 0..points.len() {
+            for j in 0..i {
+                let d = f64::from(points[i][0] - points[j][0])
+                    .hypot(f64::from(points[i][1] - points[j][1]));
+                assert!(d >= f64::from(sizes[i].radius() + sizes[j].radius() + 1));
+            }
+        }
+        // A lone area by the edge or the parked corner stays small enough.
+        assert_eq!(area_sizes(&[[15, 700]], world), vec![AreaSize::Medium]);
+        assert_eq!(area_sizes(&[[60, 60]], world), vec![AreaSize::Small]);
+        assert_eq!(area_sizes(&[[700, 700]], world), vec![AreaSize::Large]);
+    }
+}

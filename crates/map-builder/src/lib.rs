@@ -452,7 +452,7 @@ pub use loot::{
 pub use plan::{VIEW_BORDER_COLUMNS, VIEW_BORDER_ROWS, inside_view_border};
 pub use under_cap::{UNDER_FLOOR_TILE_CAP, UNDER_FLOOR_TILE_RESERVE, UnderFloorCap};
 pub use verify::{
-    CITY_TXT, ClearanceCheck, LinkCheck, LootCheck, VerifyReport, mount, read_layer,
+    CITY_TXT, ClearanceCheck, LinkCheck, LootCheck, VerifyReport, WORLDMAP_TXT, mount, read_layer,
     verify_clearance, verify_layer, verify_links, verify_loot,
 };
 pub use walk::{dominant_floor_z, navmesh_centre};

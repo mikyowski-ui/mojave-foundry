@@ -625,7 +625,8 @@ mode. The script therefore passes `--sfall` and writes a one-file layer,
 `<out>/mods/play-start` (a manifest and that `ddraw.ini`), after the
 converter's in `<out>/load_order.toml`. The converter's own layer is not
 touched. Sfall mode is on for the session; the converter's programs use plain
-Fallout 2 words only, so nothing in them depends on it.
+Fallout 2 words only, and none of `0x8156..=0x8183` (the words sfall mode
+replaces there, `inven_cmds` among them), so nothing in them depends on it.
 
 `--preview` (anywhere after the out directory) gives the old launch: the map as
 a plain preview, the player on it at once, no menus, no sfall mode and no
@@ -809,6 +810,8 @@ development worldspaces skipped), one exterior map per marker window (never
 one per wilderness cell; a marker standing in another's window shares its
 map but keeps its own area, entered on that map at the marker), a town-map
 exit beside every exterior map's entrance (the way to the world map),
+a world map with every random encounter off (a journey ends where it was
+ordered),
 one map per interior cell (an interior with no door out is still
 registered, so that a script's `MoveTo` resolves), each area on the world
 map at its true place, `ShowMap` of a marker marking its own area. An area

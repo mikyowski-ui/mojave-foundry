@@ -78,6 +78,7 @@ pub mod text;
 pub mod tile_remap;
 pub mod townmap;
 pub mod transit;
+pub mod worldmap;
 mod writers;
 
 pub use animation::{Anim, AnimationSet, AttackMode, Need, Requirement, WeaponCode};

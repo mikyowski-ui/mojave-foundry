@@ -2049,7 +2049,7 @@ The owner accepted all 15 defaults as written. They are decisions for Pass 2.
 | 3 | Hacking and lock picking: no minigame, automatic success at the required skill, XP from the plugin's settings |
 | 4 | Notes are Pip-Boy holodisks with a message-line notice; voice notes as text |
 | 5 | NPCs whose packages leave their map get presence copies; named actors only |
-| 6 | sfall mode stays off (no `message_box`, plain Fallout 2 words) |
+| 6 | sfall mode stays off (no `message_box`, plain Fallout 2 words; none of `0x8156..=0x8183`, which the engine's sfall mode, on in every run, gives to sfall's words: `inven_cmds` is never emitted, so `RemoveAllTypedItems` is a counted fallback, 2026-12-04) |
 | 7 | Ship a whole `scripts.lst` now (needed for dialogue files), with a brief for gap S filed. **Superseded 2026-12-02**: gap S is closed in the engine; the programs register `[[scripts]]` rows (11.3, 11.4) and no `scripts.lst` ships |
 | 8 | Quest journal: objectives only |
 | 9 | No `sim-ids.toml` allocation file in Pass 2 (on before long playtests) |
@@ -4274,7 +4274,7 @@ keys, wrong types and values out of range are errors naming the step.
 | `assert_map` | `map` | the player's map |
 | `assert_inventory_has` | `item`, `count` (default 1, at least) | items the player carries |
 | `assert_message_contains` | `text` | **unsupported** (13.7): fails with the reason |
-| `assert_zero_refusals` | | no engine line that says something was refused so far (debug commands' refusals fail their own step) |
+| `assert_zero_refusals` | | no engine line that says something was refused so far (debug commands' refusals fail their own step; a world diagnostic of a layer script `refused at load`, which then never runs, counts) |
 | `assert_visible` | `target` (REF) | a placed entry of the target on the player's current map is in the world, on the player's elevation, its hidden flag clear (below) |
 | `assert_area_known` | `area` (AREA), `known` | whether the area is known on the world map (what `mark_area_known` sets), as `metarule(17, area)` reads it |
 
@@ -4307,8 +4307,11 @@ and the agent's walk onto it; on the town map, a click on its Town/World
 button (pointer records at (527.5, 446.5) of the 640 by 480 frame); on the
 world map, the agent's `travel_to` the area (a journey when the party is
 elsewhere, the entry when it is in the area), `wait` ticks (default 600),
-`travel_to` again (it enters an area the journey reached; refused, so
-harmless, once a screen other than the world map is in front), 60 ticks;
+`travel_to` again 30 times, 200 ticks apart, as a player clicks the town
+again (it enters an area whose circle holds the party; outside the
+circle, where the engine's 16-pixel jitter of the destination can end a
+journey, a short journey to a new point; refused, so harmless, once a
+screen other than the world map is in front), 60 ticks;
 then the agent's `town_entrance` of the entrance's marker (the entrance
 given, else the first one `On` in `city.txt`; its marker is its position
 among the entrances on at the start that have one; refused when the
@@ -4427,7 +4430,8 @@ failure).
   presses a screen's button: the town map's Town/World button is clicked
   with pointer records;
 - a journey on the world map can meet a random encounter, which takes the
-  party to an encounter map (the travel then fails: not in the area); an
+  party to an encounter map (the travel then fails: not in the area; a
+  whole-world layer turns every encounter off, 14); an
   agent action's refusal (an area not known, a screen not open) leaves no
   line, so the travel's probes judge it;
 - the autoplay agent's `interact` does not refuse a hidden object (a
@@ -4543,7 +4547,8 @@ areas unplaced (drawn along the bottom edge, listed). The main worldspace's
 an area beyond the rectangle is drawn on its edge (listed). Each area sits
 at its first marker (or its first window's centre), moved to the nearest
 free pixel (rings of 2 pixels, at most 240) when its circle (Small, radius 7)
-would meet another's.
+would meet another's; `world::finish` then grows each circle as far as its
+neighbours allow (14.4, Finish).
 
 ### 14.4 Outputs and the build
 
@@ -4619,11 +4624,31 @@ the layer is built as `all` builds a layer file, with the mode flags given.
   `emit::city::write_cities`: every base area hidden and **parked** (its
   `world_pos` set to its radius, twice: its circle in the top-left corner,
   where it can win containment over no area of the layer), then one
-  `[Area NN]` per area at the next free numbers, Small, its pixel, its
+  `[Area NN]` per area at the next free numbers, its size
+  (`project::area_sizes`: the largest circle whose radius is at most half,
+  less one pixel, the distance to the nearest other area, clear of the
+  parked corner by `CIRCLE_GAP` and inside the world, else Small; the
+  engine heads for a city at a point jittered by up to 16 pixels a side
+  and enters it only when the journey ends inside the circle: Small holds
+  about one arrival in six, Large about 29 in 30), its pixel, its
   `start_state` (`start_known`), its entrances with marker anchors in rows of
   four and hex -1 (the map header's entrance); read back through the
-  engine's parser. Then `<out>/world-areas.json` with each entrance's built
-  map number, elevation and hex. `map-report.md` gets `## World areas`.
+  engine's parser. `data/worldmap.txt` by `emit::worldmap::without_encounters`
+  (SPEC-018 §4.4): the base game's table with every random encounter off,
+  so that a journey ends in the area travelled to (a Fallout 2 encounter
+  map in a converted world is noise, and 13.7: a met encounter fails the
+  travel): every percentage key of `[Data]` but `terrain_types` set to
+  `0%`, a `0%` key added for each default frequency name the file lacks
+  (`Forced`, `Frequent`, `Common`, `Uncommon`, `Rare`; `None` is 0
+  already), nothing else changed byte for byte; read back through the
+  engine's parser over the layer's `data/maps.txt` (the world's size
+  unchanged, every frequency and every subtile's three chances 0, no
+  diagnostic the base file lacks). The map stage's check
+  (`map_builder::verify_layer`, `WORLDMAP_TXT`) reads it again and refuses
+  a subtile with a chance; only `world::finish` writes the file, so a hub
+  or single-map layer is unchanged. Then `<out>/world-areas.json` with
+  each entrance's built map number, elevation and hex. `map-report.md`
+  gets `## World areas`.
 - **`world-areas.json`** (schema 1): `game`, `layer`, `start_map`,
   `built`, `areas[]` (`area` number, `name`, `marker` (first marker or
   null), `markers`, `editor_id`, `worldspace`, `kind`, `maps`,

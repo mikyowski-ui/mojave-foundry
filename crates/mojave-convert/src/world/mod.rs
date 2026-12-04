@@ -1118,7 +1118,13 @@ pub fn finish(
          marker's nearest walkable hex, {unplaced_entrances} at the map's own entrance)",
         at.len()
     ));
-    // The cities.
+    // The cities, each circle as large as its neighbours allow
+    // (`project::area_sizes`).
+    let city_base = inputs.f2_file(emit::city::CITY_PATH)?;
+    let worldmap = inputs.f2_file("data/worldmap.txt")?;
+    let world = emit::city::world_size(&worldmap, &maps_txt).map_err(fail)?;
+    let points: Vec<[i32; 2]> = p.areas.iter().map(|a| a.map_xy).collect();
+    let sizes = project::area_sizes(&points, world);
     let mut cities = Vec::new();
     for (a, area) in p.areas.iter().enumerate() {
         let entrances: Vec<emit::city::HubEntrance> = area
@@ -1146,7 +1152,7 @@ pub fn finish(
             city: emit::city::HubCity {
                 name: clean(&area.name),
                 world_pos: Some(area.map_xy),
-                size: vault_formats::fallout2::city::AreaSize::Small,
+                size: sizes[a],
                 picture_row: Some(picture.row),
                 entrances,
             },
@@ -1154,9 +1160,6 @@ pub fn finish(
             shared: area.satellite_of.is_some(),
         });
     }
-    let city_base = inputs.f2_file(emit::city::CITY_PATH)?;
-    let worldmap = inputs.f2_file("data/worldmap.txt")?;
-    let world = emit::city::world_size(&worldmap, &maps_txt).map_err(fail)?;
     let written = emit::city::write_cities(
         &city_base,
         &maps_txt,
@@ -1191,6 +1194,25 @@ pub fn finish(
     ));
     let entrances: usize = cities.iter().map(|c| c.city.entrances.len()).sum();
     lines.push(format!("entrances: {entrances}"));
+    let count =
+        |s: vault_formats::fallout2::city::AreaSize| sizes.iter().filter(|z| **z == s).count();
+    lines.push(format!(
+        "area circles: {} Large, {} Medium, {} Small (each as large as its neighbours allow)",
+        count(vault_formats::fallout2::city::AreaSize::Large),
+        count(vault_formats::fallout2::city::AreaSize::Medium),
+        count(vault_formats::fallout2::city::AreaSize::Small)
+    ));
+    // No base random encounter: a journey between two areas of the world
+    // must not drop the party on a Fallout 2 encounter map.
+    let quiet = emit::worldmap::without_encounters(&worldmap, &maps_txt).map_err(fail)?;
+    built
+        .layer
+        .insert(emit::worldmap::WORLDMAP_PATH, quiet.bytes)
+        .map_err(fail)?;
+    lines.push(format!(
+        "world map table: every random encounter off ({} frequency names set to 0%)",
+        quiet.names.len()
+    ));
     let file = areas_file(&p, Some(&by_stem), &at);
     let path = inputs.out.join(AREAS_FILE);
     std::fs::write(&path, json(&file)?).map_err(io(&path))?;
@@ -1348,9 +1370,15 @@ pub fn built_counts(out: &Path, p: &Partition) -> Result<report::BuiltCounts, Co
     ));
     for gam in ["data/vault13.gam", "data/VAULT13.GAM"] {
         if let Ok(bytes) = read(gam) {
-            let text = String::from_utf8_lossy(&bytes);
-            let globals = text.lines().filter(|l| l.contains(":=")).count();
-            lines.push(format!("{gam}: {globals} globals"));
+            // Read as the engine reads it (the base table's `NAME := v;`
+            // rows and the simulation stage's `NAME = v;` rows alike).
+            match vault_formats::gam::GamFile::parse(
+                &bytes,
+                vault_formats::gam::GamSection::Campaign,
+            ) {
+                Ok(file) => lines.push(format!("{gam}: {} globals", file.values.len())),
+                Err(e) => lines.push(format!("{gam}: does not parse ({e})")),
+            }
             break;
         }
     }
