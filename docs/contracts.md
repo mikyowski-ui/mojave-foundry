@@ -2610,8 +2610,27 @@ enabled state; it is applied by every map script's table (`start`,
 `grp_<n>` exactly as other groups are, so the state holds across maps and
 saves and `GetDisabled` reads it from any script. A critter switched on its
 own map also shows or hides at once. `MarkForDelete` lowers as a permanent
-`Disable`. A child of a real group stays as it was (applied on the current
-map only, counted).
+`Disable`. Run on the running object, the call takes the group of its own
+reference (a critter's instance by its slot); a linked reference the slice
+knows (of a placed reference, or one the running object's placements all
+share) is resolved to it.
+
+**Children with a state of their own** (2026-12-04). A child of a real
+enable-parent group that some script or condition switches or reads on
+its own (the same targets as above) also gets a group of one, its own
+`MF_GRP_<reference>` (initially its enabled state), beside its membership
+of its parent's group; a child nothing targets gets none. Its rules are
+its memberships (`codegen::world`, `memberships`): its own group, and each
+group it is a child of with the opposite flag. It is hidden when any rule
+hides it: `hidden = (own == 0) or (parent == 0)`, with `parent != 0` for an
+opposite child. Every place that applies a group to it uses that combined
+rule: each map script's table row (`start`, `map_enter_p_proc`,
+`map_update_p_proc`), the calling program's `grp_<n>` of either group, a
+critter's own instance (`apply_self_groups`) and a critter switched on its
+own map. `GetDisabled` of such a child reads the combined rule, and so does
+`GetDisabled` of the running object of a critter program with several
+placements, by slot. A reference in one group only keeps exactly the code
+it had.
 
 **Measured** (2026-12-04, storyline audit, blocker calls before and
 after, Fallout 3 / New Vegas): `EvaluatePackage` 842 / 1,887 to 16 / 16;
@@ -2620,12 +2639,16 @@ after, Fallout 3 / New Vegas): `EvaluatePackage` 842 / 1,887 to 16 / 16;
 `MoveToMarkerWithFade` (New Vegas) 225 to 36; `Enable` 162 / 428 to
 96 / 181; `Disable` 476 / 1,081 to 153 / 407; `MarkForDelete` 25 / 329 to
 18 / 194; `GetDisabled` (scripts) 31 / 92 to 13 / 19, (conditions) 36 / 60
-to 3 / 23; `GetIsCurrentPackage` (conditions) 376 / 0 to 0 / 0. What stays:
-calls in block types the lowering does not run; a `MoveTo` whose target
-is a `ref` variable (a marker has no slot, so a variable cannot name
-one); and `Enable`/`Disable` of a child of a real group, or run on the
-running object of a program one of whose placements is such a child (the
-audit's object stand-in always is). On the Megaton hub (15 maps) the
+to 3 / 23; `GetIsCurrentPackage` (conditions) 376 / 0 to 0 / 0. With the
+children's own states and the running object by slot: `Enable` 78 / 150,
+`Disable` 60 / 154, `MarkForDelete` 0 / 51, `GetDisabled` (scripts) 1 / 3,
+(conditions) 3 / 18; script blockers in all 9,066 / 20,554 to
+6,905 / 14,813. What stays: calls in block types the lowering does not
+run; a `MoveTo`, `Enable`, `Disable` or `GetDisabled` run on, or aimed at,
+a reference known only at run time (a `ref` variable, the action
+reference); a quest script's call with no reference; and, in the audit
+only, a linked reference whose stand-in has none. On the Megaton hub (15
+maps) the
 layer gains 29 globals (2,040 to 2,069): 19 groups of one, 6 package
 buses, 1 presence move and 3 quest variables that the newly compiled
 script packages' event scripts read; no arrival (no player `MoveTo` there

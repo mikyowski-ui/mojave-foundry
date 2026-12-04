@@ -25,10 +25,10 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use support::{DUDE, Instance, Obj, World, assert_program_ok};
-use transpile::audit::{Auditor, Class, Context, Forms, Host, Site};
+use transpile::audit::{Auditor, Class, Context, Forms, GroupRole, Host, Site};
 use transpile::ir::{
-    BaseFiles, Call, Expr, FormKey, Func, FuncId, Module, PlacedKind, PlacedObject, Placement,
-    RefExpr, SimConfig, SimId, SimKind, SimSlice, quest_sub,
+    BaseFiles, Call, Expr, FormKey, Func, FuncId, Module, PlacedGroup, PlacedKind, PlacedObject,
+    Placement, RefExpr, SimConfig, SimId, SimKind, SimSlice, quest_sub,
 };
 use transpile::lowered::{LowerFacts, LowerOutput, ProgramPlan};
 use transpile::package_bus::{arrival_global, at, bits, bus_global, presence_global};
@@ -52,6 +52,10 @@ const HERMIT_SCRIPT: u32 = 0x123;
 const CRATE: u32 = 0x130;
 const LAMP: u32 = 0x131;
 const MARKER: u32 = 0x132;
+const SWITCH: u32 = 0x133;
+const SHELF: u32 = 0x134;
+const SIGN: u32 = 0x135;
+const BEAM: u32 = 0x136;
 const R_GUARD: u32 = 0x200;
 const R_HERMIT: u32 = 0x201;
 const R_CRATE: u32 = 0x202;
@@ -59,6 +63,12 @@ const R_LAMP: u32 = 0x203;
 const R_POST: u32 = 0x204;
 const R_SPOT_A: u32 = 0x205;
 const R_SPOT_B: u32 = 0x206;
+/// A real enable group: the switch parents the shelf and the beam, and
+/// the sign as an opposite child.
+const R_SWITCH: u32 = 0x207;
+const R_SHELF: u32 = 0x208;
+const R_SIGN: u32 = 0x209;
+const R_BEAM: u32 = 0x20A;
 
 /// Hexes on the maps.
 const GUARD_HEX: u32 = 10_100;
@@ -69,6 +79,10 @@ const LAMP_HEX: u32 = 12_100;
 const POST_HEX: u32 = 10_300;
 const SPOT_A_HEX: u32 = 10_400;
 const SPOT_B_HEX: u32 = 12_345;
+const SWITCH_HEX: u32 = 10_500;
+const SHELF_HEX: u32 = 10_510;
+const SIGN_HEX: u32 = 10_520;
+const BEAM_HEX: u32 = 12_500;
 
 /// Local indices of a critter program (spec 5.4, 7.4).
 const L_PKG: usize = 5;
@@ -105,6 +119,15 @@ const STAGES: &[(i16, &str)] = &[
     (74, "set BusGlobal to BusLampRef.GetDisabled"),
     (75, "BusCrateRef.Enable"),
     (80, "BusCrateRef.MarkForDelete"),
+    (100, "BusSwitchRef.Disable"),
+    (105, "BusSwitchRef.Enable"),
+    (110, "BusShelfRef.Disable"),
+    (115, "BusShelfRef.Enable"),
+    (120, "BusSignRef.Disable"),
+    (125, "BusSignRef.Enable"),
+    (130, "BusBeamRef.Disable"),
+    (140, "set BusGlobal to BusShelfRef.GetDisabled"),
+    (145, "set BusGlobal to BusSignRef.GetDisabled"),
 ];
 
 fn body(source: &str) -> SourceBody {
@@ -201,6 +224,14 @@ fn town_source() -> (SimSource, SimSlice) {
         (R_POST, "REFR", "BusPost"),
         (R_SPOT_A, "REFR", "BusSpotA"),
         (R_SPOT_B, "REFR", "BusSpotB"),
+        (SWITCH, "STAT", "BusSwitch"),
+        (SHELF, "STAT", "BusShelf"),
+        (SIGN, "STAT", "BusSign"),
+        (BEAM, "STAT", "BusBeam"),
+        (R_SWITCH, "REFR", "BusSwitchRef"),
+        (R_SHELF, "REFR", "BusShelfRef"),
+        (R_SIGN, "REFR", "BusSignRef"),
+        (R_BEAM, "REFR", "BusBeamRef"),
     ];
     for &(id, sig, name) in named {
         s.names.push(SourceName {
@@ -218,6 +249,10 @@ fn town_source() -> (SimSource, SimSlice) {
         (R_POST, "REFR", MARKER),
         (R_SPOT_A, "REFR", MARKER),
         (R_SPOT_B, "REFR", MARKER),
+        (R_SWITCH, "REFR", SWITCH),
+        (R_SHELF, "REFR", SHELF),
+        (R_SIGN, "REFR", SIGN),
+        (R_BEAM, "REFR", BEAM),
     ];
     for &(reference, sig, base) in refs {
         let editor_id = named
@@ -231,7 +266,11 @@ fn town_source() -> (SimSource, SimSlice) {
                 editor_id,
                 base: Some(key(base)),
                 linked_ref: None,
-                enable_parent: None,
+                enable_parent: match reference {
+                    R_SHELF | R_BEAM => Some((key(R_SWITCH), false)),
+                    R_SIGN => Some((key(R_SWITCH), true)),
+                    _ => None,
+                },
                 initially_disabled: false,
                 persistent: true,
                 lock: None,
@@ -247,6 +286,10 @@ fn town_source() -> (SimSource, SimSlice) {
         (CRATE, "CONT"),
         (LAMP, "STAT"),
         (MARKER, "STAT"),
+        (SWITCH, "STAT"),
+        (SHELF, "STAT"),
+        (SIGN, "STAT"),
+        (BEAM, "STAT"),
     ] {
         let editor_id = named
             .iter()
@@ -369,6 +412,24 @@ fn town_source() -> (SimSource, SimSlice) {
             None,
         ),
     ];
+    // The enable group as the map stage places it: every child, the
+    // opposite one hidden while the switch is on.
+    for (map, reference, base, hex, id) in [
+        (MAP_A, R_SWITCH, SWITCH, SWITCH_HEX, 4),
+        (MAP_A, R_SHELF, SHELF, SHELF_HEX, 5),
+        (MAP_A, R_SIGN, SIGN, SIGN_HEX, 6),
+        (MAP_B, R_BEAM, BEAM, BEAM_HEX, 3),
+    ] {
+        let mut o = placed(map, reference, base, PlacedKind::Scenery, hex, Some(id));
+        let opposite = reference == R_SIGN;
+        o.group = Some(PlacedGroup {
+            root: key(R_SWITCH),
+            opposite,
+            initially_enabled: !opposite,
+        });
+        o.hidden = opposite;
+        objects.push(o);
+    }
     // The map stage's presence copy of the hermit on the other map,
     // written hidden.
     let mut copy = placed(
@@ -765,6 +826,107 @@ fn groups_of_one_hold_their_state_across_maps() {
     assert!(run.hidden(MAP_A, 3));
 }
 
+#[test]
+fn a_targeted_child_keeps_a_state_of_its_own_beside_its_parents() {
+    let m = &town().module;
+    // Each child some code names gets its own group; the parent keeps its
+    // children.
+    for r in [R_SHELF, R_SIGN, R_BEAM] {
+        assert!(
+            m.groups.contains_key(&SimId::of(SimKind::Group, &key(r))),
+            "{r:x}"
+        );
+    }
+    let parent = &m.groups[&SimId::of(SimKind::Group, &key(R_SWITCH))];
+    let children: Vec<FormKey> = parent.children.iter().map(|(c, _)| c.clone()).collect();
+    assert_eq!(children, vec![key(R_SHELF), key(R_SIGN), key(R_BEAM)]);
+
+    let mut run = Run::new();
+    let global = SimId::of(SimKind::Global, &key(GLOBAL));
+    // At map entry: the switch and the shelf shown, the opposite sign
+    // hidden.
+    assert!(!run.hidden(MAP_A, 4));
+    assert!(!run.hidden(MAP_A, 5));
+    assert!(run.hidden(MAP_A, 6));
+
+    // The shelf disabled alone while the switch is on.
+    run.stage(110);
+    assert!(run.hidden(MAP_A, 5));
+    assert!(!run.hidden(MAP_A, 4));
+    run.stage(140);
+    assert_eq!(run.global(&global), 1);
+
+    // The switch off, then on: the shelf stays disabled; the opposite
+    // sign shows while the switch is off.
+    run.stage(100);
+    assert!(run.hidden(MAP_A, 4));
+    assert!(run.hidden(MAP_A, 5));
+    assert!(!run.hidden(MAP_A, 6));
+    run.stage(145);
+    assert_eq!(run.global(&global), 0);
+    run.stage(105);
+    assert!(!run.hidden(MAP_A, 4));
+    assert!(run.hidden(MAP_A, 5));
+    assert!(run.hidden(MAP_A, 6));
+    // Enabled again: shown, the switch being on.
+    run.stage(115);
+    assert!(!run.hidden(MAP_A, 5));
+    run.stage(140);
+    assert_eq!(run.global(&global), 0);
+    // Disabled while the switch is off, enabled while still off: hidden
+    // until the switch comes back on.
+    run.stage(110);
+    run.stage(100);
+    run.stage(115);
+    assert!(run.hidden(MAP_A, 5));
+    run.stage(140);
+    assert_eq!(run.global(&global), 1);
+    run.stage(105);
+    assert!(!run.hidden(MAP_A, 5));
+
+    // The opposite sign: shown while the switch is off unless disabled
+    // itself.
+    run.stage(100);
+    assert!(!run.hidden(MAP_A, 6));
+    run.stage(120);
+    assert!(run.hidden(MAP_A, 6));
+    run.stage(145);
+    assert_eq!(run.global(&global), 1);
+    run.stage(125);
+    assert!(!run.hidden(MAP_A, 6));
+    run.stage(145);
+    assert_eq!(run.global(&global), 0);
+    run.stage(105);
+    assert!(run.hidden(MAP_A, 6));
+    run.stage(145);
+    assert_eq!(run.global(&global), 1);
+}
+
+#[test]
+fn a_targeted_child_on_another_map_holds_its_state_there() {
+    let mut run = Run::new();
+    // The beam disabled while the player is on map A.
+    run.stage(130);
+    assert_eq!(
+        run.global(&SimId::of(SimKind::Group, &key(R_BEAM))),
+        0,
+        "its own state"
+    );
+    assert!(
+        !run.hidden(MAP_B, 3),
+        "not on the loaded map: applied at entry"
+    );
+    run.enter(MAP_B);
+    assert!(run.hidden(MAP_B, 3));
+    // The switch off and on again elsewhere: still hidden on map B.
+    run.world.objects.get_mut(&object(MAP_B, 3)).unwrap().hidden = false;
+    run.enter(MAP_A);
+    run.stage(100);
+    run.stage(105);
+    run.enter(MAP_B);
+    assert!(run.hidden(MAP_B, 3));
+}
+
 /// Signatures of the records the audit sites below name.
 struct AuditForms(BTreeMap<FormKey, (&'static str, Option<&'static str>)>);
 
@@ -774,6 +936,13 @@ impl Forms for AuditForms {
     }
     fn base_sig(&self, reference: &FormKey) -> Option<&str> {
         self.0.get(reference).and_then(|(_, base)| *base)
+    }
+    fn group_role(&self, reference: &FormKey) -> GroupRole {
+        if *reference == key(0x904) {
+            GroupRole::Child
+        } else {
+            GroupRole::None
+        }
     }
 }
 
@@ -798,8 +967,11 @@ fn the_audit_classes_the_lowered_calls_as_supported() {
     let package = key(0x901);
     let marker = key(0x902);
     let door = key(0x903);
+    // A child of a real enable group, as the plugin has it.
+    let child = key(0x904);
     let forms = AuditForms(
         [
+            (child.clone(), ("REFR", Some("DOOR"))),
             (actor_ref.clone(), ("ACHR", Some("NPC_"))),
             (package.clone(), ("PACK", None)),
             (marker.clone(), ("REFR", Some("STAT"))),
@@ -810,7 +982,47 @@ fn the_audit_classes_the_lowered_calls_as_supported() {
     );
     let on_actor = Some(RefExpr::Placed(actor_ref.clone()));
     let on_door = Some(RefExpr::Placed(door.clone()));
+    let on_child = Some(RefExpr::Placed(child.clone()));
     let mut sites = vec![
+        site(
+            "Disable",
+            Host::Quest,
+            Context::Statement,
+            on_child.clone(),
+            vec![],
+        ),
+        site(
+            "Enable",
+            Host::Quest,
+            Context::Statement,
+            on_child.clone(),
+            vec![],
+        ),
+        site(
+            "MarkForDelete",
+            Host::Quest,
+            Context::Statement,
+            on_child.clone(),
+            vec![],
+        ),
+        site(
+            "GetDisabled",
+            Host::Quest,
+            Context::Value,
+            on_child.clone(),
+            vec![],
+        ),
+        // Run on the running object (the object stand-in also runs a
+        // child placement).
+        site("Disable", Host::Object, Context::Statement, None, vec![]),
+        site(
+            "MarkForDelete",
+            Host::Object,
+            Context::Statement,
+            None,
+            vec![],
+        ),
+        site("GetDisabled", Host::Object, Context::Value, None, vec![]),
         site(
             "EvaluatePackage",
             Host::Quest,

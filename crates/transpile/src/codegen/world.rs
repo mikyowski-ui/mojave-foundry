@@ -11,6 +11,7 @@ use crate::lowered::Outcome;
 /// One child of a group as the reference table of spec 8.3 holds it.
 #[derive(Debug, Clone)]
 struct TableRow {
+    reference: FormKey,
     map: u32,
     hex: u32,
     elevation: u8,
@@ -73,6 +74,7 @@ impl Gen<'_, '_> {
             }
             if let Some(pid) = object.pid {
                 rows.push(TableRow {
+                    reference: child.clone(),
                     map: object.map_number,
                     hex: object.hex,
                     elevation: object.elevation,
@@ -113,9 +115,16 @@ impl Gen<'_, '_> {
                 p.push_i(i32::from(row.elevation));
                 p.push_i(row.pid as i32);
                 p.host(hw::TILE_CONTAINS_PID_OBJ);
-                self.get_global(p, g);
-                p.push_i(0);
-                p.binary(if row.opposite { "ne" } else { "eq" });
+                let list = self.memberships(&row.reference);
+                if list.len() > 1 {
+                    // A child with a state of its own: hidden when any of
+                    // its groups' rules hides it.
+                    self.push_hidden(p, &list);
+                } else {
+                    self.get_global(p, g);
+                    p.push_i(0);
+                    p.binary(if row.opposite { "ne" } else { "eq" });
+                }
                 p.host(hw::SET_OBJ_VISIBILITY);
                 self.count_in(Section::State, Outcome::Compiled, "");
             }
@@ -123,19 +132,76 @@ impl Gen<'_, '_> {
         }
     }
 
-    /// `Enable` / `Disable` (spec 8.3).
-    pub fn enable(&mut self, p: &mut Proc, on: &Option<RefExpr>, enable: bool) {
-        let on = &match on {
-            // The linked reference of a placed one, when the slice knows it.
+    /// The groups whose rules decide whether `form` shows, with the
+    /// opposite flag: the group it parents (its own state; a child some
+    /// code switches on its own has one, `build::groups`) first, then the
+    /// groups it is a child of. Shown only when every rule says shown.
+    pub(crate) fn memberships(&self, form: &FormKey) -> Vec<(SimId, bool)> {
+        let own = self.group_of(form);
+        let mut out: Vec<(SimId, bool)> = own.iter().map(|g| (g.clone(), false)).collect();
+        for (group, opposite) in self.ctx.groups_of_child.get(form).into_iter().flatten() {
+            if !out.iter().any(|(g, _)| g == group) {
+                out.push((group.clone(), *opposite));
+            }
+        }
+        out
+    }
+
+    /// Pushes 1 when a rule of `list` hides the reference (its group's
+    /// state 0, or not 0 for an opposite child), else 0. False, with
+    /// nothing pushed, when no group of the list has a global.
+    pub(crate) fn push_hidden(&mut self, p: &mut Proc, list: &[(SimId, bool)]) -> bool {
+        let mut pushed = 0;
+        for (group, opposite) in list {
+            let Some(g) = self.ctx.numbers.global(group) else {
+                continue;
+            };
+            self.get_global(p, g);
+            p.push_i(0);
+            p.binary(if *opposite { "ne" } else { "eq" });
+            if pushed > 0 {
+                p.binary("bor");
+            }
+            pushed += 1;
+        }
+        pushed > 0
+    }
+
+    /// Pushes whether `form` is hidden after its own state was set to
+    /// `enable`: the constant when its own group alone decides, else the
+    /// rules of all its groups.
+    fn push_hidden_after(&mut self, p: &mut Proc, form: &FormKey, enable: bool) {
+        let list = self.memberships(form);
+        if list.len() <= 1 || !self.push_hidden(p, &list) {
+            p.push_i(i32::from(!enable));
+        }
+    }
+
+    /// The reference a state call runs on, with a linked reference the
+    /// slice knows (of a placed reference, or the running object's single
+    /// one) resolved to it.
+    pub(crate) fn state_subject(&self, on: &Option<RefExpr>) -> Option<RefExpr> {
+        match on {
             Some(RefExpr::Linked(inner)) => match &**inner {
                 RefExpr::Placed(form) => self
                     .linked_target(form)
                     .map(RefExpr::Placed)
                     .or_else(|| on.clone()),
+                RefExpr::SelfRef if self.scope.has_self => match self.own_linked() {
+                    Ok(list) if list.len() == 1 && list[0].0.is_none() => {
+                        Some(RefExpr::Placed(list[0].1.clone()))
+                    }
+                    _ => on.clone(),
+                },
                 _ => on.clone(),
             },
             _ => on.clone(),
-        };
+        }
+    }
+
+    /// `Enable` / `Disable` (spec 8.3).
+    pub fn enable(&mut self, p: &mut Proc, on: &Option<RefExpr>, enable: bool) {
+        let on = &self.state_subject(on);
         if let Some(RefExpr::Placed(form)) = on
             && let Some(group) = self.group_of(form)
         {
@@ -153,9 +219,10 @@ impl Gen<'_, '_> {
                     .get(form)
                     .is_some_and(|s| s.mobile && s.placed.is_some());
                 if critter {
-                    self.with_object(p, on, |_, p, t| {
+                    let form = form.clone();
+                    self.with_object(p, on, |g, p, t| {
                         p.fetch_local(t);
-                        p.push_i(i32::from(!enable));
+                        g.push_hidden_after(p, &form, enable);
                         p.host(hw::SET_OBJ_VISIBILITY);
                     });
                 }
@@ -207,30 +274,35 @@ impl Gen<'_, '_> {
             return false;
         }
         let own = self.own_references();
-        let mut groups: Vec<(u32, SimId)> = Vec::new();
+        let mut groups: Vec<(u32, SimId, FormKey)> = Vec::new();
         for reference in &own {
             let Some(group) = self.group_of(reference) else {
                 return false;
             };
             let k = self.ctx.numbers.slots.get(reference).map_or(0, |s| s.k);
-            groups.push((k, group));
+            groups.push((k, group, reference.clone()));
         }
         let critter = self.actor.is_some();
         match groups.as_slice() {
             [] => return false,
-            [(_, group)] => {
-                let group = group.clone();
+            [(_, group, reference)] => {
+                let (group, reference) = (group.clone(), reference.clone());
                 let Some(g) = self.ctx.numbers.global(&group) else {
                     return false;
                 };
                 self.set_global(p, g, i32::from(enable));
                 let proc = self.group_proc(&group);
                 p.call_stmt(&proc);
+                if critter {
+                    p.host(hw::SELF_OBJ);
+                    self.push_hidden_after(p, &reference, enable);
+                    p.host(hw::SET_OBJ_VISIBILITY);
+                }
             }
-            _ if !critter || groups.iter().any(|(k, _)| *k == 0) => return false,
+            _ if !critter || groups.iter().any(|(k, _, _)| *k == 0) => return false,
             _ => {
                 let end = p.label();
-                for (k, group) in groups {
+                for (k, group, reference) in groups {
                     let Some(g) = self.ctx.numbers.global(&group) else {
                         continue;
                     };
@@ -244,16 +316,14 @@ impl Gen<'_, '_> {
                     self.set_global(p, g, i32::from(enable));
                     let proc = self.group_proc(&group);
                     p.call_stmt(&proc);
+                    p.host(hw::SELF_OBJ);
+                    self.push_hidden_after(p, &reference, enable);
+                    p.host(hw::SET_OBJ_VISIBILITY);
                     p.jump(&end);
                     p.place(&next);
                 }
                 p.place(&end);
             }
-        }
-        if critter {
-            p.host(hw::SELF_OBJ);
-            p.push_i(i32::from(!enable));
-            p.host(hw::SET_OBJ_VISIBILITY);
         }
         true
     }
@@ -264,7 +334,7 @@ impl Gen<'_, '_> {
         let Some(base) = self.actor.clone() else {
             return;
         };
-        let entries: Vec<(u32, SimId, bool)> = self
+        let entries: Vec<(u32, SimId, bool, FormKey)> = self
             .ctx
             .numbers
             .slots
@@ -276,10 +346,35 @@ impl Gen<'_, '_> {
                     .get(form)
                     .into_iter()
                     .flatten()
-                    .map(move |(g, o)| (s.k, g.clone(), *o))
+                    .map(move |(g, o)| (s.k, g.clone(), *o, form.clone()))
             })
             .collect();
-        for (k, group, opposite) in entries {
+        let mut done: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        for (k, group, opposite, form) in entries {
+            // A child with a state of its own: one rule over all its
+            // groups, once per instance.
+            let list = self.memberships(&form);
+            if list.len() > 1 {
+                if !done.insert(k) {
+                    continue;
+                }
+                let skip = p.label();
+                p.branch_false(&skip, |p| {
+                    p.push_i(locals::SLOT as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(k as i32);
+                    p.binary("eq");
+                });
+                p.host(hw::SELF_OBJ);
+                if self.push_hidden(p, &list) {
+                    p.host(hw::SET_OBJ_VISIBILITY);
+                } else {
+                    p.pop();
+                }
+                p.place(&skip);
+                self.count_in(Section::State, Outcome::Compiled, "");
+                continue;
+            }
             let Some(g) = self.global(&group) else {
                 continue;
             };

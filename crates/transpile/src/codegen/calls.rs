@@ -926,12 +926,9 @@ impl Gen<'_, '_> {
 
     /// `GetDisabled` (spec 8): the group's state, or a reported 0.
     fn get_disabled(&mut self, p: &mut Proc, on: &Option<RefExpr>) {
+        let on = &self.state_subject(on);
         let form = match on {
             Some(RefExpr::Placed(form)) => Some(form.clone()),
-            Some(RefExpr::Linked(inner)) => match &**inner {
-                RefExpr::Placed(form) => self.linked_target(form),
-                _ => None,
-            },
             // The running object's own reference, when it has one.
             None | Some(RefExpr::SelfRef) if self.scope.has_self => {
                 match self.own_references().as_slice() {
@@ -941,7 +938,21 @@ impl Gen<'_, '_> {
             }
             _ => None,
         };
+        if form.is_none()
+            && matches!(on, None | Some(RefExpr::SelfRef))
+            && self.get_disabled_by_slot(p)
+        {
+            self.count(Outcome::Compiled, "");
+            return;
+        }
         if let Some(form) = &form {
+            // A child with a state of its own: disabled when any of its
+            // groups' rules hides it.
+            let list = self.memberships(form);
+            if list.len() > 1 && self.push_hidden(p, &list) {
+                self.count(Outcome::Compiled, "");
+                return;
+            }
             if let Some(group) = self.group_of(form)
                 && let Some(g) = self.global(&group)
             {
@@ -968,6 +979,49 @@ impl Gen<'_, '_> {
         }
         self.fallback("GetDisabled of a reference in no group; read as 0");
         p.push_i(0);
+    }
+
+    /// `GetDisabled` of a critter program's running object with several
+    /// placements: the rules of its instance's groups, by its slot (0 for
+    /// an instance in no group). False, with nothing pushed, when none of
+    /// its placements is in a group.
+    fn get_disabled_by_slot(&mut self, p: &mut Proc) -> bool {
+        if self.actor.is_none() || !self.scope.has_self {
+            return false;
+        }
+        let own: Vec<(u32, Vec<(SimId, bool)>)> = self
+            .own_references()
+            .iter()
+            .filter_map(|r| {
+                let k = self.ctx.numbers.slots.get(r)?.k;
+                let list = self.memberships(r);
+                (!list.is_empty()).then_some((k, list))
+            })
+            .collect();
+        if own.is_empty() {
+            return false;
+        }
+        let result = p.temp();
+        p.push_i(0);
+        p.store_local(result);
+        let end = p.label();
+        for (k, list) in own {
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.push_i(locals::SLOT as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(k as i32);
+                p.binary("eq");
+            });
+            if self.push_hidden(p, &list) {
+                p.store_local(result);
+            }
+            p.jump(&end);
+            p.place(&next);
+        }
+        p.place(&end);
+        p.fetch_local(result);
+        true
     }
 
     /// A call whose value is not used.

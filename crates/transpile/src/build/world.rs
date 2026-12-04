@@ -134,7 +134,9 @@ impl Builder<'_> {
     /// multiplied; and a group of one for a reference with no parent that
     /// some script or condition enables, disables, deletes or reads the
     /// state of (`Enable`, `Disable`, `MarkForDelete`, `GetDisabled`;
-    /// [`crate::package_bus::state_targets`]), whatever its start state.
+    /// [`crate::package_bus::state_targets`]), whatever its start state; a
+    /// child so targeted gets a group of one too, its own state, beside its
+    /// membership of its parent's group.
     pub(super) fn groups(&mut self) {
         let source = self.source;
         let mut groups: BTreeMap<FormKey, Vec<(FormKey, bool)>> = BTreeMap::new();
@@ -162,6 +164,12 @@ impl Builder<'_> {
                 }
                 continue;
             };
+            // A child some code switches or reads on its own also keeps a
+            // state of its own: shown only when its parent's rule and its
+            // own state both say so (`codegen`, "memberships").
+            if targets.contains(reference) {
+                lonely.push(reference.clone());
+            }
             let mut root = parent.clone();
             let mut flipped = *opposite;
             let mut seen = BTreeSet::from([reference.clone()]);
