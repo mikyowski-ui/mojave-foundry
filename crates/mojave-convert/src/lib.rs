@@ -33,6 +33,7 @@ pub mod story;
 pub mod target_b;
 pub mod timings;
 pub mod view_fit;
+pub mod world;
 
 pub use config::{ConvertError, Inputs, SliceSpec};
 pub use mir::GameVariant;

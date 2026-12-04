@@ -366,6 +366,9 @@ pub struct SimInputs {
     /// A hub layer's world map area (`data/city.txt`), for `ShowMap` of
     /// the markers that stand in its maps' cells ([`hub_area`]).
     pub hub_area: Option<u32>,
+    /// A whole-world layer's markers and their areas (`world-areas.json`,
+    /// `crate::world::marker_areas`); empty for any other layer.
+    pub world_areas: BTreeMap<String, u32>,
 }
 
 fn ir_kind(kind: PlacedKind) -> IrKind {
@@ -714,6 +717,14 @@ impl SimInputs {
             "hub area".into(),
             hub_area.map_or_else(|| "none".to_owned(), |a| a.to_string()),
         ));
+        let world_areas = crate::world::marker_areas(out);
+        if !world_areas.is_empty() {
+            let text: Vec<String> = world_areas
+                .iter()
+                .map(|(m, a)| format!("{m}={a}"))
+                .collect();
+            key_parts.push(("world areas".into(), hash(text.join("\n").as_bytes())));
+        }
 
         Ok(Self {
             out: out.to_owned(),
@@ -731,6 +742,7 @@ impl SimInputs {
             warnings,
             key_parts,
             hub_area,
+            world_areas,
         })
     }
 
@@ -788,6 +800,11 @@ impl SimInputs {
                     facts.marker_areas.insert(marker.clone(), area);
                 }
             }
+        }
+        // A whole-world layer (`crate::world`): every marker of every
+        // area marks its own area.
+        for (marker, area) in &self.world_areas {
+            facts.marker_areas.insert(IrKey(marker.clone()), *area);
         }
         if let Some(stage) = &self.facts {
             for (item, pid) in &stage.items {

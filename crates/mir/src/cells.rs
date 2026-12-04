@@ -668,14 +668,11 @@ impl<'i, 'a> Builder<'i, 'a> {
 /// Builds the documents of the slice.
 /// `default_land_texture` is the normalised path that stands in for a land
 /// layer with no usable land texture.
-pub(crate) fn build(
-    index: &Index<'_>,
-    slice: &Slice,
-    default_land_texture: &str,
-) -> Result<CellBuild, MirError> {
-    let mut builder = Builder::new(index, default_land_texture);
-    let wanted = slice.worldspace.trim();
-    let world = index
+/// The worldspace record whose editor id is `wanted` (case does not
+/// matter).
+fn find_world(index: &Index<'_>, wanted: &str) -> Result<Key, MirError> {
+    let wanted_trim = wanted.trim();
+    index
         .entries()
         .iter()
         .filter(|e| e.sig() == sigs::WRLD)
@@ -683,12 +680,21 @@ pub(crate) fn build(
             index
                 .summary(e.key)
                 .and_then(|s| s.editor_id)
-                .is_some_and(|id| id.eq_ignore_ascii_case(wanted))
+                .is_some_and(|id| id.eq_ignore_ascii_case(wanted_trim))
         })
         .map(|e| e.key)
-        .ok_or_else(|| MirError::WorldspaceNotFound(slice.worldspace.clone()))?;
-    let worldspace = builder.world_name(world);
+        .ok_or_else(|| MirError::WorldspaceNotFound(wanted.to_owned()))
+}
 
+/// The exterior cells of `world` whose grid position `contains` takes,
+/// with the worldspace's persistent references assigned by position, and
+/// the destination doors of their teleports.
+fn exteriors_in(
+    builder: &mut Builder<'_, '_>,
+    world: Key,
+    contains: &dyn Fn(i32, i32) -> bool,
+) -> (Vec<CellDoc>, Vec<Key>) {
+    let index = builder.index;
     // The worldspace's cells: the grid cells of the slice and the
     // persistent cell.
     let mut grid: BTreeMap<(i32, i32), (Key, CellInfo)> = BTreeMap::new();
@@ -706,7 +712,7 @@ pub(crate) fn build(
         if info.persistent {
             persistent_cells.push(key);
         } else if let Some((x, y)) = info.grid
-            && slice.contains(x, y)
+            && contains(x, y)
         {
             // Two records for one grid cell: the first form wins.
             grid.entry((x, y)).or_insert((key, info));
@@ -736,7 +742,7 @@ pub(crate) fn build(
             if let Some(info) = builder.cell_info(key)
                 && !info.persistent
                 && let Some((x, y)) = info.grid
-                && slice.contains(x, y)
+                && contains(x, y)
             {
                 parent_cells.entry((x, y)).or_insert(key);
             }
@@ -783,7 +789,7 @@ pub(crate) fn build(
                 continue;
             };
             let (x, y) = cell_of(&place.position);
-            if !slice.contains(x, y) {
+            if !contains(x, y) {
                 continue;
             }
             if !docs.contains_key(&(x, y)) {
@@ -804,8 +810,19 @@ pub(crate) fn build(
             }
         }
     }
+    (docs.into_values().collect(), frontier)
+}
 
-    // Interiors, breadth first from the slice's teleport doors.
+/// The interiors reached breadth first from the teleport doors
+/// `frontier`, up to `depth` hops, then the interior cells `seeds` (cell
+/// keys) not reached that way, each at depth 1 and not followed further.
+fn interiors_from(
+    builder: &mut Builder<'_, '_>,
+    frontier: Vec<Key>,
+    depth: u32,
+    seeds: &[Key],
+) -> Vec<(InteriorEntry, CellDoc)> {
+    let index = builder.index;
     let mut interiors: Vec<(InteriorEntry, CellDoc)> = Vec::new();
     let mut seen: BTreeSet<Key> = BTreeSet::new();
     let mut ids: BTreeSet<String> = BTreeSet::new();
@@ -828,10 +845,27 @@ pub(crate) fn build(
             }
         }
     };
-    if slice.interior_depth > 0 {
-        enqueue(&mut builder, frontier, 1, &mut queue, &mut seen);
+    if depth > 0 {
+        enqueue(builder, frontier, 1, &mut queue, &mut seen);
     }
-    while let Some((cell, depth)) = queue.pop_front() {
+    let mut seeds_left: Vec<Key> = seeds.to_vec();
+    seeds_left.sort();
+    seeds_left.dedup();
+    let mut seeds_left = seeds_left.into_iter();
+    loop {
+        let (cell, at, follow) = match queue.pop_front() {
+            Some((cell, at)) => (cell, at, true),
+            None => match seeds_left.next() {
+                Some(cell) => {
+                    let interior = builder.cell_info(cell).is_some_and(|i| i.interior);
+                    if !interior || !seen.insert(cell) {
+                        continue;
+                    }
+                    (cell, 1, false)
+                }
+                None => break,
+            },
+        };
         let Some(info) = builder.cell_info(cell) else {
             continue;
         };
@@ -845,16 +879,25 @@ pub(crate) fn build(
             InteriorEntry {
                 id,
                 form: info.form.clone(),
-                depth,
+                depth: at,
             },
             doc,
         ));
-        if depth < slice.interior_depth {
-            enqueue(&mut builder, doors, depth + 1, &mut queue, &mut seen);
+        if follow && at < depth {
+            enqueue(builder, doors, at + 1, &mut queue, &mut seen);
         }
     }
+    interiors
+}
 
-    let mut exteriors: Vec<CellDoc> = docs.into_values().collect();
+/// Sorts and de-duplicates the documents' lists and the builder's issues
+/// and notes into the result.
+fn finish_build(
+    builder: Builder<'_, '_>,
+    worldspace: String,
+    mut exteriors: Vec<CellDoc>,
+    mut interiors: Vec<(InteriorEntry, CellDoc)>,
+) -> CellBuild {
     for doc in exteriors
         .iter_mut()
         .chain(interiors.iter_mut().map(|(_, d)| d))
@@ -870,13 +913,121 @@ pub(crate) fn build(
     let mut notes = builder.notes;
     notes.sort();
     notes.dedup();
-    Ok(CellBuild {
+    CellBuild {
         worldspace,
         exteriors,
         interiors,
         issues,
         notes,
-    })
+    }
+}
+
+pub(crate) fn build(
+    index: &Index<'_>,
+    slice: &Slice,
+    default_land_texture: &str,
+) -> Result<CellBuild, MirError> {
+    let mut builder = Builder::new(index, default_land_texture);
+    let world = find_world(index, &slice.worldspace)?;
+    let worldspace = builder.world_name(world);
+    let (exteriors, frontier) = exteriors_in(&mut builder, world, &|x, y| slice.contains(x, y));
+    // Interiors, breadth first from the slice's teleport doors.
+    let interiors = interiors_from(&mut builder, frontier, slice.interior_depth, &[]);
+    Ok(finish_build(builder, worldspace, exteriors, interiors))
+}
+
+/// The interior cells whose id ([`interior_id`] of their editor id and
+/// form) or editor id (case folded) is one of `wanted`, by key.
+fn interior_cells_named(
+    builder: &mut Builder<'_, '_>,
+    wanted: &BTreeSet<String>,
+) -> (Vec<Key>, BTreeSet<String>) {
+    let index = builder.index;
+    let keys: Vec<Key> = index
+        .entries()
+        .iter()
+        .filter(|e| e.sig() == sigs::CELL && e.world.is_none())
+        .map(|e| e.key)
+        .collect();
+    let mut found = Vec::new();
+    let mut matched: BTreeSet<String> = BTreeSet::new();
+    for key in keys {
+        let Some(info) = builder.cell_info(key) else {
+            continue;
+        };
+        if !info.interior {
+            continue;
+        }
+        let id = interior_id(info.editor_id.as_deref(), &info.form);
+        let editor = info
+            .editor_id
+            .as_deref()
+            .map(|e| e.trim().to_ascii_lowercase());
+        let hit = if wanted.contains(&id) {
+            Some(id)
+        } else {
+            editor.filter(|e| wanted.contains(e))
+        };
+        if let Some(name) = hit {
+            matched.insert(name);
+            found.push(key);
+        }
+    }
+    (found, matched)
+}
+
+/// The cell documents of a world extract ([`crate::WorldWindows`]): every
+/// window's exterior cells (each window in its own worldspace; no
+/// interior is followed from them), then every named interior cell. The
+/// result's worldspace is the first window's.
+pub(crate) fn build_world(
+    index: &Index<'_>,
+    windows: &[Slice],
+    interiors: &[String],
+    default_land_texture: &str,
+) -> Result<CellBuild, MirError> {
+    let mut builder = Builder::new(index, default_land_texture);
+    // The windows by worldspace (case folded), each worldspace read once.
+    let mut by_world: BTreeMap<String, Vec<&Slice>> = BTreeMap::new();
+    for window in windows {
+        by_world
+            .entry(window.worldspace.trim().to_ascii_lowercase())
+            .or_default()
+            .push(window);
+    }
+    let first = windows
+        .first()
+        .map(|w| w.worldspace.clone())
+        .ok_or_else(|| MirError::Options("a world extract needs a window".to_owned()))?;
+    let first_key = find_world(index, &first)?;
+    let worldspace = builder.world_name(first_key);
+    let mut exteriors: Vec<CellDoc> = Vec::new();
+    for (name, list) in &by_world {
+        let world = find_world(index, name)?;
+        let contains = |x: i32, y: i32| list.iter().any(|w| w.contains(x, y));
+        let (docs, _) = exteriors_in(&mut builder, world, &contains);
+        exteriors.extend(docs);
+    }
+    let wanted: BTreeSet<String> = interiors
+        .iter()
+        .map(|i| i.trim().to_ascii_lowercase())
+        .collect();
+    let (seeds, matched) = interior_cells_named(&mut builder, &wanted);
+    let missing: Vec<&String> = wanted.iter().filter(|w| !matched.contains(*w)).collect();
+    if !missing.is_empty() {
+        return Err(MirError::Options(format!(
+            "a world extract names {} interior cell(s) the plugins do not have: {}",
+            missing.len(),
+            missing
+                .iter()
+                .take(10)
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    let interiors = interiors_from(&mut builder, Vec::new(), 0, &seeds);
+    Ok(finish_build(builder, worldspace, exteriors, interiors))
 }
 
 #[cfg(test)]

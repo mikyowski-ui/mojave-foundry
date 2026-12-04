@@ -787,8 +787,70 @@ layer's `data/city.txt`, and with a whole-world build's `world-areas.json`
 marker editor ids and form keys. On the Megaton hub,
 `scripts/story/fo3_megaton_world_map.json` travels to an interior's
 entrance and back in 1.7 s; in Rivet City, the `assert_visible` step of
-`fo3_rivet_science_and_bannon.json` fails while the character's presence
-copy in the lab stays hidden.
+`fo3_rivet_science_and_bannon.json` checks that the character's presence
+copy in the lab has shown itself. `--built` reads a build as it is: after a
+change to the lowering, run `mojave-convert sim` on it first.
+
+### Whole-world layers
+
+```
+mojave-convert world --fo3 <Fallout 3> --f2 <Fallout 2> --world slices/world/fo3.toml \
+  --out out/<dir> --logic-only --standalone --jobs 4
+mojave-convert world --fnv <New Vegas> --f2 <Fallout 2> --world slices/world/fnv.toml \
+  --out out/<dir> --logic-only --standalone --jobs 4
+mojave-convert world ... --areas Megaton --areas "Rivet City" --areas Vault101Marker   # a subset
+mojave-convert world ... --plan-only                                                  # the plan, no build
+```
+
+`world` partitions the whole world of the game into one layer, with no
+hand-written layer file (contracts 14): one `[Area NN]` per map marker of
+the world map's worldspace and per enclosed worldspace (test and
+development worldspaces skipped), one exterior map per marker window (never
+one per wilderness cell; markers whose windows would overlap share one
+area), one map per interior cell (an interior with no door out is still
+registered, so that a script's `MoveTo` resolves), each area on the world
+map at its true place, `ShowMap` of a marker marking its own area. An area
+is a **hub** (town map first: every free interior an entrance) or **open**
+(its exterior map, interiors linked by their doors), from the navmesh: the
+share of its window's walk with a second walk level over it, and the
+interiors at its doors. The world file (`slices/world/<game>.toml`) names
+only what the data cannot: the main worldspace, the skipped worldspaces,
+the start and the areas known then, and overrides (a hand-tuned layer
+file's maps, stems and turn for an area, or its kind).
+
+It writes into `--out`: `world.layer.toml` (the generated layer file, which
+`all --slice` also builds), `world-plan.json` (the partition),
+`world-areas.json` (every area: number, name, markers, kind, maps,
+entrances with the built map, elevation and hex, world and map position;
+what `test-story`'s `travel_area` and `assert_area_known` steps resolve
+names against) and `world-report.md` (the counts, the limits and the
+headroom, the world map, every area with its measurements, every map, and
+everything left out: references outside every window by worldspace with the
+quest references, named people and doors among them, skipped worldspaces,
+merged markers, interiors not built, interiors without a town-map
+entrance). Then, unless `--plan-only`, it builds the layer as `all` does
+with the same flags, and adds the built counts (maps and stubs, scripts,
+prototypes, globals, placed objects, areas and entrances) to the report.
+
+A map the map stage cannot build (a storey or level with no walkable hex
+is left out by the plan itself; a builder error that names a map, such as
+"no walkable hex is left for the entrance", a failed clearance check, or an
+entry hex outside the engine's view border, which the engine refuses) is
+built again on one elevation (an interior's entrance mid-floor), and when
+that fails too left out of the plan, the layer built again each time, at
+most 40 times. Both lists are kept in `<out>/world-excluded.json` with
+the errors (a later run of the same `--out` starts from them; delete the
+file to try again) and listed in the report. Here (four jobs): a cold New Vegas world 267 s
+(extract 21 s, map stage 215 s of which 101 s are the code's items, sim
+30 s), peak 4.2 GB; a Fallout 3 attempt 4 to 5 minutes, peak 5.3 to 5.9 GB
+(seven of its maps needed a second attempt, two a third); nothing changed,
+40 s (the simulation stage runs again when it failed).
+
+`--areas <filter>` (repeatable; an area's name, a marker's editor id or
+form key, a worldspace's editor id; `*` and `?`) builds only the matching
+areas: a door into an area left out becomes a stub map, never a dangling
+map number. Its map numbers are its own (a subset is numbered from 151 as
+the whole world is).
 
 ## Building
 

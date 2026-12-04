@@ -118,7 +118,9 @@ pub use actors::{
 };
 pub use assets::AssetCounts;
 pub use error::MirError;
-pub use extract::{ExtractOptions, ExtractSummary, extract, extract_for_game};
+pub use extract::{
+    ExtractOptions, ExtractSummary, WorldWindows, extract, extract_for_game, extract_world,
+};
 pub use fnv_esm::GameVariant;
 pub use ground::{GroundSampler, MAP_SIDE_SQUARES, MapWindow};
 pub use index::content_hash;

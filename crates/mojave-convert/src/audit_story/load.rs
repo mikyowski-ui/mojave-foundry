@@ -49,6 +49,10 @@ pub struct Placed {
     pub enable_parent: Option<u32>,
     /// Starts disabled.
     pub disabled: bool,
+    /// The reference's own display name (`FULL`): a map marker's name.
+    pub name: Option<String>,
+    /// The lock (`XLOC`): its level and its key (`None` for no key).
+    pub lock: Option<(u8, Option<u32>)>,
 }
 
 /// A cell.
@@ -56,6 +60,8 @@ pub struct Placed {
 pub struct CellRow {
     /// Editor id.
     pub editor_id: Option<String>,
+    /// Display name (`FULL`).
+    pub name: Option<String>,
     /// An interior.
     pub interior: bool,
     /// The worldspace of an exterior or persistent cell.
@@ -205,6 +211,8 @@ fn decode_one(record: &RecordRef<'_>, at: Where) -> Decoded {
                     marker,
                     enable_parent: r.enable_parent.map(|e| e.reference.0).filter(|e| *e != 0),
                     disabled: r.is_initially_disabled(),
+                    name: r.common.full_name.clone().filter(|n| !n.trim().is_empty()),
+                    lock: r.lock.map(|l| (l.level, Some(l.key.0).filter(|k| *k != 0))),
                 };
                 Decoded::Placed(placed, r.common.editor_id.clone())
             }
@@ -386,6 +394,7 @@ fn absorb(loaded: &mut Loaded, id: u32, record: Record, at: Where) {
                 id,
                 CellRow {
                     editor_id: r.common.editor_id.clone().filter(|e| !e.is_empty()),
+                    name: r.common.full_name.clone().filter(|n| !n.trim().is_empty()),
                     interior,
                     world: if interior { None } else { at.world },
                     grid: if interior || persistent {

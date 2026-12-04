@@ -193,9 +193,11 @@ pub fn skeletons(loaded: &Loaded, quest_characters: &[BTreeSet<u32>]) -> Vec<Ske
 }
 
 /// Where a door stands.
-#[derive(Debug, Clone, Copy)]
-enum Spot {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Spot {
+    /// In an interior cell.
     Interior(u32),
+    /// In a worldspace, at a position in plan.
     Exterior(u32, [f32; 2]),
 }
 
@@ -235,21 +237,100 @@ impl Sets {
     }
 }
 
-/// Worldspaces and interior clusters.
-pub fn places(loaded: &Loaded, places: &Places<'_>) -> (Vec<Worldspace>, Interiors) {
-    let spot = |id: u32| -> Option<Spot> {
-        let p = places.placed(id)?;
-        let cell = p
-            .cell
-            .and_then(|c| loaded.cells.get(&c).map(|row| (c, row)));
-        match cell {
-            Some((c, row)) if row.interior => Some(Spot::Interior(c)),
-            _ => Some(Spot::Exterior(
-                places.world_of(p)?,
-                [p.position[0], p.position[1]],
-            )),
-        }
-    };
+/// A teleport door between an interior cell and a worldspace.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Exit {
+    /// The interior cell of the door's interior side.
+    pub cell: u32,
+    /// The worldspace of its exterior side, and the exterior door's
+    /// position.
+    pub world: u32,
+    pub at: [f32; 2],
+    /// The door reference standing in the worldspace, and its partner in
+    /// the interior.
+    pub outer_door: u32,
+    pub inner_door: u32,
+}
+
+/// A teleport door between two worldspaces: (worldspace, position) of
+/// each side, the door read first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Crossing {
+    pub from: (u32, [f32; 2]),
+    pub to: (u32, [f32; 2]),
+    pub door: u32,
+}
+
+/// The anchor of an interior cluster: the (worldspace, marker) nearest any
+/// of its exterior doors; ties go to the smaller form ids.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClusterAnchor {
+    pub world: u32,
+    pub marker: Option<u32>,
+    /// From the nearest exterior door to the marker, source units.
+    pub distance: f32,
+    /// Doors between the cluster and a worldspace.
+    pub exterior_doors: u64,
+}
+
+/// The map-marker and teleport-door graph: interior cells joined into
+/// clusters by teleport doors between interiors, each cluster's exterior
+/// doors and the marker it hangs off. Shared by the storyline audit
+/// (clusters and anchors) and the whole-world partitioner
+/// (`crate::world`).
+#[derive(Debug, Clone, Default)]
+pub struct DoorGraph {
+    /// Cluster root (the smallest cell form id) to its cells, sorted.
+    pub clusters: BTreeMap<u32, Vec<u32>>,
+    /// Interior cell to its cluster root.
+    pub root_of: BTreeMap<u32, u32>,
+    /// Every door between an interior and a worldspace, sorted by
+    /// (cell, worldspace, position).
+    pub exits: Vec<Exit>,
+    /// Every door between two worldspaces.
+    pub crossings: Vec<Crossing>,
+    /// Map markers by worldspace: (reference, position).
+    pub markers: BTreeMap<u32, Vec<(u32, [f32; 2])>>,
+    /// Cluster root to its anchor; a cluster with no door to a worldspace
+    /// has none (isolated).
+    pub anchors: BTreeMap<u32, ClusterAnchor>,
+    /// Teleport doors read, and those whose side or destination did not
+    /// resolve.
+    pub doors: u64,
+    pub unresolved: u64,
+}
+
+impl DoorGraph {
+    /// The nearest marker of worldspace `w` to `at`, and how far.
+    pub fn nearest_marker(&self, w: u32, at: [f32; 2]) -> Option<(u32, f32)> {
+        self.markers.get(&w)?.iter().fold(None, |best, (m, pos)| {
+            let d = (pos[0] - at[0]).hypot(pos[1] - at[1]);
+            match best {
+                Some((_, bd)) if bd <= d => best,
+                _ => Some((*m, d)),
+            }
+        })
+    }
+}
+
+/// Where a placed reference stands, as a [`Spot`].
+pub fn spot_of(loaded: &Loaded, places: &Places<'_>, id: u32) -> Option<Spot> {
+    let p = places.placed(id)?;
+    let cell = p
+        .cell
+        .and_then(|c| loaded.cells.get(&c).map(|row| (c, row)));
+    match cell {
+        Some((c, row)) if row.interior => Some(Spot::Interior(c)),
+        _ => Some(Spot::Exterior(
+            places.world_of(p)?,
+            [p.position[0], p.position[1]],
+        )),
+    }
+}
+
+/// The door graph of a plugin (module notes of [`DoorGraph`]).
+pub fn door_graph(loaded: &Loaded, places: &Places<'_>) -> DoorGraph {
+    let spot = |id: u32| spot_of(loaded, places, id);
     let interiors: Vec<u32> = loaded
         .cells
         .iter()
@@ -259,8 +340,8 @@ pub fn places(loaded: &Loaded, places: &Places<'_>) -> (Vec<Worldspace>, Interio
     let mut sets = Sets {
         parent: interiors.iter().map(|c| (*c, *c)).collect(),
     };
-    // (interior cell, worldspace, door position)
-    let mut exits: Vec<(u32, u32, [f32; 2])> = Vec::new();
+    let mut exits: Vec<Exit> = Vec::new();
+    let mut crossings: Vec<Crossing> = Vec::new();
     let mut doors = 0u64;
     let mut unresolved = 0u64;
     for p in &loaded.placed {
@@ -274,63 +355,92 @@ pub fn places(loaded: &Loaded, places: &Places<'_>) -> (Vec<Worldspace>, Interio
         };
         match (from, to) {
             (Spot::Interior(a), Spot::Interior(b)) => sets.union(a, b),
-            (Spot::Interior(a), Spot::Exterior(w, at))
-            | (Spot::Exterior(w, at), Spot::Interior(a)) => {
-                exits.push((a, w, at));
-            }
-            (Spot::Exterior(..), Spot::Exterior(..)) => {}
+            (Spot::Interior(a), Spot::Exterior(w, at)) => exits.push(Exit {
+                cell: a,
+                world: w,
+                at,
+                outer_door: dest,
+                inner_door: p.form,
+            }),
+            (Spot::Exterior(w, at), Spot::Interior(a)) => exits.push(Exit {
+                cell: a,
+                world: w,
+                at,
+                outer_door: p.form,
+                inner_door: dest,
+            }),
+            (Spot::Exterior(wa, a), Spot::Exterior(wb, b)) => crossings.push(Crossing {
+                from: (wa, a),
+                to: (wb, b),
+                door: p.form,
+            }),
         }
     }
-    // Map markers by worldspace.
-    let mut markers: BTreeMap<u32, Vec<(u32, [f32; 2])>> = BTreeMap::new();
+    let mut graph = DoorGraph {
+        doors,
+        unresolved,
+        ..DoorGraph::default()
+    };
     for p in &loaded.placed {
         if p.marker
             && let Some(w) = places.world_of(p)
         {
-            markers
+            graph
+                .markers
                 .entry(w)
                 .or_default()
                 .push((p.form, [p.position[0], p.position[1]]));
         }
     }
-    let nearest = |w: u32, at: [f32; 2]| -> Option<(u32, f32)> {
-        markers.get(&w)?.iter().fold(None, |best, (m, pos)| {
-            let d = (pos[0] - at[0]).hypot(pos[1] - at[1]);
-            match best {
-                Some((_, bd)) if bd <= d => best,
-                _ => Some((*m, d)),
-            }
-        })
-    };
-    let mut members: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for c in &interiors {
         let root = sets.find(*c);
-        members.entry(root).or_default().push(*c);
+        graph.clusters.entry(root).or_default().push(*c);
+        graph.root_of.insert(*c, root);
     }
-    // The anchor of each cluster: the (worldspace, marker) nearest any of
-    // its exterior doors; ties go to the smaller form ids.
-    let mut anchor_of: BTreeMap<u32, (u32, Option<u32>, f32, u64)> = BTreeMap::new();
-    let mut exits_sorted = exits.clone();
-    exits_sorted.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then(a.1.cmp(&b.1))
-            .then(a.2[0].total_cmp(&b.2[0]))
-            .then(a.2[1].total_cmp(&b.2[1]))
+    exits.sort_by(|a, b| {
+        a.cell
+            .cmp(&b.cell)
+            .then(a.world.cmp(&b.world))
+            .then(a.at[0].total_cmp(&b.at[0]))
+            .then(a.at[1].total_cmp(&b.at[1]))
+            .then(a.outer_door.cmp(&b.outer_door))
     });
-    for (cell, w, at) in exits_sorted {
-        let root = sets.find(cell);
-        let (marker, distance) = match nearest(w, at) {
+    for exit in &exits {
+        let root = sets.find(exit.cell);
+        let (marker, distance) = match graph.nearest_marker(exit.world, exit.at) {
             Some((m, d)) => (Some(m), d),
             None => (None, f32::INFINITY),
         };
-        let entry = anchor_of.entry(root).or_insert((w, marker, distance, 0));
-        entry.3 += 1;
-        if distance < entry.2 {
-            entry.0 = w;
-            entry.1 = marker;
-            entry.2 = distance;
+        let entry = graph.anchors.entry(root).or_insert(ClusterAnchor {
+            world: exit.world,
+            marker,
+            distance,
+            exterior_doors: 0,
+        });
+        entry.exterior_doors += 1;
+        if distance < entry.distance {
+            entry.world = exit.world;
+            entry.marker = marker;
+            entry.distance = distance;
         }
     }
+    graph.exits = exits;
+    graph.crossings = crossings;
+    graph
+}
+
+/// Worldspaces and interior clusters.
+pub fn places(loaded: &Loaded, places: &Places<'_>) -> (Vec<Worldspace>, Interiors) {
+    let graph = door_graph(loaded, places);
+    let interiors: Vec<u32> = graph.root_of.keys().copied().collect();
+    let members = &graph.clusters;
+    let doors = graph.doors;
+    let unresolved = graph.unresolved;
+    let anchor_of: BTreeMap<u32, (u32, Option<u32>, f32, u64)> = graph
+        .anchors
+        .iter()
+        .map(|(root, a)| (*root, (a.world, a.marker, a.distance, a.exterior_doors)))
+        .collect();
     let mut interiors_out = Interiors {
         cells: interiors.len() as u64,
         clusters: members.len() as u64,
@@ -340,7 +450,7 @@ pub fn places(loaded: &Loaded, places: &Places<'_>) -> (Vec<Worldspace>, Interio
     };
     let mut anchors: BTreeMap<(Option<u32>, Option<u32>), (u64, u64)> = BTreeMap::new();
     let mut clusters_by_world: BTreeMap<u32, u64> = BTreeMap::new();
-    for (root, cells) in &members {
+    for (root, cells) in members {
         let anchor = anchor_of.get(root);
         if anchor.is_none() {
             interiors_out.isolated_clusters += 1;

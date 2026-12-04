@@ -1,0 +1,43 @@
+# The whole Capital Wasteland as one layer (docs/running.md "Whole-world
+# layers", docs/contracts.md 14). Only the names the partitioner must be
+# told live here: the world map's worldspace, the test and development
+# worldspaces it skips, where a new game starts and what it knows, and the
+# hand-tuned layer files two towns plug in. Every area, window, kind
+# (hub or open), entrance and world map position is computed from the
+# game's data. Run with:
+#   mojave-convert world --fo3 <Fallout 3> --f2 <Fallout 2> --world slices/world/fo3.toml \
+#     --out <dir> --logic-only --standalone --jobs 4
+name = "fo3-world"
+game = "fo3"
+plugins = ["Fallout3.esm"]
+main_worldspace = "Wasteland"
+# Test and development spaces, not the game's world.
+skip_worldspaces = [
+    "TestQA*",
+    "tLandscape",
+    "tGrantWorld",
+    "TestMap*",
+    "FXInvertedDaylightWorld",
+    "FFEncounterWorld",
+]
+# The new game starts at Vault 101, the one area known then.
+start = "Vault101Marker"
+start_known = ["Vault101Marker"]
+
+[layer]
+presence_copies = true
+sim = true
+
+[all_maps]
+loot = true
+enable_groups = true
+
+# Megaton and Rivet City keep their hand-tuned maps, stems and world turn
+# (the town-map hub files); their kind is still measured.
+[[override]]
+area = "MegatonMapMarkerREF"
+layer = "../fo3/megaton-hub.layer.toml"
+
+[[override]]
+area = "RivetCityMapMarker"
+layer = "../fo3/rivet-city-hub.layer.toml"

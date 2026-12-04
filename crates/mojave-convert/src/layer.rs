@@ -195,6 +195,11 @@ pub struct LayerSpec {
     /// `[hub]` options of a hub layer (`hub::HubOptions`).
     pub hub_options: hub::HubOptions,
     pub maps: Vec<LayerMap>,
+    /// A whole-world layer (`world = "<plan file>"`, `crate::world`): the
+    /// plan file's text. Its maps may be of any worldspaces; the extract
+    /// reads every map's window and interior (`mir::extract_world`), and
+    /// the map stage writes the world's city table (`crate::world::finish`).
+    pub world: Option<String>,
     /// The first exterior's slice as a table, and the `[all_maps]` keys:
     /// what an automatic interior is made from.
     base: Option<toml::Table>,
@@ -246,6 +251,10 @@ struct LayerFile {
     /// `[routes]` at the top level, laid under every map's own keys.
     #[serde(default)]
     routes: Option<toml::Table>,
+    /// `world = "<plan file>"`: a whole-world layer (`crate::world`), its
+    /// maps written out in full, of any worldspaces.
+    #[serde(default)]
+    world: Option<String>,
 }
 
 /// Keys of an exterior slice an interior made from it does not take.
@@ -263,7 +272,7 @@ const EXTERIOR_ONLY: &[&str] = &[
     "district_margin_hexes",
 ];
 
-fn slice_table(slice: &SliceSpec) -> toml::Table {
+pub(crate) fn slice_table(slice: &SliceSpec) -> toml::Table {
     toml::from_str(&slice.to_toml()).expect("a slice spec serialises to a table")
 }
 
@@ -349,6 +358,8 @@ impl LayerSpec {
             let mut over = entry.clone();
             let slice_name = over.remove("slice");
             let mut table = match slice_name {
+                // A world layer's maps are written out in full.
+                None if file.world.is_some() => toml::Table::new(),
                 Some(toml::Value::String(name)) => {
                     if let Some(preset) = SliceSpec::preset(&name) {
                         slice_table(&preset)
@@ -422,6 +433,21 @@ impl LayerSpec {
         if let Some(table) = &file.sim_options {
             check_sim_options(table)?;
         }
+        let world = match &file.world {
+            Some(name) => {
+                let path = dir.join(name);
+                Some(
+                    std::fs::read_to_string(&path)
+                        .map_err(|e| format!("world: {}: {e}", path.display()))?,
+                )
+            }
+            None => None,
+        };
+        let mut source = without_sim_options(text);
+        if let Some(plan) = &world {
+            source.push_str("\n# world plan\n");
+            source.push_str(plan);
+        }
         let spec = Self {
             name: file.name,
             start: file.start,
@@ -433,9 +459,10 @@ impl LayerSpec {
             hub: file.hub,
             hub_options: hub::with_override(file.hub_table.unwrap_or_default())?,
             maps,
+            world,
             base,
             all_maps: file.all_maps,
-            source: without_sim_options(text),
+            source,
         };
         spec.validate()?;
         Ok(spec)
@@ -457,6 +484,7 @@ impl LayerSpec {
                 slice: slice.clone(),
                 automatic: false,
             }],
+            world: None,
             base: Some(slice_table(slice)),
             all_maps: toml::Table::new(),
             source: String::new(),
@@ -479,6 +507,7 @@ impl LayerSpec {
                 slice: slice.clone(),
                 automatic: false,
             }],
+            world: None,
             base: None,
             all_maps: toml::Table::new(),
             source: String::new(),
@@ -508,7 +537,9 @@ impl LayerSpec {
                         first.map_stem()
                     ));
                 }
-                if !map.slice.worldspace.eq_ignore_ascii_case(&first.worldspace) {
+                if self.world.is_none()
+                    && !map.slice.worldspace.eq_ignore_ascii_case(&first.worldspace)
+                {
                     return Err(format!(
                         "map {stem} is of worldspace {}, {} of {}: one extract serves a layer",
                         map.slice.worldspace,
@@ -4442,6 +4473,94 @@ fn write_sim_options(
     }
 }
 
+/// A whole-world layer's planned runs with no walkable hex (the builder's
+/// own walk rule, `MapRun::runs[..].open.walkers`) are left out: the kept
+/// elevations of a map are renumbered from 0 (its entrance, the stairs'
+/// landings and the lower contexts follow; a stair to a dropped elevation
+/// goes), and a map with none is not built (a door into it becomes a stub;
+/// the world's areas lose that entrance). Lines for the report.
+fn prune_unwalkable(plan: &mut Plan) -> Result<Vec<String>, ConvertError> {
+    let mut lines = Vec::new();
+    let mut gone: Vec<usize> = Vec::new();
+    for m in 0..plan.maps.len() {
+        let kept: Vec<usize> = (0..plan.maps[m].runs.len())
+            .filter(|&e| plan.maps[m].runs[e].open.walkers > 0)
+            .collect();
+        if kept.len() == plan.maps[m].runs.len() {
+            continue;
+        }
+        if kept.is_empty() {
+            lines.push(format!(
+                "map {}: no elevation has a walkable hex; not built",
+                plan.maps[m].stem
+            ));
+            gone.push(m);
+            continue;
+        }
+        let new_of = |old: usize| kept.iter().position(|k| *k == old);
+        let map = &mut plan.maps[m];
+        let old_runs = std::mem::take(&mut map.runs);
+        let mut dropped = Vec::new();
+        for (old, mut run) in old_runs.into_iter().enumerate() {
+            let Some(new) = new_of(old) else {
+                dropped.push(format!("{} ({})", run.label, run.what));
+                continue;
+            };
+            run.label = run
+                .label
+                .replace(&format!("elevation {old}"), &format!("elevation {new}"));
+            run.elevation = new as u8;
+            run.context = run.context.take().and_then(|mut c| {
+                c.source = new_of(c.source)?;
+                Some(c)
+            });
+            map.runs.push(run);
+        }
+        map.entrance_elevation = map
+            .entrance_elevation
+            .map(|e| new_of(usize::from(e)).unwrap_or(0) as u8);
+        lines.push(format!(
+            "map {}: elevations with no walkable hex not built: {}",
+            map.stem,
+            dropped.join("; ")
+        ));
+        plan.stairs.retain(|stair| {
+            stair
+                .ends
+                .iter()
+                .all(|end| end.map != m || new_of(usize::from(end.elevation)).is_some())
+        });
+        for stair in &mut plan.stairs {
+            for end in &mut stair.ends {
+                if end.map == m
+                    && let Some(new) = new_of(usize::from(end.elevation))
+                {
+                    end.elevation = new as u8;
+                }
+            }
+        }
+    }
+    if gone.first() == Some(&0) {
+        return Err(stage(format!(
+            "the start map {} has no walkable hex",
+            plan.maps[0].stem
+        )));
+    }
+    for &m in gone.iter().rev() {
+        plan.maps.remove(m);
+        plan.stairs
+            .retain(|stair| stair.ends.iter().all(|end| end.map != m));
+        for stair in &mut plan.stairs {
+            for end in &mut stair.ends {
+                if end.map > m {
+                    end.map -= 1;
+                }
+            }
+        }
+    }
+    Ok(lines)
+}
+
 /// Builds the layer's maps and writes the layer (module notes).
 pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, ConvertError> {
     let started = std::time::Instant::now();
@@ -4513,6 +4632,13 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     );
     let plan_time = crate::timings::span("plan the layer");
     let mut plan = plan(inputs, &mir, &maps, layer.hub.then_some(&layer.hub_options))?;
+    // A whole-world layer: an elevation nothing can stand on is not built,
+    // nor a map with none (`prune_unwalkable`); other layers as before.
+    let world_pruned = if layer.world.is_some() {
+        prune_unwalkable(&mut plan)?
+    } else {
+        Vec::new()
+    };
     if any_backdrop {
         let per_map: BTreeMap<String, f64> = plan
             .maps
@@ -5407,6 +5533,16 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         None
     };
 
+    // A whole-world layer (`world = ...`, `crate::world`): the areas, the
+    // lookup names, the shared town picture and the city table.
+    let world_done = match &layer.world {
+        Some(plan) => {
+            let _t = crate::timings::span("world areas");
+            Some(crate::world::finish(inputs, plan, &mut built)?)
+        }
+        None => None,
+    };
+
     let write_time = crate::timings::span("write and verify the layer");
     if let Some(parent) = mod_dir.parent() {
         std::fs::create_dir_all(parent).map_err(io(parent))?;
@@ -5758,6 +5894,12 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         report.push_str(&text);
         let path = inputs.out.join("hub-report.md");
         std::fs::write(&path, text).map_err(io(&path))?;
+    }
+    if let Some(done) = &world_done {
+        report.push_str("\n## World areas\n\n");
+        for line in world_pruned.iter().chain(&done.lines) {
+            report.push_str(&format!("- {line}\n"));
+        }
     }
     if logic_only {
         // After the title and the game (the second line, which tools read).

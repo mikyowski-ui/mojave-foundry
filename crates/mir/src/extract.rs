@@ -198,6 +198,63 @@ pub fn extract_for_game(
     options: &ExtractOptions,
     game: Option<fnv_esm::GameVariant>,
 ) -> Result<ExtractSummary, MirError> {
+    extract_with(options, game, &|index, land| {
+        cells::build(index, &options.slice, land)
+    })
+}
+
+/// The windows and interiors of a world extract ([`extract_world`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WorldWindows {
+    /// Exterior windows, each of its own worldspace (any number of
+    /// worldspaces); a window's `interior_depth` is not read: no interior
+    /// is followed from a window's doors.
+    pub windows: Vec<Slice>,
+    /// The interior cells to extract, each by its interior id (the file
+    /// stem [`crate::InteriorEntry::id`] would have: the lowercase editor
+    /// id with anything but letters, digits, `_` and `-` replaced by `_`,
+    /// or `cell_<plugin>_<local id>` without an editor id) or by its editor
+    /// id; case does not matter.
+    pub interiors: Vec<String>,
+}
+
+/// Extracts several exterior windows, in any worldspaces, and a list of
+/// interior cells named outright, into one MIR directory: what a
+/// whole-world build reads. Everything else is [`extract_for_game`]'s:
+/// `records.sqlite` covers every record, meshes, textures and actors the
+/// extracted cells' references. `options.slice` is recorded in the
+/// manifest as the slice (its name and first window); it is not read
+/// otherwise.
+///
+/// # Errors
+///
+/// As [`extract_for_game`], and when `world` has no window, a window's
+/// worldspace does not exist or a named interior is not in the plugins.
+pub fn extract_world(
+    options: &ExtractOptions,
+    world: &WorldWindows,
+    game: Option<fnv_esm::GameVariant>,
+) -> Result<ExtractSummary, MirError> {
+    if world
+        .windows
+        .iter()
+        .any(|w| w.x.is_empty() || w.y.is_empty())
+    {
+        return Err(MirError::Options(
+            "a world extract window's cell range is empty".to_owned(),
+        ));
+    }
+    extract_with(options, game, &|index, land| {
+        cells::build_world(index, &world.windows, &world.interiors, land)
+    })
+}
+
+/// The extract, its cell documents made by `build_cells`.
+fn extract_with(
+    options: &ExtractOptions,
+    game: Option<fnv_esm::GameVariant>,
+    build_cells: &dyn Fn(&Index<'_>, &str) -> Result<cells::CellBuild, MirError>,
+) -> Result<ExtractSummary, MirError> {
     if options.plugins.is_empty() {
         return Err(MirError::Options("the plugin list is empty".to_owned()));
     }
@@ -263,7 +320,7 @@ pub fn extract_for_game(
     lap(&mut summary, "records.sqlite");
 
     let default_land = crate::landscape::default_land_texture(&options.data_dir);
-    let built = cells::build(&index, &options.slice, &default_land.path)?;
+    let built = build_cells(&index, &default_land.path)?;
     lap(&mut summary, "cells");
     let mut exteriors = built.exteriors;
     let mut interiors = built.interiors;

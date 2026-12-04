@@ -1,0 +1,22 @@
+{
+  "name": "fnv_world_smoke",
+  "description": "The whole-world New Vegas layer (mojave-convert world, slices/world/fnv.toml), logic-only. A new game starts in Goodsprings, the one area known. World map travel to Novac (NovacMapMarker), unknown until visited. Through the open Novac exterior's door into the Dino Dee-lite motel lobby (NovacMotelLobby), where Jeannie May Crawford (JeannieMayCrawford, a character of several quests) is seen and talked to. No refusal through it all.",
+  "game": "fnv",
+  "start_map": "goodspri",
+  "premade": 1,
+  "steps": [
+    {"do": "assert_map", "name": "the new game starts in Goodsprings", "map": "goodspri"},
+    {"do": "assert_area_known", "name": "Goodsprings is known at a new game", "area": "Goodsprings", "known": true},
+    {"do": "assert_area_known", "name": "Novac is not known yet", "area": "NovacMapMarker", "known": false},
+    {"do": "travel_area", "name": "world map travel to Novac", "area": "NovacMapMarker", "wait": 300},
+    {"do": "assert_map", "name": "on the Novac exterior", "map": "novac"},
+    {"do": "assert_area_known", "name": "Novac is known once visited", "area": "NovacMapMarker", "known": true},
+    {"do": "exit", "name": "through the door into the motel lobby", "to": "novacmot", "wait": 300},
+    {"do": "assert_map", "name": "in the motel lobby", "map": "novacmot"},
+    {"do": "assert_visible", "name": "Jeannie May Crawford is seen in the lobby", "target": "falloutnv.esm:08d74c"},
+    {"do": "teleport", "name": "beside Jeannie May (setup)", "near": "falloutnv.esm:08d74c"},
+    {"do": "talk", "name": "talk to Jeannie May", "target": "falloutnv.esm:08d74c", "wait": 180},
+    {"do": "dialogue", "name": "leave the dialogue", "end": true, "wait": 60},
+    {"do": "assert_zero_refusals", "name": "no refusal from Goodsprings to the lobby"}
+  ]
+}

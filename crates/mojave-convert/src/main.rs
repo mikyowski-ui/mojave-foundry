@@ -269,12 +269,25 @@ impl Common {
     }
 
     fn inputs(&self) -> Result<Inputs, ConvertError> {
+        self.inputs_for(self.slice.as_deref())
+    }
+
+    /// [`Common::inputs_in`] with `slice` instead of `--slice`.
+    fn inputs_with(&self, mode: &Mode, slice: Option<&str>) -> Result<Inputs, ConvertError> {
+        let base = self.inputs_for(slice)?;
+        let mut inputs = self.inputs_in(mode)?;
+        inputs.slice = base.slice;
+        inputs.layer = base.layer;
+        inputs.slice_file = base.slice_file;
+        Ok(inputs)
+    }
+
+    fn inputs_for(&self, slice: Option<&str>) -> Result<Inputs, ConvertError> {
         let jobs = self
             .jobs
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().min(8)));
         let install = self.install()?;
-        let mut inputs =
-            Inputs::from_args(&install, self.slice.as_deref(), &self.f2, &self.out, jobs)?;
+        let mut inputs = Inputs::from_args(&install, slice, &self.f2, &self.out, jobs)?;
         if let Some(config) = &self.config {
             inputs = inputs.with_calibration_file(config)?;
         }
@@ -418,6 +431,29 @@ enum Command {
     /// totals. Writes <out>/storyline-audit.md and storyline-audit.json. No
     /// Fallout 2 install needed; read-only on the install.
     AuditStory(AuditStoryArgs),
+    /// Partition the whole world of the install into one layer (contracts
+    /// 14): an area per map marker and enclosed worldspace, a map per
+    /// marker window and interior cell, the world map positions; writes
+    /// <out>/world.layer.toml, world-plan.json, world-areas.json and
+    /// world-report.md, then (unless --plan-only) builds the layer as `all`
+    /// does with the same mode flags.
+    World {
+        #[command(flatten)]
+        common: Common,
+        #[command(flatten)]
+        mode: Mode,
+        /// The world file (`slices/world/<game>.toml`).
+        #[arg(long, value_name = "FILE")]
+        world: PathBuf,
+        /// Build only the areas matching this filter (area name, marker
+        /// editor id or form key, worldspace editor id; `*` and `?`
+        /// wildcards; repeatable).
+        #[arg(long = "areas", value_name = "FILTER")]
+        areas: Vec<String>,
+        /// Write the plan files only; build nothing.
+        #[arg(long)]
+        plan_only: bool,
+    },
     /// Build a layer logic-only (or take an existing build) and play a
     /// scenario through the headless engine: a pass/fail checklist per
     /// step, written with the raw evidence under <out>/story/<name>/.
@@ -910,8 +946,138 @@ fn run(cli: Cli) -> Result<(), String> {
             from,
         }) => probe::walk(&layer, &map, elevation, hop, &from),
         Command::AuditStory(args) => audit_story_cli(&args),
+        Command::World {
+            common,
+            mode,
+            world,
+            areas,
+            plan_only,
+        } => world_cli(&common, &mode, &world, &areas, plan_only),
         Command::TestStory(args) => test_story_cli(&args),
     }
+}
+
+fn world_cli(
+    common: &Common,
+    mode: &Mode,
+    world: &std::path::Path,
+    areas: &[String],
+    plan_only: bool,
+) -> Result<(), String> {
+    let install = common.install().map_err(|e| e.to_string())?;
+    let jobs = common
+        .jobs
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().min(8)));
+    let started = std::time::Instant::now();
+    // A map the map stage cannot build (no walkable hex, no entrance hex,
+    // a failed clearance check) is built on one elevation, and when that
+    // fails too left out of the plan; the build is run again each time.
+    // Both lists are kept in <out>/world-excluded.json and reported.
+    let mut retries = mojave_convert::world::read_excluded(&common.out);
+    for attempt in 0..=MAX_WORLD_RETRIES {
+        let planned = mojave_convert::world::plan(&mojave_convert::world::WorldRun {
+            install: &install,
+            f2: &common.f2,
+            out: &common.out,
+            config: world,
+            filter: areas,
+            jobs,
+            retries: &retries,
+        })
+        .map_err(|e| e.to_string())?;
+        match world_build(common, mode, world, &planned, plan_only, started) {
+            Err(e) if attempt < MAX_WORLD_RETRIES => {
+                let stems = mojave_convert::world::failing_maps(&e, &planned.partition);
+                if stems.is_empty() {
+                    return Err(e);
+                }
+                for stem in stems {
+                    let own = e
+                        .split("; ")
+                        .find(|part| part.contains(&format!("map {stem}:")))
+                        .unwrap_or(&e)
+                        .to_owned();
+                    let what = retries.take(stem.clone(), own);
+                    println!("map stage: {e}; {what}: map {stem}, and building again");
+                }
+                mojave_convert::world::write_excluded(&common.out, &retries)
+                    .map_err(|e| e.to_string())?;
+            }
+            other => return other,
+        }
+    }
+    Err("too many maps the map stage could not build".to_owned())
+}
+
+/// How many times `world` leaves a map out and builds again.
+const MAX_WORLD_RETRIES: usize = 40;
+
+fn world_build(
+    common: &Common,
+    mode: &Mode,
+    world: &std::path::Path,
+    planned: &mojave_convert::world::Planned,
+    plan_only: bool,
+    started: std::time::Instant,
+) -> Result<(), String> {
+    for (step, took) in &planned.timings {
+        println!("  {:>7.2}s  {step}", took.as_secs_f64());
+    }
+    let p = &planned.partition;
+    println!(
+        "world {}: {} areas, {} maps ({} exterior), about {} stub maps; start map {}",
+        p.name,
+        p.areas.len(),
+        p.maps.len(),
+        p.maps.iter().filter(|m| m.is_exterior()).count(),
+        p.stub_estimate,
+        p.start
+    );
+    println!("layer file: {}", planned.layer_file.display());
+    if plan_only {
+        println!("plan: {:.1} s", started.elapsed().as_secs_f64());
+        return Ok(());
+    }
+    let slice = planned.layer_file.to_string_lossy().into_owned();
+    let mut inputs = common
+        .inputs_with(mode, Some(&slice))
+        .map_err(|e| e.to_string())?;
+    if inputs.rebalance.is_none()
+        && let Some(path) = mojave_convert::rebalance::find_default(
+            inputs.game,
+            world.parent().unwrap_or(std::path::Path::new(".")),
+        )
+    {
+        inputs.rebalance = Some(path);
+    }
+    // The simulation stage's build errors are reported, not hidden: the
+    // maps are built and counted either way.
+    let result = pipeline::all(&inputs);
+    let counts = mojave_convert::world::built_counts(&common.out, p).map_err(|e| e.to_string())?;
+    mojave_convert::world::append_build(&common.out, &counts).map_err(|e| e.to_string())?;
+    for line in &counts.lines {
+        println!("{line}");
+    }
+    let summary = result.map_err(|e| e.to_string())?;
+    if let Some(report) = summary.sim.as_ref().and_then(|s| s.report.as_ref()) {
+        println!(
+            "sim: {} programs, {} build errors",
+            report.program_count,
+            report.errors.len()
+        );
+        for e in &report.errors {
+            println!("sim build error: {e}");
+        }
+        if !report.errors.is_empty() {
+            println!("world: {:.1} s", started.elapsed().as_secs_f64());
+            return Err(format!(
+                "the simulation stage had {} build errors (sim-report.md)",
+                report.errors.len()
+            ));
+        }
+    }
+    println!("world: {:.1} s", started.elapsed().as_secs_f64());
+    Ok(())
 }
 
 fn test_story_cli(args: &TestStoryArgs) -> Result<(), String> {
@@ -1009,7 +1175,8 @@ impl Command {
             | Command::Map { common, .. }
             | Command::All { common, .. }
             | Command::Estimate { common, .. }
-            | Command::Gallery { common, .. } => common,
+            | Command::Gallery { common, .. }
+            | Command::World { common, .. } => common,
             Command::Sim { out, timings, .. } => return Some((out.clone(), *timings)),
             _ => return None,
         };

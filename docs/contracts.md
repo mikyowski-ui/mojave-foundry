@@ -4376,3 +4376,188 @@ failure).
 - the autoplay agent's `interact` does not refuse a hidden object (a
   player's click cannot reach one), hence `assert_visible`.
 
+
+## 14. Whole-world layers (`mojave-convert world`, 2026-12-04)
+
+One layer per game with no hand-written layer file: `mojave_convert::world`
+partitions the whole world of the master plugin into map windows, interior
+maps and world map areas, writes a layer file, and builds it with the
+ordinary stages. The module notes of `world` (and of `world::partition`,
+`world::project`) are the rules in full; this section is the interface.
+
+### 14.1 Inputs
+
+- **The world file** (`slices/world/<game>.toml`, `world::WorldConfig`,
+  unknown keys refused): `name`, `game`, `plugins`, `main_worldspace` (the
+  world map's worldspace), `skip_worldspaces` and `skip_interiors` (editor
+  id globs, `*` and `?`, case folded), `start` and `start_known` (area
+  filters), `max_windows_per_worldspace` (4), `quest_window_min_points` (4),
+  `max_quest_windows` (96), `[classify]` (`hub_min_covered_share` 0.08,
+  `hub_min_interiors` 8, `level_gap` 160 units, `sample_spacing` 64 units),
+  `[layer]` (`presence_copies`, `sim`, `close_unreached`), `[all_maps]`,
+  `[[override]]` (`area` filter, `layer`, `kind`, `name`), `[sim_options]`.
+  No town, quest or form id is in code: every name the partition needs is
+  here, and the kind of an area is measured unless `kind` says otherwise.
+- **An area filter** matches an area's name, its markers' editor ids, form
+  keys and names, and its worldspace's editor id.
+- **The facts** (`world::facts::WorldFacts`, plain data): worldspaces
+  (editor id, name, parent, `MNAM` world map cells), map markers (`XMRK`
+  references with their `FULL` name), interior cells (with the extract's
+  interior id, reference and navmesh counts), clusters from the storyline
+  audit's door graph (`audit_story::world::door_graph`, now shared: interior
+  cells joined by teleport doors, each cluster's doors to a worldspace with
+  their locks, the anchor marker), doors between worldspaces, exterior
+  references (quest: named by a script's `SCRO` or an objective target;
+  named person: a named NPC or creature base placed once; door), and every
+  kept exterior cell's navmesh triangles.
+- **The limits** (`world::partition::Limits`, from the Fallout 2 install):
+  the first map number a layer may use (the base `maps.txt`'s highest record
+  plus one, at least 66: 151 here), the base `city.txt`'s area numbers (49),
+  the map window's side for the default dials.
+
+### 14.2 The partition (`world::partition::partition`, pure)
+
+- **Windows.** One per map marker of a kept worldspace, centred half way
+  from the marker to the mean of the doors, quest references and named people
+  within a window of it, the marker at least 8 % of the side from every
+  edge; placed in order of importance (clusters anchored to the marker, then
+  content, then form). A window never overlaps one placed before: it moves
+  to the nearest centre abutting the placed windows that keeps its marker
+  inside; else its marker joins the placed window holding it (else the
+  nearest) as an alias (one area; every alias's `ShowMap` marks it). An
+  override's layer windows are placed first and never moved. A worldspace
+  without a marker gets windows over its quest content (each on the most
+  content no earlier window holds). **Quest windows**: then, in every kept
+  worldspace, while some window would hold at least
+  `quest_window_min_points` content points no window holds, a window there
+  joins the area of the nearest marker window. Nothing else: no map is ever
+  made for wilderness.
+- **Areas.** One per marker window (named after its named marker with the
+  most anchored clusters, then nearest the centre), one per worldspace
+  without a marker (its windows its maps). An area with no entrance is no
+  city (its maps stay, of no area).
+- **Interiors.** Every cell of every cluster is a map, except a cell with no
+  navmesh (left out: the map stage has no floor) and `skip_interiors`. A
+  cluster with a door standing in a window is that window's area's
+  (`Entry::Door`, linked by its doors); one whose doors all stand outside
+  every window is its anchor marker's area's (`Entry::Remote`, entered from
+  the town map); one with no door to a kept worldspace is **isolated**
+  (built and registered so that a script's `MoveTo` resolves; no area).
+- **Kind** (`world::partition::measure`): on the area's first exterior
+  window, sample points every `sample_spacing` units; a point is walkable
+  when a navmesh triangle covers it, covered when the heights over it hold
+  two or more walk levels (more than `level_gap` apart). **Hub** when the
+  covered share is at least `hub_min_covered_share` and at least
+  `hub_min_interiors` interior cells have a door in the window; else
+  **open**; **interior** without an exterior window. Measured (FO3, FNV):
+  Megaton 10.2 % covered, 17 interiors (hub); Rivet City 6.8 %, 4 (open);
+  Goodsprings 0.0 %, 9 (open); Novac 0.8 %, 16 (open).
+- **Entrances** (at most 32): every exterior map of the area; a hub adds
+  every interior with a door to the outside, an open area every remote
+  interior; never an interior whose doors out are all locked or keyed (a
+  town-map entrance would pass the lock). The rest are reached by their
+  doors.
+- **Overrides.** `kind` wins over the measure. `layer` plugs a hand-tuned
+  layer file in: its exteriors' windows, keys and stems (fixed windows), its
+  interiors' stems and keys, its `[readability]` and `[all_maps]`, its
+  `[sim_options] team_factions` (merged); its `hub`, `render_target`,
+  `[backdrop]`, `[routes]`, `hub_options` and layer keys are not applied (one
+  town-map hub per layer is the hub machinery's limit, 12.6), and never the
+  kind.
+- **Subset** (`--areas`): the areas the filters match and their maps; no
+  isolated map; a door into a map left out is a stub map of the layer (no
+  dangling map number); a start outside the subset falls back to its first
+  area.
+- **Caps** (`world::partition::check_caps`): the maps plus the estimated
+  stub maps (doors of built maps into cells no map is built from) within
+  `MAX_MAP` (999) from the first map; the areas within the free area numbers
+  (`MAX_AREA` 999); 32 entrances an area. Over a cap the partition fails
+  with `PartitionError::Cap` naming the limit, its constant, what is needed
+  and what is available.
+
+### 14.3 The world map (`world::project`)
+
+Each worldspace's offset onto the main one: the median displacement of
+the doors between them (breadth first through other worldspaces), else of
+an interior cluster's doors into both, else its parent's; none leaves its
+areas unplaced (drawn along the bottom edge, listed). The main worldspace's
+`MNAM` cell rectangle (else the areas' extent) maps onto the world's pixels
+(`data/worldmap.txt`'s size) at one scale, north up, inside a 60-pixel margin;
+an area beyond the rectangle is drawn on its edge (listed). Each area sits
+at its first marker (or its first window's centre), moved to the nearest
+free pixel (rings of 2 pixels, at most 240) when its circle (Small, radius 7)
+would meet another's.
+
+### 14.4 Outputs and the build
+
+In `--out`: `world.layer.toml` (generated; `world = "world-plan.json"`,
+`close_unreached = false`: a world is reached through the world map, not
+from the start map's links), `world-plan.json` (the partition, serde of
+`Partition`), `world-areas.json`, `world-report.md`. Without `--plan-only`
+the layer is built as `all` builds a layer file, with the mode flags given.
+
+- **Generated maps.** An exterior: its window's centre (`map_center`),
+  its cells with one cell of margin (`x`, `y`), `levels = "auto"` (a deck
+  over a shore, walkways over a crater: each walk its own elevation, so
+  that every door finds its ground) and `entrance` at the window's centre (a
+  door on the window's edge can lie outside the engine's view border, and a
+  map whose entry hex does is refused at load). An interior: `interior` (the
+  extract's interior id), `storeys = "auto"`, `place_disabled`, and
+  `[readability] fit_view_border = true` (its walkable extent centred in the
+  view border: a big cave's entrance by its first door otherwise lies
+  outside it; ten such maps did not load before). An
+  override's keys go over these; never its window, cells, stem or
+  worldspace.
+- **Unbuildable maps.** In a world layer `layer::prune_unwalkable` leaves
+  out every planned elevation with no walkable hex (`runs[..].open.walkers`,
+  the builder's own walk rule) and renumbers the rest (entrance, stair
+  landings, lower contexts follow), and a map with none is not built
+  (`world::drop_unbuilt` drops it from its area; an area left with no
+  entrance is dropped). A builder error that names a map (`map <stem>:`,
+  `map <stem>,`, `maps/<stem>.map`, or a one-way link check whose written
+  and planned sets differ: the first differing link's non-stub end;
+  `world::failing_map`), and `world::finish`'s own check (every built map's
+  entry hex inside the engine's view border,
+  `map_builder::inside_view_border`: the engine refuses to load a map whose
+  entry hex is not; every such map named at once, `world::failing_maps`),
+  makes `world` build that map on one elevation (`storeys = "one"` with
+  `clamp_levels` and the entrance sought at its navmesh's centre, or
+  `levels = "one"`) and, when
+  that fails too, leave it out (`world::drop_failed`), then build again (at
+  most 40 times); both lists are kept in `<out>/world-excluded.json`
+  (`world::Retries`) and reported.
+- **Layer file** (`layer::LayerSpec::world`, 9.7): with `world = "<file>"`
+  every `[[maps]]` entry is a whole slice table (no `slice` file), maps may be
+  of any worldspaces (the one-worldspace check is off), and the plan file's
+  text is part of the map stage's key. Without the key nothing changes.
+- **Extract** (`mir::extract_world`, `mir::WorldWindows`): every exterior
+  map's window (its cells with one cell of margin) in its own worldspace,
+  no interior followed from them, and every interior map's cell named by its
+  interior id; everything else as `mir::extract_for_game`, which is now the
+  same code with one window (`cells::build` split into `exteriors_in` and
+  `interiors_from`; its output is unchanged).
+- **Finish** (`world::finish`, called by `layer::map_layer` after the hub
+  step): each entrance map's `lookup_name` (the area's name for an exterior,
+  the cell's name for an interior, made unique); one flat town picture
+  shared by every area (`art/intrface/twnworld.frm`); `data/city.txt` by
+  `emit::city::write_cities`: every base area hidden and **parked** (its
+  `world_pos` set to its radius, twice: its circle in the top-left corner,
+  where it can win containment over no area of the layer), then one
+  `[Area NN]` per area at the next free numbers, Small, its pixel, its
+  `start_state` (`start_known`), its entrances with marker anchors in rows of
+  four and hex -1 (the map header's entrance); read back through the
+  engine's parser. Then `<out>/world-areas.json` with each entrance's built
+  map number, elevation and hex. `map-report.md` gets `## World areas`.
+- **`world-areas.json`** (schema 1): `game`, `layer`, `start_map`,
+  `built`, `areas[]` (`area` number, `name`, `marker` (first marker or
+  null), `markers`, `editor_id`, `worldspace`, `kind`, `maps`,
+  `entrances[]` (`index`, `map` stem, `elevation`, `hex`, `label`,
+  `number`; -1 before the build), `world_xy`, `map_xy`, `start_known`),
+  `isolated_maps`.
+- **`ShowMap`** (`sim`): the simulation stage reads `world-areas.json`
+  (`world::marker_areas`) into `LowerFacts::marker_areas`, so `ShowMap
+  <marker>` lowers to `mark_area_known` of that marker's own area
+  (`transpile` already reads the table; no change there). The table's hash
+  is a key part of the stage only when the file exists.
+- **Determinism**: sorted iteration everywhere, no path or time in any
+  output; `--jobs` changes no byte.

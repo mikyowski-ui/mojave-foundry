@@ -1,0 +1,669 @@
+//! The whole-world partitioner (`mojave_convert::world`) on a small
+//! synthetic world built in memory: map markers (two sharing a window), a
+//! stacked town and a flat one, an enclosed worldspace tied to the main one
+//! by a door, a multi-cell cluster, a locked interior, an isolated one, a
+//! remote one, an interior without navmesh and a test worldspace that is
+//! skipped.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use mojave_convert::world::config::{Kind, Override, WorldConfig};
+use mojave_convert::world::facts::{
+    ClusterRow, CrossingRow, ExitRow, ExteriorRef, InteriorRow, MarkerRow, Triangle, WorldFacts,
+    WorldRow,
+};
+use mojave_convert::world::partition::{
+    self, Entry, Limits, OverrideLayer, PartitionError, Request,
+};
+use mojave_convert::world::{self, project};
+
+const MAIN: &str = "test.esm:000001";
+const INNER: &str = "test.esm:000002";
+const TEST_WORLD: &str = "test.esm:000003";
+const SIDE: f32 = 8192.0;
+
+fn key(n: u32) -> String {
+    format!("test.esm:{n:06x}")
+}
+
+/// Two triangles covering the square of `half` around `centre` at `z`.
+fn square(centre: [f32; 2], half: f32, z: f32) -> Vec<Triangle> {
+    let [x, y] = centre;
+    let a = [x - half, y - half, z];
+    let b = [x + half, y - half, z];
+    let c = [x + half, y + half, z];
+    let d = [x - half, y + half, z];
+    vec![[a, b, c], [a, c, d]]
+}
+
+fn cell_of(at: [f32; 2]) -> (i32, i32) {
+    (
+        (at[0] / 4096.0).floor() as i32,
+        (at[1] / 4096.0).floor() as i32,
+    )
+}
+
+fn interior(n: u32, editor: &str, triangles: u64) -> InteriorRow {
+    InteriorRow {
+        form: key(n),
+        editor_id: Some(editor.to_owned()),
+        name: Some(editor.to_owned()),
+        id: editor.to_ascii_lowercase(),
+        references: 3,
+        navmesh_triangles: triangles,
+        ..InteriorRow::default()
+    }
+}
+
+fn exit(cell: u32, world: &str, at: [f32; 2], door: u32, locked: bool) -> ExitRow {
+    ExitRow {
+        cell: key(cell),
+        world: world.to_owned(),
+        at,
+        outer_door: key(door),
+        inner_door: key(door + 1),
+        locked,
+        key: locked,
+    }
+}
+
+fn reference(n: u32, world: &str, at: [f32; 2], quest: bool, door: bool) -> ExteriorRef {
+    ExteriorRef {
+        form: key(n),
+        world: world.to_owned(),
+        at,
+        quest,
+        named_person: false,
+        door,
+    }
+}
+
+fn facts() -> WorldFacts {
+    let mut f = WorldFacts {
+        game: "fo3".into(),
+        plugin: "test.esm".into(),
+        ..WorldFacts::default()
+    };
+    f.worlds.insert(
+        MAIN.into(),
+        WorldRow {
+            form: MAIN.into(),
+            editor_id: "Main".into(),
+            name: Some("The Main".into()),
+            map_cells: Some([[-10, 10], [10, -10]]),
+            ..WorldRow::default()
+        },
+    );
+    f.worlds.insert(
+        INNER.into(),
+        WorldRow {
+            form: INNER.into(),
+            editor_id: "InnerWorld".into(),
+            name: Some("Inner Court".into()),
+            ..WorldRow::default()
+        },
+    );
+    f.worlds.insert(
+        TEST_WORLD.into(),
+        WorldRow {
+            form: TEST_WORLD.into(),
+            editor_id: "TestQAZone".into(),
+            ..WorldRow::default()
+        },
+    );
+    let marker = |n: u32, editor: &str, name: &str, at: [f32; 2]| MarkerRow {
+        form: key(n),
+        editor_id: Some(editor.into()),
+        name: Some(name.into()),
+        world: MAIN.into(),
+        at,
+    };
+    let a = [-20000.0, 0.0];
+    let b = [20000.0, 0.0];
+    f.markers = vec![
+        marker(0x10, "TownAMarker", "Alpha Town", a),
+        marker(0x11, "TownA2Marker", "Alpha Gate", [-19000.0, 1000.0]),
+        marker(0x12, "TownBMarker", "Beta Town", b),
+        marker(0x13, "NorthPostMarker", "North Post", [0.0, 30000.0]),
+    ];
+    // Content: quest references by the towns, a door into the inner
+    // worldspace in Beta's window, wilderness far off, a test world.
+    let mut n = 0x1000;
+    let mut push = |f: &mut WorldFacts, world: &str, at: [f32; 2], quest: bool, door: bool| {
+        f.exterior_refs.push(reference(n, world, at, quest, door));
+        n += 1;
+    };
+    for k in 0..6 {
+        push(
+            &mut f,
+            MAIN,
+            [a[0] + 300.0 * k as f32, a[1] + 200.0],
+            true,
+            false,
+        );
+        push(
+            &mut f,
+            MAIN,
+            [b[0] - 250.0 * k as f32, b[1] - 100.0],
+            true,
+            false,
+        );
+    }
+    push(&mut f, MAIN, [0.0, 30100.0], false, false);
+    push(&mut f, MAIN, [20500.0, 500.0], false, true);
+    push(&mut f, MAIN, [0.0, -30000.0], false, true);
+    for k in 0..5 {
+        push(&mut f, MAIN, [40000.0 + k as f32, 40000.0], false, false);
+    }
+    for k in 0..4 {
+        push(
+            &mut f,
+            INNER,
+            [500.0 + 100.0 * k as f32, 500.0],
+            true,
+            false,
+        );
+    }
+    push(&mut f, INNER, [500.0, 500.0], false, true);
+    push(&mut f, TEST_WORLD, [0.0, 0.0], false, false);
+    for r in f.exterior_refs.clone() {
+        if let Some(w) = f.worlds.get_mut(&r.world) {
+            w.cells_with_references.insert(cell_of(r.at));
+        }
+    }
+    f.exterior_refs.sort_by(|x, y| x.form.cmp(&y.form));
+    // Navmesh: Alpha stacked (a deck over a quarter of the ground), Beta
+    // flat, the inner world flat.
+    let mut file = |world: &str, tris: Vec<Triangle>| {
+        for t in tris {
+            let c = cell_of([t[0][0], t[0][1]]);
+            f.navmesh
+                .entry((world.to_owned(), c.0, c.1))
+                .or_default()
+                .push(t);
+        }
+    };
+    file(MAIN, square(a, 3000.0, 0.0));
+    file(MAIN, square(a, 1500.0, 500.0));
+    file(MAIN, square(b, 3000.0, 0.0));
+    file(INNER, square([500.0, 500.0], 2000.0, 0.0));
+    // Interiors and clusters.
+    let mut clusters = Vec::new();
+    // A two-cell cluster entered from Beta.
+    f.interiors
+        .insert(key(0x100), interior(0x100, "BetaHall", 40));
+    f.interiors
+        .insert(key(0x101), interior(0x101, "BetaCellar", 40));
+    clusters.push(ClusterRow {
+        root: key(0x100),
+        cells: vec![key(0x100), key(0x101)],
+        exits: vec![exit(0x100, MAIN, [20100.0, 100.0], 0x500, false)],
+        anchor_world: Some(MAIN.into()),
+        anchor_marker: Some(key(0x12)),
+    });
+    // Alpha: a locked armoury and eight houses.
+    f.interiors
+        .insert(key(0x110), interior(0x110, "AlphaArmoury", 30));
+    clusters.push(ClusterRow {
+        root: key(0x110),
+        cells: vec![key(0x110)],
+        exits: vec![exit(0x110, MAIN, [-20100.0, 0.0], 0x510, true)],
+        anchor_world: Some(MAIN.into()),
+        anchor_marker: Some(key(0x10)),
+    });
+    for k in 0..8u32 {
+        let cell = 0x120 + k;
+        f.interiors
+            .insert(key(cell), interior(cell, &format!("AlphaHouse{k}"), 20));
+        clusters.push(ClusterRow {
+            root: key(cell),
+            cells: vec![key(cell)],
+            exits: vec![exit(
+                cell,
+                MAIN,
+                [-20500.0 + 150.0 * k as f32, -300.0],
+                0x600 + 2 * k,
+                false,
+            )],
+            anchor_world: Some(MAIN.into()),
+            anchor_marker: Some(key(0x10)),
+        });
+    }
+    // Remote: its door stands in the wilderness; it hangs off Beta.
+    f.interiors
+        .insert(key(0x130), interior(0x130, "FarBunker", 25));
+    clusters.push(ClusterRow {
+        root: key(0x130),
+        cells: vec![key(0x130)],
+        exits: vec![exit(0x130, MAIN, [0.0, -30000.0], 0x700, false)],
+        anchor_world: Some(MAIN.into()),
+        anchor_marker: Some(key(0x12)),
+    });
+    // Isolated: no door out.
+    f.interiors
+        .insert(key(0x140), interior(0x140, "DreamVault", 25));
+    clusters.push(ClusterRow {
+        root: key(0x140),
+        cells: vec![key(0x140)],
+        exits: Vec::new(),
+        anchor_world: None,
+        anchor_marker: None,
+    });
+    // No navmesh: left out.
+    f.interiors
+        .insert(key(0x150), interior(0x150, "BetaShed", 0));
+    clusters.push(ClusterRow {
+        root: key(0x150),
+        cells: vec![key(0x150)],
+        exits: vec![exit(0x150, MAIN, [19800.0, -200.0], 0x710, false)],
+        anchor_world: Some(MAIN.into()),
+        anchor_marker: Some(key(0x12)),
+    });
+    // The inner worldspace's own house.
+    f.interiors
+        .insert(key(0x160), interior(0x160, "InnerHouse", 25));
+    clusters.push(ClusterRow {
+        root: key(0x160),
+        cells: vec![key(0x160)],
+        exits: vec![exit(0x160, INNER, [600.0, 600.0], 0x720, false)],
+        anchor_world: Some(INNER.into()),
+        anchor_marker: None,
+    });
+    f.clusters = clusters;
+    f.crossings = vec![CrossingRow {
+        from_world: MAIN.into(),
+        from: [20500.0, 500.0],
+        to_world: INNER.into(),
+        to: [500.0, 500.0],
+    }];
+    f
+}
+
+fn config() -> WorldConfig {
+    WorldConfig::from_toml(
+        "name = \"test-world\"\ngame = \"fo3\"\nplugins = [\"Test.esm\"]\n\
+         main_worldspace = \"Main\"\nskip_worldspaces = [\"TestQA*\"]\n\
+         start = \"Alpha Town\"\nstart_known = [\"Alpha*\"]\n",
+    )
+    .unwrap()
+}
+
+fn limits() -> Limits {
+    Limits {
+        first_map: 152,
+        base_areas: (0..49).collect(),
+        window_side: SIDE,
+    }
+}
+
+fn run(
+    facts: &WorldFacts,
+    config: &WorldConfig,
+    limits: &Limits,
+    layers: &BTreeMap<usize, OverrideLayer>,
+    filter: &[String],
+) -> Result<partition::Partition, PartitionError> {
+    partition::partition(&Request {
+        facts,
+        config,
+        limits,
+        override_layers: layers,
+        filter,
+    })
+}
+
+fn area<'a>(p: &'a partition::Partition, name: &str) -> &'a partition::Area {
+    p.areas.iter().find(|a| a.name == name).unwrap_or_else(|| {
+        panic!(
+            "no area {name}: {:?}",
+            p.areas.iter().map(|a| &a.name).collect::<Vec<_>>()
+        )
+    })
+}
+
+#[test]
+fn the_world_is_partitioned_by_markers_worldspaces_and_clusters() {
+    let f = facts();
+    let p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let names: BTreeSet<&str> = p.areas.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Alpha Town", "Beta Town", "Inner Court", "North Post"]
+            .into_iter()
+            .collect(),
+        "the two Alpha markers share one window; the test world is skipped"
+    );
+    let alpha = area(&p, "Alpha Town");
+    assert_eq!(alpha.markers.len(), 2, "Alpha Gate is an alias");
+    assert_eq!(alpha.kind, Kind::Hub, "{}", alpha.kind_from);
+    let m = alpha.measure.as_ref().unwrap();
+    assert!(m.covered_share > 0.2 && m.covered_share < 0.3, "{m:?}");
+    assert_eq!(m.interiors_in_window, 9);
+    // A hub: every free interior an entrance; the locked armoury none.
+    assert_eq!(alpha.entrances.len(), 1 + 8);
+    assert!(
+        alpha
+            .no_entrance
+            .iter()
+            .any(|(_, why)| why.contains("locked"))
+    );
+    let beta = area(&p, "Beta Town");
+    assert_eq!(beta.kind, Kind::Open, "{}", beta.kind_from);
+    // Open: the exterior and the remote bunker.
+    let remote: Vec<&partition::PlannedMap> = p
+        .maps
+        .iter()
+        .filter(|m| m.entry == Some(Entry::Remote))
+        .collect();
+    assert_eq!(remote.len(), 1);
+    assert_eq!(beta.entrances.len(), 2);
+    assert!(beta.entrances.contains(&remote[0].stem));
+    // The two-cell cluster: both cells Beta's, linked by doors.
+    let hall: Vec<&partition::PlannedMap> = p
+        .maps
+        .iter()
+        .filter(|m| m.cluster.as_deref() == Some(key(0x100).as_str()))
+        .collect();
+    assert_eq!(hall.len(), 2);
+    assert!(hall.iter().all(|m| m.entry == Some(Entry::Door)));
+    // Isolated: built, of no area.
+    let dream = p
+        .maps
+        .iter()
+        .find(|m| m.interior_editor_id.as_deref() == Some("DreamVault"))
+        .unwrap();
+    assert_eq!(dream.area, None);
+    assert_eq!(dream.entry, Some(Entry::Isolated));
+    // No navmesh: left out with the reason.
+    assert!(
+        p.left_out
+            .interiors
+            .iter()
+            .any(|(c, why)| c == "BetaShed" && why.contains("navmesh"))
+    );
+    assert!(
+        p.left_out
+            .worlds_skipped
+            .iter()
+            .any(|(w, _)| w == "TestQAZone")
+    );
+    // The wilderness: counted, never a map of its own.
+    assert!(p.left_out.exterior_references >= 5);
+    assert_eq!(p.maps.iter().filter(|m| m.is_exterior()).count(), 4);
+    // The start: Alpha's first entrance, Alpha known.
+    assert_eq!(p.maps[0].stem, p.start);
+    assert!(alpha.start_known && !beta.start_known);
+    // Every marker of a kept area marks it.
+    assert_eq!(p.marker_areas.len(), 4);
+    // Stems: distinct, 1 to 8 letters and digits.
+    let stems: BTreeSet<&str> = p.maps.iter().map(|m| m.stem.as_str()).collect();
+    assert_eq!(stems.len(), p.maps.len());
+    assert!(
+        stems
+            .iter()
+            .all(|s| (1..=8).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric()))
+    );
+}
+
+#[test]
+fn areas_keep_their_geography_on_the_world_map() {
+    let f = facts();
+    let mut p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let report = project::project(&mut p, &f, [1400, 1500]);
+    let at = |n: &str| area(&p, n).map_xy;
+    assert!(at("Alpha Town")[0] < at("Beta Town")[0], "west of");
+    assert!(at("North Post")[1] < at("Alpha Town")[1], "north is up");
+    // The inner worldspace, tied by its door at Beta, sits by Beta.
+    let (i, b) = (at("Inner Court"), at("Beta Town"));
+    assert!(
+        (i[0] - b[0]).abs() <= 30 && (i[1] - b[1]).abs() <= 30,
+        "{i:?} {b:?}"
+    );
+    assert!(report.rect_from.contains("MNAM"));
+    // Inside the margins, and no two circles meet.
+    for a in &p.areas {
+        let [x, y] = a.map_xy;
+        assert!(
+            (60..=1340).contains(&x) && (60..=1440).contains(&y),
+            "{}: {:?}",
+            a.name,
+            a.map_xy
+        );
+    }
+    for (k, a) in p.areas.iter().enumerate() {
+        for b in &p.areas[..k] {
+            let d =
+                ((a.map_xy[0] - b.map_xy[0]).pow(2) + (a.map_xy[1] - b.map_xy[1]).pow(2)) as f64;
+            assert!(
+                d.sqrt() >= f64::from(project::AREA_GAP_PX),
+                "{} {}",
+                a.name,
+                b.name
+            );
+        }
+    }
+}
+
+#[test]
+fn a_world_over_the_map_cap_fails_naming_the_limit() {
+    let f = facts();
+    let tight = Limits {
+        first_map: 995,
+        ..limits()
+    };
+    let error = run(&f, &config(), &tight, &BTreeMap::new(), &[]).unwrap_err();
+    let text = error.to_string();
+    assert!(matches!(error, PartitionError::Cap { .. }), "{text}");
+    assert!(text.contains("MAX_MAP = 999"), "{text}");
+    assert!(text.contains("maps.txt"), "{text}");
+    let crowded = Limits {
+        base_areas: (0..998).collect(),
+        ..limits()
+    };
+    let text = run(&f, &config(), &crowded, &BTreeMap::new(), &[])
+        .unwrap_err()
+        .to_string();
+    assert!(text.contains("MAX_AREA = 999"), "{text}");
+}
+
+#[test]
+fn a_subset_keeps_its_areas_and_degrades_links_to_stubs() {
+    let f = facts();
+    let filter = vec!["Beta*".to_owned()];
+    let p = run(&f, &config(), &limits(), &BTreeMap::new(), &filter).unwrap();
+    assert_eq!(p.areas.len(), 1);
+    assert_eq!(p.areas[0].name, "Beta Town");
+    assert!(
+        p.maps.iter().all(|m| m.area == Some(0)),
+        "no isolated or foreign map"
+    );
+    // The door into the inner worldspace now leads out of the build.
+    assert!(p.stub_estimate >= 1);
+    // The start falls back to the subset's first area.
+    assert_eq!(p.start, p.areas[0].entrances[0]);
+    assert!(p.notes.iter().any(|n| n.contains("outside the subset")));
+    // A marker editor id filter and a worldspace filter.
+    let p = run(
+        &f,
+        &config(),
+        &limits(),
+        &BTreeMap::new(),
+        &["TownBMarker".to_owned(), "InnerWorld".to_owned()],
+    )
+    .unwrap();
+    assert_eq!(p.areas.len(), 2);
+    let none = run(
+        &f,
+        &config(),
+        &limits(),
+        &BTreeMap::new(),
+        &["Nowhere".to_owned()],
+    );
+    assert!(none.unwrap_err().to_string().contains("matches no area"));
+}
+
+#[test]
+fn overrides_set_the_kind_and_plug_in_a_layers_maps() {
+    let f = facts();
+    let mut c = config();
+    c.overrides = vec![
+        Override {
+            area: "TownAMarker".into(),
+            kind: Some(Kind::Open),
+            name: Some("Alpha".into()),
+            layer: None,
+        },
+        Override {
+            area: "TownBMarker".into(),
+            layer: Some("beta.layer.toml".into()),
+            ..Override::default()
+        },
+    ];
+    let mut table = toml::Table::new();
+    table.insert("loot".into(), toml::Value::Boolean(true));
+    let layer = OverrideLayer {
+        file: "beta.layer.toml".into(),
+        exteriors: vec![(
+            "betatown".into(),
+            "Main".into(),
+            [20500.0, 0.0],
+            table.clone(),
+        )],
+        interiors: vec![("hall".into(), "BetaHall".into(), table)],
+        ..OverrideLayer::default()
+    };
+    let layers: BTreeMap<usize, OverrideLayer> = [(1usize, layer)].into_iter().collect();
+    let p = run(&f, &c, &limits(), &layers, &[]).unwrap();
+    let alpha = area(&p, "Alpha");
+    assert_eq!(alpha.kind, Kind::Open);
+    assert!(alpha.kind_from.contains("override"));
+    let beta = area(&p, "Beta Town");
+    assert_eq!(beta.entrances[0], "betatown", "the layer's stem");
+    assert!(beta.override_of.is_some());
+    let betatown = p.maps.iter().find(|m| m.stem == "betatown").unwrap();
+    assert_eq!(
+        betatown.centre,
+        Some([20500.0, 0.0]),
+        "the layer's window, not moved"
+    );
+    assert!(betatown.table.is_some());
+    assert!(p.maps.iter().any(|m| m.stem == "hall"));
+    // Its kind is still measured: flat Beta stays open.
+    assert!(beta.kind_from.starts_with("measured"));
+}
+
+#[test]
+fn the_partition_and_its_files_are_deterministic() {
+    let f = facts();
+    let a = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let b = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    assert_eq!(a, b);
+    let text_a = world::layer_text(&a, &config(), &BTreeMap::new()).unwrap();
+    let text_b = world::layer_text(&b, &config(), &BTreeMap::new()).unwrap();
+    assert_eq!(text_a, text_b);
+    assert_eq!(
+        serde_json::to_string(&world::areas_file(&a, None)).unwrap(),
+        serde_json::to_string(&world::areas_file(&b, None)).unwrap()
+    );
+    assert!(!text_a.contains('\\'), "no host path in the layer file");
+}
+
+#[test]
+fn the_written_layer_file_reads_back_as_a_world_layer() {
+    let f = facts();
+    let p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let plan = serde_json::to_string_pretty(&p).unwrap();
+    std::fs::write(dir.path().join(world::PLAN_FILE), &plan).unwrap();
+    let text = world::layer_text(&p, &config(), &BTreeMap::new()).unwrap();
+    let layer = mojave_convert::layer::LayerSpec::from_toml(&text, dir.path()).unwrap();
+    assert_eq!(layer.maps.len(), p.maps.len());
+    assert_eq!(layer.world.as_deref(), Some(plan.as_str()));
+    assert!(
+        !layer.close_unreached,
+        "a world is not reached from its start's links"
+    );
+    let worlds: BTreeSet<&str> = layer
+        .maps
+        .iter()
+        .filter(|m| m.slice.interior.is_none())
+        .map(|m| m.slice.worldspace.as_str())
+        .collect();
+    assert_eq!(
+        worlds,
+        ["InnerWorld", "Main"].into_iter().collect(),
+        "maps of two worldspaces"
+    );
+    assert_eq!(layer.maps[0].slice.map_stem(), p.start);
+    // `world-areas.json` numbers the areas after the base's.
+    let file = world::areas_file(&p, None);
+    assert_eq!(file.areas[0].area, 49);
+    assert!(!file.built);
+    assert!(file.isolated_maps.iter().any(|s| s == "dreamvau"));
+}
+
+#[test]
+fn a_map_stage_error_names_its_map() {
+    let f = facts();
+    let p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let stem = p.maps[1].stem.clone();
+    let a = format!("map: input: map {stem}: no walkable hex is left for the entrance");
+    let b = format!("map: input: map {stem}, elevation 1: no hex is walkable");
+    let c = format!("map: verify maps/{stem}.map: item or container 1 stands on hex 2");
+    for e in [a, b, c] {
+        assert_eq!(
+            world::failing_map(&e, &p).as_deref(),
+            Some(stem.as_str()),
+            "{e}"
+        );
+    }
+    assert_eq!(world::failing_map("map: input: map nowhere: x", &p), None);
+    // Left out, the map's area loses it; the report lists the error.
+    let mut q = p.clone();
+    let exclude: BTreeMap<String, String> =
+        [(stem.clone(), "boom".to_owned())].into_iter().collect();
+    world::drop_failed(&mut q, &exclude);
+    assert!(q.maps.iter().all(|m| m.stem != stem));
+    assert!(q.areas.iter().all(|a| !a.entrances.contains(&stem)));
+    assert!(
+        q.left_out
+            .interiors
+            .iter()
+            .any(|(_, why)| why.contains("boom"))
+    );
+}
+
+#[test]
+fn a_one_way_link_mismatch_names_a_map() {
+    let f = facts();
+    let p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let a = p.maps[1].stem.clone();
+    let b = p.maps[2].stem.clone();
+    let e = format!(
+        "map: verify links: one-way links written {{\"zzzz_001.map elevation 0 -> {a}.map elevation 0\", \"{b}.map elevation 0 -> {a}.map elevation 1\"}}, planned {{\"{b}.map elevation 0 -> {a}.map elevation 1\"}}"
+    );
+    assert_eq!(world::failing_map(&e, &p).as_deref(), Some(a.as_str()));
+}
+
+#[test]
+fn a_view_border_refusal_names_every_map() {
+    let f = facts();
+    let p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let (a, b) = (p.maps[1].stem.clone(), p.maps[3].stem.clone());
+    let e = format!(
+        "world: map {a}: entry hex 1405 is outside the engine's view border; map {b}: entry hex 20019 is outside the engine's view border"
+    );
+    assert_eq!(world::failing_maps(&e, &p), vec![a, b]);
+    // Built flat, an interior seeks its entrance mid-floor.
+    let mut q = p.clone();
+    let hall = q
+        .maps
+        .iter_mut()
+        .find(|m| m.interior_editor_id.as_deref() == Some("BetaHall"))
+        .unwrap();
+    hall.flat = true;
+    hall.interior_centre = Some([10.0, 20.0]);
+    let text = world::layer_text(&q, &config(), &BTreeMap::new()).unwrap();
+    assert!(text.contains("entrance = [10.0, 20.0]"), "{text}");
+    assert!(text.contains("storeys = \"one\""));
+}

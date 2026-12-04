@@ -1,0 +1,1568 @@
+//! The whole-world partition: which exterior windows, interiors, areas and
+//! entrances a world layer has (module notes of `crate::world`).
+//!
+//! Pure: [`partition`] reads [`WorldFacts`], the world file and the
+//! limits, and returns the [`Partition`]; the same inputs give the same
+//! partition.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::config::{Kind, WorldConfig, glob};
+use super::facts::{CELL_UNITS, ClusterRow, ExteriorRef, WorldFacts};
+
+/// The least distance, as a share of the window side, a window's markers
+/// keep from its edges.
+pub const MARKER_MARGIN_SHARE: f32 = 0.08;
+/// How far, as a share, a marker's window centre moves from the marker
+/// towards the mean of the doors and quest references around it.
+pub const CENTRE_PULL: f32 = 0.5;
+
+/// The engine's highest map number and area number (SPEC-018 §4.2, §4.3;
+/// `vault_formats::fallout2::maps::MAX_MAP`, `city::MAX_AREA`).
+pub const MAX_MAP: u32 = 999;
+pub const MAX_AREA: u32 = 999;
+/// The most entrances of one area (`vault_formats::fallout2::city::MAX_ENTRANCES`).
+pub const MAX_ENTRANCES: usize = 32;
+
+/// What the partition must fit in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Limits {
+    /// The first map number the layer may use: the base `maps.txt`'s
+    /// highest record plus one.
+    pub first_map: u32,
+    /// The area numbers the base `city.txt` uses.
+    pub base_areas: BTreeSet<u32>,
+    /// The side of an exterior map's window, source units.
+    pub window_side: f32,
+}
+
+impl Limits {
+    /// Area numbers free for the layer, 0 to [`MAX_AREA`].
+    pub fn free_areas(&self) -> usize {
+        (0..=MAX_AREA)
+            .filter(|n| !self.base_areas.contains(n))
+            .count()
+    }
+
+    /// Map numbers free for the layer.
+    pub fn free_maps(&self) -> usize {
+        (MAX_MAP + 1).saturating_sub(self.first_map) as usize
+    }
+}
+
+/// A hand-tuned layer an override plugs in: its maps as slice tables.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OverrideLayer {
+    /// The layer file (as the world file names it).
+    pub file: String,
+    /// Its exteriors: stem, worldspace editor id, map centre, the slice
+    /// table.
+    pub exteriors: Vec<(String, String, [f32; 2], toml::Table)>,
+    /// Its interiors: stem, interior editor id, the slice table.
+    pub interiors: Vec<(String, String, toml::Table)>,
+    /// `hub = true` in the file.
+    pub hub: bool,
+    /// What of the file is not applied in a world layer.
+    pub not_applied: Vec<String>,
+    /// Its `[sim_options] team_factions`.
+    pub team_factions: Vec<String>,
+}
+
+/// The hub or open measure of an exterior window.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Measure {
+    /// Sample points with navmesh under them.
+    pub walk_samples: u64,
+    /// Of them, points with two or more walk levels.
+    pub covered_samples: u64,
+    pub covered_share: f64,
+    /// The most walk levels at one point.
+    pub max_levels: u32,
+    /// Interior cells whose exterior door stands in the window.
+    pub interiors_in_window: usize,
+    /// Interior clusters entered from the window.
+    pub clusters_in_window: usize,
+    /// The rule's verdict before any override.
+    pub measured: Option<Kind>,
+}
+
+/// Where an interior map is entered from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Entry {
+    /// A door of a built exterior window leads to it.
+    Door,
+    /// Its exterior doors stand outside every window: the town map.
+    Remote,
+    /// No door to a worldspace: reached by script only.
+    Isolated,
+}
+
+/// One map of the partition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlannedMap {
+    pub stem: String,
+    /// The area (index into [`Partition::areas`]); `None`: isolated.
+    pub area: Option<usize>,
+    /// Exterior: worldspace editor id, window centre and cell range
+    /// `[x0, x1, y0, y1]`. Interior: `None`.
+    pub worldspace: Option<String>,
+    pub centre: Option<[f32; 2]>,
+    pub cells: Option<[i32; 4]>,
+    /// Interior: the cell's form key, extract id and editor id.
+    pub interior_form: Option<String>,
+    pub interior_id: Option<String>,
+    pub interior_editor_id: Option<String>,
+    pub entry: Option<Entry>,
+    /// The cluster's root form key.
+    pub cluster: Option<String>,
+    /// A display label: the area's name, or the cell's display name.
+    pub label: String,
+    /// Slice keys an override layer gives the map (laid over the
+    /// generated ones).
+    #[serde(skip)]
+    pub table: Option<toml::Table>,
+    /// Built on one elevation (an earlier build of it failed).
+    #[serde(default)]
+    pub flat: bool,
+    /// An interior's navmesh centre (its own coordinates): where its
+    /// entrance is sought when it is built flat.
+    #[serde(default)]
+    pub interior_centre: Option<[f32; 2]>,
+}
+
+impl PlannedMap {
+    pub fn is_exterior(&self) -> bool {
+        self.worldspace.is_some()
+    }
+}
+
+/// One area of the partition (one `[Area NN]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    pub name: String,
+    /// Its markers (form keys), the first the one it is named after.
+    pub markers: Vec<String>,
+    pub editor_id: String,
+    /// Worldspace editor id.
+    pub worldspace: String,
+    pub kind: Kind,
+    /// Why the kind is what it is.
+    pub kind_from: String,
+    pub measure: Option<Measure>,
+    /// Map stems in order: exteriors, then interiors.
+    pub maps: Vec<String>,
+    /// Entrance map stems (1 to 32), in slot order.
+    pub entrances: Vec<String>,
+    /// Interiors given no entrance, and why.
+    pub no_entrance: Vec<(String, String)>,
+    /// Source position on the main worldspace's plane; `None`: unplaced.
+    pub world_xy: Option<[f32; 2]>,
+    /// World map pixel; set by `project`.
+    pub map_xy: [i32; 2],
+    /// How far the pixel was moved off its projected place.
+    pub moved_px: f32,
+    pub start_known: bool,
+    /// The override that settled it, if any.
+    pub override_of: Option<String>,
+}
+
+/// Something left out of the world, and why.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct LeftOut {
+    /// Exterior references (in kept worldspaces) outside every window.
+    pub exterior_references: u64,
+    pub exterior_quest: u64,
+    pub exterior_named_people: u64,
+    pub exterior_doors: u64,
+    /// The same by worldspace editor id: (references, quest, named, doors).
+    pub by_world: BTreeMap<String, [u64; 4]>,
+    /// Worldspaces skipped (editor id, references).
+    pub worlds_skipped: Vec<(String, u64)>,
+    /// Interior cells not built: (editor id or form, reason).
+    pub interiors: Vec<(String, String)>,
+    /// Markers folded into another area's window (form, area name).
+    pub markers_merged: Vec<(String, String)>,
+    /// Markers of skipped worldspaces.
+    pub markers_skipped: u64,
+    /// Areas dropped (name, reason).
+    pub areas: Vec<(String, String)>,
+}
+
+/// The partition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Partition {
+    pub game: String,
+    /// The main worldspace's editor id.
+    pub main_worldspace: String,
+    pub name: String,
+    pub areas: Vec<Area>,
+    /// Every map in layer order: the start map first.
+    pub maps: Vec<PlannedMap>,
+    /// The start map's stem.
+    pub start: String,
+    pub left_out: LeftOut,
+    /// Doors of built windows and interiors leading to a cell no map is
+    /// built from: each becomes a stub map.
+    pub stub_estimate: usize,
+    pub limits: Limits,
+    pub notes: Vec<String>,
+    /// The area filter given (`--areas`), empty for the whole world.
+    pub filter: Vec<String>,
+    /// Map markers to the area that holds them (index), every marker of
+    /// every kept area.
+    pub marker_areas: BTreeMap<String, usize>,
+}
+
+/// A partition error: a limit the world does not fit, or a bad input.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PartitionError {
+    /// A cap of the engine's tables.
+    Cap {
+        limit: &'static str,
+        constant: &'static str,
+        needed: usize,
+        available: usize,
+        detail: String,
+    },
+    Input(String),
+}
+
+impl std::fmt::Display for PartitionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cap {
+                limit,
+                constant,
+                needed,
+                available,
+                detail,
+            } => write!(
+                f,
+                "the world does not fit {limit} ({constant}): {needed} needed, {available} \
+                 available; {detail}"
+            ),
+            Self::Input(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+/// An exterior window during planning.
+#[derive(Debug, Clone)]
+struct Window {
+    world: String,
+    centre: [f32; 2],
+    /// Marker indices into the facts' list.
+    seeds: Vec<usize>,
+    /// The override index, for a fixed window.
+    from_override: Option<usize>,
+    /// The override's stem and table.
+    stem: Option<String>,
+    table: Option<toml::Table>,
+    /// A quest window: the marker window whose area it joins.
+    attach: Option<usize>,
+}
+
+fn contains(centre: [f32; 2], side: f32, at: [f32; 2]) -> bool {
+    let h = side * 0.5;
+    at[0] >= centre[0] - h
+        && at[0] < centre[0] + h
+        && at[1] > centre[1] - h
+        && at[1] <= centre[1] + h
+}
+
+/// The cells `[x0, x1, y0, y1]` a window touches, with one cell of margin
+/// (the map stage reads the window's cells and their neighbours).
+pub fn window_cells(centre: [f32; 2], side: f32) -> [i32; 4] {
+    let h = side * 0.5;
+    [
+        ((centre[0] - h) / CELL_UNITS).floor() as i32 - 1,
+        ((centre[0] + h) / CELL_UNITS).floor() as i32 + 1,
+        ((centre[1] - h) / CELL_UNITS).floor() as i32 - 1,
+        ((centre[1] + h) / CELL_UNITS).floor() as i32 + 1,
+    ]
+}
+
+/// The hub or open measure (module notes of `crate::world`, "Kind") over
+/// the navmesh of the window.
+pub fn measure(
+    facts: &WorldFacts,
+    world: &str,
+    centre: [f32; 2],
+    side: f32,
+    config: &super::config::Classify,
+) -> (u64, u64, u32) {
+    let step = config.sample_spacing.max(8.0);
+    let n = (side / step).ceil() as usize;
+    let x0 = centre[0] - side * 0.5;
+    let y0 = centre[1] - side * 0.5;
+    let mut heights: Vec<Vec<f32>> = vec![Vec::new(); n * n];
+    for t in facts.triangles_near(world, centre, side) {
+        let xs = [t[0][0], t[1][0], t[2][0]];
+        let ys = [t[0][1], t[1][1], t[2][1]];
+        let (minx, maxx) = (
+            xs.iter().copied().fold(f32::MAX, f32::min),
+            xs.iter().copied().fold(f32::MIN, f32::max),
+        );
+        let (miny, maxy) = (
+            ys.iter().copied().fold(f32::MAX, f32::min),
+            ys.iter().copied().fold(f32::MIN, f32::max),
+        );
+        let i0 = (((minx - x0) / step).ceil().max(0.0)) as usize;
+        let i1 = (((maxx - x0) / step).floor()) as i64;
+        let j0 = (((miny - y0) / step).ceil().max(0.0)) as usize;
+        let j1 = (((maxy - y0) / step).floor()) as i64;
+        if i1 < 0 || j1 < 0 {
+            continue;
+        }
+        let (i1, j1) = ((i1 as usize).min(n - 1), (j1 as usize).min(n - 1));
+        let (ax, ay, az) = (t[0][0], t[0][1], t[0][2]);
+        let (bx, by, bz) = (t[1][0], t[1][1], t[1][2]);
+        let (cx, cy, cz) = (t[2][0], t[2][1], t[2][2]);
+        let d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+        if d.abs() < 1e-6 {
+            continue;
+        }
+        for i in i0..=i1 {
+            for j in j0..=j1 {
+                let px = x0 + i as f32 * step;
+                let py = y0 + j as f32 * step;
+                let l1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / d;
+                let l2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / d;
+                let l3 = 1.0 - l1 - l2;
+                if l1 < -1e-4 || l2 < -1e-4 || l3 < -1e-4 {
+                    continue;
+                }
+                heights[j * n + i].push(l1 * az + l2 * bz + l3 * cz);
+            }
+        }
+    }
+    let mut walk = 0u64;
+    let mut covered = 0u64;
+    let mut most = 0u32;
+    for h in &mut heights {
+        if h.is_empty() {
+            continue;
+        }
+        walk += 1;
+        h.sort_by(f32::total_cmp);
+        let mut levels = 1u32;
+        let mut last = h[0];
+        for z in h.iter().skip(1) {
+            if *z - last > config.level_gap {
+                levels += 1;
+            }
+            last = *z;
+        }
+        most = most.max(levels);
+        if levels >= 2 {
+            covered += 1;
+        }
+    }
+    (walk, covered, most)
+}
+
+/// A stem from a name: lowercase letters and digits, at most eight, the
+/// worldspace's name (less a trailing `world`) dropped from its head,
+/// unique in `taken` (two digits appended).
+fn stem_for(name: &str, worldspace: &str, taken: &mut BTreeSet<String>) -> String {
+    let stem = crate::layer::auto_stem(name, worldspace, taken);
+    // Never the shape of a stub stem (`head_NNN`): auto stems have no `_`.
+    let stem: String = stem.chars().filter(char::is_ascii_alphanumeric).collect();
+    let stem = if stem.is_empty() {
+        "map".to_owned()
+    } else {
+        stem
+    };
+    let stem = if taken.contains(&stem) {
+        crate::layer::auto_stem(&format!("{stem}x"), "", taken)
+    } else {
+        stem
+    };
+    taken.insert(stem.clone());
+    stem
+}
+
+/// The area filter `pattern` against an area.
+pub fn area_matches(pattern: &str, area: &Area, facts: &WorldFacts) -> bool {
+    if glob(pattern, &area.name)
+        || glob(pattern, &area.worldspace)
+        || glob(pattern, &area.editor_id)
+    {
+        return true;
+    }
+    area.markers.iter().any(|m| {
+        glob(pattern, m)
+            || facts
+                .markers
+                .iter()
+                .find(|r| &r.form == m)
+                .is_some_and(|r| {
+                    r.editor_id.as_deref().is_some_and(|e| glob(pattern, e))
+                        || r.name.as_deref().is_some_and(|n| glob(pattern, n))
+                })
+    })
+}
+
+/// Every input of [`partition`].
+pub struct Request<'a> {
+    pub facts: &'a WorldFacts,
+    pub config: &'a WorldConfig,
+    pub limits: &'a Limits,
+    /// The resolved layer of each `[[override]]` with a `layer` key, by
+    /// override index.
+    pub override_layers: &'a BTreeMap<usize, OverrideLayer>,
+    /// `--areas` filters; empty builds the whole world.
+    pub filter: &'a [String],
+}
+
+/// The partition (module notes of `crate::world`).
+///
+/// # Errors
+///
+/// [`PartitionError::Cap`] when the maps or areas do not fit the engine's
+/// tables, [`PartitionError::Input`] for a world file naming nothing.
+#[allow(clippy::too_many_lines)]
+pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
+    let facts = request.facts;
+    let config = request.config;
+    let side = request.limits.window_side;
+    let margin = side * MARKER_MARGIN_SHARE;
+    let mut left = LeftOut::default();
+    let mut notes: Vec<String> = Vec::new();
+
+    let main = facts
+        .world_by_editor_id(&config.main_worldspace)
+        .ok_or_else(|| {
+            PartitionError::Input(format!(
+                "main_worldspace {} is not a worldspace of the plugin",
+                config.main_worldspace
+            ))
+        })?
+        .form
+        .clone();
+    // Worldspaces kept: not skipped, with references.
+    let mut kept: BTreeSet<String> = BTreeSet::new();
+    for (form, w) in &facts.worlds {
+        let refs = facts
+            .exterior_refs
+            .iter()
+            .filter(|r| &r.world == form)
+            .count() as u64;
+        if config.skips_world(&w.editor_id) {
+            left.worlds_skipped.push((w.editor_id.clone(), refs));
+        } else if refs > 0 {
+            kept.insert(form.clone());
+        }
+    }
+    let editor_of = |form: &str| -> String {
+        facts
+            .worlds
+            .get(form)
+            .map_or_else(|| form.to_owned(), |w| w.editor_id.clone())
+    };
+
+    // Quest content by worldspace: doors, quest references, named people.
+    let mut content: BTreeMap<&str, Vec<&ExteriorRef>> = BTreeMap::new();
+    for r in &facts.exterior_refs {
+        if kept.contains(&r.world) && (r.door || r.quest || r.named_person) {
+            content.entry(r.world.as_str()).or_default().push(r);
+        }
+    }
+
+    // Overrides: which markers each claims, and their fixed windows.
+    let mut windows: Vec<Window> = Vec::new();
+    let mut claimed: BTreeMap<usize, usize> = BTreeMap::new(); // marker -> override
+    for (o, over) in config.overrides.iter().enumerate() {
+        let hits: Vec<usize> = facts
+            .markers
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                glob(&over.area, &m.form)
+                    || m.editor_id.as_deref().is_some_and(|e| glob(&over.area, e))
+                    || m.name.as_deref().is_some_and(|n| glob(&over.area, n))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        for &i in &hits {
+            claimed.entry(i).or_insert(o);
+        }
+        if let Some(layer) = request.override_layers.get(&o) {
+            for (stem, world, centre, table) in &layer.exteriors {
+                let Some(w) = facts.world_by_editor_id(world) else {
+                    return Err(PartitionError::Input(format!(
+                        "override {}: layer {} names worldspace {world}, which the plugin lacks",
+                        over.area, layer.file
+                    )));
+                };
+                windows.push(Window {
+                    world: w.form.clone(),
+                    centre: *centre,
+                    seeds: hits
+                        .iter()
+                        .copied()
+                        .filter(|&i| facts.markers[i].world == w.form)
+                        .collect(),
+                    from_override: Some(o),
+                    stem: Some(stem.clone()),
+                    table: Some(table.clone()),
+                    attach: None,
+                });
+            }
+        }
+    }
+    // A marker an override window holds is that window's.
+    let in_fixed: BTreeSet<usize> = windows
+        .iter()
+        .flat_map(|w| w.seeds.iter().copied())
+        .collect();
+
+    // One window per remaining marker of a kept worldspace, placed in
+    // order of importance (the interior clusters hanging off the marker,
+    // then the quest content around it, then form): a window that would
+    // overlap one placed before moves to the nearest place abutting the
+    // placed windows that keeps its marker inside by the margin; when there
+    // is none, the marker joins the placed window holding it (else the
+    // nearest) as an alias.
+    let reach = side * 0.5 - margin;
+    let anchored: BTreeMap<&str, usize> = {
+        let mut m: BTreeMap<&str, usize> = BTreeMap::new();
+        for c in &facts.clusters {
+            if let Some(a) = c.anchor_marker.as_deref() {
+                *m.entry(a).or_default() += 1;
+            }
+        }
+        m
+    };
+    let mut order: Vec<(usize, [f32; 2], usize)> = Vec::new();
+    for (i, m) in facts.markers.iter().enumerate() {
+        if !kept.contains(&m.world) {
+            left.markers_skipped += 1;
+            continue;
+        }
+        if in_fixed.contains(&i) {
+            continue;
+        }
+        let near: Vec<&&ExteriorRef> = content
+            .get(m.world.as_str())
+            .map(|list| list.iter().filter(|r| contains(m.at, side, r.at)).collect())
+            .unwrap_or_default();
+        let mut centre = m.at;
+        if !near.is_empty() {
+            let n = near.len() as f32;
+            let mean = [
+                near.iter().map(|r| r.at[0]).sum::<f32>() / n,
+                near.iter().map(|r| r.at[1]).sum::<f32>() / n,
+            ];
+            centre = [
+                m.at[0] + (mean[0] - m.at[0]) * CENTRE_PULL,
+                m.at[1] + (mean[1] - m.at[1]) * CENTRE_PULL,
+            ];
+        }
+        centre = [
+            centre[0].clamp(m.at[0] - reach, m.at[0] + reach),
+            centre[1].clamp(m.at[1] - reach, m.at[1] + reach),
+        ];
+        let weight = anchored.get(m.form.as_str()).copied().unwrap_or(0) * 1000 + near.len();
+        order.push((i, centre, weight));
+    }
+    order.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    let overlaps = |windows: &[Window], world: &str, c: [f32; 2]| -> bool {
+        windows.iter().any(|w| {
+            w.world == world
+                && (w.centre[0] - c[0]).abs() < side
+                && (w.centre[1] - c[1]).abs() < side
+        })
+    };
+    for (i, wanted, _) in order {
+        let m = &facts.markers[i];
+        let keeps =
+            |c: [f32; 2]| (m.at[0] - c[0]).abs() <= reach && (m.at[1] - c[1]).abs() <= reach;
+        let mut place = (!overlaps(&windows, &m.world, wanted)).then_some(wanted);
+        if place.is_none() {
+            // Candidate centres: abutting each placed window of the
+            // worldspace on each side, on one axis or both.
+            let near: Vec<[f32; 2]> = windows
+                .iter()
+                .filter(|w| w.world == m.world)
+                .filter(|w| {
+                    (w.centre[0] - wanted[0]).abs() < 2.0 * side
+                        && (w.centre[1] - wanted[1]).abs() < 2.0 * side
+                })
+                .map(|w| w.centre)
+                .collect();
+            let mut xs = vec![wanted[0]];
+            let mut ys = vec![wanted[1]];
+            for c in &near {
+                xs.push(c[0] - side - 1.0);
+                xs.push(c[0] + side + 1.0);
+                ys.push(c[1] - side - 1.0);
+                ys.push(c[1] + side + 1.0);
+            }
+            let mut best: Option<(f32, [f32; 2])> = None;
+            for &x in &xs {
+                for &y in &ys {
+                    let c = [x, y];
+                    if !keeps(c) || overlaps(&windows, &m.world, c) {
+                        continue;
+                    }
+                    let d = (c[0] - wanted[0]).hypot(c[1] - wanted[1]);
+                    if best.is_none_or(|(b, _)| d < b) {
+                        best = Some((d, c));
+                    }
+                }
+            }
+            place = best.map(|(_, c)| c);
+        }
+        match place {
+            Some(centre) => windows.push(Window {
+                world: m.world.clone(),
+                centre,
+                seeds: vec![i],
+                from_override: claimed.get(&i).copied(),
+                stem: None,
+                table: None,
+                attach: None,
+            }),
+            None => {
+                let host = windows
+                    .iter()
+                    .position(|w| w.world == m.world && contains(w.centre, side, m.at))
+                    .or_else(|| {
+                        (0..windows.len())
+                            .filter(|&k| windows[k].world == m.world)
+                            .min_by(|&a, &b| {
+                                let d = |k: usize| {
+                                    let c = windows[k].centre;
+                                    (c[0] - m.at[0]).hypot(c[1] - m.at[1])
+                                };
+                                d(a).total_cmp(&d(b)).then(a.cmp(&b))
+                            })
+                    });
+                if let Some(k) = host {
+                    windows[k].seeds.push(i);
+                    if windows[k].from_override.is_none() {
+                        windows[k].from_override = claimed.get(&i).copied();
+                    }
+                }
+            }
+        }
+    }
+    // Worldspaces with no marker: windows over their quest content.
+    let marked: BTreeSet<String> = windows.iter().map(|w| w.world.clone()).collect();
+    let mut no_marker_windows: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for world in &kept {
+        if marked.contains(world) {
+            continue;
+        }
+        let points: Vec<[f32; 2]> = match content.get(world.as_str()) {
+            Some(list) if !list.is_empty() => list.iter().map(|r| r.at).collect(),
+            _ => facts
+                .exterior_refs
+                .iter()
+                .filter(|r| &r.world == world)
+                .map(|r| r.at)
+                .collect(),
+        };
+        let mut left_points = points.clone();
+        let mut made = 0usize;
+        while !left_points.is_empty() && made < config.max_windows_per_worldspace.max(1) {
+            // The point whose window holds the most points left; ties to
+            // the first.
+            let mut best = (0usize, 0usize);
+            for (i, p) in left_points.iter().enumerate() {
+                let n = left_points
+                    .iter()
+                    .filter(|q| contains(*p, side, **q))
+                    .count();
+                if n > best.1 {
+                    best = (i, n);
+                }
+            }
+            let at = left_points[best.0];
+            let held: Vec<[f32; 2]> = left_points
+                .iter()
+                .copied()
+                .filter(|q| contains(at, side, *q))
+                .collect();
+            let n = held.len() as f32;
+            let mut centre = [
+                held.iter().map(|q| q[0]).sum::<f32>() / n,
+                held.iter().map(|q| q[1]).sum::<f32>() / n,
+            ];
+            // Not over an earlier window of this worldspace.
+            let earlier: Vec<[f32; 2]> = no_marker_windows
+                .get(world)
+                .map(|v| v.iter().map(|&k| windows[k].centre).collect())
+                .unwrap_or_default();
+            for e in &earlier {
+                let (dx, dy) = (centre[0] - e[0], centre[1] - e[1]);
+                if dx.abs() < side && dy.abs() < side {
+                    let sign = |d: f32| if d >= 0.0 { 1.0 } else { -1.0 };
+                    if dx.abs() >= dy.abs() {
+                        centre[0] = e[0] + sign(dx) * (side + 1.0);
+                    } else {
+                        centre[1] = e[1] + sign(dy) * (side + 1.0);
+                    }
+                }
+            }
+            left_points.retain(|q| !contains(centre, side, *q) && !contains(at, side, *q));
+            windows.push(Window {
+                world: world.clone(),
+                centre,
+                seeds: Vec::new(),
+                from_override: None,
+                stem: None,
+                table: None,
+                attach: None,
+            });
+            no_marker_windows
+                .entry(world.clone())
+                .or_default()
+                .push(windows.len() - 1);
+            made += 1;
+        }
+        if !left_points.is_empty() {
+            notes.push(format!(
+                "worldspace {}: {} windows (max_windows_per_worldspace) leave {} quest points out",
+                editor_of(world),
+                made,
+                left_points.len()
+            ));
+        }
+    }
+    // Quest windows: where quest content no window holds gathers (at
+    // least `quest_window_min_points` doors, quest references and unique
+    // named people in one window), a window joins the area of the nearest
+    // marker window of its worldspace. Never one per wilderness cell:
+    // only where the content is.
+    let mut quest_windows = 0usize;
+    if config.quest_window_min_points > 0 {
+        for world in &kept {
+            let Some(list) = content.get(world.as_str()) else {
+                continue;
+            };
+            let owners: Vec<usize> = (0..windows.len())
+                .filter(|&k| &windows[k].world == world && !windows[k].seeds.is_empty())
+                .collect();
+            if owners.is_empty() {
+                continue;
+            }
+            let held = |at: [f32; 2], windows: &[Window]| {
+                windows
+                    .iter()
+                    .any(|w| &w.world == world && contains(w.centre, side, at))
+            };
+            let mut points: Vec<[f32; 2]> = list
+                .iter()
+                .map(|r| r.at)
+                .filter(|p| !held(*p, &windows))
+                .collect();
+            while quest_windows < config.max_quest_windows {
+                let mut best: Option<(usize, usize)> = None;
+                for (i, p) in points.iter().enumerate() {
+                    let n = points.iter().filter(|q| contains(*p, side, **q)).count();
+                    if best.is_none_or(|(_, b)| n > b) {
+                        best = Some((i, n));
+                    }
+                }
+                let Some((i, n)) = best else { break };
+                if n < config.quest_window_min_points {
+                    break;
+                }
+                let at = points[i];
+                let inside: Vec<[f32; 2]> = points
+                    .iter()
+                    .copied()
+                    .filter(|q| contains(at, side, *q))
+                    .collect();
+                let k = inside.len() as f32;
+                let mut centre = [
+                    inside.iter().map(|q| q[0]).sum::<f32>() / k,
+                    inside.iter().map(|q| q[1]).sum::<f32>() / k,
+                ];
+                // Off every window it meets, along the smaller overlap.
+                for _ in 0..4 {
+                    let hit = windows.iter().find(|w| {
+                        &w.world == world
+                            && (w.centre[0] - centre[0]).abs() < side
+                            && (w.centre[1] - centre[1]).abs() < side
+                    });
+                    let Some(w) = hit else { break };
+                    let (dx, dy) = (centre[0] - w.centre[0], centre[1] - w.centre[1]);
+                    let sign = |d: f32| if d >= 0.0 { 1.0 } else { -1.0 };
+                    if (side - dx.abs()) <= (side - dy.abs()) {
+                        centre[0] = w.centre[0] + sign(dx) * (side + 1.0);
+                    } else {
+                        centre[1] = w.centre[1] + sign(dy) * (side + 1.0);
+                    }
+                }
+                let clear = !windows.iter().any(|w| {
+                    &w.world == world
+                        && (w.centre[0] - centre[0]).abs() < side
+                        && (w.centre[1] - centre[1]).abs() < side
+                });
+                let gained = points
+                    .iter()
+                    .filter(|q| contains(centre, side, **q))
+                    .count();
+                if !clear || gained < config.quest_window_min_points {
+                    // This seed point is spent; the others stay candidates.
+                    points.retain(|q| *q != at);
+                    continue;
+                }
+                points.retain(|q| !contains(centre, side, *q));
+                let owner = owners
+                    .iter()
+                    .copied()
+                    .min_by(|&a, &b| {
+                        let d = |k: usize| {
+                            let c = windows[k].centre;
+                            (c[0] - centre[0]).hypot(c[1] - centre[1])
+                        };
+                        d(a).total_cmp(&d(b)).then(a.cmp(&b))
+                    })
+                    .unwrap_or(owners[0]);
+                windows.push(Window {
+                    world: world.clone(),
+                    centre,
+                    seeds: Vec::new(),
+                    from_override: None,
+                    stem: None,
+                    table: None,
+                    attach: Some(owner),
+                });
+                quest_windows += 1;
+            }
+        }
+    }
+    if quest_windows > 0 {
+        notes.push(format!(
+            "{quest_windows} quest windows (at least {} doors, quest references or named people no marker window holds) joined the nearest area",
+            config.quest_window_min_points
+        ));
+    }
+
+    // Areas: one per marker window; one per marker-less worldspace.
+    let marker_name = |i: usize| -> String {
+        let m = &facts.markers[i];
+        m.name
+            .clone()
+            .or_else(|| m.editor_id.clone())
+            .unwrap_or_else(|| m.form.clone())
+    };
+    let mut areas: Vec<Area> = Vec::new();
+    let mut window_area: Vec<usize> = vec![usize::MAX; windows.len()];
+    // Fixed windows of one override share one area.
+    let mut override_area: BTreeMap<usize, usize> = BTreeMap::new();
+    for (k, w) in windows.iter().enumerate() {
+        if w.seeds.is_empty() {
+            continue;
+        }
+        if let Some(o) = w.from_override
+            && let Some(&a) = override_area.get(&o)
+        {
+            window_area[k] = a;
+            for &s in &w.seeds {
+                if !areas[a].markers.contains(&facts.markers[s].form) {
+                    areas[a].markers.push(facts.markers[s].form.clone());
+                }
+            }
+            continue;
+        }
+        // Named after its named marker with the most interior clusters
+        // hanging off it (the door graph's anchors), then the one nearest
+        // the window's centre.
+        let mut seeds = w.seeds.clone();
+        seeds.sort_by(|&a, &b| {
+            let named = |i: usize| facts.markers[i].name.is_none();
+            let anchored = |i: usize| {
+                std::cmp::Reverse(
+                    facts
+                        .clusters
+                        .iter()
+                        .filter(|c| {
+                            c.anchor_marker.as_deref() == Some(facts.markers[i].form.as_str())
+                        })
+                        .count(),
+                )
+            };
+            let d = |i: usize| {
+                let at = facts.markers[i].at;
+                (at[0] - w.centre[0]).hypot(at[1] - w.centre[1])
+            };
+            named(a)
+                .cmp(&named(b))
+                .then(anchored(a).cmp(&anchored(b)))
+                .then(d(a).total_cmp(&d(b)))
+                .then(a.cmp(&b))
+        });
+        let first = seeds[0];
+        let over = w.from_override.map(|o| &config.overrides[o]);
+        let name = over
+            .and_then(|o| o.name.clone())
+            .unwrap_or_else(|| marker_name(first));
+        let area = Area {
+            name,
+            markers: seeds
+                .iter()
+                .map(|&s| facts.markers[s].form.clone())
+                .collect(),
+            editor_id: facts.markers[first]
+                .editor_id
+                .clone()
+                .unwrap_or_else(|| facts.markers[first].form.clone()),
+            worldspace: editor_of(&w.world),
+            kind: Kind::Open,
+            kind_from: String::new(),
+            measure: None,
+            maps: Vec::new(),
+            entrances: Vec::new(),
+            no_entrance: Vec::new(),
+            world_xy: None,
+            map_xy: [0, 0],
+            moved_px: 0.0,
+            start_known: false,
+            override_of: over.map(|o| o.area.clone()),
+        };
+        for &s in &seeds[1..] {
+            left.markers_merged
+                .push((facts.markers[s].form.clone(), area.name.clone()));
+        }
+        areas.push(area);
+        window_area[k] = areas.len() - 1;
+        if let Some(o) = w.from_override {
+            override_area.insert(o, areas.len() - 1);
+        }
+    }
+    for (world, list) in &no_marker_windows {
+        let w = &facts.worlds[world];
+        let over = config.overrides.iter().position(|o| {
+            glob(&o.area, &w.editor_id) || w.name.as_deref().is_some_and(|n| glob(&o.area, n))
+        });
+        let name = over
+            .and_then(|o| config.overrides[o].name.clone())
+            .or_else(|| w.name.clone())
+            .unwrap_or_else(|| w.editor_id.clone());
+        areas.push(Area {
+            name,
+            markers: Vec::new(),
+            editor_id: w.editor_id.clone(),
+            worldspace: w.editor_id.clone(),
+            kind: Kind::Open,
+            kind_from: String::new(),
+            measure: None,
+            maps: Vec::new(),
+            entrances: Vec::new(),
+            no_entrance: Vec::new(),
+            world_xy: None,
+            map_xy: [0, 0],
+            moved_px: 0.0,
+            start_known: false,
+            override_of: over.map(|o| config.overrides[o].area.clone()),
+        });
+        for &k in list {
+            window_area[k] = areas.len() - 1;
+        }
+    }
+    // Quest windows join their owner's area.
+    for k in 0..windows.len() {
+        if let Some(owner) = windows[k].attach
+            && window_area[owner] != usize::MAX
+        {
+            window_area[k] = window_area[owner];
+        }
+    }
+    // Fixed windows with no marker: their override's area, else a new one.
+    for k in 0..windows.len() {
+        if window_area[k] != usize::MAX {
+            continue;
+        }
+        let o = windows[k].from_override.unwrap_or(usize::MAX);
+        if let Some(&a) = override_area.get(&o) {
+            window_area[k] = a;
+            continue;
+        }
+        let over = config.overrides.get(o);
+        areas.push(Area {
+            name: over
+                .and_then(|x| x.name.clone())
+                .unwrap_or_else(|| editor_of(&windows[k].world)),
+            markers: Vec::new(),
+            editor_id: editor_of(&windows[k].world),
+            worldspace: editor_of(&windows[k].world),
+            kind: Kind::Open,
+            kind_from: String::new(),
+            measure: None,
+            maps: Vec::new(),
+            entrances: Vec::new(),
+            no_entrance: Vec::new(),
+            world_xy: None,
+            map_xy: [0, 0],
+            moved_px: 0.0,
+            start_known: false,
+            override_of: over.map(|x| x.area.clone()),
+        });
+        window_area[k] = areas.len() - 1;
+        override_area.insert(o, areas.len() - 1);
+    }
+
+    // Exterior maps, with stems.
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    for w in &windows {
+        if let Some(stem) = &w.stem
+            && !taken.insert(stem.clone())
+        {
+            return Err(PartitionError::Input(format!(
+                "two override maps share the stem {stem}"
+            )));
+        }
+    }
+    for layer in request.override_layers.values() {
+        for (stem, _, _) in &layer.interiors {
+            if !taken.insert(stem.clone()) {
+                return Err(PartitionError::Input(format!(
+                    "override layer {} names the stem {stem} twice or over another map",
+                    layer.file
+                )));
+            }
+        }
+    }
+    let mut maps: Vec<PlannedMap> = Vec::new();
+    for (k, w) in windows.iter().enumerate() {
+        let a = window_area[k];
+        let stem = match &w.stem {
+            Some(s) => s.clone(),
+            None => {
+                let base = if w.seeds.is_empty() {
+                    areas[a].name.clone()
+                } else {
+                    facts.markers[w.seeds[0]]
+                        .editor_id
+                        .clone()
+                        .map(|e| {
+                            let lower = e.to_ascii_lowercase();
+                            [
+                                "mapmarkerref",
+                                "mapmarker",
+                                "markerref",
+                                "marker",
+                                "mm",
+                                "ref",
+                            ]
+                            .iter()
+                            .find_map(|t| lower.strip_suffix(t).map(str::to_owned))
+                            .filter(|s| s.len() >= 3)
+                            .unwrap_or(lower)
+                        })
+                        .unwrap_or_else(|| areas[a].name.clone())
+                };
+                stem_for(&base, &editor_of(&w.world), &mut taken)
+            }
+        };
+        maps.push(PlannedMap {
+            stem: stem.clone(),
+            area: Some(a),
+            worldspace: Some(editor_of(&w.world)),
+            centre: Some(w.centre),
+            cells: Some(window_cells(w.centre, side)),
+            interior_form: None,
+            interior_id: None,
+            interior_editor_id: None,
+            entry: None,
+            cluster: None,
+            label: areas[a].name.clone(),
+            table: w.table.clone(),
+            flat: false,
+            interior_centre: None,
+        });
+        areas[a].maps.push(stem);
+    }
+
+    // Interiors.
+    let window_of_point = |world: &str, at: [f32; 2]| -> Option<usize> {
+        windows
+            .iter()
+            .position(|w| w.world == world && contains(w.centre, side, at))
+    };
+    let area_of_marker: BTreeMap<&str, usize> = areas
+        .iter()
+        .enumerate()
+        .flat_map(|(a, area)| area.markers.iter().map(move |m| (m.as_str(), a)))
+        .collect();
+    let area_of_world: BTreeMap<String, usize> = no_marker_windows
+        .iter()
+        .filter_map(|(w, list)| list.first().map(|&k| (w.clone(), window_area[k])))
+        .collect();
+    // Override interiors by editor id (case folded): (override, stem, table).
+    let mut override_interiors: BTreeMap<String, (usize, String, toml::Table)> = BTreeMap::new();
+    for (&o, layer) in request.override_layers {
+        for (stem, id, table) in &layer.interiors {
+            override_interiors.insert(id.to_ascii_lowercase(), (o, stem.clone(), table.clone()));
+        }
+    }
+    let mut cluster_area: Vec<(usize, Option<usize>, Entry)> = Vec::new();
+    for (c, cluster) in facts.clusters.iter().enumerate() {
+        // An override naming any of its cells takes it.
+        let claimed_by = cluster.cells.iter().find_map(|cell| {
+            let e = facts
+                .interiors
+                .get(cell)?
+                .editor_id
+                .as_deref()?
+                .to_ascii_lowercase();
+            override_interiors.get(&e).map(|(o, _, _)| *o)
+        });
+        if let Some(o) = claimed_by
+            && let Some(&a) = override_area.get(&o)
+        {
+            let door = cluster
+                .exits
+                .iter()
+                .any(|e| window_of_point(&e.world, e.at).is_some_and(|k| window_area[k] == a));
+            cluster_area.push((c, Some(a), if door { Entry::Door } else { Entry::Remote }));
+            continue;
+        }
+        let mut votes: BTreeMap<usize, usize> = BTreeMap::new();
+        for e in &cluster.exits {
+            if let Some(k) = window_of_point(&e.world, e.at) {
+                *votes.entry(k).or_default() += 1;
+            }
+        }
+        if let Some((&k, _)) = votes.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))) {
+            cluster_area.push((c, Some(window_area[k]), Entry::Door));
+            continue;
+        }
+        if cluster.exits.is_empty() {
+            cluster_area.push((c, None, Entry::Isolated));
+            continue;
+        }
+        let by_marker = cluster
+            .anchor_marker
+            .as_deref()
+            .and_then(|m| area_of_marker.get(m).copied());
+        let by_world = cluster
+            .anchor_world
+            .as_deref()
+            .and_then(|w| area_of_world.get(w).copied());
+        match by_marker.or(by_world) {
+            Some(a) => cluster_area.push((c, Some(a), Entry::Remote)),
+            None => cluster_area.push((c, None, Entry::Isolated)),
+        }
+    }
+    let world_of_area: Vec<String> = areas.iter().map(|a| a.worldspace.clone()).collect();
+    for (c, area, entry) in &cluster_area {
+        let cluster: &ClusterRow = &facts.clusters[*c];
+        for cell in &cluster.cells {
+            let Some(row) = facts.interiors.get(cell) else {
+                continue;
+            };
+            let what = row.editor_id.clone().unwrap_or_else(|| row.form.clone());
+            if config.skips_interior(row.editor_id.as_deref()) {
+                left.interiors.push((what, "skip_interiors".to_owned()));
+                continue;
+            }
+            if row.navmesh_triangles == 0 {
+                left.interiors.push((
+                    what,
+                    "no navmesh: the map stage has no floor to build it on".to_owned(),
+                ));
+                continue;
+            }
+            let over = row
+                .editor_id
+                .as_deref()
+                .and_then(|e| override_interiors.get(&e.to_ascii_lowercase()));
+            let stem = match over {
+                Some((_, stem, _)) => stem.clone(),
+                None => {
+                    let base = row.editor_id.clone().unwrap_or_else(|| row.id.clone());
+                    let world = area.map_or("", |a| world_of_area[a].as_str());
+                    stem_for(&base, world, &mut taken)
+                }
+            };
+            let label = row
+                .name
+                .clone()
+                .or_else(|| row.editor_id.clone())
+                .unwrap_or_else(|| stem.clone());
+            maps.push(PlannedMap {
+                stem: stem.clone(),
+                area: *area,
+                worldspace: None,
+                centre: None,
+                cells: None,
+                interior_form: Some(row.form.clone()),
+                interior_id: Some(row.id.clone()),
+                interior_editor_id: row.editor_id.clone(),
+                entry: Some(*entry),
+                cluster: Some(cluster.root.clone()),
+                label,
+                table: over.map(|(_, _, t)| t.clone()),
+                flat: false,
+                interior_centre: row.navmesh_centre,
+            });
+            if let Some(a) = area {
+                areas[*a].maps.push(stem);
+            }
+        }
+    }
+
+    // Kinds.
+    for (a, area) in areas.iter_mut().enumerate() {
+        let first = maps.iter().find(|m| m.area == Some(a) && m.is_exterior());
+        let over = area
+            .override_of
+            .as_ref()
+            .and_then(|o| config.overrides.iter().position(|x| &x.area == o));
+        let over_kind = over.and_then(|o| config.overrides[o].kind);
+        let Some(first) = first else {
+            area.kind = Kind::Interior;
+            area.kind_from = "no exterior map".to_owned();
+            continue;
+        };
+        let world = facts
+            .world_by_editor_id(first.worldspace.as_deref().unwrap_or(""))
+            .map(|w| w.form.clone())
+            .unwrap_or_default();
+        let centre = first.centre.unwrap_or_default();
+        let (walk, covered, levels) = measure(facts, &world, centre, side, &config.classify);
+        let mut cells_in: BTreeSet<&str> = BTreeSet::new();
+        let mut clusters_in: BTreeSet<&str> = BTreeSet::new();
+        for cluster in &facts.clusters {
+            for e in &cluster.exits {
+                if e.world == world && contains(centre, side, e.at) {
+                    cells_in.insert(e.cell.as_str());
+                    clusters_in.insert(cluster.root.as_str());
+                }
+            }
+        }
+        let share = if walk == 0 {
+            0.0
+        } else {
+            covered as f64 / walk as f64
+        };
+        let measured = if share >= config.classify.hub_min_covered_share
+            && cells_in.len() >= config.classify.hub_min_interiors
+        {
+            Kind::Hub
+        } else {
+            Kind::Open
+        };
+        area.measure = Some(Measure {
+            walk_samples: walk,
+            covered_samples: covered,
+            covered_share: share,
+            max_levels: levels,
+            interiors_in_window: cells_in.len(),
+            clusters_in_window: clusters_in.len(),
+            measured: Some(measured),
+        });
+        // An override's layer file gives maps and dials, never the kind:
+        // only `kind` in the world file overrides the measure.
+        (area.kind, area.kind_from) = match over_kind {
+            Some(k) => (k, format!("override kind = {}", k.name())),
+            None => (
+                measured,
+                format!(
+                    "measured: {:.1} % of {walk} walk samples covered (hub from {:.1} %), {} \
+                     interiors at the window's doors (hub from {})",
+                    share * 100.0,
+                    config.classify.hub_min_covered_share * 100.0,
+                    cells_in.len(),
+                    config.classify.hub_min_interiors
+                ),
+            ),
+        };
+    }
+
+    // Entrances.
+    for (a, area) in areas.iter_mut().enumerate() {
+        let mine: Vec<&PlannedMap> = maps.iter().filter(|m| m.area == Some(a)).collect();
+        let mut entrances: Vec<String> = mine
+            .iter()
+            .filter(|m| m.is_exterior())
+            .map(|m| m.stem.clone())
+            .collect();
+        let mut no_entrance: Vec<(String, String)> = Vec::new();
+        for m in mine.iter().filter(|m| !m.is_exterior()) {
+            let cell = m.interior_form.as_deref().unwrap_or("");
+            let cluster = facts
+                .clusters
+                .iter()
+                .find(|c| Some(c.root.as_str()) == m.cluster.as_deref());
+            let own: Vec<_> = cluster
+                .map(|c| c.exits.iter().filter(|e| e.cell == cell).collect())
+                .unwrap_or_default();
+            let wanted = matches!(
+                (area.kind, m.entry),
+                (Kind::Hub | Kind::Interior, _) | (Kind::Open, Some(Entry::Remote))
+            );
+            if !wanted {
+                continue;
+            }
+            if own.is_empty() {
+                no_entrance.push((m.stem.clone(), "entered from another interior".to_owned()));
+                continue;
+            }
+            if own.iter().all(|e| e.locked || e.key) {
+                no_entrance.push((
+                    m.stem.clone(),
+                    "its doors to the outside are locked: a town-map entrance would pass the \
+                     lock"
+                        .to_owned(),
+                ));
+                continue;
+            }
+            if entrances.len() >= MAX_ENTRANCES {
+                no_entrance.push((
+                    m.stem.clone(),
+                    format!("the area has {MAX_ENTRANCES} entrances already"),
+                ));
+                continue;
+            }
+            entrances.push(m.stem.clone());
+        }
+        area.entrances = entrances;
+        area.no_entrance = no_entrance;
+    }
+    // An area without an entrance cannot be a city: its maps stay, as
+    // maps of no area.
+    let mut keep_area: Vec<bool> = areas.iter().map(|a| !a.entrances.is_empty()).collect();
+    for (a, area) in areas.iter().enumerate() {
+        if !keep_area[a] {
+            left.areas.push((
+                area.name.clone(),
+                "no entrance: every interior's door is locked, and no exterior map".to_owned(),
+            ));
+        }
+    }
+
+    // The --areas subset.
+    if !request.filter.is_empty() {
+        for (a, area) in areas.iter().enumerate() {
+            if !request.filter.iter().any(|f| area_matches(f, area, facts)) {
+                keep_area[a] = false;
+            }
+        }
+        if !keep_area.iter().any(|k| *k) {
+            return Err(PartitionError::Input(format!(
+                "--areas {} matches no area",
+                request.filter.join(", ")
+            )));
+        }
+    }
+    let subset = !request.filter.is_empty();
+    // Renumber the kept areas; maps of dropped areas go (a subset), or stay
+    // as maps of no area (no entrance).
+    let mut new_index: Vec<Option<usize>> = vec![None; areas.len()];
+    let mut kept_areas: Vec<Area> = Vec::new();
+    for (a, area) in areas.into_iter().enumerate() {
+        if keep_area[a] {
+            new_index[a] = Some(kept_areas.len());
+            kept_areas.push(area);
+        } else if !subset {
+            // No entrance: the maps stay, of no area.
+        }
+    }
+    let mut areas = kept_areas;
+    let mut kept_maps: Vec<PlannedMap> = Vec::new();
+    for mut m in maps {
+        match m.area {
+            Some(a) => match new_index[a] {
+                Some(n) => {
+                    m.area = Some(n);
+                    kept_maps.push(m);
+                }
+                None if !subset => {
+                    m.area = None;
+                    kept_maps.push(m);
+                }
+                None => {}
+            },
+            None if !subset => kept_maps.push(m),
+            None => {}
+        }
+    }
+    let mut maps = kept_maps;
+
+    // Start and the areas known at a new game.
+    let matches_any =
+        |area: &Area, list: &[String]| list.iter().any(|f| area_matches(f, area, facts));
+    for area in &mut areas {
+        area.start_known = matches_any(area, &config.start_known);
+    }
+    let start_area = config
+        .start
+        .as_ref()
+        .and_then(|s| areas.iter().position(|a| area_matches(s, a, facts)));
+    let start_area = match (start_area, &config.start) {
+        (Some(a), _) => a,
+        (None, Some(s)) if !subset => {
+            return Err(PartitionError::Input(format!(
+                "start = {s:?} matches no area of the world"
+            )));
+        }
+        (None, _) => {
+            if let Some(s) = &config.start {
+                notes.push(format!(
+                    "start = {s:?} is outside the subset; the subset starts in its first area"
+                ));
+            }
+            0
+        }
+    };
+    if !subset
+        || config
+            .start
+            .as_ref()
+            .is_some_and(|s| area_matches(s, &areas[start_area], facts))
+    {
+        areas[start_area].start_known |= config.start.is_some();
+    }
+    let start = areas
+        .get(start_area)
+        .and_then(|a| a.entrances.first().cloned())
+        .ok_or_else(|| PartitionError::Input("the world has no area with an entrance".into()))?;
+
+    // Layer order: the start map, then area by area, then the rest.
+    maps.sort_by_key(|m| {
+        (
+            m.stem != start,
+            m.area.unwrap_or(usize::MAX),
+            !m.is_exterior(),
+            m.interior_form.clone().unwrap_or_default(),
+        )
+    });
+
+    // Every marker of a kept area.
+    let marker_areas: BTreeMap<String, usize> = areas
+        .iter()
+        .enumerate()
+        .flat_map(|(a, area)| area.markers.iter().map(move |m| (m.clone(), a)))
+        .collect();
+
+    // What is left out of the exterior windows.
+    let built_windows: Vec<(String, [f32; 2])> = maps
+        .iter()
+        .filter_map(|m| {
+            let w = facts.world_by_editor_id(m.worldspace.as_deref()?)?;
+            Some((w.form.clone(), m.centre?))
+        })
+        .collect();
+    let in_window = |world: &str, at: [f32; 2]| {
+        built_windows
+            .iter()
+            .any(|(w, c)| w == world && contains(*c, side, at))
+    };
+    for r in &facts.exterior_refs {
+        if !kept.contains(&r.world) || in_window(&r.world, r.at) {
+            continue;
+        }
+        left.exterior_references += 1;
+        let row = left.by_world.entry(editor_of(&r.world)).or_default();
+        row[0] += 1;
+        if r.quest {
+            left.exterior_quest += 1;
+            row[1] += 1;
+        }
+        if r.named_person {
+            left.exterior_named_people += 1;
+            row[2] += 1;
+        }
+        if r.door {
+            left.exterior_doors += 1;
+            row[3] += 1;
+        }
+    }
+    // Stubs: doors of built maps whose far side no map is built from.
+    let built_cells: BTreeSet<&str> = maps
+        .iter()
+        .filter_map(|m| m.interior_form.as_deref())
+        .collect();
+    let mut stub_estimate = 0usize;
+    for cluster in &facts.clusters {
+        for e in &cluster.exits {
+            let outer_built = in_window(&e.world, e.at);
+            let inner_built = built_cells.contains(e.cell.as_str());
+            if outer_built != inner_built {
+                stub_estimate += 1;
+            }
+        }
+    }
+    for c in &facts.crossings {
+        if in_window(&c.from_world, c.from) && !in_window(&c.to_world, c.to) {
+            stub_estimate += 1;
+        }
+    }
+
+    let partition = Partition {
+        main_worldspace: editor_of(&main),
+        game: facts.game.clone(),
+        name: config.name.clone(),
+        areas,
+        maps,
+        start,
+        left_out: left,
+        stub_estimate,
+        limits: request.limits.clone(),
+        notes,
+        filter: request.filter.to_vec(),
+        marker_areas,
+    };
+    check_caps(&partition)?;
+    Ok(partition)
+}
+
+/// The engine's table caps against the partition.
+///
+/// # Errors
+///
+/// [`PartitionError::Cap`] naming the first limit the partition exceeds.
+pub fn check_caps(p: &Partition) -> Result<(), PartitionError> {
+    let maps = p.maps.len() + p.stub_estimate;
+    let free = p.limits.free_maps();
+    if maps > free {
+        return Err(PartitionError::Cap {
+            limit: "data/maps.txt map numbers 0 to 999",
+            constant: "vault_formats::fallout2::maps::MAX_MAP = 999 (SPEC-018 4.2)",
+            needed: maps,
+            available: free,
+            detail: format!(
+                "{} maps and about {} stub maps from map {}; group more markers per area or \
+                 build a subset with --areas",
+                p.maps.len(),
+                p.stub_estimate,
+                p.limits.first_map
+            ),
+        });
+    }
+    let free = p.limits.free_areas();
+    if p.areas.len() > free {
+        return Err(PartitionError::Cap {
+            limit: "data/city.txt area numbers 0 to 999",
+            constant: "vault_formats::fallout2::city::MAX_AREA = 999 (SPEC-018 4.3)",
+            needed: p.areas.len(),
+            available: free,
+            detail: format!(
+                "the base table uses {} area numbers",
+                p.limits.base_areas.len()
+            ),
+        });
+    }
+    for area in &p.areas {
+        if area.entrances.len() > MAX_ENTRANCES {
+            return Err(PartitionError::Cap {
+                limit: "entrances of one area",
+                constant: "vault_formats::fallout2::city::MAX_ENTRANCES = 32 (SPEC-018 4.3)",
+                needed: area.entrances.len(),
+                available: MAX_ENTRANCES,
+                detail: format!("area {}", area.name),
+            });
+        }
+    }
+    Ok(())
+}

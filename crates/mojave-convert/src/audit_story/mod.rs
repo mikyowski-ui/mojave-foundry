@@ -168,7 +168,7 @@ pub fn audit_plugin(
 }
 
 /// A file of `dir` by name, ignoring ASCII case.
-fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     let exact = dir.join(name);
     if exact.is_file() {
         return Some(exact);

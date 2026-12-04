@@ -16,6 +16,29 @@ pub fn extract(inputs: &Inputs) -> Result<mir::ExtractSummary, ConvertError> {
         jobs: inputs.jobs,
         raw_store: mir::RawStore::All,
     };
+    // A whole-world layer (`crate::world`): every exterior map's window,
+    // in its own worldspace, and every interior map's cell, named.
+    if let Some(layer) = inputs.layer.as_ref().filter(|l| l.world.is_some()) {
+        let mut world = mir::WorldWindows::default();
+        for map in &layer.maps {
+            match &map.slice.interior {
+                Some(id) => world.interiors.push(id.clone()),
+                None => world.windows.push(mir::Slice {
+                    interior_depth: 0,
+                    ..map.slice.mir_slice()
+                }),
+            }
+        }
+        let mut options = options;
+        if let Some(first) = world.windows.first() {
+            options.slice = mir::Slice {
+                name: layer.name.clone(),
+                ..first.clone()
+            };
+        }
+        return mir::extract_world(&options, &world, Some(inputs.game))
+            .map_err(|e| ConvertError::stage("extract", e));
+    }
     // The game was decided (and checked against the first plugin's header)
     // when the inputs were made; the extract records it.
     mir::extract_for_game(&options, Some(inputs.game))

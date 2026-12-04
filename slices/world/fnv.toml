@@ -1,0 +1,37 @@
+# The whole Mojave Wasteland as one layer (docs/running.md "Whole-world
+# layers", docs/contracts.md 14). Only the names the partitioner must be
+# told live here: the world map's worldspace, the test and development
+# worldspaces it skips, where a new game starts and what it knows, and the
+# hand-tuned layer file Goodsprings plugs in. Every area, window, kind (hub
+# or open), entrance and world map position is computed from the game's
+# data. Run with:
+#   mojave-convert world --fnv <New Vegas> --f2 <Fallout 2> --world slices/world/fnv.toml \
+#     --out <dir> --logic-only --standalone --jobs 4
+name = "fnv-world"
+game = "fnv"
+plugins = ["FalloutNV.esm"]
+main_worldspace = "WastelandNV"
+# Test and development spaces, not the game's world.
+skip_worldspaces = [
+    "TestQA*",
+    "TestMap*",
+    "FXInvertedDaylightWorld",
+    "FFEncounterWorld",
+]
+# The new game starts in Goodsprings, the one area known then.
+start = "Goodsprings"
+start_known = ["Goodsprings"]
+
+[layer]
+presence_copies = true
+sim = true
+
+[all_maps]
+loot = true
+enable_groups = true
+
+# Goodsprings keeps the linked town and saloon of the first layer
+# converted (its stems and window); its kind is still measured.
+[[override]]
+area = "Goodsprings"
+layer = "../goodsprings-linked.layer.toml"

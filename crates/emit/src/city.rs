@@ -474,6 +474,301 @@ pub fn write_city(
     })
 }
 
+/// One area of a world layer ([`write_cities`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldCity {
+    /// The area; its `world_pos` must be given.
+    pub city: HubCity,
+    /// Its `start_state`: known at a new game.
+    pub known: bool,
+}
+
+/// How [`write_cities`] treats the base table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CitiesOptions {
+    /// The world's size in pixels ([`world_size`]).
+    pub world: [i32; 2],
+    /// Move every base area's circle into the world's top-left corner
+    /// (`world_pos` = its radius, twice), besides hiding it: a hidden
+    /// area's circle still wins containment over a later area's
+    /// (SPEC-019 §3.12.2), so a world of many areas would otherwise have to
+    /// keep clear of every base circle. Default on.
+    pub park_base_areas: bool,
+}
+
+impl Default for CitiesOptions {
+    fn default() -> Self {
+        Self {
+            world: DEFAULT_WORLD,
+            park_base_areas: true,
+        }
+    }
+}
+
+/// What [`write_cities`] wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CitiesWritten {
+    /// The layer's `data/city.txt`.
+    pub bytes: Vec<u8>,
+    /// Each city's area number, in the order given.
+    pub areas: Vec<u32>,
+    /// The base areas whose `start_state` was rewritten to `Off`.
+    pub hidden: Vec<u32>,
+    /// The base areas whose `world_pos` was moved to the corner.
+    pub parked: Vec<u32>,
+}
+
+/// The layer's `data/city.txt` for a world layer: `base` with every base
+/// area hidden (as [`write_city`]) and, with
+/// [`CitiesOptions::park_base_areas`], its circle moved into the world's
+/// top-left corner; then every city of `cities` appended in order, each at
+/// the next area number no section uses, with its own `start_state`.
+/// Every city's position must lie in the world, its circle clear of every
+/// other city's and, by [`CIRCLE_GAP`], of every base circle where it now
+/// stands. The file is read back through the engine's parser as
+/// [`write_city`] does, every entrance of every city resolving to a map
+/// that city owns.
+///
+/// # Errors
+///
+/// When a city or entrance is invalid (as [`write_city`]), two cities'
+/// circles meet, a city is too near a base circle, there are not enough
+/// free area numbers, or the file does not read back as written.
+#[allow(clippy::too_many_lines)]
+pub fn write_cities(
+    base: &[u8],
+    maps_txt: &[u8],
+    cities: &[WorldCity],
+    options: &CitiesOptions,
+) -> Result<CitiesWritten, EmitError> {
+    let world = options.world;
+    for (k, c) in cities.iter().enumerate() {
+        check_hub(&c.city, world).map_err(|e| bad(format!("city {k} ({}): {e}", c.city.name)))?;
+        if c.city.world_pos.is_none() {
+            return Err(bad(format!("city {k} ({}) has no world_pos", c.city.name)));
+        }
+    }
+    let mut notes = Diagnostics::default();
+    let maps = MapsTable::parse(maps_txt, &mut notes).map_err(|e| bad(e.to_string()))?;
+    let mut base_notes = Diagnostics::default();
+    let base_table = CityTable::parse(base, &maps, world, &mut base_notes)
+        .map_err(|e| bad(format!("the base file: {e}")))?;
+    let sections = SectionedText::parse(CITY_PATH, base, &mut Diagnostics::default())
+        .map_err(|e| bad(e.to_string()))?;
+    let area_sections = sections.numbered("area");
+    let mut targets: Vec<Vec<u32>> = Vec::new();
+    for c in cities {
+        let mut list = Vec::new();
+        for (slot, e) in c.city.entrances.iter().enumerate() {
+            let number = maps.by_lookup_name(&e.lookup_name).ok_or_else(|| {
+                bad(format!(
+                    "{} entrance_{slot}: no maps.txt record has lookup_name {:?}",
+                    c.city.name, e.lookup_name
+                ))
+            })?;
+            list.push(number);
+        }
+        targets.push(list);
+    }
+    let used: BTreeSet<u32> = area_sections.iter().map(|(n, _)| *n).collect();
+    let free: Vec<u32> = (0..=999u32).filter(|n| !used.contains(n)).collect();
+    if free.len() < cities.len() {
+        return Err(bad(format!(
+            "{} cities but only {} free area numbers (0 to 999, the base uses {})",
+            cities.len(),
+            free.len(),
+            used.len()
+        )));
+    }
+    let numbers: Vec<u32> = free[..cities.len()].to_vec();
+    // Edits of the base: start_state Off, world_pos parked.
+    let mut edits: std::collections::BTreeMap<usize, Vec<u8>> = Default::default();
+    let mut hidden = Vec::new();
+    let mut parked = Vec::new();
+    let mut base_circles: Vec<([i32; 2], AreaSize)> = Vec::new();
+    let lines = split_lines(base);
+    for (number, section) in &area_sections {
+        let Some(area) = base_table.get(*number as i32) else {
+            continue;
+        };
+        if area.start_known {
+            let value = section
+                .get("start_state")
+                .ok_or_else(|| bad(format!("[Area {number}] is known without start_state")))?;
+            let index = value.line - 1;
+            let line = lines
+                .get(index)
+                .ok_or_else(|| bad(format!("line {} is past the file", value.line)))?;
+            let edited = replace_value(line, b"Off")
+                .ok_or_else(|| bad(format!("line {} holds no pair", value.line)))?;
+            edits.insert(index, edited);
+            hidden.push(*number);
+        }
+        let mut at = area.world_pos;
+        if options.park_base_areas
+            && let Some(value) = section.get("world_pos")
+        {
+            let r = area.size.radius();
+            let index = value.line - 1;
+            let line = lines
+                .get(index)
+                .ok_or_else(|| bad(format!("line {} is past the file", value.line)))?;
+            let edited = replace_value(line, format!("{r},{r}").as_bytes())
+                .ok_or_else(|| bad(format!("line {} holds no pair", value.line)))?;
+            edits.insert(index, edited);
+            parked.push(*number);
+            at = [r, r];
+        }
+        base_circles.push((at, area.size));
+    }
+    // Every city clear of the base circles and of each other.
+    for (k, c) in cities.iter().enumerate() {
+        let at = c.city.world_pos.unwrap_or_default();
+        if !clear(at, c.city.size, &base_circles) {
+            return Err(bad(format!(
+                "{} at ({}, {}) is within {CIRCLE_GAP} pixels of a base area's circle",
+                c.city.name, at[0], at[1]
+            )));
+        }
+        for o in &cities[..k] {
+            let p = o.city.world_pos.unwrap_or_default();
+            let need = i64::from(c.city.size.radius() + o.city.size.radius() + 1);
+            let d = i64::from(at[0] - p[0]).pow(2) + i64::from(at[1] - p[1]).pow(2);
+            if d < need * need {
+                return Err(bad(format!(
+                    "the circles of {} ({}, {}) and {} ({}, {}) meet",
+                    c.city.name, at[0], at[1], o.city.name, p[0], p[1]
+                )));
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(base.len() + 256 * cities.len());
+    for (index, line) in lines.iter().enumerate() {
+        match edits.get(&index) {
+            Some(edited) => out.extend_from_slice(edited),
+            None => out.extend_from_slice(line),
+        }
+    }
+    let crlf = base.windows(2).any(|w| w == b"\r\n");
+    let eol: &str = if crlf { "\r\n" } else { "\n" };
+    if !out.is_empty() && !out.ends_with(b"\n") {
+        out.extend_from_slice(eol.as_bytes());
+    }
+    let on_off = |b: bool| if b { "On" } else { "Off" };
+    for (c, area) in cities.iter().zip(&numbers) {
+        let hub = &c.city;
+        let at = hub.world_pos.unwrap_or_default();
+        let size = match hub.size {
+            AreaSize::Small => "Small",
+            AreaSize::Medium => "Medium",
+            AreaSize::Large => "Large",
+        };
+        let mut section = Vec::new();
+        if !out.is_empty() {
+            section.push(String::new());
+        }
+        section.push(format!("[Area {area:02}]"));
+        section.push(format!("area_name={}", hub.name));
+        section.push(format!("world_pos={},{}", at[0], at[1]));
+        section.push(format!("start_state={}", on_off(c.known)));
+        section.push(format!("size={size}"));
+        section.push(format!(
+            "townmap_art_idx={}",
+            hub.picture_row.map_or(-1, i64::from)
+        ));
+        section.push("townmap_label_art_idx=-1".into());
+        for (slot, e) in hub.entrances.iter().enumerate() {
+            section.push(format!(
+                "entrance_{slot}={},{},{},{},{},{},{}",
+                on_off(e.known),
+                e.x,
+                e.y,
+                e.lookup_name,
+                e.elevation,
+                e.hex,
+                e.orientation
+            ));
+        }
+        for line in section {
+            out.extend_from_slice(line.as_bytes());
+            out.extend_from_slice(eol.as_bytes());
+        }
+    }
+    // Read back as the engine reads it.
+    let mut out_notes = Diagnostics::default();
+    let parsed = CityTable::parse(&out, &maps, world, &mut out_notes)
+        .map_err(|e| bad(format!("the written file: {e}")))?;
+    let (before, after) = (diagnostics_text(&base_notes), diagnostics_text(&out_notes));
+    if before != after {
+        let new: Vec<&String> = after.iter().filter(|d| !before.contains(d)).collect();
+        return Err(bad(format!(
+            "the written file has new diagnostics: {new:?}"
+        )));
+    }
+    for old in base_table.areas() {
+        let mut expected = old.clone();
+        if hidden.contains(&old.number) {
+            expected.start_known = false;
+        }
+        if parked.contains(&old.number) {
+            let r = old.size.radius();
+            expected.world_pos = [r, r];
+        }
+        if parsed.get(old.number as i32) != Some(&expected) {
+            return Err(bad(format!("base area {} reads back changed", old.number)));
+        }
+    }
+    for ((c, area), list) in cities.iter().zip(&numbers).zip(&targets) {
+        let hub = &c.city;
+        let ours = parsed
+            .get(*area as i32)
+            .ok_or_else(|| bad(format!("the engine's parser dropped [Area {area:02}]")))?;
+        let read_ok = ours.name == hub.name
+            && Some(ours.world_pos) == hub.world_pos
+            && ours.start_known == c.known
+            && !ours.start_locked
+            && ours.size == hub.size
+            && ours.townmap_art == hub.picture_row.map_or(-1, |r| r as i32)
+            && ours.entrances.len() == hub.entrances.len()
+            && ours
+                .entrances
+                .iter()
+                .zip(hub.entrances.iter().zip(list))
+                .all(|(got, (e, map))| {
+                    got.is_some_and(|g| {
+                        g.known == e.known
+                            && g.marker == (e.x != -1).then_some([e.x, e.y])
+                            && g.map == *map
+                            && g.elevation == e.elevation
+                            && g.tile == e.hex
+                            && g.orientation == e.orientation
+                    })
+                });
+        if !read_ok {
+            return Err(bad(format!(
+                "[Area {area:02}] ({}) does not read back as written",
+                hub.name
+            )));
+        }
+        for (slot, map) in list.iter().enumerate() {
+            let owner = parsed.area_of_map(*map as i32);
+            if owner != *area as i32 {
+                return Err(bad(format!(
+                    "{} entrance_{slot}'s map {map} belongs to area {owner} (a lower area names \
+                     it), not area {area}",
+                    hub.name
+                )));
+            }
+        }
+    }
+    Ok(CitiesWritten {
+        bytes: out,
+        areas: numbers,
+        hidden,
+        parked,
+    })
+}
+
 /// What [`crate::ModLayer::write`] checks for a hub layer: the layer's
 /// `data/city.txt` parses with its `data/maps.txt`; area `area` exists;
 /// each of its entrances names a `lookup_name` of a record whose map file
@@ -862,6 +1157,94 @@ mod tests {
         absent.set_hub(7, DEFAULT_WORLD);
         assert!(absent.write(&dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn world_city(name: &str, at: [i32; 2], lookup: &str, known: bool) -> WorldCity {
+        WorldCity {
+            city: HubCity {
+                name: name.into(),
+                world_pos: Some(at),
+                size: AreaSize::Small,
+                picture_row: Some(469),
+                entrances: vec![HubEntrance {
+                    known: true,
+                    x: 40,
+                    y: 30,
+                    lookup_name: lookup.into(),
+                    elevation: -1,
+                    hex: -1,
+                    orientation: -1,
+                }],
+            },
+            known,
+        }
+    }
+
+    #[test]
+    fn world_cities_are_appended_in_order_with_the_base_parked() {
+        let cities = vec![
+            world_city("Gate Town", [300, 300], "Gate", true),
+            world_city("Bar Town", [600, 900], "Bar", false),
+        ];
+        let out = write_cities(
+            BASE.as_bytes(),
+            MAPS.as_bytes(),
+            &cities,
+            &CitiesOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(out.areas, vec![2, 5], "the free numbers, in order");
+        assert_eq!(out.hidden, vec![0, 4]);
+        assert_eq!(out.parked, vec![0, 1, 4]);
+        let table = parse(&out.bytes);
+        assert_eq!(
+            table.get(0).unwrap().world_pos,
+            [20, 20],
+            "Large parked at its radius"
+        );
+        assert_eq!(table.get(4).unwrap().world_pos, [7, 7]);
+        assert!(table.get(2).unwrap().start_known);
+        assert!(!table.get(5).unwrap().start_known);
+        assert_eq!(table.area_of_map(2), 2);
+        assert_eq!(table.area_of_map(3), 5);
+        let again = write_cities(
+            BASE.as_bytes(),
+            MAPS.as_bytes(),
+            &cities,
+            &CitiesOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(out, again);
+    }
+
+    #[test]
+    fn world_cities_whose_circles_meet_are_refused() {
+        let cities = vec![
+            world_city("One", [300, 300], "Gate", true),
+            world_city("Two", [305, 300], "Bar", false),
+        ];
+        let error = write_cities(
+            BASE.as_bytes(),
+            MAPS.as_bytes(),
+            &cities,
+            &CitiesOptions::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("meet"), "{error}");
+        // Unparked, a city on a base circle is refused.
+        let error = write_cities(
+            BASE.as_bytes(),
+            MAPS.as_bytes(),
+            &[world_city("Centre", [700, 750], "Gate", true)],
+            &CitiesOptions {
+                park_base_areas: false,
+                ..CitiesOptions::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("base area's circle"), "{error}");
     }
 
     #[test]

@@ -1,0 +1,256 @@
+//! The per-game world file (`slices/world/<game>.toml`): every name the
+//! partitioner must be told (the main worldspace, the test worldspaces it
+//! skips, where the game starts and what is known then, the per-area
+//! overrides), and the keys of the layer file it writes. The rules
+//! themselves are in `partition` and read only measurable data.
+//!
+//! ```toml
+//! name = "fo3-world"                  # the layer's name
+//! game = "fo3"                        # fo3 or fnv
+//! plugins = ["Fallout3.esm"]
+//! main_worldspace = "Wasteland"       # the world map's worldspace
+//! skip_worldspaces = ["TestQA*"]      # editor id globs (`*`, `?`), case folded
+//! skip_interiors = []                 # interior editor id globs
+//! start = "Vault101Marker"            # area filter: where the new game starts
+//! start_known = ["Vault101Marker"]    # area filters known at a new game
+//!
+//! [classify]                          # the hub or open measure's thresholds
+//! hub_min_covered_share = 0.08
+//! hub_min_interiors = 8
+//!
+//! [layer]                             # top-level keys of the written layer file
+//! presence_copies = true
+//! sim = true
+//!
+//! [all_maps]                          # slice keys over every map
+//! loot = true
+//!
+//! [[override]]                        # an area the data alone does not settle
+//! area = "MegatonMapMarkerREF"        # area filter (below)
+//! layer = "../fo3/megaton-hub.layer.toml"   # its maps, stems and dials from a hand-tuned layer
+//! kind = "hub"                        # hub, open
+//! name = "Megaton"                    # the area's name in city.txt
+//!
+//! [sim_options]                       # the written layer's [sim_options]
+//! team_factions = []
+//! ```
+//!
+//! An **area filter** is matched against an area's name, its markers'
+//! editor ids and form keys, and its worldspace's editor id, case folded,
+//! with `*` and `?` as wildcards.
+
+use serde::{Deserialize, Serialize};
+
+/// Thresholds of the hub or open measure (`partition`, "Kind").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Classify {
+    /// The least share of the area's walkable navmesh samples that lie
+    /// under another walk level for a hub.
+    pub hub_min_covered_share: f64,
+    /// The least number of interior cells whose door stands in the area's
+    /// exterior window for a hub.
+    pub hub_min_interiors: usize,
+    /// The vertical gap, source units, between two walk levels at one
+    /// sample point.
+    pub level_gap: f32,
+    /// The sample spacing, source units.
+    pub sample_spacing: f32,
+}
+
+impl Default for Classify {
+    fn default() -> Self {
+        Self {
+            hub_min_covered_share: 0.08,
+            hub_min_interiors: 8,
+            level_gap: 160.0,
+            sample_spacing: 64.0,
+        }
+    }
+}
+
+/// The kind of an area (`partition`, "Kind").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Town map first: every free interior an entrance.
+    Hub,
+    /// An open exterior map with door-linked interiors.
+    Open,
+    /// No exterior map: interiors only.
+    Interior,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Hub => "hub",
+            Kind::Open => "open",
+            Kind::Interior => "interior",
+        }
+    }
+}
+
+/// One `[[override]]` entry.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Override {
+    /// The area filter.
+    pub area: String,
+    /// A layer file (relative to the world file) whose maps the area
+    /// takes: its exteriors' windows and keys, its interiors and stems, its
+    /// `[readability]`, `[all_maps]` and `[sim_options]` team factions.
+    #[serde(default)]
+    pub layer: Option<String>,
+    #[serde(default)]
+    pub kind: Option<Kind>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// The world file.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldConfig {
+    pub name: String,
+    pub game: String,
+    pub plugins: Vec<String>,
+    pub main_worldspace: String,
+    #[serde(default)]
+    pub skip_worldspaces: Vec<String>,
+    #[serde(default)]
+    pub skip_interiors: Vec<String>,
+    #[serde(default)]
+    pub start: Option<String>,
+    #[serde(default)]
+    pub start_known: Vec<String>,
+    /// The most exterior maps a worldspace without a map marker gets
+    /// (each over the quest content no earlier one covers). Default 4.
+    #[serde(default = "four")]
+    pub max_windows_per_worldspace: usize,
+    /// A quest window (an exterior map over content no marker window
+    /// holds, joining the nearest area) needs at least this many doors,
+    /// quest references and unique named people in its window; 0 makes
+    /// none. Default 4.
+    #[serde(default = "four")]
+    pub quest_window_min_points: usize,
+    /// The most quest windows of the world. Default 96.
+    #[serde(default = "ninety_six")]
+    pub max_quest_windows: usize,
+    #[serde(default)]
+    pub classify: Classify,
+    /// Top-level keys of the written layer file (`presence_copies`, `sim`,
+    /// `close_unreached`).
+    #[serde(default)]
+    pub layer: toml::Table,
+    #[serde(default)]
+    pub all_maps: toml::Table,
+    #[serde(default, rename = "override")]
+    pub overrides: Vec<Override>,
+    #[serde(default)]
+    pub sim_options: Option<toml::Table>,
+}
+
+fn four() -> usize {
+    4
+}
+
+fn ninety_six() -> usize {
+    96
+}
+
+impl WorldConfig {
+    /// Parses a world file.
+    pub fn from_toml(text: &str) -> Result<Self, String> {
+        let config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        if config.name.is_empty()
+            || !config
+                .name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err("name must be letters, digits, '-' or '_'".to_owned());
+        }
+        if !matches!(config.game.as_str(), "fo3" | "fnv") {
+            return Err(format!("game {:?} is neither fo3 nor fnv", config.game));
+        }
+        if config.plugins.is_empty() {
+            return Err("plugins is empty".to_owned());
+        }
+        if config.main_worldspace.trim().is_empty() {
+            return Err("main_worldspace is empty".to_owned());
+        }
+        for key in config.layer.keys() {
+            if !["presence_copies", "sim", "close_unreached"].contains(&key.as_str()) {
+                return Err(format!(
+                    "[layer] key {key:?} is not one of presence_copies, sim, close_unreached"
+                ));
+            }
+        }
+        Ok(config)
+    }
+
+    /// Whether a worldspace (editor id) is a skipped test space.
+    pub fn skips_world(&self, editor_id: &str) -> bool {
+        self.skip_worldspaces.iter().any(|g| glob(g, editor_id))
+    }
+
+    /// Whether an interior (editor id) is skipped.
+    pub fn skips_interior(&self, editor_id: Option<&str>) -> bool {
+        editor_id.is_some_and(|e| self.skip_interiors.iter().any(|g| glob(g, e)))
+    }
+}
+
+/// `text` against `pattern`, case folded: `*` any run, `?` one character.
+pub fn glob(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
+    let t: Vec<char> = text.to_ascii_lowercase().chars().collect();
+    // Iterative matcher with one backtrack point per star.
+    let (mut i, mut j) = (0usize, 0usize);
+    let mut star: Option<(usize, usize)> = None;
+    while j < t.len() {
+        if i < p.len() && (p[i] == '?' || p[i] == t[j]) {
+            i += 1;
+            j += 1;
+        } else if i < p.len() && p[i] == '*' {
+            star = Some((i, j));
+            i += 1;
+        } else if let Some((si, sj)) = star {
+            i = si + 1;
+            j = sj + 1;
+            star = Some((si, sj + 1));
+        } else {
+            return false;
+        }
+    }
+    while i < p.len() && p[i] == '*' {
+        i += 1;
+    }
+    i == p.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globs_match_case_folded() {
+        assert!(glob("TestQA*", "testqahl"));
+        assert!(glob("*World", "MegatonWorld"));
+        assert!(glob("DC?orld*", "DCworld09"));
+        assert!(!glob("TestQA*", "Wasteland"));
+        assert!(glob("abc", "ABC"));
+        assert!(!glob("abc", "abcd"));
+        assert!(glob("*", ""));
+    }
+
+    #[test]
+    fn the_world_file_is_checked() {
+        let ok = "name = \"w\"\ngame = \"fo3\"\nplugins = [\"A.esm\"]\nmain_worldspace = \"W\"\n";
+        let c = WorldConfig::from_toml(ok).unwrap();
+        assert_eq!(c.max_windows_per_worldspace, 4);
+        assert!(WorldConfig::from_toml(&ok.replace("fo3", "fo4")).is_err());
+        assert!(WorldConfig::from_toml(&format!("{ok}bogus = 1\n")).is_err());
+        assert!(WorldConfig::from_toml(&format!("{ok}[layer]\nhub = true\n")).is_err());
+    }
+}
