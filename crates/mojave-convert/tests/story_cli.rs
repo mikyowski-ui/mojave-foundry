@@ -27,12 +27,21 @@ fn build(dir: &Path) {
     )
     .unwrap();
     std::fs::write(
+        layer.join("data").join("city.txt"),
+        "[Area 00]\narea_name=Far\nstart_state=Off\nentrance_0=On,1,2,Far Gate,-1,-1,0\n\
+         [Area 49]\narea_name=Town\nstart_state=On\nentrance_0=On,1,2,Town Square,0,20100,0\n",
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("map-placements.json"),
         r#"{"schema_version": 2, "origin": "stage", "layer": "t", "game": "fallout3",
             "maps": [{"stem": "town", "file": "maps/town.map", "number": 150}],
             "placed": [{"map": "town", "map_number": 150, "elevation": 0, "hex": 20100,
                         "object_id": 7, "pid": 33554433, "kind": "terminal", "critter": false,
-                        "reference": "test.esm:000001"}],
+                        "reference": "test.esm:000001"},
+                       {"map": "town", "map_number": 150, "elevation": 0, "hex": 20104,
+                        "object_id": 8, "pid": 16777217, "kind": "critter", "critter": true,
+                        "reference": "test.esm:000002", "hidden": true}],
             "unplaced": []}"#,
     )
     .unwrap();
@@ -43,6 +52,34 @@ fn build(dir: &Path) {
             "items": {"test.esm:000009": 41}}"#,
     )
     .unwrap();
+}
+
+/// A stand-in engine printing `probes` (each a list of value lines, `N`
+/// standing for the press), then the replay's end.
+fn engine_printing(dir: &Path, name: &str, probes: &[&[&str]]) -> PathBuf {
+    let mut messages = vec!["interactive map preview loaded".to_owned()];
+    for (k, lines) in probes.iter().enumerate() {
+        let n = (k + 1).to_string();
+        messages.push(format!("story-probe: probe {n} begin"));
+        messages.extend(
+            lines
+                .iter()
+                .map(|l| format!("story-probe: {}", l.replace('N', &n))),
+        );
+        messages.push(format!("story-probe: probe {n} end"));
+    }
+    messages.push("replay finished".to_owned());
+    let mut script = String::from("#!/bin/sh\n");
+    for m in messages {
+        script.push_str(&format!(
+            "printf '%s\\n' '{{\"level\":\"DEBUG\",\"fields\":{{\"message\":\"{m}\"}},\"target\":\"vault_debug\"}}' >&2\n"
+        ));
+    }
+    script.push_str("exit 0\n");
+    let path = dir.join(name);
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
 }
 
 /// A stand-in engine printing two probes: the stage global (index 1) at
@@ -80,6 +117,11 @@ fn engine(dir: &Path) -> PathBuf {
 }
 
 fn run(dir: &Path, scenario: &str) -> (bool, String) {
+    let stand_in = engine(dir);
+    run_with(dir, scenario, &stand_in)
+}
+
+fn run_with(dir: &Path, scenario: &str, stand_in: &Path) -> (bool, String) {
     let file = dir.join("story.json");
     std::fs::write(&file, scenario).unwrap();
     let fo3 = dir.join("fo3");
@@ -93,7 +135,7 @@ fn run(dir: &Path, scenario: &str) -> (bool, String) {
         .arg("--scenario")
         .arg(&file)
         .arg("--engine")
-        .arg(engine(dir))
+        .arg(stand_in)
         .arg("--fo3")
         .arg(&fo3)
         .arg("--f2")
@@ -161,4 +203,75 @@ fn passing_and_failing_scenarios_set_the_exit_status() {
     let (ok, text) = run(dir, r#"{"name": "bad", "steps": [{"do": "fly"}]}"#);
     assert!(!ok);
     assert!(text.contains("`do` is `fly`"), "{text}");
+}
+
+#[test]
+fn visibility_and_area_assertions_read_the_probe_end_to_end() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    build(&dir.join("build"));
+    let scenario = r#"{"name": "seen", "steps": [
+        {"do": "assert_visible", "target": "test.esm:000002"},
+        {"do": "assert_area_known", "area": "Town", "known": true},
+        {"do": "assert_area_known", "area": 0, "known": false}
+    ]}"#;
+    // The copy written hidden has shown itself: PASS.
+    let shown = engine_printing(
+        dir,
+        "shown.sh",
+        &[
+            &[
+                "map N 150 0 20100",
+                "a N 0 0",
+                "a N 49 1",
+                "o N 8 1 16777217 16 0 20104",
+            ],
+            &["map N 150 0 20100", "a N 0 0", "a N 49 1"],
+        ],
+    );
+    let (ok, text) = run_with(dir, scenario, &shown);
+    assert!(ok, "{text}");
+    assert!(text.contains("shown"), "{text}");
+    let evidence = dir.join("out").join("story").join("seen");
+    let probe = std::fs::read_to_string(evidence.join("probe.asm")).unwrap();
+    // The probe looks the object up with sfall's list words.
+    assert!(
+        probe.contains("op 0x820d") && probe.contains("push.i 8"),
+        "{probe}"
+    );
+    let index = std::fs::read_to_string(dir.join("out").join("story-index.json")).unwrap();
+    assert!(index.contains("\"areas\""), "{index}");
+    // Still hidden (flag 0x01): FAIL, and the run exits non-zero.
+    let hidden = engine_printing(
+        dir,
+        "hidden.sh",
+        &[
+            &[
+                "map N 150 0 20100",
+                "a N 0 1",
+                "a N 49 1",
+                "o N 8 1 16777217 17 0 20104",
+            ],
+            &["map N 150 0 20100"],
+        ],
+    );
+    let (ok, text) = run_with(dir, scenario, &hidden);
+    assert!(!ok, "{text}");
+    assert!(text.contains("HIDDEN"), "{text}");
+    assert!(text.contains("FAIL: 2 of"), "{text}");
+    // A travel has no way off a map without exit grids: the plan says so.
+    let (ok, text) = run_with(
+        dir,
+        r#"{"name": "go", "steps": [{"do": "travel_area", "area": 49}]}"#,
+        &hidden,
+    );
+    assert!(!ok);
+    assert!(text.contains("no exit grid of `town`"), "{text}");
+    let (ok, text) = run_with(
+        dir,
+        r#"{"name": "go", "steps": [{"do": "travel_area", "area": 12}]}"#,
+        &hidden,
+    );
+    assert!(!ok);
+    assert!(text.contains("area 12 is not on the world map"), "{text}");
 }

@@ -22,6 +22,7 @@
     {"do": "exit", "name": "into the Science Lab", "to": "sciencel", "wait": 300},
     {"do": "assert_map", "name": "in the Science Lab", "map": "sciencel"},
     {"do": "teleport", "name": "beside Doctor Li (setup)", "near": "fallout3.esm:019fc5"},
+    {"do": "assert_visible", "name": "Doctor Li is shown in the Science Lab (a player can click her)", "target": "fallout3.esm:019fc5"},
     {"do": "talk", "name": "talk to Doctor Li", "target": "fallout3.esm:019fc5", "wait": 180},
     {"do": "dialogue", "name": "option 1 (MQ03LiGreetDoIKnowYou)", "choice": 1, "wait": 150},
     {"do": "dialogue", "name": "option 1 (MQ03LiKnowFatherSeenHim)", "choice": 1, "wait": 150},

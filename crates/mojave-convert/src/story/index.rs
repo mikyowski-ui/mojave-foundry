@@ -16,7 +16,9 @@
 //! - the item PIDs of `map-sim.json`;
 //! - every exit grid of the written maps (where it stands, where it
 //!   leads), read back with the engine's own map parser;
-//! - the town map entrances of the layer's `data/city.txt`;
+//! - the town map entrances of the layer's `data/city.txt`, and every
+//!   world map area there (number, name, starting state, entrances), with
+//!   the marker names a whole-world build's `world-areas.json` gives them;
 //! - every reader of the layer (`data/readers/*.toml`) with its entries'
 //!   labels and whether an entry is conditional.
 
@@ -24,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use vault_formats::map::{MapFile, ObjectDetail, ObjectState};
 use vault_formats::{
     ByteSource, Dat2Archive, Dat2Provider, GameProfile, HexGrid, LayeredVfs, LocalPrototypeCatalog,
@@ -37,6 +39,8 @@ pub const SCHEMA: u32 = 1;
 pub const FILE_NAME: &str = "story-index.json";
 /// Bits of a quest's done or pending global (transpile's quest rule).
 pub const STAGE_BITS: usize = 31;
+/// The whole-world partitioner's area table, read when the build has one.
+pub const WORLD_AREAS: &str = "world-areas.json";
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct IndexMap {
@@ -83,6 +87,8 @@ pub struct IndexRef {
     pub hex: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub object_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
     pub kind: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
@@ -114,6 +120,106 @@ pub struct IndexEntrance {
     pub map: Option<String>,
     pub elevation: i32,
     pub hex: i32,
+}
+
+/// One entrance of a world map area (`entrance_<slot>` of `city.txt`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct IndexAreaEntrance {
+    pub index: usize,
+    /// `On` at the start.
+    pub on: bool,
+    /// The map's lookup name.
+    pub label: String,
+    /// The map's stem, when `maps.txt` names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map: Option<String>,
+    pub elevation: i32,
+    pub hex: i32,
+    /// It has a town map marker (its picture position is not -1, -1).
+    pub marker: bool,
+}
+
+/// One world map area of the layer's `data/city.txt`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct IndexArea {
+    pub number: u32,
+    /// `area_name`.
+    pub name: String,
+    /// `start_state=On`: known on the world map from the start.
+    pub start_known: bool,
+    pub entrances: Vec<IndexAreaEntrance>,
+    /// From `world-areas.json`: the map marker's form key and editor id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor_id: Option<String>,
+}
+
+impl IndexArea {
+    /// The entrance a travel takes: `slot`, or the first entrance on at
+    /// the start (the engine's straight entry takes its first known one).
+    pub fn entrance(&self, slot: Option<u32>) -> Option<&IndexAreaEntrance> {
+        match slot {
+            Some(slot) => self.entrances.iter().find(|e| e.index == slot as usize),
+            None => self
+                .entrances
+                .iter()
+                .find(|e| e.on)
+                .or(self.entrances.first()),
+        }
+    }
+    /// The town map marker an entrance's slot has: its position among the
+    /// entrances on at the start that have a marker (the town map shows
+    /// the known ones), or why it has none.
+    pub fn marker_of(&self, slot: usize) -> Result<usize, String> {
+        let entrance = self
+            .entrances
+            .iter()
+            .find(|e| e.index == slot)
+            .ok_or_else(|| format!("area {} has no entrance {slot}", self.number))?;
+        if !entrance.marker {
+            return Err(format!(
+                "entrance {slot} of area {} has no town map marker (-1, -1)",
+                self.number
+            ));
+        }
+        if !entrance.on {
+            return Err(format!(
+                "entrance {slot} of area {} is Off at the start: the town map shows no marker \
+                 for it",
+                self.number
+            ));
+        }
+        Ok(self
+            .entrances
+            .iter()
+            .filter(|e| e.index < slot && e.on && e.marker)
+            .count())
+    }
+    /// The maps of the area's entrances, by stem.
+    pub fn maps(&self) -> BTreeSet<&str> {
+        self.entrances
+            .iter()
+            .filter_map(|e| e.map.as_deref())
+            .collect()
+    }
+}
+
+/// `world-areas.json` (schema 1), as far as the index reads it.
+#[derive(Debug, Clone, Deserialize)]
+struct WorldAreas {
+    schema_version: u32,
+    #[serde(default)]
+    areas: Vec<WorldArea>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct WorldArea {
+    area: u32,
+    #[serde(default)]
+    marker: Option<String>,
+    #[serde(default)]
+    editor_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -149,6 +255,8 @@ pub struct StoryIndex {
     pub items: BTreeMap<String, u32>,
     pub exits: Vec<IndexExit>,
     pub town_entrances: Vec<IndexEntrance>,
+    /// Every world map area of `data/city.txt`, by number.
+    pub areas: Vec<IndexArea>,
     pub readers: Vec<IndexReader>,
     /// Per map stem and elevation, the walkable hexes (not written).
     #[serde(skip)]
@@ -254,6 +362,67 @@ pub fn parse_city_entrances(text: &str) -> Vec<(usize, String, i32, i32)> {
             let elevation = fields[4].parse().unwrap_or(0);
             let hex = fields[5].parse().unwrap_or(-1);
             out.push((slot, fields[3].to_owned(), elevation, hex));
+        }
+    }
+    out
+}
+
+/// One `[Area NN]` section of a `city.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CityArea {
+    pub number: u32,
+    pub name: String,
+    pub start_on: bool,
+    /// slot, on, lookup name, elevation, hex, town map marker.
+    pub entrances: Vec<(usize, bool, String, i32, i32, bool)>,
+}
+
+/// Every area of a `city.txt`, in file order: its number (the section's),
+/// `area_name`, `start_state` and `entrance_<slot>` lines.
+pub fn parse_city_areas(text: &str) -> Vec<CityArea> {
+    let mut out: Vec<CityArea> = Vec::new();
+    for line in text.lines() {
+        let line = line.split(';').next().unwrap_or("").trim();
+        if let Some(rest) = line.strip_prefix("[Area") {
+            let number = rest.trim().trim_end_matches(']').trim().parse::<u32>();
+            if let Ok(number) = number {
+                out.push(CityArea {
+                    number,
+                    name: String::new(),
+                    start_on: false,
+                    entrances: Vec::new(),
+                });
+            }
+            continue;
+        }
+        if line.starts_with('[') {
+            continue;
+        }
+        let Some(area) = out.last_mut() else { continue };
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if key == "area_name" {
+            area.name = value.to_owned();
+        } else if key == "start_state" {
+            area.start_on = value.eq_ignore_ascii_case("on");
+        } else if let Some(slot) = key
+            .strip_prefix("entrance_")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            let fields: Vec<&str> = value.split(',').map(str::trim).collect();
+            if fields.len() >= 6 {
+                area.entrances.push((
+                    slot,
+                    fields[0].eq_ignore_ascii_case("on"),
+                    fields[3].to_owned(),
+                    fields[4].parse().unwrap_or(-1),
+                    fields[5].parse().unwrap_or(-1),
+                    !(fields[1] == "-1" && fields[2] == "-1"),
+                ));
+            }
         }
     }
     out
@@ -469,6 +638,7 @@ impl StoryIndex {
                 elevation: p.elevation,
                 hex: p.hex,
                 object_id: p.object_id,
+                pid: p.pid,
                 kind: format!("{:?}", p.kind).to_ascii_lowercase(),
                 hidden: p.hidden,
                 presence_of: p.presence_of.clone(),
@@ -484,11 +654,41 @@ impl StoryIndex {
             }
         }
         out.items = facts.items.clone();
-        // Town map entrances.
+        // Town map entrances and the world map's areas.
         if let Ok(city) = read_text(layer.join("data").join("city.txt")) {
             let names = read_text(layer.join("data").join("maps.txt"))
                 .map(|t| parse_lookup_names(&t))
                 .unwrap_or_default();
+            out.areas = parse_city_areas(&city)
+                .into_iter()
+                .map(|a| IndexArea {
+                    number: a.number,
+                    name: a.name,
+                    start_known: a.start_on,
+                    entrances: a
+                        .entrances
+                        .into_iter()
+                        .map(
+                            |(index, on, label, elevation, hex, marker)| IndexAreaEntrance {
+                                map: names.get(&label).cloned(),
+                                index,
+                                on,
+                                label,
+                                elevation,
+                                hex,
+                                marker,
+                            },
+                        )
+                        .collect(),
+                    marker: None,
+                    editor_id: None,
+                })
+                .collect();
+            out.areas.sort_by_key(|a| a.number);
+            out.areas.dedup_by_key(|a| a.number);
+            if let Err(e) = out.read_world_areas(&build.join(WORLD_AREAS)) {
+                out.notes.push(e);
+            }
             out.town_entrances = parse_city_entrances(&city)
                 .into_iter()
                 .map(|(index, label, elevation, hex)| IndexEntrance {
@@ -546,6 +746,103 @@ impl StoryIndex {
         Ok(out)
     }
 
+    /// Names the areas of `city.txt` after `world-areas.json`'s markers,
+    /// when the build has one.
+    fn read_world_areas(&mut self, path: &Path) -> Result<(), String> {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Ok(());
+        };
+        let table: WorldAreas =
+            serde_json::from_str(&text).map_err(|e| format!("{WORLD_AREAS}: {e}"))?;
+        if table.schema_version != 1 {
+            return Err(format!(
+                "{WORLD_AREAS}: schema {}, this runner reads 1",
+                table.schema_version
+            ));
+        }
+        let mut missing = Vec::new();
+        for w in table.areas {
+            match self.areas.iter_mut().find(|a| a.number == w.area) {
+                Some(a) => {
+                    a.marker = w.marker.filter(|m| !m.is_empty());
+                    a.editor_id = w.editor_id.filter(|e| !e.is_empty());
+                }
+                None => missing.push(w.area.to_string()),
+            }
+        }
+        if !missing.is_empty() {
+            return Err(format!(
+                "{WORLD_AREAS}: areas {} are not in data/city.txt (the engine does not know them)",
+                missing.join(", ")
+            ));
+        }
+        Ok(())
+    }
+
+    /// A world map area by number or name: `city.txt`'s `area_name`, or a
+    /// marker's editor id (with or without `editor:`) or form key.
+    pub fn area(&self, area: &super::scenario::AreaRef) -> Result<&IndexArea, String> {
+        let known = || {
+            let numbers: Vec<String> = self.areas.iter().map(|a| a.number.to_string()).collect();
+            if numbers.is_empty() {
+                "the layer has no data/city.txt".to_owned()
+            } else {
+                format!("the layer's data/city.txt has areas {}", numbers.join(", "))
+            }
+        };
+        match area {
+            super::scenario::AreaRef::Number(n) => self
+                .areas
+                .iter()
+                .find(|a| a.number == *n)
+                .ok_or_else(|| format!("area {n} is not on the world map ({})", known())),
+            super::scenario::AreaRef::Name(name) => {
+                let bare = name.strip_prefix("editor:").unwrap_or(name);
+                let hits: Vec<&IndexArea> = self
+                    .areas
+                    .iter()
+                    .filter(|a| {
+                        a.name.eq_ignore_ascii_case(name)
+                            || a.editor_id
+                                .as_deref()
+                                .is_some_and(|e| e.eq_ignore_ascii_case(bare))
+                            || a.marker
+                                .as_deref()
+                                .is_some_and(|m| m.eq_ignore_ascii_case(name))
+                    })
+                    .collect();
+                match hits.as_slice() {
+                    [one] => Ok(one),
+                    [] => Err(format!(
+                        "no world map area is named \"{name}\" (an area_name of data/city.txt{}; {})",
+                        if self.areas.iter().any(|a| a.marker.is_some()) {
+                            ", or a marker's editor id or form key in world-areas.json"
+                        } else {
+                            ""
+                        },
+                        known()
+                    )),
+                    many => Err(format!(
+                        "\"{name}\" names areas {}; give the number",
+                        many.iter()
+                            .map(|a| a.number.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                }
+            }
+        }
+    }
+
+    /// Every placed entry `r` names (an original and its presence copies),
+    /// in the index's order.
+    pub fn references_of(&self, r: &str) -> Vec<&IndexRef> {
+        self.references
+            .iter()
+            .filter(|x| ref_matches(x, r))
+            .collect()
+    }
+
     pub fn map_number(&self, stem: &str) -> Option<u32> {
         self.maps
             .iter()
@@ -590,23 +887,7 @@ impl StoryIndex {
     /// hidden: a form key (also matching a presence copy of it),
     /// `editor:<id>` or `base:<id>`.
     pub fn reference(&self, r: &str, map: Option<&str>) -> Result<&IndexRef, String> {
-        let matches = |x: &IndexRef| {
-            if let Some(id) = r.strip_prefix("editor:") {
-                x.editor_id
-                    .as_deref()
-                    .is_some_and(|e| e.eq_ignore_ascii_case(id))
-            } else if let Some(id) = r.strip_prefix("base:") {
-                x.base_editor_id
-                    .as_deref()
-                    .is_some_and(|e| e.eq_ignore_ascii_case(id))
-            } else {
-                x.reference.eq_ignore_ascii_case(r)
-                    || x.presence_of
-                        .as_deref()
-                        .is_some_and(|p| p.eq_ignore_ascii_case(r))
-            }
-        };
-        let mut found: Vec<&IndexRef> = self.references.iter().filter(|x| matches(x)).collect();
+        let mut found = self.references_of(r);
         if found.is_empty() {
             return Err(format!(
                 "`{r}` is not placed in this build (map-placements.json)"
@@ -762,6 +1043,25 @@ impl StoryIndex {
                 readers.into_iter().collect::<Vec<_>>().join(", ")
             )),
         }
+    }
+}
+
+/// Whether the placed entry `x` is one `r` names: a form key (also
+/// matching a presence copy of it), `editor:<id>` or `base:<id>`.
+fn ref_matches(x: &IndexRef, r: &str) -> bool {
+    if let Some(id) = r.strip_prefix("editor:") {
+        x.editor_id
+            .as_deref()
+            .is_some_and(|e| e.eq_ignore_ascii_case(id))
+    } else if let Some(id) = r.strip_prefix("base:") {
+        x.base_editor_id
+            .as_deref()
+            .is_some_and(|e| e.eq_ignore_ascii_case(id))
+    } else {
+        x.reference.eq_ignore_ascii_case(r)
+            || x.presence_of
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(r))
     }
 }
 
@@ -1057,6 +1357,96 @@ mod tests {
         let names = parse_lookup_names(maps);
         assert_eq!(names["Clinic"], "clinic");
         assert_eq!(names["Town Entrance"], "town");
+    }
+
+    #[test]
+    fn city_areas_parse_and_resolve_by_number_name_and_marker() {
+        let city = "[Area 00]                ; c\narea_name=Alpha\nstart_state=Off\n\
+                    entrance_0=On,1,2,Alpha Gate,-1,-1,3\nentrance_1=Off,3,4,Alpha Hut,0,200,0\n\
+                    [Area 49]\narea_name=Town\nstart_state=On\nentrance_0=On,286,0,Town Plaza,0,19501,1\n";
+        let areas = parse_city_areas(city);
+        assert_eq!(areas.len(), 2);
+        assert_eq!((areas[0].number, areas[0].name.as_str()), (0, "Alpha"));
+        assert!(!areas[0].start_on && areas[1].start_on);
+        assert_eq!(
+            areas[0].entrances[1],
+            (1, false, "Alpha Hut".to_owned(), 0, 200, true)
+        );
+        let mut index = StoryIndex {
+            areas: areas
+                .into_iter()
+                .map(|a| IndexArea {
+                    number: a.number,
+                    name: a.name,
+                    start_known: a.start_on,
+                    entrances: a
+                        .entrances
+                        .into_iter()
+                        .map(
+                            |(index, on, label, elevation, hex, marker)| IndexAreaEntrance {
+                                index,
+                                on,
+                                label,
+                                map: None,
+                                elevation,
+                                hex,
+                                marker,
+                            },
+                        )
+                        .collect(),
+                    marker: None,
+                    editor_id: None,
+                })
+                .collect(),
+            ..StoryIndex::default()
+        };
+        use super::super::scenario::AreaRef;
+        assert_eq!(index.area(&AreaRef::Number(49)).unwrap().name, "Town");
+        assert_eq!(
+            index
+                .area(&AreaRef::Name("alpha".to_owned()))
+                .unwrap()
+                .number,
+            0
+        );
+        assert!(
+            index
+                .area(&AreaRef::Number(7))
+                .unwrap_err()
+                .contains("not on the world map")
+        );
+        assert!(index.area(&AreaRef::Name("TownMarker".to_owned())).is_err());
+        // The first entrance on, or the one asked for.
+        let a = index.area(&AreaRef::Number(0)).unwrap();
+        assert_eq!(a.entrance(None).unwrap().index, 0);
+        assert_eq!(a.entrance(Some(1)).unwrap().label, "Alpha Hut");
+        assert!(a.entrance(Some(5)).is_none());
+        // world-areas.json names the areas after their markers.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(WORLD_AREAS);
+        std::fs::write(
+            &path,
+            r#"{"schema_version": 1, "areas": [{"area": 49, "name": "Town",
+                "marker": "test.esm:00abcd", "editor_id": "TownMarker", "worldspace": "W",
+                "kind": "town", "maps": ["town"], "entrances": [], "world_xy": [0, 0],
+                "map_xy": [1, 2], "start_known": true}]}"#,
+        )
+        .unwrap();
+        index.read_world_areas(&path).unwrap();
+        for name in ["TownMarker", "editor:townmarker", "TEST.esm:00ABCD"] {
+            assert_eq!(
+                index.area(&AreaRef::Name(name.to_owned())).unwrap().number,
+                49,
+                "{name}"
+            );
+        }
+        std::fs::write(&path, r#"{"schema_version": 1, "areas": [{"area": 77}]}"#).unwrap();
+        assert!(
+            index
+                .read_world_areas(&path)
+                .unwrap_err()
+                .contains("not in data/city.txt")
+        );
     }
 
     #[test]

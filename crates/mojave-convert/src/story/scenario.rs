@@ -114,6 +114,28 @@ impl Compare {
     }
 }
 
+/// A world map area: its number in the layer's `data/city.txt`, or a name
+/// (the area's `area_name` there; with a `world-areas.json` in the build,
+/// also its map marker's editor id or form key).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AreaRef {
+    Number(u32),
+    Name(String),
+}
+
+impl std::fmt::Display for AreaRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Number(n) => write!(f, "{n}"),
+            Self::Name(name) => write!(f, "\"{name}\""),
+        }
+    }
+}
+
+/// The highest area number a scenario may name (`city.txt` sections are
+/// numbered with two or three digits).
+pub const MAX_AREA: u32 = 999;
+
 /// A campaign global, by its name in the layer's `vault13.gam` or its
 /// index.
 #[derive(Debug, Clone, PartialEq)]
@@ -165,6 +187,13 @@ pub enum Action {
     TownEntrance {
         label: String,
     },
+    /// World map travel to an area and entry into it (through its town
+    /// map's entrance `entrance`, or straight onto its map, as the engine
+    /// enters it), from the map, the town map or the world map.
+    TravelArea {
+        area: AreaRef,
+        entrance: Option<u32>,
+    },
     /// Preconditions. A skill below `value` is raised to it (the engine
     /// lowers none); one at or above is left.
     SetSkill {
@@ -209,6 +238,16 @@ pub enum Action {
         text: String,
     },
     AssertZeroRefusals,
+    /// The target is on the player's map and elevation and not hidden: a
+    /// player sees it and can click it.
+    AssertVisible {
+        target: Ref,
+    },
+    /// The area is known on the world map (`mark_area_known`), or not.
+    AssertAreaKnown {
+        area: AreaRef,
+        known: bool,
+    },
 }
 
 impl Action {
@@ -228,6 +267,7 @@ impl Action {
             Self::GotoMap { .. } => "goto_map",
             Self::Exit { .. } => "exit",
             Self::TownEntrance { .. } => "town_entrance",
+            Self::TravelArea { .. } => "travel_area",
             Self::SetSkill { .. } => "set_skill",
             Self::GiveItem { .. } => "give_item",
             Self::SetGlobal { .. } => "set_global",
@@ -238,6 +278,8 @@ impl Action {
             Self::AssertInventoryHas { .. } => "assert_inventory_has",
             Self::AssertMessageContains { .. } => "assert_message_contains",
             Self::AssertZeroRefusals => "assert_zero_refusals",
+            Self::AssertVisible { .. } => "assert_visible",
+            Self::AssertAreaKnown { .. } => "assert_area_known",
         }
     }
     /// Whether the step is an assertion (read at a checkpoint).
@@ -261,6 +303,7 @@ pub const KINDS: &[&str] = &[
     "goto_map",
     "exit",
     "town_entrance",
+    "travel_area",
     "set_skill",
     "give_item",
     "set_global",
@@ -271,6 +314,8 @@ pub const KINDS: &[&str] = &[
     "assert_inventory_has",
     "assert_message_contains",
     "assert_zero_refusals",
+    "assert_visible",
+    "assert_area_known",
 ];
 
 /// Fallout 2 skill names to numbers.
@@ -398,6 +443,21 @@ impl<'a> Fields<'a> {
             })),
             (None, None) if elevation.is_some() => Err(self.err("`elevation` needs `hex`")),
             (None, None) => Ok(None),
+        }
+    }
+    fn area(&mut self) -> Result<AreaRef, String> {
+        match self.get("area") {
+            Some(Value::String(s)) if !s.trim().is_empty() && s.len() <= 256 => {
+                Ok(AreaRef::Name(s.trim().to_owned()))
+            }
+            Some(v) if v.as_u64().is_some_and(|n| n <= u64::from(MAX_AREA)) => {
+                Ok(AreaRef::Number(v.as_u64().unwrap_or(0) as u32))
+            }
+            Some(_) => Err(self.err(format!(
+                "`area` must be an area number (0 to {MAX_AREA}) or a name: the area's name in \
+                 city.txt, a map marker's editor id or form key"
+            ))),
+            None => Err(self.err("`area` is required")),
         }
     }
     fn need_place(&mut self) -> Result<Place, String> {
@@ -600,6 +660,10 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
         "town_entrance" => Action::TownEntrance {
             label: f.need_string("label")?,
         },
+        "travel_area" => Action::TravelArea {
+            area: f.area()?,
+            entrance: f.int("entrance", 0, 99)?.map(|e| e as u32),
+        },
         "set_skill" => {
             let skill = f.need_string("skill")?;
             if skill_number(&skill).is_none() {
@@ -650,6 +714,15 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
             text: f.need_string("text")?,
         },
         "assert_zero_refusals" => Action::AssertZeroRefusals,
+        "assert_visible" => Action::AssertVisible {
+            target: f.reference("target")?,
+        },
+        "assert_area_known" => Action::AssertAreaKnown {
+            area: f.area()?,
+            known: f
+                .bool("known")?
+                .ok_or_else(|| f.err("`known` is required (true or false)"))?,
+        },
         other => {
             return Err(format!(
                 "step {label}: `do` is `{other}`; expected one of {}",
@@ -686,6 +759,72 @@ mod tests {
         assert_eq!(s.steps.len(), 5);
         assert!(s.steps[3].action.is_assertion());
         assert_eq!(skill_number("Science"), Some(12));
+    }
+
+    #[test]
+    fn visibility_travel_and_area_steps_parse() {
+        let s = parse(
+            r#"{"name": "t", "steps": [
+                {"do": "assert_visible", "target": "fallout3.esm:019fc5"},
+                {"do": "travel_area", "area": 49, "entrance": 2, "wait": 600},
+                {"do": "travel_area", "area": "editor:IgnoredHereButAName"},
+                {"do": "assert_area_known", "area": "Town", "known": false}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.steps[0].action,
+            Action::AssertVisible {
+                target: "fallout3.esm:019fc5".to_owned()
+            }
+        );
+        assert!(s.steps[0].action.is_assertion());
+        assert_eq!(
+            s.steps[1].action,
+            Action::TravelArea {
+                area: AreaRef::Number(49),
+                entrance: Some(2)
+            }
+        );
+        assert_eq!(s.steps[1].wait, Some(600));
+        assert!(!s.steps[1].action.is_assertion());
+        assert_eq!(
+            s.steps[2].action,
+            Action::TravelArea {
+                area: AreaRef::Name("editor:IgnoredHereButAName".to_owned()),
+                entrance: None
+            }
+        );
+        assert_eq!(
+            s.steps[3].action,
+            Action::AssertAreaKnown {
+                area: AreaRef::Name("Town".to_owned()),
+                known: false
+            }
+        );
+        assert!(s.steps[3].action.is_assertion());
+        for (step, want) in [
+            (r#"{"do": "assert_visible"}"#, "`target` is required"),
+            (r#"{"do": "assert_visible", "target": "x"}"#, "no reference"),
+            (r#"{"do": "travel_area"}"#, "`area` is required"),
+            (r#"{"do": "travel_area", "area": -1}"#, "area number"),
+            (r#"{"do": "travel_area", "area": 1000}"#, "area number"),
+            (
+                r#"{"do": "travel_area", "area": 1, "entrance": 100}"#,
+                "`entrance`",
+            ),
+            (
+                r#"{"do": "assert_area_known", "area": 1}"#,
+                "`known` is required",
+            ),
+            (
+                r#"{"do": "assert_area_known", "area": 1, "known": 1}"#,
+                "true or false",
+            ),
+        ] {
+            let error = parse(&format!(r#"{{"name": "t", "steps": [{step}]}}"#)).expect_err(step);
+            assert!(error.contains(want), "{step}: {error}");
+        }
     }
 
     #[test]

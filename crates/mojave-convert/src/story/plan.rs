@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use emit::probe::{PROBE_KEY, ProbeSpec, SkillSet};
 use serde_json::{Value, json};
 
-use super::index::StoryIndex;
-use super::scenario::{Action, Compare, Place, Scenario, Step, skill_number};
+use super::index::{IndexExit, StoryIndex};
+use super::scenario::{Action, AreaRef, Compare, Place, Scenario, Step, skill_number};
 
 /// Ticks between the selection screen's keys (as `scripts/tb/hub.py`).
 const NEW_GAME_KEY_TICKS: u32 = 100;
@@ -18,6 +18,13 @@ const NEW_GAME_KEY_TICKS: u32 = 100;
 const NEW_GAME_SETTLE: u32 = 300;
 /// The player's map object id.
 const PLAYER: u32 = 1;
+/// The town map's Town/World button, a 15 by 15 square at (520, 439) of
+/// the 640 by 480 frame: its centre, where a travel clicks.
+const TOWN_WORLD_BUTTON: (f64, f64) = (527.5, 446.5);
+/// Ticks a travel waits after its first world map order, by default.
+const TRAVEL_WAIT: u32 = 600;
+/// Ticks after the second order (the entry's wait is 300 ms).
+const ENTRY_TICKS: u32 = 60;
 
 /// One layer of the run's mod stack: id, version, manifest bytes' FNV-1a.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,8 +65,51 @@ pub enum Check {
         text: String,
     },
     ZeroRefusals,
+    /// The target's placed entries; the probe looks each up by id.
+    Visible {
+        target: String,
+        candidates: Vec<Candidate>,
+    },
+    AreaKnown {
+        area: u32,
+        name: String,
+        known: bool,
+    },
+    /// A travel's two probes: the area's known state before, the map and
+    /// its area after.
+    Travel {
+        area: u32,
+        name: String,
+        /// The entrance taken.
+        entrance: Option<TravelEntrance>,
+        before: u32,
+        after: u32,
+    },
     /// The assertion's names did not resolve: it fails with this.
     Unresolved(String),
+}
+
+/// The entrance a travel takes: its slot, label, and map (stem, number)
+/// when the build has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TravelEntrance {
+    pub slot: usize,
+    pub label: String,
+    pub map: Option<(String, u32)>,
+}
+
+/// One placed entry of an `assert_visible` target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub reference: String,
+    pub map: String,
+    pub map_number: u32,
+    /// The id the engine gives it; `Err` why it has none the runner knows.
+    pub id: Result<u32, String>,
+    pub pid: Option<u32>,
+    pub hex: i32,
+    pub elevation: u8,
+    pub presence: bool,
 }
 
 /// One step, compiled.
@@ -134,12 +184,54 @@ impl Log {
     }
 }
 
+/// The screen the planner believes is in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Front {
+    Map,
+    TownMap,
+    WorldMap,
+}
+
 /// Where the planner believes the player is, and the map the game
 /// started on.
 struct Where {
     map: String,
     elevation: Option<u8>,
     first: String,
+    front: Front,
+}
+
+/// What the probe reads, gathered while compiling.
+#[derive(Default)]
+struct Reads {
+    globals: BTreeSet<u32>,
+    items: BTreeSet<u32>,
+    areas: BTreeSet<u32>,
+    current_area: bool,
+    /// Per press (index 0 the first), object ids.
+    objects: Vec<Vec<u32>>,
+    presses: u32,
+}
+
+impl Reads {
+    /// One probe press: F8, then three ticks.
+    fn press(&mut self, log: &mut Log) -> u32 {
+        self.presses += 1;
+        log.key(PROBE_KEY);
+        log.ticks(3);
+        self.presses
+    }
+    fn objects_at(&mut self, press: u32, ids: impl IntoIterator<Item = u32>) {
+        if self.objects.len() < press as usize {
+            self.objects.resize(press as usize, Vec::new());
+        }
+        let group = &mut self.objects[press as usize - 1];
+        for id in ids {
+            if !group.contains(&id) {
+                group.push(id);
+            }
+        }
+    }
 }
 
 fn here_ref<'a>(
@@ -226,11 +318,10 @@ pub fn compile(
         map: start_map.clone(),
         elevation: None,
         first: start_map.clone(),
+        front: Front::Map,
     };
     let mut probe = ProbeSpec::default();
-    let mut globals: BTreeSet<u32> = BTreeSet::new();
-    let mut items: BTreeSet<u32> = BTreeSet::new();
-    let mut presses: u32 = 0;
+    let mut reads = Reads::default();
     let mut sets: Vec<Vec<SkillSet>> = Vec::new();
     let mut steps = Vec::new();
     let mut errors = Vec::new();
@@ -249,21 +340,30 @@ pub fn compile(
         if step.action.is_assertion() {
             // One probe for a run of assertions.
             if !previous_assert {
-                presses += 1;
-                log.key(PROBE_KEY);
-                log.ticks(3);
+                reads.press(&mut log);
             }
+            let presses = reads.presses;
             plan.probe = Some(presses);
-            plan.check = Some(check_of(step, index, &mut globals, &mut items));
+            plan.check = Some(check_of(step, index, &at, &mut reads));
             plan.sent = format!("read at probe {presses}");
             previous_assert = true;
             steps.push(plan);
             continue;
         }
         previous_assert = false;
+        if let Action::TravelArea { area, entrance } = &step.action {
+            if let Err(e) = travel(
+                step, area, *entrance, index, &mut at, &mut log, &mut plan, &mut reads,
+            ) {
+                errors.push(format!("step {}: {e}", step.label().trim()));
+            }
+            steps.push(plan);
+            continue;
+        }
         match compile_step(step, index, &mut at, &mut log, &mut plan) {
             Ok(Some(set)) => {
-                presses += 1;
+                reads.presses += 1;
+                let presses = reads.presses;
                 if sets.len() < presses as usize {
                     sets.resize(presses as usize, Vec::new());
                 }
@@ -286,31 +386,32 @@ pub fn compile(
         return Err(errors.join("\n"));
     }
     // A last probe, so that the log's end is read too.
-    presses += 1;
+    reads.presses += 1;
     log.key(PROBE_KEY);
     log.ticks(10);
-    probe.globals = globals.into_iter().collect();
-    probe.items = items.into_iter().collect();
+    probe.globals = reads.globals.into_iter().collect();
+    probe.items = reads.items.into_iter().collect();
     probe.sets = sets;
+    probe.areas = reads.areas.into_iter().collect();
+    probe.current_area = reads.current_area;
+    probe.objects = reads.objects;
     Ok(RunPlan {
         lines: log.lines,
         probe,
         start_map,
         steps,
-        probes: presses,
+        probes: reads.presses,
         debug_records: log.debug,
         elapsed_ms: log.now,
     })
 }
 
-/// An assertion, resolved; the globals and items its probe must read.
-fn check_of(
-    step: &Step,
-    index: &StoryIndex,
-    globals: &mut BTreeSet<u32>,
-    items: &mut BTreeSet<u32>,
-) -> Check {
+/// An assertion, resolved; what its probe (the last press) must read.
+fn check_of(step: &Step, index: &StoryIndex, at: &Where, reads: &mut Reads) -> Check {
+    let press = reads.presses;
     let mut resolved = || -> Result<Check, String> {
+        let globals = &mut reads.globals;
+        let items = &mut reads.items;
         Ok(match &step.action {
             Action::AssertQuestStage {
                 quest,
@@ -375,6 +476,52 @@ fn check_of(
             }
             Action::AssertMessageContains { text } => Check::Message { text: text.clone() },
             Action::AssertZeroRefusals => Check::ZeroRefusals,
+            Action::AssertVisible { target } => {
+                let found = index.references_of(target);
+                if found.is_empty() {
+                    return Err(format!(
+                        "`{target}` is not placed in this build (map-placements.json)"
+                    ));
+                }
+                let mut candidates = Vec::new();
+                for r in found {
+                    let map_number = index.map_number(&r.map).ok_or_else(|| {
+                        format!("map `{}` of `{}` is not in the build", r.map, r.reference)
+                    })?;
+                    let id = match r.object_id {
+                        Some(written) => index.engine_id(&r.map, written, &at.first),
+                        None => Err(format!("`{}` has no object id in the index", r.reference)),
+                    };
+                    candidates.push(Candidate {
+                        reference: r.reference.clone(),
+                        map: r.map.clone(),
+                        map_number,
+                        id,
+                        pid: r.pid,
+                        hex: r.hex,
+                        elevation: r.elevation,
+                        presence: r.presence_of.is_some(),
+                    });
+                }
+                let ids: Vec<u32> = candidates
+                    .iter()
+                    .filter_map(|c| c.id.clone().ok())
+                    .collect();
+                reads.objects_at(press, ids);
+                Check::Visible {
+                    target: target.clone(),
+                    candidates,
+                }
+            }
+            Action::AssertAreaKnown { area, known } => {
+                let a = index.area(area)?;
+                reads.areas.insert(a.number);
+                Check::AreaKnown {
+                    area: a.number,
+                    name: a.name.clone(),
+                    known: *known,
+                }
+            }
             _ => return Err("not an assertion".to_owned()),
         })
     };
@@ -496,6 +643,7 @@ fn compile_step(
                 map: map.clone(),
                 elevation: None,
                 first: at.first.clone(),
+                front: Front::Map,
             };
             let (tile, elevation, what) = match place {
                 Some(p) => {
@@ -511,10 +659,11 @@ fn compile_step(
             log.ticks(wait(120));
             at.map = map.clone();
             at.elevation = place.as_ref().map(|_| elevation);
+            at.front = Front::Map;
             plan.sent = format!("debug map transition to `{map}` (map {number}){what}");
         }
         Action::Exit { to } => {
-            let wanted = |x: &super::index::IndexExit| match to.as_str() {
+            let wanted = |x: &IndexExit| match to.as_str() {
                 // The engine: -1 opens the town map, 0 and -2 the world map.
                 "town_map" => x.to_map == -1,
                 "world_map" => x.to_map == -2 || x.to_map == 0,
@@ -523,68 +672,15 @@ fn compile_step(
                     .as_deref()
                     .is_some_and(|s| s.eq_ignore_ascii_case(stem)),
             };
-            let exits: Vec<&super::index::IndexExit> = index
-                .exits
-                .iter()
-                .filter(|x| x.map.eq_ignore_ascii_case(&at.map))
-                .filter(|x| at.elevation.is_none_or(|e| e == x.elevation))
-                .filter(|x| wanted(x))
-                .collect();
-            let grid_hexes: BTreeSet<(u8, i32)> = index
-                .exits
-                .iter()
-                .filter(|x| x.map.eq_ignore_ascii_case(&at.map))
-                .map(|x| (x.elevation, x.hex))
-                .collect();
-            let chosen = exits.iter().find_map(|x| {
-                let open = index.walkable.get(&(x.map.clone(), x.elevation))?;
-                let mut best: Option<(i32, i32)> = None;
-                for &h in open {
-                    if grid_hexes.contains(&(x.elevation, h)) {
-                        continue;
-                    }
-                    // Two or three steps away first: a walk of one step
-                    // right after the teleport was seen not to register.
-                    if let Ok(d) = vault_formats::HexGrid::lattice_distance(h, x.hex)
-                        && (1..=3).contains(&d)
-                    {
-                        let rank = if d == 1 { 4 } else { d };
-                        if best.is_none_or(|b| (rank, h) < b) {
-                            best = Some((rank, h));
-                        }
-                    }
-                }
-                best.map(|(_, h)| (*x, h))
-            });
-            let Some((exit, from)) = chosen else {
-                return Err(format!(
-                    "no exit grid of `{}`{} leads to `{to}` with a walkable hex beside it \
-                     ({} exit grids there)",
-                    at.map,
-                    at.elevation
-                        .map_or(String::new(), |e| format!(" elevation {e}")),
-                    grid_hexes.len()
-                ));
-            };
-            plan.debug.push(log.debug(json!({
-                "op": "teleport_object", "object": PLAYER, "hex": from, "elevation": exit.elevation})));
-            log.ticks(2);
-            log.key("Home");
-            log.ticks(30);
-            log.bot(json!({"op": "walk", "hex": exit.hex, "run": false}));
-            log.ticks(wait(240));
-            plan.sent = format!(
-                "debug teleport beside the exit grid at hex {} (to hex {from}), then walk onto it \
-                 (to map {}{})",
-                exit.hex,
-                exit.to_map,
-                exit.to_stem
-                    .as_deref()
-                    .map_or(String::new(), |s| format!(" `{s}`"))
-            );
+            let exit = take_exit(index, at, log, plan, &wanted, to, wait(240))?;
             if let Some(stem) = &exit.to_stem {
                 at.map = stem.clone();
                 at.elevation = u8::try_from(exit.to_elevation).ok();
+                at.front = Front::Map;
+            } else if exit.to_map == -1 {
+                at.front = Front::TownMap;
+            } else {
+                at.front = Front::WorldMap;
             }
         }
         Action::TownEntrance { label } => {
@@ -609,6 +705,7 @@ fn compile_step(
                 at.map = m.clone();
             }
             at.elevation = u8::try_from(e.elevation).ok();
+            at.front = Front::Map;
             plan.sent = format!("town map entrance {} \"{}\"", e.index, e.label);
         }
         Action::SetSkill { skill, value } => {
@@ -667,6 +764,192 @@ fn compile_step(
         _ => return Err("an assertion compiled as an action".to_owned()),
     }
     Ok(None)
+}
+
+/// The debug teleport two or three hexes from an exit grid of the current
+/// map that `wanted` takes, then the agent's walk onto it; the grid.
+fn take_exit<'a>(
+    index: &'a StoryIndex,
+    at: &Where,
+    log: &mut Log,
+    plan: &mut StepPlan,
+    wanted: &dyn Fn(&IndexExit) -> bool,
+    to: &str,
+    wait: u32,
+) -> Result<&'a IndexExit, String> {
+    let exits: Vec<&IndexExit> = index
+        .exits
+        .iter()
+        .filter(|x| x.map.eq_ignore_ascii_case(&at.map))
+        .filter(|x| at.elevation.is_none_or(|e| e == x.elevation))
+        .filter(|x| wanted(x))
+        .collect();
+    let grid_hexes: BTreeSet<(u8, i32)> = index
+        .exits
+        .iter()
+        .filter(|x| x.map.eq_ignore_ascii_case(&at.map))
+        .map(|x| (x.elevation, x.hex))
+        .collect();
+    let chosen = exits.iter().find_map(|x| {
+        let open = index.walkable.get(&(x.map.clone(), x.elevation))?;
+        let mut best: Option<(i32, i32)> = None;
+        for &h in open {
+            if grid_hexes.contains(&(x.elevation, h)) {
+                continue;
+            }
+            // Two or three steps away first: a walk of one step
+            // right after the teleport was seen not to register.
+            if let Ok(d) = vault_formats::HexGrid::lattice_distance(h, x.hex)
+                && (1..=3).contains(&d)
+            {
+                let rank = if d == 1 { 4 } else { d };
+                if best.is_none_or(|b| (rank, h) < b) {
+                    best = Some((rank, h));
+                }
+            }
+        }
+        best.map(|(_, h)| (*x, h))
+    });
+    let Some((exit, from)) = chosen else {
+        return Err(format!(
+            "no exit grid of `{}`{} leads to `{to}` with a walkable hex beside it \
+             ({} exit grids there)",
+            at.map,
+            at.elevation
+                .map_or(String::new(), |e| format!(" elevation {e}")),
+            grid_hexes.len()
+        ));
+    };
+    plan.debug.push(log.debug(json!({
+        "op": "teleport_object", "object": PLAYER, "hex": from, "elevation": exit.elevation})));
+    log.ticks(2);
+    log.key("Home");
+    log.ticks(30);
+    log.bot(json!({"op": "walk", "hex": exit.hex, "run": false}));
+    log.ticks(wait);
+    plan.sent = format!(
+        "debug teleport beside the exit grid at hex {} (to hex {from}), then walk onto it \
+         (to map {}{})",
+        exit.hex,
+        exit.to_map,
+        exit.to_stem
+            .as_deref()
+            .map_or(String::new(), |s| format!(" `{s}`"))
+    );
+    Ok(exit)
+}
+
+/// `travel_area`: a probe of the area's known state; the way to the world
+/// map a player takes from where the player is (an exit grid to the world
+/// map, else to the town map, whose Town/World button is clicked); the
+/// world map's travel order for the area, given again after the wait (at
+/// rest in the area it enters it); the town map's marker of the entrance
+/// (refused by the engine when it entered straight onto a map); a probe of
+/// the map and its area.
+#[allow(clippy::too_many_arguments)]
+fn travel(
+    step: &Step,
+    area: &AreaRef,
+    entrance: Option<u32>,
+    index: &StoryIndex,
+    at: &mut Where,
+    log: &mut Log,
+    plan: &mut StepPlan,
+    reads: &mut Reads,
+) -> Result<(), String> {
+    let a = index.area(area)?;
+    let taken = a.entrance(entrance);
+    if let (Some(slot), None) = (entrance, taken) {
+        return Err(format!(
+            "area {} \"{}\" has no entrance {slot} (city.txt has {})",
+            a.number,
+            a.name,
+            a.entrances
+                .iter()
+                .map(|e| e.index.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let marker = match taken {
+        Some(e) => Some(a.marker_of(e.index)?),
+        None => None,
+    };
+    reads.areas.insert(a.number);
+    reads.current_area = true;
+    let before = reads.press(log);
+    let mut words = Vec::new();
+    if at.front == Front::Map {
+        // The player's way off the map: an exit grid to the world map,
+        // else one to the town map.
+        let world = |x: &IndexExit| x.to_map == -2 || x.to_map == 0;
+        let town = |x: &IndexExit| x.to_map == -1;
+        let exit = match take_exit(index, at, log, plan, &world, "world_map", 240) {
+            Ok(exit) => exit,
+            Err(_) => take_exit(index, at, log, plan, &town, "town_map or world_map", 240)?,
+        };
+        words.push(plan.sent.clone());
+        at.front = if exit.to_map == -1 {
+            Front::TownMap
+        } else {
+            Front::WorldMap
+        };
+    }
+    if at.front == Front::TownMap {
+        let (x, y) = TOWN_WORLD_BUTTON;
+        log.push(json!({"kind": "pointer_moved", "x": x, "y": y}));
+        log.ticks(2);
+        for pressed in [true, false] {
+            log.push(json!({"kind": "pointer_button", "button": "Left", "pressed": pressed}));
+            log.ticks(2);
+        }
+        log.ticks(30);
+        words.push("the town map's Town/World button clicked".to_owned());
+    }
+    log.bot(json!({"op": "travel_to", "place": a.number}));
+    let wait = step.wait.unwrap_or(TRAVEL_WAIT);
+    log.ticks(wait);
+    log.bot(json!({"op": "travel_to", "place": a.number}));
+    log.ticks(ENTRY_TICKS);
+    words.push(format!(
+        "world map: travel to area {} \"{}\", {wait} ticks, again (entry)",
+        a.number, a.name
+    ));
+    if let (Some(e), Some(marker)) = (taken, marker) {
+        log.bot(json!({"op": "town_entrance", "index": marker}));
+        log.ticks(240);
+        words.push(format!(
+            "town map marker {marker} (entrance {} \"{}\")",
+            e.index, e.label
+        ));
+    }
+    let after = reads.press(log);
+    words.push(format!("probes {before} and {after}"));
+    plan.sent = words.join("; ");
+    plan.probe = Some(after);
+    plan.check = Some(Check::Travel {
+        area: a.number,
+        name: a.name.clone(),
+        entrance: taken.map(|e| TravelEntrance {
+            slot: e.index,
+            label: e.label.clone(),
+            map: e
+                .map
+                .as_ref()
+                .and_then(|stem| index.map_number(stem).map(|n| (stem.clone(), n))),
+        }),
+        before,
+        after,
+    });
+    match taken.and_then(|e| e.map.clone()) {
+        Some(stem) if index.map_number(&stem).is_some() => {
+            at.map = stem;
+            at.elevation = taken.and_then(|e| u8::try_from(e.elevation).ok());
+        }
+        _ => at.elevation = None,
+    }
+    at.front = Front::Map;
+    Ok(())
 }
 
 /// The hex and elevation a place names on the map `at` describes.
@@ -758,6 +1041,7 @@ mod tests {
             elevation: 0,
             hex: 20100,
             object_id: Some(7),
+            pid: Some(0x0200_0001),
             kind: "scenery".to_owned(),
             hidden: false,
             presence_of: None,
@@ -809,6 +1093,175 @@ mod tests {
         assert!(plan.lines.iter().any(|l| l.contains("\"index\":1")));
         // Deterministic.
         assert_eq!(plan, compile(&s, &index(), &[]).unwrap());
+    }
+
+    /// The index with a world map: area 49 (two entrances, the second
+    /// to `bar`) and area 0 (not known at the start), an exit grid to the
+    /// town map on `town` and on `bar`, and a presence copy of the bomb on
+    /// `bar`.
+    fn world_index() -> StoryIndex {
+        use super::super::index::{IndexArea, IndexAreaEntrance, IndexExit};
+        let mut index = index();
+        let entrance = |index: usize, label: &str, map: Option<&str>| IndexAreaEntrance {
+            index,
+            on: true,
+            label: label.to_owned(),
+            map: map.map(str::to_owned),
+            elevation: 0,
+            hex: 20100,
+            marker: true,
+        };
+        index.areas = vec![
+            IndexArea {
+                number: 0,
+                name: "Far".to_owned(),
+                start_known: false,
+                entrances: vec![entrance(0, "Far Gate", None)],
+                marker: None,
+                editor_id: None,
+            },
+            IndexArea {
+                number: 49,
+                name: "Town".to_owned(),
+                start_known: true,
+                entrances: vec![
+                    entrance(0, "Town Square", Some("town")),
+                    entrance(1, "Bar", Some("bar")),
+                ],
+                marker: Some("a.esm:00abcd".to_owned()),
+                editor_id: Some("TownMarker".to_owned()),
+            },
+        ];
+        for (map, hex) in [("town", 20300), ("bar", 18000)] {
+            index.exits.push(IndexExit {
+                map: map.to_owned(),
+                elevation: 0,
+                hex,
+                to_map: -1,
+                to_stem: None,
+                to_hex: -1,
+                to_elevation: 0,
+            });
+        }
+        index
+            .walkable
+            .insert(("bar".to_owned(), 0), [18002, 18201].into_iter().collect());
+        index.references.push(IndexRef {
+            reference: "a.esm:000001@bar".to_owned(),
+            map: "bar".to_owned(),
+            object_id: Some(9),
+            hidden: true,
+            presence_of: Some("a.esm:000001".to_owned()),
+            ..index.references[0].clone()
+        });
+        index
+    }
+
+    #[test]
+    fn visibility_travel_and_area_steps_compile_to_probes_and_world_map_orders() {
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [
+              {"do": "assert_visible", "target": "a.esm:000001"},
+              {"do": "assert_area_known", "area": "Town", "known": true},
+              {"do": "travel_area", "area": "TownMarker", "entrance": 1, "wait": 50},
+              {"do": "assert_visible", "target": "a.esm:000001"},
+              {"do": "travel_area", "area": 0}
+            ]}"#,
+        )
+        .unwrap();
+        let plan = compile(&s, &world_index(), &[]).unwrap();
+        // Probe 1 for the first two assertions; 2 and 3 around the travel;
+        // 4 for the assertion on `bar`; 5 and 6 around the second travel; 7
+        // at the end.
+        assert_eq!(plan.probes, 7);
+        assert_eq!(plan.steps[0].probe, Some(1));
+        assert_eq!(plan.steps[1].probe, Some(1));
+        let Some(Check::Visible { candidates, .. }) = &plan.steps[0].check else {
+            panic!("{:?}", plan.steps[0].check);
+        };
+        // Both entries are checked; the probe reads both ids at press 1.
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(plan.probe.objects[0], vec![7, 9]);
+        assert!(plan.probe.needs_sfall());
+        assert!(matches!(
+            plan.steps[1].check,
+            Some(Check::AreaKnown {
+                area: 49,
+                known: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            &plan.steps[2].check,
+            Some(Check::Travel { area: 49, before: 2, after: 3, entrance: Some(TravelEntrance { slot: 1, map: Some((stem, 151)), .. }), .. })
+                if stem == "bar"
+        ));
+        assert_eq!(plan.steps[3].probe, Some(4));
+        assert_eq!(plan.probe.areas, vec![0, 49]);
+        assert!(plan.probe.current_area);
+        // The way: the exit grid to the town map, the Town/World button,
+        // two travel orders, the town map's marker 1.
+        let log = plan.lines.join("\n");
+        assert!(log.contains("\"hex\":20300"), "{log}");
+        assert!(log.contains("\"kind\":\"pointer_button\""));
+        assert_eq!(log.matches("\"op\":\"travel_to\",\"place\":49").count(), 2);
+        assert!(
+            log.contains("\"index\":1,\"op\":\"town_entrance\""),
+            "{log}"
+        );
+        // After the travel the planner is on `bar`: without an exit grid
+        // there, the second travel has no way off it.
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [
+              {"do": "travel_area", "area": 49, "entrance": 1},
+              {"do": "travel_area", "area": 0}
+            ]}"#,
+        )
+        .unwrap();
+        let mut closed = world_index();
+        closed.exits.retain(|x| x.map != "bar");
+        let e = compile(&s, &closed, &[]).unwrap_err();
+        assert!(e.contains("no exit grid of `bar`"), "{e}");
+        // Deterministic.
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [{"do": "travel_area", "area": 49}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            compile(&s, &world_index(), &[]).unwrap(),
+            compile(&s, &world_index(), &[]).unwrap()
+        );
+        for (step, want) in [
+            (
+                r#"{"do": "travel_area", "area": 7}"#,
+                "not on the world map",
+            ),
+            (
+                r#"{"do": "travel_area", "area": "Nowhere"}"#,
+                "no world map area",
+            ),
+            (
+                r#"{"do": "travel_area", "area": 49, "entrance": 5}"#,
+                "no entrance 5",
+            ),
+        ] {
+            let s =
+                super::super::scenario::parse(&format!(r#"{{"name": "t", "steps": [{step}]}}"#))
+                    .unwrap();
+            let e = compile(&s, &world_index(), &[]).unwrap_err();
+            assert!(e.contains(want), "{step}: {e}");
+        }
+        // An assertion's names that do not resolve fail the step, not the plan.
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [
+              {"do": "assert_visible", "target": "a.esm:00000f"},
+              {"do": "assert_area_known", "area": 3, "known": true}
+            ]}"#,
+        )
+        .unwrap();
+        let plan = compile(&s, &world_index(), &[]).unwrap();
+        assert!(matches!(plan.steps[0].check, Some(Check::Unresolved(_))));
+        assert!(matches!(plan.steps[1].check, Some(Check::Unresolved(_))));
     }
 
     #[test]

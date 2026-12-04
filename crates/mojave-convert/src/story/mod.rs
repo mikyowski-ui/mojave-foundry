@@ -15,17 +15,21 @@
 //! map (`StartingMap` of a start layer's `ddraw.ini`). Steps are the
 //! engine's own logged input records: the autoplay agent's actions (walk,
 //! use, talk, look, a dialogue option, a reader entry, Esc, a town map
-//! entrance), which the engine carries out through the rules its interface
-//! uses, debug commands for setup (teleports, map transitions, items,
-//! globals), and keys.
+//! entrance, a world map travel), which the engine carries out through the
+//! rules its interface uses, debug commands for setup (teleports, map
+//! transitions, items, globals), keys, and a click on the town map's
+//! Town/World button.
 //!
 //! **How it is observed.** A replay keeps its saves in memory, so no saved
 //! game can be read. A generated manifest-scripting layer (`story-probe`,
 //! SPEC-024a) puts a program on the key-press hook (`emit::probe`): at each
 //! checkpoint the log presses F8 and the program writes the player's map,
 //! elevation and hex, every global, item count and skill an assertion
-//! needs to the mod log, which the engine prints on stderr. It also sets
-//! the skills a `set_skill` step asks for. Refusals, world diagnostics,
+//! needs to the mod log, which the engine prints on stderr, the world map
+//! areas' known state and the current map's area, and the objects an
+//! `assert_visible` looks up by id (their flags, elevation and hex, with
+//! sfall's object words). It also sets the skills a `set_skill` step asks
+//! for. Refusals, world diagnostics,
 //! debug-command outcomes and map loads come from the same stderr.
 
 pub mod engine;

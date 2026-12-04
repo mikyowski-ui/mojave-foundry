@@ -12,14 +12,27 @@
 //! g <n> <global index> <value>
 //! p <n> <item PID> <count carried>
 //! s <n> <skill> <value>
+//! a <n> <area> <known: 0 or 1>
+//! w <n> <area of the current map>
+//! o <n> <object id> <found: 0 or 1> <PID> <flags> <elevation> <hex>
 //! probe <n> end
 //! ```
 //!
 //! `n` counts the presses from 1. The engine sends every mod log line to
 //! its debug log (`RUST_LOG=vault_debug=debug`), prefixed with the layer's
-//! id. The program reads only the player and the campaign globals and
-//! changes nothing but the skills it is told to set; it hands the key on
-//! unchanged.
+//! id. The program reads only the player, the campaign globals, the world
+//! map's areas and the placed objects it is asked about, and changes
+//! nothing but the skills it is told to set; it hands the key on unchanged.
+//!
+//! An area's known state is `metarule(17, area)` (what `mark_area_known`
+//! sets: known at all), the current map's area `metarule3(111, ...)`. An
+//! object is looked up by its map object id among the world's placed
+//! objects (sfall's `list_begin(9)` / `list_next` / `list_end`, the id and
+//! fields through `get_object_data`: id at 0x00, hex 0x04, flags 0x24,
+//! elevation 0x28, PID 0x64): only a program with objects to read uses
+//! those words, and it needs the engine's sfall mode (`--sfall`), whose
+//! word set holds them ([`ProbeSpec::needs_sfall`]). The world holds the
+//! current map's objects only, so an object found is on the player's map.
 
 use std::fmt::Write as _;
 
@@ -36,6 +49,27 @@ pub const PROCEDURE: &str = "on_key";
 pub const HOOK_POINT: &str = "HOOK_KEYPRESS";
 /// The most values one probe may read (a bound on the program's size).
 pub const MAX_VALUES: usize = 4096;
+/// The object flag the engine's `set_obj_visibility` sets on a hidden
+/// object, which neither the renderer nor the pointer's pick takes.
+pub const FLAG_HIDDEN: i32 = 0x01;
+/// sfall's `list_begin`, `list_next` and `list_end` (one operand each).
+const LIST_BEGIN: u16 = 0x820d;
+const LIST_NEXT: u16 = 0x820e;
+const LIST_END: u16 = 0x820f;
+/// sfall's `sfall_func2` (a function name and two operands).
+const SFALL_FUNC2: u16 = 0x8278;
+/// `list_begin`'s type for every placed object.
+const LIST_ALL: i32 = 9;
+/// `get_object_data` offsets.
+const DATA_ID: i32 = 0x00;
+const DATA_HEX: i32 = 0x04;
+const DATA_FLAGS: i32 = 0x24;
+const DATA_ELEVATION: i32 = 0x28;
+const DATA_PID: i32 = 0x64;
+/// `metarule` rule 17: whether an area is known.
+const RULE_AREA_KNOWN: i32 = 17;
+/// `metarule3` sub-function 111: the current map's area.
+const SUB_CURRENT_AREA: i32 = 111;
 
 /// One skill to raise before a probe reads: a skill below `value` is
 /// raised to it; one at or above it is left.
@@ -59,6 +93,21 @@ pub struct ProbeSpec {
     /// Per press (the first press is index 0), the skills set before it
     /// reads; presses past the list set nothing.
     pub sets: Vec<Vec<SkillSet>>,
+    /// World map area numbers whose known state every press reads.
+    pub areas: Vec<u32>,
+    /// Every press also reads the current map's area.
+    pub current_area: bool,
+    /// Per press (the first press is index 0), the map object ids that
+    /// press looks up; presses past the list look up nothing.
+    pub objects: Vec<Vec<u32>>,
+}
+
+impl ProbeSpec {
+    /// Whether the program uses sfall's words (it looks up objects), so
+    /// that it loads only under the engine's sfall mode.
+    pub fn needs_sfall(&self) -> bool {
+        self.objects.iter().any(|group| !group.is_empty())
+    }
 }
 
 /// The program's source text (the assembler format of [`crate::int`]).
@@ -66,7 +115,9 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
     let values = spec.globals.len()
         + spec.items.len()
         + spec.skills.len()
-        + spec.sets.iter().map(Vec::len).sum::<usize>();
+        + spec.areas.len()
+        + spec.sets.iter().map(Vec::len).sum::<usize>()
+        + spec.objects.iter().map(Vec::len).sum::<usize>();
     if values > MAX_VALUES {
         return Err(AsmError {
             line: 0,
@@ -103,11 +154,29 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
     ] {
         let _ = writeln!(s, ".literal {label} \"{text}\"");
     }
+    let sfall = spec.needs_sfall();
+    if !spec.areas.is_empty() {
+        let _ = writeln!(s, ".literal l_a \"a \"");
+    }
+    if spec.current_area {
+        let _ = writeln!(s, ".literal l_w \"w \"");
+    }
+    if sfall {
+        let _ = writeln!(s, ".literal l_o \"o \"");
+        let _ = writeln!(s, ".literal l_missing \" 0 0 0 -1 -1\"");
+        let _ = writeln!(s, ".literal l_found \" 1\"");
+        let _ = writeln!(s, ".literal l_data \"get_object_data\"");
+    }
     let _ = writeln!(s, ".entry init");
     let _ = writeln!(s, "init:");
     let _ = writeln!(s, "    global_area");
-    // Program variable 0: presses so far.
+    // Program variable 0: presses so far; with objects to read, 1: the
+    // object list, 2: the object at hand.
     let _ = writeln!(s, "    push.i 0");
+    if sfall {
+        let _ = writeln!(s, "    push.i 0");
+        let _ = writeln!(s, "    push.i 0");
+    }
     let _ = writeln!(s, "    push.i 0");
     let _ = writeln!(s, "    critical_off");
     let _ = writeln!(s, "    push.a start");
@@ -209,10 +278,110 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
     for skill in &spec.skills {
         value_line(&mut s, "l_s", *skill, &skill_of(*skill));
     }
+    for area in &spec.areas {
+        value_line(
+            &mut s,
+            "l_a",
+            *area,
+            &format!("    push.i {RULE_AREA_KNOWN}\n    push.i {area}\n    metarule"),
+        );
+    }
+    if spec.current_area {
+        // w <n> <area>
+        let _ = writeln!(s, "    push.s l_w");
+        push_n(&mut s);
+        let _ = writeln!(s, "    add");
+        sep_int(
+            &mut s,
+            &format!(
+                "    push.i {SUB_CURRENT_AREA}\n    push.i 0\n    push.i 0\n    push.i 0\n    metarule3"
+            ),
+        );
+        let _ = writeln!(s, "    mod_log");
+    }
+    for (k, group) in spec.objects.iter().enumerate() {
+        if group.is_empty() {
+            continue;
+        }
+        let skip = format!("skip_obj_{k}");
+        let _ = writeln!(s, "    push.a {skip}");
+        push_n(&mut s);
+        let _ = writeln!(s, "    push.i {}", k + 1);
+        let _ = writeln!(s, "    eq");
+        let _ = writeln!(s, "    bz");
+        for (j, id) in group.iter().enumerate() {
+            object_lookup(&mut s, &format!("{k}_{j}"), *id);
+        }
+        let _ = writeln!(s, "{skip}:");
+    }
     log_line(&mut s, &["l_probe"], &["n"], Some("l_end"));
     let _ = writeln!(s, "done:");
     epilogue(&mut s);
     Ok(s)
+}
+
+/// `get_object_data(<program variable 2>, offset)`, as lines.
+fn object_data(offset: i32) -> String {
+    format!(
+        "    push.s l_data\n    push.i 2\n    fetch_global\n    push.i {offset}\n    op {SFALL_FUNC2:#06x}"
+    )
+}
+
+/// One object's line: the world's placed objects scanned for map object
+/// id `id` (program variable 1 the list, 2 the object), then
+/// `o <n> <id> 1 <pid> <flags> <elevation> <hex>`, or
+/// `o <n> <id> 0 0 0 -1 -1` when no placed object holds the id.
+fn object_lookup(s: &mut String, tag: &str, id: u32) {
+    let scan = format!("scan_{tag}");
+    let missing = format!("missing_{tag}");
+    let after = format!("after_{tag}");
+    let _ = writeln!(s, "    push.i {LIST_ALL}");
+    let _ = writeln!(s, "    op {LIST_BEGIN:#06x}");
+    let _ = writeln!(s, "    push.i 1");
+    let _ = writeln!(s, "    store_global");
+    let _ = writeln!(s, "{scan}:");
+    let _ = writeln!(s, "    push.i 1");
+    let _ = writeln!(s, "    fetch_global");
+    let _ = writeln!(s, "    op {LIST_NEXT:#06x}");
+    let _ = writeln!(s, "    push.i 2");
+    let _ = writeln!(s, "    store_global");
+    // The list's end (0): not found.
+    let _ = writeln!(s, "    push.a {missing}");
+    let _ = writeln!(s, "    push.i 2");
+    let _ = writeln!(s, "    fetch_global");
+    let _ = writeln!(s, "    push.i 0");
+    let _ = writeln!(s, "    ne");
+    let _ = writeln!(s, "    bz");
+    // Another id: the next object.
+    let _ = writeln!(s, "    push.a {scan}");
+    let _ = writeln!(s, "{}", object_data(DATA_ID));
+    let _ = writeln!(s, "    push.i {id}");
+    let _ = writeln!(s, "    eq");
+    let _ = writeln!(s, "    bz");
+    let _ = writeln!(s, "    push.s l_o");
+    push_n(s);
+    let _ = writeln!(s, "    add");
+    sep_int(s, &format!("    push.i {id}"));
+    let _ = writeln!(s, "    push.s l_found");
+    let _ = writeln!(s, "    add");
+    for offset in [DATA_PID, DATA_FLAGS, DATA_ELEVATION, DATA_HEX] {
+        sep_int(s, &object_data(offset));
+    }
+    let _ = writeln!(s, "    mod_log");
+    let _ = writeln!(s, "    push.a {after}");
+    let _ = writeln!(s, "    jmp");
+    let _ = writeln!(s, "{missing}:");
+    let _ = writeln!(s, "    push.s l_o");
+    push_n(s);
+    let _ = writeln!(s, "    add");
+    sep_int(s, &format!("    push.i {id}"));
+    let _ = writeln!(s, "    push.s l_missing");
+    let _ = writeln!(s, "    add");
+    let _ = writeln!(s, "    mod_log");
+    let _ = writeln!(s, "{after}:");
+    let _ = writeln!(s, "    push.i 1");
+    let _ = writeln!(s, "    fetch_global");
+    let _ = writeln!(s, "    op {LIST_END:#06x}");
 }
 
 /// `has_skill(dude_obj, skill)`, as lines.
@@ -275,9 +444,16 @@ fn epilogue(s: &mut String) {
     }
 }
 
-/// The program's bytes, for the Fallout 2 words with manifest scripting.
+/// The program's bytes, for the Fallout 2 words with manifest scripting
+/// (and, for a program that reads objects, the range `0x8200..=0x82FF`
+/// where sfall's words stand: [`ProbeSpec::needs_sfall`]).
 pub fn probe_program(spec: &ProbeSpec) -> Result<Vec<u8>, AsmError> {
-    assemble(&probe_source(spec)?, &Words::FALLOUT2.with_mods(true))
+    assemble(
+        &probe_source(spec)?,
+        &Words::FALLOUT2
+            .with_mods(true)
+            .with_enhanced(spec.needs_sfall()),
+    )
 }
 
 /// One parsed probe log line (the text after the layer id and `: `).
@@ -312,6 +488,44 @@ pub enum ProbeLine {
         skill: u32,
         value: i32,
     },
+    /// An area's known state (0 or 1).
+    Area {
+        press: u32,
+        area: u32,
+        known: i32,
+    },
+    /// The current map's area (-1: none).
+    CurrentArea {
+        press: u32,
+        area: i32,
+    },
+    /// A placed object looked up by its map object id.
+    Object {
+        press: u32,
+        id: u32,
+        found: bool,
+        pid: i32,
+        flags: i32,
+        elevation: i32,
+        hex: i32,
+    },
+}
+
+impl ProbeLine {
+    /// The press a value line belongs to (`None` for `begin` and `end`).
+    pub fn press(&self) -> Option<u32> {
+        match self {
+            Self::Begin(_) | Self::End(_) => None,
+            Self::Set { press, .. }
+            | Self::Map { press, .. }
+            | Self::Global { press, .. }
+            | Self::Item { press, .. }
+            | Self::Skill { press, .. }
+            | Self::Area { press, .. }
+            | Self::CurrentArea { press, .. }
+            | Self::Object { press, .. } => Some(*press),
+        }
+    }
 }
 
 /// Reads one probe log line; `None` for any other text.
@@ -350,6 +564,28 @@ pub fn parse_line(text: &str) -> Option<ProbeLine> {
             skill: u32_at(2)?,
             value: i32_at(3)?,
         }),
+        (Some("a"), 4) => Some(ProbeLine::Area {
+            press: u32_at(1)?,
+            area: u32_at(2)?,
+            known: i32_at(3)?,
+        }),
+        (Some("w"), 3) => Some(ProbeLine::CurrentArea {
+            press: u32_at(1)?,
+            area: i32_at(2)?,
+        }),
+        (Some("o"), 8) => Some(ProbeLine::Object {
+            press: u32_at(1)?,
+            id: u32_at(2)?,
+            found: match int(3)? {
+                0 => false,
+                1 => true,
+                _ => return None,
+            },
+            pid: i32_at(4)?,
+            flags: i32_at(5)?,
+            elevation: i32_at(6)?,
+            hex: i32_at(7)?,
+        }),
         _ => None,
     }
 }
@@ -368,7 +604,9 @@ mod tests {
                 skill: 12,
                 value: 100,
             }]],
+            ..ProbeSpec::default()
         };
+        assert!(!spec.needs_sfall());
         let bytes = probe_program(&spec).unwrap();
         assert!(bytes.len() > 100);
         assert_eq!(bytes, probe_program(&spec).unwrap());
@@ -383,6 +621,46 @@ mod tests {
         );
         assert_eq!(parse_line("probe x begin"), None);
         assert_eq!(parse_line("hello"), None);
+        assert_eq!(
+            parse_line("o 3 1048577 1 16777217 1 0 20100"),
+            Some(ProbeLine::Object {
+                press: 3,
+                id: 1_048_577,
+                found: true,
+                pid: 16_777_217,
+                flags: 1,
+                elevation: 0,
+                hex: 20100
+            })
+        );
+        assert_eq!(parse_line("o 3 7 2 0 0 -1 -1"), None);
+        assert_eq!(
+            parse_line("a 1 49 1"),
+            Some(ProbeLine::Area {
+                press: 1,
+                area: 49,
+                known: 1
+            })
+        );
+        assert_eq!(
+            parse_line("w 2 -1"),
+            Some(ProbeLine::CurrentArea { press: 2, area: -1 })
+        );
+        // Objects need sfall's words, assembled from the range they hold.
+        let spec = ProbeSpec {
+            areas: vec![0, 49],
+            current_area: true,
+            objects: vec![Vec::new(), vec![7, 1 << 20]],
+            ..ProbeSpec::default()
+        };
+        assert!(spec.needs_sfall());
+        let source = probe_source(&spec).unwrap();
+        assert!(source.contains("op 0x820d") && source.contains("op 0x8278"));
+        assert!(probe_program(&spec).is_ok());
+        assert!(
+            assemble(&source, &Words::FALLOUT2.with_mods(true)).is_err(),
+            "the sfall words are outside the plain set"
+        );
     }
 
     #[test]

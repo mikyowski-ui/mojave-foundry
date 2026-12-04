@@ -4132,6 +4132,7 @@ keys, wrong types and values out of range are errors naming the step.
 | `goto_map` | `map` [+ `near`/`hex`] | debug map transition (the pinned engine refuses map numbers of 65 and above, 13.7) |
 | `exit` | `to` (a stem, `town_map`, `world_map`) | debug teleport two or three hexes from an exit grid of the current map that leads there, then the agent's walk onto it |
 | `town_entrance` | `label` | the agent's town map entrance (its slot in `data/city.txt`) |
+| `travel_area` | `area` (AREA), `entrance` (a slot, optional), `wait` | world map travel to the area and entry into it (below); a check, not only an action |
 | `set_skill` | `skill` (name or 0 to 17), `value` | the probe raises the skill to at least the value |
 | `give_item` | `item` (form key) | debug item into the inventory (`count`) |
 | `set_global` | `global` (name or index), `value` | debug global |
@@ -4142,11 +4143,49 @@ keys, wrong types and values out of range are errors naming the step.
 | `assert_inventory_has` | `item`, `count` (default 1, at least) | items the player carries |
 | `assert_message_contains` | `text` | **unsupported** (13.7): fails with the reason |
 | `assert_zero_refusals` | | no engine line that says something was refused so far (debug commands' refusals fail their own step) |
+| `assert_visible` | `target` (REF) | a placed entry of the target on the player's current map is in the world, on the player's elevation, its hidden flag clear (below) |
+| `assert_area_known` | `area` (AREA), `known` | whether the area is known on the world map (what `mark_area_known` sets), as `metarule(17, area)` reads it |
 
 A REF is a form key (`fallout3.esm:003f91`; it also matches a presence
 copy `<form>@<map>`), `editor:<EditorId>` or `base:<EditorId>`, resolved in
 the index preferring the current map, then a shown object. Consecutive
-assertions share one checkpoint.
+assertions share one checkpoint. An AREA is an area number of the layer's
+`data/city.txt`, or a name: its `area_name`, or, when the build directory
+holds a `world-areas.json` (the whole-world partitioner's table, schema 1),
+an area's map marker editor id (with or without `editor:`) or form key. A
+name that is not on the world map, or names two areas, stops the plan.
+
+**`assert_visible`.** Every placed entry the REF names (an original and
+its presence copies, `presence_of`) is a candidate; the probe looks each
+candidate's engine id up among the world's placed objects (13.6) and the
+check keeps the candidates of the map the probe found the player on. It
+passes when one of them is found with its PID, stands on the player's
+elevation and has the hidden flag (0x01, which `set_obj_visibility` sets)
+clear: the engine neither draws nor picks a hidden object, while the
+autoplay agent's `interact` reaches it all the same, so a `talk` alone
+does not show that a player could click it. A target with no entry on
+the player's map, an id no placed object holds, an id held by an object
+of another PID, a hidden one or one on another elevation fails, with each
+candidate's state in the detail.
+
+**`travel_area`.** Compiled as a player travels: a probe press (the
+area's known state); from a map, the debug teleport beside an exit grid of
+the current map to the world map (0 or -2), else to the town map (-1),
+and the agent's walk onto it; on the town map, a click on its Town/World
+button (pointer records at (527.5, 446.5) of the 640 by 480 frame); on the
+world map, the agent's `travel_to` the area (a journey when the party is
+elsewhere, the entry when it is in the area), `wait` ticks (default 600),
+`travel_to` again (it enters an area the journey reached; refused, so
+harmless, once a screen other than the world map is in front), 60 ticks;
+then the agent's `town_entrance` of the entrance's marker (the entrance
+given, else the first one `On` in `city.txt`; its marker is its position
+among the entrances on at the start that have one; refused when the
+engine entered straight onto a map, area state 1); 240 ticks; a probe
+press (the map, its area). It passes when the area was known before and
+the player is then on a map whose area (`metarule3(111)`) is the area, and
+on the entrance's map when the build has that map. An entrance that is
+not in `city.txt`, is `Off` at the start or has no marker stops the plan,
+as does a map with no exit grid off it.
 
 ### 13.4 `story-index.json`
 
@@ -4157,12 +4196,15 @@ file); `globals` (every `data/vault13.gam` name: index, initial value);
 indices of `MF_QUEST_<Q>_*`, and `stages`, the quest record's stages
 decoded from the MIR as the transpiler reads them; a stage's done bit is
 its position in that list, 31 to a global); `references` (every placed
-reference of `map-placements.json`: map, elevation, hex, object id, kind,
-hidden, presence copy); `items` (`map-sim.json`'s item PIDs); `exits`
+reference of `map-placements.json`: map, elevation, hex, object id, PID,
+kind, hidden, presence copy); `items` (`map-sim.json`'s item PIDs); `exits`
 (every exit grid of the written maps, read back with the engine's map
 parser: map, elevation, hex, destination map, stem, hex, elevation; -1 is
 the town map, 0 and -2 the world map); `town_entrances` (the hub area of
-`data/city.txt`: slot, label, map, elevation, hex); `readers` (every
+`data/city.txt`: slot, label, map, elevation, hex); `areas` (every area of
+`data/city.txt`: number, `area_name`, `start_known`, entrances with slot,
+on, label, map stem, elevation, hex and whether it has a town map marker;
+`marker` and `editor_id` from `world-areas.json` when the build has one); `readers` (every
 `data/readers/*.toml`: kind, entries with label and whether conditional);
 `first_load_ids` (per map, the engine's ids of its objects when it is the
 first map loaded after the new game: `story::index::engine_ids`); `notes`.
@@ -4186,7 +4228,8 @@ their manifests' FNV-1a), the enhanced settings (fixed 640 by 480 view), the
 new game's keys (Space, Space, N, Right per premade, T, Space, 100 ticks
 apart, then 300), then each step's records: the autoplay agent's logged
 actions (`kind: bot`: `walk`, `interact`, `dialogue`, `reader_entry`,
-`close_screen`, `town_entrance`), debug commands (`teleport_object` of the
+`close_screen`, `town_entrance`, `travel_to`), pointer records (the town
+map's Town/World button), debug commands (`teleport_object` of the
 player, object 1; `teleport_map`; `spawn_item`; `set_global_var`), keys, and
 F8 at each checkpoint and skill setting. One replay: `--replay-inputs
 input.jsonl --replay-frame final.ppm --game --game-profile fallout2
@@ -4209,9 +4252,19 @@ the engine prints on stderr (target `vault_debug`, prefixed
 `map <n> <map> <elevation> <hex>` (`cur_map_index`, the player's
 `elevation` and `tile_num`), `g <n> <index> <value>` (`global_var`) per
 global an assertion names, `p <n> <pid> <count>`
-(`obj_is_carrying_obj_pid`) per item, `s <n> <skill> <value>`, `probe <n>
-end`. The key reaches the hook whatever screen is open (a reader, a
-dialogue). `story::evidence::read` takes those lines, every `debug command
+(`obj_is_carrying_obj_pid`) per item, `s <n> <skill> <value>`, `a <n>
+<area> <0|1>` (`metarule(17, area)`) per area an assertion or travel
+names, `w <n> <area>` (`metarule3(111)`, the current map's area) once a
+travel is in the scenario, `o <n> <id> <found> <pid> <flags> <elevation>
+<hex>` per object id the press looks up, `probe <n> end`. An object is
+looked up with sfall's words (`list_begin(9)`, `list_next`, `list_end`,
+and `get_object_data` at 0x00, 0x64, 0x24, 0x28, 0x04: the engine's own
+object record, so the flags are what `set_obj_visibility` left); the world
+holds the current map's objects only. A probe with objects to look up is
+assembled with the range those words stand in and loads only in the
+engine's sfall mode, which every run has (`--sfall`); one without is as
+before. The key reaches the hook whatever screen is open (a reader, a
+dialogue, the town map, the world map). `story::evidence::read` takes those lines, every `debug command
 applied`/`refused` in order (the n-th is the n-th debug record), `world
 diagnostic` lines, `interactive map preview loaded` (the session's first
 map only), lines saying something was refused, error lines and the end
@@ -4233,5 +4286,18 @@ failure).
 - map object ids are not stable: an id taken by an object of the world
   (the player is 1, its starting inventory, what it carries) is
   renumbered when the map loads;
-- no saved game from a replay (saves stay in memory).
+- no saved game from a replay (saves stay in memory);
+- no way for a script to tell the town map from the world map (both set
+  `get_game_mode`'s world map bit): `travel_area` cannot show by itself
+  that its Town/World click reached the world map (a run that stops there
+  shows it in `final.png`; it did on the Megaton hub);
+- no debug command or key opens the world map, and no agent action
+  presses a screen's button: the town map's Town/World button is clicked
+  with pointer records;
+- a journey on the world map can meet a random encounter, which takes the
+  party to an encounter map (the travel then fails: not in the area); an
+  agent action's refusal (an area not known, a screen not open) leaves no
+  line, so the travel's probes judge it;
+- the autoplay agent's `interact` does not refuse a hidden object (a
+  player's click cannot reach one), hence `assert_visible`.
 

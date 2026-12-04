@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use emit::probe::{ProbeLine, parse_line};
+use emit::probe::{FLAG_HIDDEN, ProbeLine, parse_line};
 use serde::Serialize;
 
 use super::plan::{Check, RunPlan};
@@ -24,10 +24,27 @@ pub struct ProbeRead {
     pub skills: BTreeMap<u32, i32>,
     /// Skill, before, after.
     pub sets: Vec<(u32, i32, i32)>,
+    /// Area number to its known state (0 or 1).
+    pub areas: BTreeMap<u32, i32>,
+    /// The current map's area.
+    pub area: Option<i32>,
+    /// Map object id to what the press found.
+    pub objects: BTreeMap<u32, ObjectRead>,
     /// Its `end` line was read.
     pub complete: bool,
     /// The stderr line its `begin` stood on (from 0).
     pub line: usize,
+}
+
+/// A placed object as a probe found it (`found` false: no placed object
+/// of the world holds the id).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ObjectRead {
+    pub found: bool,
+    pub pid: i32,
+    pub flags: i32,
+    pub elevation: i32,
+    pub hex: i32,
 }
 
 /// Everything read from one engine run.
@@ -119,13 +136,8 @@ pub fn read(stderr: &str, exit_code: Option<i32>, timed_out: bool) -> Evidence {
                     current = None;
                 }
                 Some(other) => {
-                    let press = match &other {
-                        ProbeLine::Set { press, .. }
-                        | ProbeLine::Map { press, .. }
-                        | ProbeLine::Global { press, .. }
-                        | ProbeLine::Item { press, .. }
-                        | ProbeLine::Skill { press, .. } => *press,
-                        _ => continue,
+                    let Some(press) = other.press() else {
+                        continue;
                     };
                     if current != Some(press) {
                         continue;
@@ -154,6 +166,30 @@ pub fn read(stderr: &str, exit_code: Option<i32>, timed_out: bool) -> Evidence {
                         }
                         ProbeLine::Skill { skill, value, .. } => {
                             p.skills.insert(skill, value);
+                        }
+                        ProbeLine::Area { area, known, .. } => {
+                            p.areas.insert(area, known);
+                        }
+                        ProbeLine::CurrentArea { area, .. } => p.area = Some(area),
+                        ProbeLine::Object {
+                            id,
+                            found,
+                            pid,
+                            flags,
+                            elevation,
+                            hex,
+                            ..
+                        } => {
+                            p.objects.insert(
+                                id,
+                                ObjectRead {
+                                    found,
+                                    pid,
+                                    flags,
+                                    elevation,
+                                    hex,
+                                },
+                            );
                         }
                         _ => {}
                     }
@@ -239,17 +275,21 @@ pub struct Row {
 pub fn evaluate(plan: &RunPlan, index: &super::index::StoryIndex, evidence: &Evidence) -> Vec<Row> {
     let mut rows = Vec::new();
     for step in &plan.steps {
+        let refused: Vec<String> = step
+            .debug
+            .iter()
+            .filter_map(|k| match evidence.debug.get(*k) {
+                Some((true, text)) => Some(format!("debug command refused: {text}")),
+                None => Some(format!("debug command {k} has no outcome in the log")),
+                Some((false, _)) => None,
+            })
+            .collect();
         let (verdict, detail) = match &step.check {
+            Some(_) if !refused.is_empty() => (
+                Verdict::Fail,
+                format!("{}; {}", step.sent, refused.join("; ")),
+            ),
             None => {
-                let refused: Vec<String> = step
-                    .debug
-                    .iter()
-                    .filter_map(|k| match evidence.debug.get(*k) {
-                        Some((true, text)) => Some(format!("debug command refused: {text}")),
-                        None => Some(format!("debug command {k} has no outcome in the log")),
-                        Some((false, _)) => None,
-                    })
-                    .collect();
                 if !refused.is_empty() {
                     (
                         Verdict::Fail,
@@ -443,6 +483,48 @@ fn check_row(
                 ),
             )
         }
+        Check::AreaKnown { area, name, known } => {
+            let Some(read) = read else { return missing() };
+            let Some(&got) = read.areas.get(area) else {
+                return missing();
+            };
+            let is = got != 0;
+            (
+                if is == *known {
+                    Verdict::Pass
+                } else {
+                    Verdict::Fail
+                },
+                format!(
+                    "area {area} \"{name}\" is {} on the world map (metarule 17 = {got}), wanted \
+                     {}",
+                    if is { "known" } else { "not known" },
+                    if *known { "known" } else { "not known" }
+                ),
+            )
+        }
+        Check::Travel {
+            area,
+            name,
+            entrance,
+            before,
+            after,
+        } => travel_row(
+            *area,
+            name,
+            entrance.as_ref(),
+            *before,
+            *after,
+            index,
+            evidence,
+        ),
+        Check::Visible { target, candidates } => {
+            let Some(read) = read else { return missing() };
+            let Some((map, elevation, hex)) = read.map else {
+                return missing();
+            };
+            visible_row(target, candidates, (map, elevation, hex), read, index)
+        }
         Check::Inventory { item, pid, count } => {
             let Some(read) = read else { return missing() };
             let Some(&got) = read.items.get(pid) else {
@@ -458,6 +540,173 @@ fn check_row(
             )
         }
     }
+}
+
+/// `assert_visible`: the target's entries on the player's map (by the
+/// probe's map number), each looked up by its id. Visible: found with its
+/// PID, on the player's elevation, the hidden flag clear.
+fn visible_row(
+    target: &str,
+    candidates: &[super::plan::Candidate],
+    (map, elevation, hex): (i32, i32, i32),
+    read: &ProbeRead,
+    index: &super::index::StoryIndex,
+) -> (Verdict, String) {
+    let map_name = index
+        .map_stem(map)
+        .map_or_else(|| format!("map {map}"), |s| format!("`{s}` (map {map})"));
+    let here: Vec<&super::plan::Candidate> = candidates
+        .iter()
+        .filter(|c| i64::from(c.map_number) == i64::from(map))
+        .collect();
+    if here.is_empty() {
+        let elsewhere: BTreeMap<&str, usize> =
+            candidates.iter().fold(BTreeMap::new(), |mut m, c| {
+                *m.entry(c.map.as_str()).or_default() += 1;
+                m
+            });
+        return (
+            Verdict::Fail,
+            format!(
+                "`{target}` has no placed entry on the player's map {map_name}: its entries are on {}",
+                elsewhere
+                    .iter()
+                    .map(|(m, n)| format!("`{m}` ({n})"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+    }
+    let mut visible = false;
+    let mut words = Vec::new();
+    for c in &here {
+        let what = if c.presence {
+            format!("presence copy `{}`", c.reference)
+        } else {
+            format!("`{}`", c.reference)
+        };
+        let id = match &c.id {
+            Ok(id) => *id,
+            Err(why) => {
+                words.push(format!("{what}: {why}"));
+                continue;
+            }
+        };
+        let Some(o) = read.objects.get(&id) else {
+            words.push(format!("{what} (object {id}): no probe output"));
+            continue;
+        };
+        if !o.found {
+            words.push(format!(
+                "{what} (object {id}): no placed object of the world holds the id (removed, \
+                 picked up or renumbered)"
+            ));
+            continue;
+        }
+        if c.pid.is_some_and(|p| i64::from(p) != i64::from(o.pid)) {
+            words.push(format!(
+                "{what} (object {id}): the object holding the id has PID {:#x}, not {:#x}: \
+                 another object",
+                o.pid,
+                c.pid.unwrap_or(0)
+            ));
+            continue;
+        }
+        let hidden = o.flags & FLAG_HIDDEN != 0;
+        let level = o.elevation == elevation;
+        let state = match (hidden, level) {
+            (false, true) => {
+                visible = true;
+                "shown"
+            }
+            (true, _) => "HIDDEN (its hidden flag is set: neither drawn nor clickable)",
+            (false, false) => "shown, but on another elevation than the player",
+        };
+        words.push(format!(
+            "{what} (object {id}) at hex {} elevation {}: {state}",
+            o.hex, o.elevation
+        ));
+    }
+    (
+        if visible {
+            Verdict::Pass
+        } else {
+            Verdict::Fail
+        },
+        format!(
+            "player on {map_name} elevation {elevation} hex {hex}; {}",
+            words.join("; ")
+        ),
+    )
+}
+
+/// `travel_area`: the area known before (the world map refuses an unknown
+/// one), then the player on a map of the area (its entrance's map when the
+/// build has it).
+fn travel_row(
+    area: u32,
+    name: &str,
+    entrance: Option<&super::plan::TravelEntrance>,
+    before: u32,
+    after: u32,
+    index: &super::index::StoryIndex,
+    evidence: &Evidence,
+) -> (Verdict, String) {
+    let complete = |press: u32| evidence.probes.get(&press).filter(|p| p.complete);
+    let (Some(first), Some(last)) = (complete(before), complete(after)) else {
+        return (
+            Verdict::Fail,
+            format!(
+                "no probe output for probes {before} and {after}: the engine did not run the \
+                 probe there (the replay ended early)"
+            ),
+        );
+    };
+    let known = first.areas.get(&area).copied().unwrap_or(0) != 0;
+    if !known {
+        return (
+            Verdict::Fail,
+            format!(
+                "area {area} \"{name}\" is not known on the world map before the travel (what \
+                 mark_area_known sets): the world map shows no button for it and refuses the \
+                 travel"
+            ),
+        );
+    }
+    let (Some((map, elevation, hex)), Some(now)) = (last.map, last.area) else {
+        return (
+            Verdict::Fail,
+            format!("probe {after} has no map or area line"),
+        );
+    };
+    let map_name = index
+        .map_stem(map)
+        .map_or_else(|| format!("map {map}"), |s| format!("`{s}` (map {map})"));
+    let mut ok = i64::from(now) == i64::from(area);
+    let mut detail = format!(
+        "area {area} \"{name}\" known; after the travel on {map_name} elevation {elevation} hex \
+         {hex}, whose area is {now}"
+    );
+    if let Some(super::plan::TravelEntrance {
+        slot,
+        label,
+        map: Some((stem, number)),
+    }) = entrance
+    {
+        let there = i64::from(map) == i64::from(*number);
+        ok &= there;
+        detail.push_str(&format!(
+            "; entrance {slot} \"{label}\" leads to `{stem}` (map {number}){}",
+            if there { "" } else { ": not there" }
+        ));
+    }
+    if !ok && i64::from(now) != i64::from(area) {
+        detail.push_str(
+            "; not in the area (the journey did not end there in the wait, an encounter took \
+             the party, or the world map was not reached)",
+        );
+    }
+    (if ok { Verdict::Pass } else { Verdict::Fail }, detail)
 }
 
 /// The checklist as a fixed-width table.
@@ -537,7 +786,7 @@ mod tests {
     }
 
     use super::super::index::{IndexMap, StoryIndex};
-    use super::super::plan::StepPlan;
+    use super::super::plan::{Candidate, StepPlan};
     use super::super::scenario::Compare;
 
     fn step(n: usize, check: Option<Check>) -> StepPlan {
@@ -566,8 +815,17 @@ mod tests {
     }
 
     /// Probe 1: on map 150 hex 20100, GVAR 700 = 30, GVAR 701 = 0b1010,
-    /// two of PID 41; one refusal after the probe.
+    /// two of PID 41, areas 48 and 49 known and 0 not, the map's area 49, object 7
+    /// shown, 8 hidden, 10 shown on elevation 1, 9 absent; probe 2 on map
+    /// 151 in area 49; one refusal after the probes.
     fn evidence() -> Evidence {
+        let object = |found, pid, flags, elevation| ObjectRead {
+            found,
+            pid,
+            flags,
+            elevation,
+            hex: 20_104,
+        };
         let mut probes = BTreeMap::new();
         probes.insert(
             1,
@@ -577,8 +835,29 @@ mod tests {
                 items: [(41, 2)].into_iter().collect(),
                 skills: BTreeMap::new(),
                 sets: vec![(12, 20, 60)],
+                areas: [(0, 0), (48, 1), (49, 1)].into_iter().collect(),
+                area: Some(49),
+                objects: [
+                    (7, object(true, 0x0100_0001, 0, 0)),
+                    (8, object(true, 0x0100_0001, FLAG_HIDDEN | 0x10, 0)),
+                    (9, object(false, 0, 0, -1)),
+                    (10, object(true, 0x0100_0001, 0, 1)),
+                ]
+                .into_iter()
+                .collect(),
                 complete: true,
                 line: 10,
+            },
+        );
+        probes.insert(
+            2,
+            ProbeRead {
+                map: Some((151, 0, 18000)),
+                area: Some(49),
+                areas: [(0, 0), (49, 1)].into_iter().collect(),
+                complete: true,
+                line: 12,
+                ..ProbeRead::default()
             },
         );
         Evidence {
@@ -592,11 +871,18 @@ mod tests {
 
     fn index() -> StoryIndex {
         StoryIndex {
-            maps: vec![IndexMap {
-                stem: "town".to_owned(),
-                number: 150,
-                file: "maps/town.map".to_owned(),
-            }],
+            maps: vec![
+                IndexMap {
+                    stem: "town".to_owned(),
+                    number: 150,
+                    file: "maps/town.map".to_owned(),
+                },
+                IndexMap {
+                    stem: "bar".to_owned(),
+                    number: 151,
+                    file: "maps/bar.map".to_owned(),
+                },
+            ],
             ..StoryIndex::default()
         }
     }
@@ -691,6 +977,117 @@ mod tests {
         short.finished = false;
         let rows = evaluate(&plan(Vec::new()), &index(), &short);
         assert_eq!(rows[0].verdict, Verdict::Fail);
+    }
+
+    fn candidate(reference: &str, map: &str, number: u32, id: u32) -> Candidate {
+        Candidate {
+            reference: reference.to_owned(),
+            map: map.to_owned(),
+            map_number: number,
+            id: Ok(id),
+            pid: Some(0x0100_0001),
+            hex: 20_104,
+            elevation: 0,
+            presence: reference.contains('@'),
+        }
+    }
+
+    #[test]
+    fn visibility_area_and_travel_checks_read_their_probes() {
+        let e = evidence();
+        let visible = |candidates: Vec<Candidate>| Check::Visible {
+            target: "a.esm:000001".to_owned(),
+            candidates,
+        };
+        let known = |area, known| Check::AreaKnown {
+            area,
+            name: "A".to_owned(),
+            known,
+        };
+        let travel = |area, entrance: Option<u32>, before, after| Check::Travel {
+            area,
+            name: "A".to_owned(),
+            entrance: entrance.map(|n| super::super::plan::TravelEntrance {
+                slot: 0,
+                label: "Gate".to_owned(),
+                map: Some(("bar".to_owned(), n)),
+            }),
+            before,
+            after,
+        };
+        let pass = vec![
+            // The shown original on the player's map.
+            visible(vec![candidate("a.esm:000001", "town", 150, 7)]),
+            // A hidden copy beside a shown one: the shown one counts.
+            visible(vec![
+                candidate("a.esm:000001", "town", 150, 8),
+                candidate("a.esm:000001@town", "town", 150, 7),
+                candidate("a.esm:000001@bar", "bar", 151, 9),
+            ]),
+            known(49, true),
+            known(0, false),
+            travel(49, Some(151), 1, 2),
+            travel(49, None, 1, 2),
+        ];
+        let got = verdicts(pass, &e);
+        assert!(
+            got[..got.len() - 1].iter().all(|v| *v == Verdict::Pass),
+            "{got:?}"
+        );
+        let fail = vec![
+            // Hidden: the presence copy written hidden that never shows.
+            visible(vec![candidate("a.esm:000001@town", "town", 150, 8)]),
+            // On another elevation than the player.
+            visible(vec![candidate("a.esm:000001", "town", 150, 10)]),
+            // Not in the world any more.
+            visible(vec![candidate("a.esm:000001", "town", 150, 9)]),
+            // Placed only on another map.
+            visible(vec![candidate("a.esm:000001", "bar", 151, 7)]),
+            // The id holds an object of another PID.
+            visible(vec![Candidate {
+                pid: Some(0x0500_0009),
+                ..candidate("a.esm:000001", "town", 150, 7)
+            }]),
+            known(49, false),
+            known(0, true),
+            // Not known before: the world map refuses it.
+            travel(0, None, 1, 2),
+            // Known, but the player is not on the entrance's map.
+            travel(49, Some(150), 1, 2),
+            // Known, but the map after is not in the area.
+            travel(48, None, 1, 2),
+        ];
+        let rows = {
+            let steps = fail
+                .into_iter()
+                .enumerate()
+                .map(|(k, c)| step(k + 1, Some(c)))
+                .collect();
+            evaluate(&plan(steps), &index(), &e)
+        };
+        for row in &rows[..rows.len() - 1] {
+            assert_eq!(row.verdict, Verdict::Fail, "{row:?}");
+        }
+        assert!(rows[0].detail.contains("HIDDEN"), "{}", rows[0].detail);
+        assert!(
+            rows[3].detail.contains("no placed entry"),
+            "{}",
+            rows[3].detail
+        );
+        assert!(rows[7].detail.contains("not known"), "{}", rows[7].detail);
+        assert!(
+            rows[9].detail.contains("not in the area"),
+            "{}",
+            rows[9].detail
+        );
+        // A travel whose exit teleport was refused fails on that.
+        let mut refused = evidence();
+        refused.debug = vec![(true, "teleport: no hex".to_owned())];
+        let mut s = step(1, Some(travel(49, None, 1, 2)));
+        s.debug = vec![0];
+        let rows = evaluate(&plan(vec![s]), &index(), &refused);
+        assert_eq!(rows[0].verdict, Verdict::Fail);
+        assert!(rows[0].detail.contains("refused"));
     }
 
     #[test]

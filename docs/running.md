@@ -772,6 +772,24 @@ pinned engine: message-window text, the outcome of an agent action, debug
 transitions to map numbers of 65 and above (use `exit` or `town_entrance`),
 stable object ids (the runner predicts them) (contracts 13.7).
 
+Three steps check what a player meets rather than what a script reaches.
+`assert_visible` passes only when the target (an original or a presence
+copy of it) is on the player's map and elevation with its hidden flag
+clear, which the probe reads from the engine's object record (sfall's
+object words; every run uses `--sfall`): the agent can talk to a hidden
+copy, a player cannot click it. `assert_area_known` reads whether a world
+map area is known (`ShowMap`, `mark_area_known`). `travel_area` leaves the
+map by an exit grid to the world map or the town map (clicking its
+Town/World button), orders the world map's travel to the area, enters it
+and takes the town map entrance, and passes when the player then stands
+in the area (on the entrance's map). Areas are numbers or names of the
+layer's `data/city.txt`, and with a whole-world build's `world-areas.json`
+marker editor ids and form keys. On the Megaton hub,
+`scripts/story/fo3_megaton_world_map.json` travels to an interior's
+entrance and back in 1.7 s; in Rivet City, the `assert_visible` step of
+`fo3_rivet_science_and_bannon.json` fails while the character's presence
+copy in the lab stays hidden.
+
 ## Building
 
 ```

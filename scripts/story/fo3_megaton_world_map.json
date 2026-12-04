@@ -1,0 +1,19 @@
+{
+  "name": "fo3_megaton_world_map",
+  "description": "Megaton hub: the town's area (49) is known on the world map and a Fallout 2 area (0) is not; Lucas Simms (LucasSimmsRef) stands shown in the plaza. Leave the plaza by its exit grid to the town map, take the Town/World button to the world map, travel to area 49 and enter it through the town map's entrance 9 (Moriarty's Saloon), where Gob (GobRef) is shown; then the same way back to the plaza through entrance 0.",
+  "game": "fo3",
+  "start_map": "megaton",
+  "premade": 1,
+  "steps": [
+    {"do": "assert_map", "name": "the new game starts in the plaza", "map": "megaton"},
+    {"do": "assert_area_known", "name": "area 49 is known on the world map", "area": 49, "known": true},
+    {"do": "assert_area_known", "name": "area 0 is not known", "area": 0, "known": false},
+    {"do": "assert_visible", "name": "Lucas Simms is shown in the plaza", "target": "fallout3.esm:003b46"},
+    {"do": "travel_area", "name": "world map travel to area 49, entrance 9", "area": 49, "entrance": 9, "wait": 60},
+    {"do": "assert_map", "name": "in Moriarty's Saloon", "map": "moriarty"},
+    {"do": "assert_visible", "name": "Gob is shown in the saloon", "target": "fallout3.esm:003b3d"},
+    {"do": "travel_area", "name": "back to the plaza through entrance 0", "area": 49, "entrance": 0, "wait": 60},
+    {"do": "assert_map", "name": "back in the plaza", "map": "megaton"},
+    {"do": "assert_zero_refusals", "name": "no refusal through the travels"}
+  ]
+}
