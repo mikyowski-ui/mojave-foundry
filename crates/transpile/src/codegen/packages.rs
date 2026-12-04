@@ -381,7 +381,11 @@ impl Gen<'_, '_> {
                 p.place(&skip);
             }
             Runner::Sandbox => {
-                // Every 100 to 300 ticks (L_PHASE), one of the candidates.
+                // Every 100 to 300 ticks (L_PHASE), one of the candidates;
+                // when the slot starts (L_PHASE 0) it first stands that
+                // long, and it starts no walk while the player is near
+                // (`HOLD_HEXES`): the engine's talk walks to where a
+                // person stands when clicked and does not follow it.
                 let skip = p.label();
                 p.branch_false(&skip, |p| {
                     p.host(hw::GAME_TIME);
@@ -394,6 +398,12 @@ impl Gen<'_, '_> {
                     p.host(hw::ANIM_BUSY);
                     p.unary("not");
                 });
+                let first = p.temp();
+                p.push_i(locals::PHASE as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(0);
+                p.binary("eq");
+                p.store_local(first);
                 p.push_i(locals::PHASE as i32);
                 p.host(hw::GAME_TIME);
                 p.push_i(100);
@@ -401,6 +411,11 @@ impl Gen<'_, '_> {
                 p.host(hw::RANDOM);
                 p.binary("add");
                 p.host(hw::SET_LOCAL_VAR);
+                p.branch_false(&skip, |p| {
+                    p.fetch_local(first);
+                    p.unary("not");
+                });
+                Self::unless_player_away(p, &skip);
                 let goal = p.temp();
                 if place.candidates.is_empty() {
                     self.anchor_hex(p, &place.anchor);
@@ -441,6 +456,28 @@ impl Gen<'_, '_> {
             }
             Runner::Follow | Runner::Wait | Runner::None => {}
         }
+    }
+
+    /// Jumps to `label` while the player stands within [`HOLD_HEXES`] of
+    /// the actor on its elevation.
+    fn unless_player_away(p: &mut Proc, label: &str) {
+        let away = p.label();
+        p.branch_false(&away, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::ELEVATION);
+            p.host(hw::DUDE_OBJ);
+            p.host(hw::ELEVATION);
+            p.binary("eq");
+        });
+        p.branch_false(&away, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::DUDE_OBJ);
+            p.host(hw::TILE_DISTANCE_OBJS);
+            p.push_i(HOLD_HEXES);
+            p.binary("le");
+        });
+        p.jump(label);
+        p.place(&away);
     }
 
     /// `L_FLAGS` with `mask` set (`on`) or cleared.
@@ -1042,6 +1079,12 @@ impl Gen<'_, '_> {
 
 /// The selection procedure of an actor with presence copies.
 const PICK: &str = "pk_pick";
+
+/// A sandboxing actor starts no walk while the player stands this many
+/// hexes from it or nearer, on its elevation (spec 7.3): one beyond the
+/// engine's talk distance (a talk from 9 hexes or more first walks to
+/// where the person stood when clicked, and fails when it has moved on).
+pub const HOLD_HEXES: i32 = 10;
 
 /// The walks toward its door after which a leaving instance hides where it
 /// stands (a door it cannot reach).

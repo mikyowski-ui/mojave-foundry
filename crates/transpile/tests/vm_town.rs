@@ -495,6 +495,23 @@ fn the_raider_attacks_on_sight_and_the_mayor_walks_her_package() {
     world.self_obj = object_of(forms::R_MAYOR);
     world.game_time = 9 * 36_000;
     let mut mayor = load(plan, &mut world);
+    // Her sandbox starts: she stands first.
+    world.randoms.extend([200, 1]);
+    mayor.call(&mut world, "critter_p_proc");
+    assert!(
+        !world.transcript.iter().any(|e| matches!(e, Event::Move(_))),
+        "{:?}",
+        world.transcript
+    );
+    // Then, the player near her (the test host's 5 hexes): she holds
+    // still for a talk.
+    world.game_time += 300;
+    world.randoms.extend([200, 1]);
+    mayor.call(&mut world, "critter_p_proc");
+    assert!(!world.transcript.iter().any(|e| matches!(e, Event::Move(_))));
+    // The player away: she walks to one of her candidates.
+    world.objs_distance = Some(20);
+    world.game_time += 300;
     world.randoms.extend([200, 1]);
     mayor.call(&mut world, "critter_p_proc");
     assert!(

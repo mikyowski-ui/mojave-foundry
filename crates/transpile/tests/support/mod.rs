@@ -89,6 +89,8 @@ pub struct World {
     pub skills: [i32; 18],
     pub stats: BTreeMap<i32, i32>,
     pub can_see: bool,
+    /// What `tile_distance_objs` gives; `None`: 5.
+    pub objs_distance: Option<i32>,
     pub timers: Vec<(u32, i32, i32)>,
     /// Team numbers set with `critter_add_trait(obj, 1, 6, team)`, by
     /// object.
@@ -317,7 +319,7 @@ impl VmHost for World {
             "anim_busy" => int(vm, 0)?,
             "combat_is_initialized" => int(vm, 0)?,
             "obj_can_see_obj" => int(vm, i32::from(self.can_see))?,
-            "tile_distance_objs" => int(vm, 5)?,
+            "tile_distance_objs" => int(vm, self.objs_distance.unwrap_or(5))?,
             "tile_distance" => {
                 let d =
                     vault_formats::geometry::HexGrid::lattice_distance(call.int(1), call.int(0))

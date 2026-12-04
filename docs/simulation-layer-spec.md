@@ -1126,7 +1126,7 @@ At most every 300 ticks, and at once when `L_EVP` is set
 | Runner | Source types (slice count) | Behaviour |
 |---|---|---|
 | Travel | Travel 61, Eat 33, Sleep 36, UseItemAt 1, Find, Patrol 7 (linked chain), Ambush | walk to the location hex; then stand; Patrol cycles the linked references' hexes |
-| Sandbox | Sandbox 83, Wander 12 | every 100 to 300 ticks, walk to a random hex from the location's candidate list; otherwise stand, turning now and then |
+| Sandbox | Sandbox 83, Wander 12 | every 100 to 300 ticks, walk to a random hex from the location's candidate list; otherwise stand, turning now and then. *(2026-12-04)* When the package starts it first stands that long, and it starts no walk while the player is within 10 hexes on its elevation (the engine's talk walks to where a person stood when clicked and fails when the person has moved on 9 hexes or more) |
 | Follow | Follow 4, Escort 1, Accompany 2 | keep within 2 hexes of the target: walk when 3 to 7 away, run when further |
 | Guard | Guard 3 | stand at the location facing the stored orientation; turn toward the player while within 5 hexes |
 | Wait | Dialogue 22, and any type with no usable location | stand where it is, facing its target if any |
