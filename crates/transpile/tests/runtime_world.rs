@@ -1,0 +1,235 @@
+//! Spawns, non-HP actor values, map markers, barter and object state
+//! (contracts 11.11): `PlaceAtMe` and `PlaceLeveledActorAtMe` through
+//! `create_object_sid`; `SetActorValue`, `ModActorValue` of SPECIAL stats,
+//! skills, Health and the script variables, read back by `GetActorValue`;
+//! `ShowMap` and `GetMapMarkerVisible`; `ShowBarterMenu` in and out of
+//! dialogue; `GetOpenState` and `GetLevel`. Synthetic data, run in the VM.
+
+mod rt_support;
+
+use rt_support::{DUDE, build, build_with, f, key, object, pid};
+use transpile::ir::{SimId, SimKind};
+use transpile::runtime_state as rt;
+use transpile::source::{SourceInfo, SourceResponse, SourceTopic};
+
+#[test]
+fn place_at_me_spawns_items_actors_and_leveled_lists() {
+    let built = build(
+        "if RtResult == 0\n\
+         set RtResult to 1\n\
+         PlaceAtMe RtMisc 2\n\
+         PlaceLeveledActorAtMe RtLeveledGuard\n\
+         PlaceAtMe RtMerchant 1\n\
+         endif\n",
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    let here = (20_100, 0);
+    let merchant_row = built.program("critter", f::MERCHANT).row as i32;
+    let created: Vec<(i32, i32)> = world.created.iter().map(|c| (c.0, c.3)).collect();
+    assert_eq!(
+        created,
+        vec![
+            (pid(f::MISC) as i32, -1),
+            (pid(f::MISC) as i32, -1),
+            // The list's level-1 entry, its count 2, no program.
+            (pid(f::GUARD) as i32, -1),
+            (pid(f::GUARD) as i32, -1),
+            // An actor with a program gets it attached.
+            (pid(f::MERCHANT) as i32, merchant_row),
+        ]
+    );
+    assert!(world.created.iter().all(|c| (c.1, c.2) == here));
+    assert_eq!(
+        built.module.runtime.spawns[&key(f::LEVELED)],
+        vec![(key(f::GUARD), 2)]
+    );
+}
+
+#[test]
+fn actor_values_write_stats_skills_and_state_and_read_back() {
+    let built = build(
+        "if RtResult == 0\n\
+         player.SetActorValue Strength 8\n\
+         player.ModActorValue Perception 2\n\
+         player.SetActorValue Speech 40\n\
+         player.ModActorValue Guns 5\n\
+         SetActorValue Variable01 7\n\
+         SetActorValue Health 50\n\
+         endif\n\
+         set RtResult to player.GetActorValue Strength\n\
+         set RtResult2 to player.GetActorValue Speech\n\
+         set s to GetActorValue Variable01\n",
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.stats[&0], 8, "Strength set to 8");
+    assert_eq!(world.stats[&1], 7, "Perception raised by 2");
+    assert_eq!(world.globals[built.result(1)], 8);
+    // Speech is Fallout 2 skill 14, small guns 0.
+    assert_eq!(world.skills[&14], 40);
+    assert_eq!(world.skills[&0], 15);
+    assert_eq!(world.globals[built.result(2)], 40);
+    let v01 = built.global(&transpile::actor_state::av_global(&key(f::R_MERCHANT), 62));
+    assert_eq!(world.globals[v01], 7);
+    assert!(
+        !world.calls_of("critter_heal").is_empty(),
+        "Health keeps critter_heal"
+    );
+    // A critter's stat: Fallout 2 changes the player's only.
+    let npc = build("SetActorValue Strength 3\n");
+    assert!(
+        npc.fallbacks()
+            .iter()
+            .any(|r| r.contains("stat or skill of a critter"))
+    );
+}
+
+#[test]
+fn show_map_records_visibility_and_marks_a_built_area() {
+    let built = build_with(
+        "ShowMap RtMarkerRef\n\
+         set RtResult to RtMarkerRef.GetMapMarkerVisible\n\
+         set RtResult2 to RtHiddenMarkerRef.GetMapMarkerVisible\n",
+        |_, facts| {
+            facts.marker_areas.insert(key(f::R_MARKER), 7);
+        },
+    );
+    let g = built.global(&rt::marker_global(&key(f::R_MARKER)));
+    let hidden = built.global(&rt::marker_global(&key(f::R_HIDDEN_MARKER)));
+    assert_eq!(
+        built.module.globals_in_allocation_order()[hidden].initial,
+        1
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[g], 1);
+    assert_eq!(world.globals[built.result(1)], 1);
+    assert_eq!(world.globals[built.result(2)], 1);
+    assert_eq!(world.areas, vec![(7, 1)]);
+    // Travel: 2, and never lowered by a later plain `ShowMap`.
+    let travel = build("ShowMap RtMarkerRef 1\nShowMap RtMarkerRef\n");
+    let g = travel.global(&rt::marker_global(&key(f::R_MARKER)));
+    let (mut world, mut merchant) = travel.run_merchant();
+    travel.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[g], 2);
+    assert!(world.areas.is_empty(), "no built area: visibility only");
+}
+
+/// Gives the merchant a greeting INFO whose result script is `script`.
+fn with_dialogue(
+    script: &'static str,
+) -> impl FnOnce(&mut transpile::source::SimSource, &mut transpile::lowered::LowerFacts) {
+    move |source, _| {
+        // The INFO's quest runs from the start.
+        if let Some(q) = source.quests.get_mut(&key(f::QUEST)) {
+            q.flags = 1;
+        }
+        let topic = key(0x870);
+        source.names.push(transpile::source::SourceName {
+            form: topic.clone(),
+            sig: "DIAL".to_owned(),
+            editor_id: "GREETING".to_owned(),
+        });
+        source.names.sort();
+        source.topics.insert(
+            topic.clone(),
+            SourceTopic {
+                editor_id: Some("GREETING".to_owned()),
+                name: Some("Greeting".to_owned()),
+                topic_type: 0,
+                flags: 0,
+                priority: 50.0,
+            },
+        );
+        source.infos.insert(
+            key(0x871),
+            SourceInfo {
+                topic,
+                quest: Some(key(f::QUEST)),
+                order: (0, 0),
+                info_type: 0,
+                flags: 0,
+                speaker: Some(key(f::MERCHANT)),
+                prompt: None,
+                responses: vec![SourceResponse {
+                    number: 1,
+                    emotion_type: 0,
+                    emotion_value: 0,
+                    text: "Hello.".to_owned(),
+                }],
+                conditions: Vec::new(),
+                choices: Vec::new(),
+                link_from: Vec::new(),
+                add_topics: Vec::new(),
+                begin: (!script.is_empty()).then(|| transpile::source::SourceBody {
+                    source: script.to_owned(),
+                    vars: Vec::new(),
+                    references: Vec::new(),
+                }),
+                end: None,
+                challenge: None,
+                label: None,
+                knam: None,
+                knam_sig: None,
+            },
+        );
+    }
+}
+
+#[test]
+fn show_barter_menu_outside_dialogue_opens_at_the_next_talk() {
+    let built = build_with("RtMerchantRef.ShowBarterMenu\n", with_dialogue(""));
+    let g = built.global(&rt::barter_global(&key(f::MERCHANT)));
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[g], 1, "deferred");
+    assert_eq!(world.barters, 0);
+    assert!(merchant.has("talk_p_proc"));
+    world.self_obj = object(f::R_MERCHANT);
+    merchant.call(&mut world, "talk_p_proc");
+    assert_eq!(world.barters, 1, "opened by the talk");
+    assert_eq!(world.globals[g], 0, "consumed");
+}
+
+#[test]
+fn show_barter_menu_inside_dialogue_opens_at_once() {
+    let built = build_with("set RtResult to 0\n", with_dialogue("ShowBarterMenu\n"));
+    assert!(!built.has_global(&rt::barter_global(&key(f::MERCHANT))));
+    let plan = built.program("critter", f::MERCHANT);
+    assert!(built.asm(plan).contains("gdialog_barter"));
+}
+
+#[test]
+fn open_state_and_level_read_engine_state() {
+    let built = build(
+        "set RtResult to GetOpenState\n\
+         set RtResult2 to player.GetLevel\n",
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    world.level = 7;
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 3, "closed");
+    assert_eq!(world.globals[built.result(2)], 7);
+    world.objects.get_mut(&object(f::R_MERCHANT)).unwrap().open = true;
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 1, "open");
+    let _ = (DUDE, SimId::of(SimKind::Global, &key(f::RESULT)));
+}
+
+#[test]
+fn the_runtime_words_are_the_engines() {
+    use vault_vm::WordSet;
+    use vault_vm::extensions::{self, PushKind};
+    for word in transpile::codegen::runtime::words::ALL {
+        let number = emit::int::Words::FALLOUT2
+            .word_named(word.name)
+            .unwrap_or_else(|| panic!("{} does not assemble under Fallout 2", word.name));
+        let spec = extensions::opcode_in(&WordSet::FALLOUT2, number)
+            .unwrap_or_else(|| panic!("{} has no Fallout 2 row", word.name));
+        assert!(spec.registered && !spec.variable, "{}", word.name);
+        assert_eq!(spec.name, word.name);
+        assert_eq!(spec.operands.len(), usize::from(word.args), "{}", word.name);
+        assert_eq!(spec.push != PushKind::None, word.push, "{}", word.name);
+    }
+}

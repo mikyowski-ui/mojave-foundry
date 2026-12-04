@@ -176,7 +176,7 @@ fn plugin() -> Vec<u8> {
     info.conditions = vec![
         Condition::float(58, Comparison::Equal, 10.0).with_params(QUEST_A, 0),
         // A condition function index with no row in the table.
-        Condition::float(575, Comparison::Equal, 1.0).with_params(QUEST_B, 0),
+        Condition::float(999, Comparison::Equal, 1.0).with_params(QUEST_B, 0),
     ];
     info.result_begin = body("AddTopic AsTopic", &[TOPIC]);
     p.topic(Topic::new(TOPIC, "AsTopic", "Topic", QUEST_A), vec![info]);
@@ -343,7 +343,7 @@ fn the_audit_reads_quests_references_and_classes() {
         ["supported_given_facts"]
     );
     assert_eq!(classes(a, "condition", "GetStage"), ["supported"]);
-    assert_eq!(classes(a, "condition", "(index 575)"), ["unknown"]);
+    assert_eq!(classes(a, "condition", "(index 999)"), ["unknown"]);
     assert_eq!(classes(a, "script", "AddTopic"), ["supported"]);
 
     // Whole-game usage counts the terminal's SetStage as well.

@@ -87,8 +87,8 @@ pub static TABLE: &[CondFunction] = &[
     row(84, "GetDeadCount", Runtime),
     fallback(117, "(index 117)", 0.0, true),
     fallback(255, "GetOffersServicesNow", 1.0, false),
-    fallback(449, "HasPerk", 0.0, true),
-    fallback(492, "GetMapMarkerVisible", 0.0, true),
+    row(449, "HasPerk", Runtime),
+    row(492, "GetMapMarkerVisible", Runtime),
     row(56, "GetQuestRunning", Runtime),
     row(289, "IsInCombat", Runtime),
     row(46, "GetDead", Runtime),
@@ -116,6 +116,28 @@ pub static TABLE: &[CondFunction] = &[
     // Threshold reads (spec 4.7).
     row(277, "GetBaseActorValue", ActorValue),
     row(495, "GetPermanentActorValue", ActorValue),
+    // Runtime state (contracts 11.11): each index checked against the
+    // games' own compiled scripts (the opcode `0x1000 + index` beside the
+    // name in the source) or, where no script calls it, against what its
+    // conditions compare and the record types of their parameters.
+    row(420, "GetObjectiveCompleted", Runtime),
+    row(421, "GetObjectiveDisplayed", Runtime),
+    row(546, "GetQuestCompleted", Runtime),
+    row(573, "GetReputation", Runtime),
+    row(574, "GetReputationPct", Runtime),
+    row(575, "GetReputationThreshold", Runtime),
+    row(73, "GetFactionRank", Runtime),
+    row(80, "GetLevel", Runtime),
+    row(157, "GetOpenState", Runtime),
+    row(230, "GetInCellParam", Runtime),
+    // Named, with a fixed value: Fallout 2 keeps nothing they read.
+    fallback(612, "PlayerInRegion", 0.0, true),
+    fallback(365, "IsChild", 0.0, false),
+    fallback(471, "GetDestructionStage", 0.0, false),
+    fallback(610, "GetCasinoWinningStage", 0.0, true),
+    fallback(288, "GetFriendHit", 0.0, false),
+    fallback(159, "GetSitting", 0.0, true),
+    fallback(438, "GetIsCreatureType", 0.0, true),
 ];
 
 /// The row of an index.

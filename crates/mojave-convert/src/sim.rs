@@ -72,7 +72,7 @@ pub const SIM_VERSION: &str = "sim-1";
 
 /// The transpiler revision the key names. `transpile` exposes no version
 /// of its own; this constant moves with every change of its output.
-pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix5 (2026-12-03): readers for terminals, message boxes and notes; GetButtonPressed answers the message's caller";
+pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix6 (2026-12-04): package bus, cross-map MoveTo, groups of one; runtime state (reputations, factions, perks, markers, spawns, actor values)";
 
 /// The report's name, beside `map-report.md`.
 pub const REPORT_FILE: &str = "sim-report.md";
@@ -363,6 +363,9 @@ pub struct SimInputs {
     pub warnings: Vec<String>,
     /// What the cache key is made of, in order.
     pub key_parts: Vec<(String, String)>,
+    /// A hub layer's world map area (`data/city.txt`), for `ShowMap` of
+    /// the markers that stand in its maps' cells ([`hub_area`]).
+    pub hub_area: Option<u32>,
 }
 
 fn ir_kind(kind: PlacedKind) -> IrKind {
@@ -465,6 +468,35 @@ pub fn sim_slice(index: &PlacementIndex, facts: Option<&StageFacts>) -> Result<S
         walkable,
         exits,
     })
+}
+
+/// The world map area of a hub layer: the one `[Area NN]` of the layer's
+/// `data/city.txt` that the install's own file lacks (the map stage appends
+/// exactly one, `emit::city`). `None` for a layer without that file, with
+/// no `--f2`, or when the difference is not one area.
+fn hub_area(layer_dir: &Path, f2: Option<&Path>) -> Option<u32> {
+    use vault_formats::fallout2::text::{Diagnostics, SectionedText};
+    let layer = std::fs::read(layer_dir.join("data").join("city.txt")).ok()?;
+    let dir = f2?;
+    let master = crate::config::f2_master(dir).ok()?;
+    let base = crate::config::f2_file_in(dir, master.as_deref(), "data\\city.txt").ok()?;
+    let areas = |bytes: &[u8]| -> Option<BTreeSet<u32>> {
+        let parsed =
+            SectionedText::parse("data/city.txt", bytes, &mut Diagnostics::default()).ok()?;
+        Some(
+            parsed
+                .numbered("area")
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect(),
+        )
+    };
+    let (ours, base) = (areas(&layer)?, areas(&base)?);
+    let mut added = ours.difference(&base);
+    match (added.next(), added.next()) {
+        (Some(&area), None) => Some(area),
+        _ => None,
+    }
 }
 
 /// The base files, where each came from, and their key parts.
@@ -677,6 +709,11 @@ impl SimInputs {
                 .as_ref()
                 .map_or_else(|| "absent".to_owned(), |f| hash(f.to_text().as_bytes())),
         ));
+        let hub_area = hub_area(&layer_dir, options.f2.as_deref());
+        key_parts.push((
+            "hub area".into(),
+            hub_area.map_or_else(|| "none".to_owned(), |a| a.to_string()),
+        ));
 
         Ok(Self {
             out: out.to_owned(),
@@ -693,6 +730,7 @@ impl SimInputs {
             slice,
             warnings,
             key_parts,
+            hub_area,
         })
     }
 
@@ -741,6 +779,16 @@ impl SimInputs {
         facts.script_rows = transpile::lowered::ScriptRows::Manifest {
             key: Some(self.layer.clone()),
         };
+        // A map marker standing in a cell of the layer's maps is in the
+        // hub's area: `ShowMap` of it marks the area known.
+        if let Some(area) = self.hub_area {
+            let cells: BTreeSet<&IrKey> = facts.map_cells.values().flatten().collect();
+            for (marker, m) in &source.map_markers {
+                if m.cell.as_ref().is_some_and(|c| cells.contains(c)) {
+                    facts.marker_areas.insert(marker.clone(), area);
+                }
+            }
+        }
         if let Some(stage) = &self.facts {
             for (item, pid) in &stage.items {
                 facts.pids.insert(IrKey(item.clone()), *pid);

@@ -92,6 +92,14 @@ pub struct Module {
     /// counts by [`crate::items::resolve_leveled`]. Left out when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub leveled: BTreeMap<FormKey, Vec<(FormKey, i32)>>,
+    /// Reputation scales, runtime factions, the player's faction and the
+    /// leveled actor lists spawns name ([`crate::runtime_state`]). Left out
+    /// when empty.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::runtime_state::RuntimeState::is_empty"
+    )]
+    pub runtime: crate::runtime_state::RuntimeState,
 }
 
 impl Module {

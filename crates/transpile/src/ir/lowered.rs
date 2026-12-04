@@ -43,6 +43,11 @@ pub struct LowerFacts {
     pub cells: BTreeMap<FormKey, CellFact>,
     /// How the layer registers its programs' script rows.
     pub script_rows: ScriptRows,
+    /// The world map area (`data/city.txt`) each map marker reference
+    /// stands in, for the markers in a built area of the layer (`ShowMap`
+    /// marks it known, contracts 11.10). Empty: `ShowMap` only records the
+    /// marker's visibility.
+    pub marker_areas: BTreeMap<FormKey, u32>,
 }
 
 /// How a layer gives its programs script rows (the engine's script index,

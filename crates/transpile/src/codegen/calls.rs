@@ -406,6 +406,9 @@ impl Gen<'_, '_> {
                 return Ty::Int;
             }
         };
+        if let Some(ty) = self.runtime_value(p, call, name) {
+            return ty;
+        }
         let compiled = |g: &mut Self| g.count(Outcome::Compiled, "");
         match name {
             "GetStage" => {
@@ -977,6 +980,9 @@ impl Gen<'_, '_> {
                 return;
             }
         };
+        if self.runtime_stmt(p, call, name) {
+            return;
+        }
         let compiled = |g: &mut Self| g.count(Outcome::Compiled, "");
         match name {
             "SetStage" => match quest_arg(call).cloned() {

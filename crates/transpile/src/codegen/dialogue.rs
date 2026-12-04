@@ -1060,6 +1060,8 @@ impl Gen<'_, '_> {
         p.push_i(-1);
         p.push_i(-1);
         p.host(hw::START_GDIALOG);
+        // A barter a script opened outside dialogue (contracts 11.10).
+        self.deferred_barter(p);
         p.host(hw::GSAY_START);
         p.push_i(0);
         p.store_global(pending);

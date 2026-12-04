@@ -301,7 +301,7 @@ fn global_comparison_values_stay_runtime() {
     ));
     assert!(uses.globals.contains(&key(0x31)));
     // A fallback against a global keeps its value as the left side.
-    let mut f = SourceCondition::literal(449, "==", 0.0).with_form(key(0x10));
+    let mut f = SourceCondition::literal(446, "==", 0.0).with_form(key(0x10));
     f.value = CondValue::Global(key(0x31));
     let (cond, _) = lower_one(f);
     assert!(matches!(cond, Cond::Cmp { lhs: Expr::Float(v), .. } if v == 0.0));

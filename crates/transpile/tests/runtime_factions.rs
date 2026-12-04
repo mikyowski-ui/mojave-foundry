@@ -1,0 +1,211 @@
+//! Runtime factions, perks and equipment (contracts 11.11): membership
+//! globals written by `AddToFaction`, `SetFactionRank` and
+//! `RemoveFromFaction` and read by `GetInFaction` and `GetFactionRank`;
+//! faction hostility from `SetEnemy` and `SetAlly` acting in the critter
+//! program; per-perk globals; `GetEquipped` of an item and of a form
+//! list. Synthetic data, run in the VM.
+
+mod rt_support;
+
+use rt_support::{DUDE, build, f, key, object};
+use transpile::runtime_state::{self as rt, hostility};
+
+#[test]
+fn player_membership_is_written_and_read() {
+    let built = build(
+        "player.AddToFaction RtGangFaction 2\n\
+         set RtResult to player.GetInFaction RtGangFaction\n\
+         set RtResult2 to player.GetFactionRank RtGangFaction\n",
+    );
+    let g = built.global(&rt::player_member_global(&key(f::GANG_FACTION)));
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[g], 3, "rank 2 is stored as 3");
+    assert_eq!(world.globals[built.result(1)], 1);
+    assert_eq!(world.globals[built.result(2)], 2);
+
+    let removed = build(
+        "player.AddToFaction RtGangFaction 0\n\
+         player.RemoveFromFaction RtGangFaction\n\
+         set RtResult to player.GetInFaction RtGangFaction\n\
+         set RtResult2 to player.GetFactionRank RtGangFaction\n",
+    );
+    let (mut world, mut merchant) = removed.run_merchant();
+    removed.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[removed.result(1)], 0);
+    assert_eq!(world.globals[removed.result(2)], -1);
+}
+
+#[test]
+fn an_actor_membership_starts_from_its_record_and_switches_team() {
+    let built = build(
+        "set RtResult to GetFactionRank RtTownFaction\n\
+         RemoveFromFaction RtTownFaction\n\
+         AddToFaction RtGangFaction 1\n\
+         set RtResult2 to GetInFaction RtTownFaction\n",
+    );
+    let town = built
+        .module
+        .runtime
+        .ordinal(&key(f::TOWN_FACTION))
+        .expect("a runtime faction");
+    let g = built.global(&rt::actor_member_global(&key(f::MERCHANT), town));
+    // The record's rank 1, stored as 2.
+    assert_eq!(built.module.globals_in_allocation_order()[g].initial, 2);
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 1);
+    assert_eq!(world.globals[built.result(2)], 0);
+    let gang = built
+        .module
+        .runtime
+        .ordinal(&key(f::GANG_FACTION))
+        .expect("a runtime faction");
+    let g = built.global(&rt::actor_member_global(&key(f::MERCHANT), gang));
+    assert_eq!(world.globals[g], 2);
+    if let Some(team) = built
+        .module
+        .teams
+        .iter()
+        .position(|t| *t == key(f::GANG_FACTION))
+    {
+        assert_eq!(
+            world.teams.get(&object(f::R_MERCHANT)),
+            Some(&(transpile::packages::TEAM_BASE + team as i32))
+        );
+    }
+    // A reference no script changes reads its record.
+    let other = build("set RtResult to RtGuardRef.GetInFaction RtGangFaction\n");
+    let (mut world, mut merchant) = other.run_merchant();
+    other.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[other.result(1)], 1);
+}
+
+#[test]
+fn set_enemy_with_the_player_makes_members_attack() {
+    let built = build(
+        "if RtResult == 0\n\
+         SetEnemy RtTownFaction PlayerFaction\n\
+         set RtResult to 1\n\
+         endif\n",
+    );
+    let g = built.global(&rt::hostility_global(&key(f::TOWN_FACTION)));
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[g], hostility::ENEMY);
+    built.tick(&mut world, &mut merchant);
+    assert!(
+        world.attacks.contains(&(object(f::R_MERCHANT), DUDE)),
+        "{:?}",
+        world.attacks
+    );
+
+    let ally = build("SetAlly PlayerFaction RtTownFaction\n");
+    let g = ally.global(&rt::hostility_global(&key(f::TOWN_FACTION)));
+    let (mut world, mut merchant) = ally.run_merchant();
+    ally.tick(&mut world, &mut merchant);
+    ally.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[g], hostility::ALLY);
+    assert!(world.attacks.is_empty());
+
+    // Between two other factions: a reported fallback, no global.
+    let other = build("SetEnemy RtTownFaction RtGangFaction\n");
+    assert!(!other.has_global(&rt::hostility_global(&key(f::GANG_FACTION))));
+    assert!(
+        other
+            .fallbacks()
+            .iter()
+            .any(|r| r.contains("SetEnemy between"))
+    );
+}
+
+#[test]
+fn perks_are_per_perk_globals_of_the_player() {
+    let built = build(
+        "player.AddPerk RtPerk\n\
+         set RtResult to player.HasPerk RtPerk\n\
+         set RtResult2 to HasPerk RtPerk\n",
+    );
+    let g = built.global(&rt::perk_global(&key(f::PERK)));
+    assert_eq!(
+        built.module.globals[&rt::perk_global(&key(f::PERK))].name,
+        "PERK_RTPERK"
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[g], 1);
+    assert_eq!(world.globals[built.result(1)], 1);
+    // On the merchant itself: no perks for critters.
+    assert_eq!(world.globals[built.result(2)], 0);
+    assert!(
+        built
+            .fallbacks()
+            .iter()
+            .any(|r| r.contains("HasPerk of an actor other"))
+    );
+
+    let removed = build(
+        "player.AddPerk RtPerk\n\
+         player.RemovePerk RtPerk\n\
+         set RtResult to player.HasPerk RtPerk\n",
+    );
+    let (mut world, mut merchant) = removed.run_merchant();
+    removed.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[removed.result(1)], 0);
+}
+
+#[test]
+fn get_equipped_reads_armour_and_hands() {
+    let built = build(
+        "set RtResult to player.GetEquipped RtArmor\n\
+         set RtResult2 to player.GetEquipped RtAllGear\n",
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 0);
+    assert_eq!(world.globals[built.result(2)], 0);
+    // A pistol in the right hand: a member of the nested list.
+    world.equip(DUDE, 1, f::PISTOL);
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 0);
+    assert_eq!(world.globals[built.result(2)], 1);
+    // The armour worn.
+    world.equip(DUDE, 0, f::ARMOR);
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 1);
+    let words: Vec<i32> = world
+        .calls_of("critter_inven_obj")
+        .iter()
+        .map(|a| a[1])
+        .collect();
+    assert!(words.contains(&0) && words.contains(&1) && words.contains(&2));
+    assert_eq!(
+        built.module.runtime.lists[&key(f::GUN_LIST_NESTED)],
+        vec![key(f::ARMOR), key(f::RIFLE), key(f::PISTOL)]
+    );
+}
+
+#[test]
+fn aggression_a_script_sets_drives_hostility() {
+    let built = build(
+        "if RtResult == 0\n\
+         SetActorValue Aggression 2\n\
+         set RtResult to GetActorValue Aggression\n\
+         endif\n\
+         RestoreActorValue LeftAttackCondition 100\n",
+    );
+    let g = built.global(&rt::aggression_global(&key(f::MERCHANT)));
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[g], 2);
+    assert_eq!(world.globals[built.result(1)], 2);
+    built.tick(&mut world, &mut merchant);
+    assert!(world.attacks.contains(&(object(f::R_MERCHANT), DUDE)));
+    assert!(
+        built
+            .fallbacks()
+            .iter()
+            .any(|r| r.contains("restoring one changes nothing")),
+        "restoring a body-part condition is folded"
+    );
+}

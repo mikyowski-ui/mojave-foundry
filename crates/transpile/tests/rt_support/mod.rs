@@ -1,0 +1,710 @@
+//! A small synthetic world for the runtime-state tests (contracts 11.11):
+//! a plugin of invented records built in memory as a [`SimSource`] (no
+//! MIR, no game data), lowered by the real lowering, and a VM host that
+//! runs the generated programs with the engine's own loader, machine and
+//! stack model, keeping what the words this lowering uses change.
+
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+
+use transpile::ir::{
+    BaseFiles, FormKey, Module, PlacedKind, PlacedObject, Placement, SimConfig, SimId, SimKind,
+    SimSlice,
+};
+use transpile::lowered::{LowerFacts, LowerOutput, ProgramPlan};
+use transpile::obscript::DeclaredVar;
+use transpile::source::{
+    SimSource, SourceActor, SourceBase, SourceBody, SourceFaction, SourceGlobal, SourceLeveled,
+    SourceLogEntry, SourceMarker, SourceName, SourceObjective, SourceQuest, SourceRef,
+    SourceReputation, SourceScript, SourceStage,
+};
+use transpile::{build_module, lower_layer};
+use vault_vm::extensions::{self, PushKind};
+use vault_vm::stack_check::{self, Table};
+use vault_vm::{ExternalValue, IntProgram, RunOutcome, Value, Vm, VmError, VmHost, WordSet};
+
+pub const PLUGIN: &str = "RtTest.esm";
+pub const MAP: &str = "rttest";
+
+pub mod f {
+    #![allow(missing_docs)]
+    pub const MERCHANT: u32 = 0x800;
+    pub const MERCHANT_SCRIPT: u32 = 0x801;
+    pub const GUARD: u32 = 0x802;
+    pub const PLAYER_FACTION: u32 = 0x810;
+    pub const TOWN_FACTION: u32 = 0x811;
+    pub const GANG_FACTION: u32 = 0x812;
+    pub const REP: u32 = 0x820;
+    pub const PERK: u32 = 0x821;
+    pub const ARMOR: u32 = 0x830;
+    pub const RIFLE: u32 = 0x831;
+    pub const PISTOL: u32 = 0x832;
+    pub const GUNS: u32 = 0x833;
+    pub const GUN_LIST_NESTED: u32 = 0x834;
+    pub const LEVELED: u32 = 0x835;
+    pub const MISC: u32 = 0x836;
+    pub const QUEST: u32 = 0x840;
+    pub const RESULT: u32 = 0x850;
+    pub const RESULT2: u32 = 0x851;
+    pub const R_MERCHANT: u32 = 0xC00;
+    pub const R_GUARD: u32 = 0xC01;
+    pub const R_MARKER: u32 = 0xC02;
+    pub const R_HIDDEN_MARKER: u32 = 0xC03;
+}
+
+pub fn key(id: u32) -> FormKey {
+    FormKey::new(PLUGIN, id)
+}
+
+pub fn pid(base: u32) -> u32 {
+    match base {
+        f::ARMOR => 0x0000_0201,
+        f::RIFLE => 0x0000_0202,
+        f::PISTOL => 0x0000_0203,
+        f::MISC => 0x0000_0204,
+        f::MERCHANT => 0x0100_0001,
+        f::GUARD => 0x0100_0002,
+        _ => 0,
+    }
+}
+
+/// The world object id of a placed reference.
+pub fn object(reference: u32) -> u32 {
+    match reference {
+        f::R_MERCHANT => 101,
+        f::R_GUARD => 102,
+        _ => 103,
+    }
+}
+
+/// The source: a merchant (object script `script`) and a guard, three
+/// factions (the player's, the town's with a team, a gang), a reputation
+/// of scale 40, a perk, armour and two guns in a nested form list, a
+/// leveled NPC list, a quest with two objectives, two map markers (one
+/// visible from the start) and two result globals.
+pub fn source(script: &str) -> (SimSource, SimSlice) {
+    let mut s = SimSource {
+        game: "falloutnv".to_owned(),
+        plugins: vec![PLUGIN.to_ascii_lowercase()],
+        ..SimSource::default()
+    };
+    let named: &[(u32, &str, &str)] = &[
+        (f::MERCHANT, "NPC_", "RtMerchant"),
+        (f::MERCHANT_SCRIPT, "SCPT", "RtMerchantScript"),
+        (f::GUARD, "NPC_", "RtGuard"),
+        (f::PLAYER_FACTION, "FACT", "PlayerFaction"),
+        (f::TOWN_FACTION, "FACT", "RtTownFaction"),
+        (f::GANG_FACTION, "FACT", "RtGangFaction"),
+        (f::REP, "REPU", "RtRep"),
+        (f::PERK, "PERK", "RtPerk"),
+        (f::ARMOR, "ARMO", "RtArmor"),
+        (f::RIFLE, "WEAP", "RtRifle"),
+        (f::PISTOL, "WEAP", "RtPistol"),
+        (f::GUNS, "FLST", "RtGuns"),
+        (f::GUN_LIST_NESTED, "FLST", "RtAllGear"),
+        (f::LEVELED, "LVLN", "RtLeveledGuard"),
+        (f::MISC, "MISC", "RtMisc"),
+        (f::QUEST, "QUST", "RtQuest"),
+        (f::RESULT, "GLOB", "RtResult"),
+        (f::RESULT2, "GLOB", "RtResult2"),
+        (f::R_MERCHANT, "ACHR", "RtMerchantRef"),
+        (f::R_GUARD, "ACHR", "RtGuardRef"),
+        (f::R_MARKER, "REFR", "RtMarkerRef"),
+        (f::R_HIDDEN_MARKER, "REFR", "RtHiddenMarkerRef"),
+    ];
+    for &(id, sig, name) in named {
+        s.names.push(SourceName {
+            form: key(id),
+            sig: sig.to_owned(),
+            editor_id: name.to_owned(),
+        });
+    }
+    s.names.sort();
+    for (r, base) in [(f::R_MERCHANT, f::MERCHANT), (f::R_GUARD, f::GUARD)] {
+        s.refs.insert(
+            key(r),
+            SourceRef {
+                sig: "ACHR".to_owned(),
+                editor_id: named.iter().find(|n| n.0 == r).map(|n| n.2.to_owned()),
+                base: Some(key(base)),
+                linked_ref: None,
+                enable_parent: None,
+                initially_disabled: false,
+                persistent: true,
+                lock: None,
+                cell: None,
+                grid_cell: None,
+            },
+        );
+        s.ref_bases.insert(key(r), key(base));
+        s.unique_refs.insert(key(base), key(r));
+        s.bases.insert(
+            key(base),
+            SourceBase {
+                sig: "NPC_".to_owned(),
+                editor_id: None,
+                script: (base == f::MERCHANT).then(|| key(f::MERCHANT_SCRIPT)),
+            },
+        );
+    }
+    s.base_scripts
+        .insert(key(f::MERCHANT), key(f::MERCHANT_SCRIPT));
+    s.actors.insert(
+        key(f::MERCHANT),
+        SourceActor {
+            editor_id: Some("RtMerchant".to_owned()),
+            sig: "NPC_".to_owned(),
+            script: Some(key(f::MERCHANT_SCRIPT)),
+            packages: Vec::new(),
+            factions: vec![(key(f::TOWN_FACTION), 1)],
+            voice: None,
+            race: None,
+            class: None,
+            female: false,
+            actor_flags: 0,
+            ai: None,
+        },
+    );
+    s.actors.insert(
+        key(f::GUARD),
+        SourceActor {
+            editor_id: Some("RtGuard".to_owned()),
+            sig: "NPC_".to_owned(),
+            script: None,
+            packages: Vec::new(),
+            factions: vec![(key(f::GANG_FACTION), 0)],
+            voice: None,
+            race: None,
+            class: None,
+            female: false,
+            actor_flags: 0,
+            ai: None,
+        },
+    );
+    s.scripts.insert(
+        key(f::MERCHANT_SCRIPT),
+        SourceScript {
+            editor_id: Some("RtMerchantScript".to_owned()),
+            script_type: 0,
+            body: SourceBody {
+                source: format!("scn RtMerchantScript\nshort s\nbegin GameMode\n{script}\nend\n"),
+                vars: vec![DeclaredVar {
+                    index: 1,
+                    name: "s".to_owned(),
+                    flags: 1,
+                }],
+                references: Vec::new(),
+            },
+        },
+    );
+    for faction in [f::PLAYER_FACTION, f::TOWN_FACTION, f::GANG_FACTION] {
+        s.factions.insert(
+            key(faction),
+            SourceFaction {
+                editor_id: named
+                    .iter()
+                    .find(|n| n.0 == faction)
+                    .map(|n| n.2.to_owned()),
+                flags: 0,
+                flags2: 0,
+                relations: Vec::new(),
+            },
+        );
+    }
+    s.reputations.insert(
+        key(f::REP),
+        SourceReputation {
+            editor_id: Some("RtRep".to_owned()),
+            value: 40.0,
+        },
+    );
+    s.form_lists
+        .insert(key(f::GUNS), vec![key(f::RIFLE), key(f::PISTOL)]);
+    s.form_lists
+        .insert(key(f::GUN_LIST_NESTED), vec![key(f::ARMOR), key(f::GUNS)]);
+    s.leveled_actors.insert(
+        key(f::LEVELED),
+        SourceLeveled {
+            chance_none: 0,
+            flags: 0,
+            entries: vec![(5, key(f::MERCHANT), 1), (1, key(f::GUARD), 2)],
+        },
+    );
+    for (marker, flags) in [(f::R_MARKER, 0u8), (f::R_HIDDEN_MARKER, 0x01)] {
+        s.map_markers.insert(
+            key(marker),
+            SourceMarker {
+                editor_id: None,
+                flags,
+                cell: None,
+            },
+        );
+    }
+    for global in [f::RESULT, f::RESULT2] {
+        s.globals.insert(
+            key(global),
+            SourceGlobal {
+                editor_id: named.iter().find(|n| n.0 == global).map(|n| n.2.to_owned()),
+                kind: 'l',
+                value: 0.0,
+            },
+        );
+    }
+    let entry = SourceLogEntry {
+        flags: 0,
+        conditions: Vec::new(),
+        text: Some("Stage.".to_owned()),
+        script: None,
+        next_quest: None,
+    };
+    s.quests.insert(
+        key(f::QUEST),
+        SourceQuest {
+            editor_id: Some("RtQuest".to_owned()),
+            name: Some("Quest".to_owned()),
+            script: None,
+            flags: 0,
+            priority: 50,
+            delay: None,
+            stages: vec![SourceStage {
+                index: 10,
+                entries: vec![entry],
+            }],
+            objectives: [10, 20]
+                .into_iter()
+                .map(|index| SourceObjective {
+                    index,
+                    text: Some("Objective.".to_owned()),
+                    targets: Vec::new(),
+                })
+                .collect(),
+            conditions: Vec::new(),
+        },
+    );
+    let objects = vec![
+        PlacedObject {
+            map: MAP.to_owned(),
+            map_number: 1,
+            elevation: 0,
+            hex: 20_100,
+            kind: PlacedKind::Critter,
+            object_id: Some(object(f::R_MERCHANT) - 100),
+            pid: Some(pid(f::MERCHANT)),
+            reference: Some(key(f::R_MERCHANT)),
+            base: Some(key(f::MERCHANT)),
+            ..PlacedObject::default()
+        },
+        PlacedObject {
+            map: MAP.to_owned(),
+            map_number: 1,
+            elevation: 0,
+            hex: 20_104,
+            kind: PlacedKind::Critter,
+            object_id: Some(object(f::R_GUARD) - 100),
+            pid: Some(pid(f::GUARD)),
+            reference: Some(key(f::R_GUARD)),
+            base: Some(key(f::GUARD)),
+            ..PlacedObject::default()
+        },
+    ];
+    let slice = SimSlice {
+        name: MAP.to_owned(),
+        placement: Placement { objects },
+        ..SimSlice::default()
+    };
+    (s, slice)
+}
+
+/// A built and lowered world.
+pub struct Built {
+    pub module: Module,
+    pub out: LowerOutput,
+}
+
+/// The facts: the placement and the items' PIDs; `marker_areas` as given.
+pub fn facts(slice: &SimSlice) -> LowerFacts {
+    let mut facts = LowerFacts {
+        placement: slice.placement.clone(),
+        ..LowerFacts::default()
+    };
+    for item in [f::ARMOR, f::RIFLE, f::PISTOL, f::MISC] {
+        facts.pids.insert(key(item), pid(item));
+    }
+    facts
+}
+
+/// Builds and lowers the world with the merchant's `GameMode` body.
+pub fn build_with(script: &str, edit: impl FnOnce(&mut SimSource, &mut LowerFacts)) -> Built {
+    let (mut source, slice) = source(script);
+    let mut facts = facts(&slice);
+    edit(&mut source, &mut facts);
+    let module = build_module(&source, &slice, &SimConfig::default()).expect("the world builds");
+    let out = lower_layer(
+        &module,
+        &facts,
+        &BaseFiles::default(),
+        &SimConfig::default(),
+    )
+    .expect("the world lowers");
+    for (path, bytes) in &out.lowered.files {
+        if path.ends_with(".int") {
+            assert_program_ok(path, bytes);
+        }
+    }
+    Built { module, out }
+}
+
+pub fn build(script: &str) -> Built {
+    build_with(script, |_, _| {})
+}
+
+impl Built {
+    /// The index of a global.
+    pub fn global(&self, id: &SimId) -> usize {
+        self.module
+            .globals_in_allocation_order()
+            .iter()
+            .position(|g| &g.id == id)
+            .unwrap_or_else(|| panic!("no global {id}"))
+    }
+
+    pub fn has_global(&self, id: &SimId) -> bool {
+        self.module.globals.contains_key(id)
+    }
+
+    /// A result global (`RtResult` 1, `RtResult2` 2).
+    pub fn result(&self, which: u32) -> usize {
+        let form = if which == 1 { f::RESULT } else { f::RESULT2 };
+        self.global(&SimId::of(SimKind::Global, &key(form)))
+    }
+
+    pub fn program(&self, kind: &str, owner: u32) -> &ProgramPlan {
+        self.out
+            .plan
+            .programs
+            .iter()
+            .find(|p| p.kind == kind && p.owner == key(owner).to_string())
+            .unwrap_or_else(|| panic!("no {kind} program for {owner:#x}"))
+    }
+
+    pub fn bytes(&self, plan: &ProgramPlan) -> &[u8] {
+        &self.out.lowered.files[&format!("scripts/{}.int", plan.stem)]
+    }
+
+    pub fn asm(&self, plan: &ProgramPlan) -> &str {
+        &self.out.plan.sources[&plan.stem]
+    }
+
+    /// The reason lines of the lowering (folded, dropped and fallback).
+    pub fn fallbacks(&self) -> Vec<String> {
+        let c = &self.out.plan.counts;
+        let mut out = Vec::new();
+        for section in [
+            &c.dialogue,
+            &c.scripts,
+            &c.quests,
+            &c.state,
+            &c.terminals,
+            &c.packages,
+        ] {
+            out.extend(section.reasons.keys().cloned());
+        }
+        out
+    }
+
+    /// A world with every global at its initial value and the merchant's
+    /// program loaded (its `start` run).
+    pub fn run_merchant(&self) -> (World, Instance) {
+        let plan = self.program("critter", f::MERCHANT);
+        let mut world = World::new(&self.module, plan.local_vars as usize);
+        world.self_obj = object(f::R_MERCHANT);
+        let instance = Instance::load(&plan.stem, self.bytes(plan), &mut world);
+        (world, instance)
+    }
+
+    /// Runs the merchant's `GameMode` once (its `critter_p_proc`, ten
+    /// ticks after the last run).
+    pub fn tick(&self, world: &mut World, merchant: &mut Instance) {
+        world.game_time += 100;
+        world.self_obj = object(f::R_MERCHANT);
+        merchant.call(world, "critter_p_proc");
+    }
+}
+
+/// The word set of a converted layer.
+pub fn words() -> WordSet {
+    WordSet::FALLOUT2.with_mods(true)
+}
+
+/// Both the loader and the engine's stack model accept the program.
+pub fn assert_program_ok(name: &str, bytes: &[u8]) -> IntProgram {
+    let program = IntProgram::parse_in(bytes, &words(), false)
+        .unwrap_or_else(|e| panic!("{name}: the loader refuses it: {e}"));
+    let findings = stack_check::check(name, &program, &Table::new(words()), &[]);
+    assert!(
+        findings.is_empty(),
+        "{name}: stack model findings: {}",
+        stack_check::summary(&findings)
+    );
+    program
+}
+
+/// A world object.
+#[derive(Debug, Clone, Default)]
+pub struct Obj {
+    pub pid: i32,
+    pub hex: i32,
+    pub elevation: i32,
+    pub open: bool,
+    /// Worn armour, right hand, left hand: item object ids (0 none).
+    pub slots: [u32; 3],
+}
+
+/// The player object.
+pub const DUDE: u32 = 1;
+
+/// The test host.
+#[derive(Debug, Default)]
+pub struct World {
+    pub globals: Vec<i32>,
+    pub locals: Vec<i32>,
+    pub objects: BTreeMap<u32, Obj>,
+    pub self_obj: u32,
+    pub game_time: i32,
+    pub exports: BTreeMap<Vec<u8>, i32>,
+    /// The player's level, SPECIAL stats (Fallout 2 numbers) and skills.
+    pub level: i32,
+    pub stats: BTreeMap<i32, i32>,
+    pub skills: BTreeMap<i32, i32>,
+    /// Every host call: (word, operands in call order).
+    pub calls: Vec<(String, Vec<i32>)>,
+    /// `critter_add_trait(obj, 1, 6, team)`: team by object.
+    pub teams: BTreeMap<u32, i32>,
+    /// `create_object_sid`: (pid, tile, elevation, sid).
+    pub created: Vec<(i32, i32, i32, i32)>,
+    /// `mark_area_known(0, area, state)`: (area, state).
+    pub areas: Vec<(i32, i32)>,
+    pub barters: u32,
+    pub attacks: Vec<(u32, u32)>,
+    next_object: u32,
+}
+
+impl World {
+    pub fn new(module: &Module, locals: usize) -> Self {
+        let globals = module
+            .globals_in_allocation_order()
+            .iter()
+            .map(|g| g.initial)
+            .collect();
+        let mut world = Self {
+            globals,
+            locals: vec![0; locals],
+            level: 1,
+            next_object: 1000,
+            ..Self::default()
+        };
+        world.objects.insert(DUDE, Obj::default());
+        for (r, base) in [(f::R_MERCHANT, f::MERCHANT), (f::R_GUARD, f::GUARD)] {
+            world.objects.insert(
+                object(r),
+                Obj {
+                    pid: pid(base) as i32,
+                    hex: 20_100 + (object(r) as i32 - 101) * 4,
+                    ..Obj::default()
+                },
+            );
+        }
+        world
+    }
+
+    /// Puts an item of `base` in a slot of `who` (0 armour, 1 right, 2 left).
+    pub fn equip(&mut self, who: u32, slot: usize, base: u32) {
+        self.next_object += 1;
+        let item = self.next_object;
+        self.objects.insert(
+            item,
+            Obj {
+                pid: pid(base) as i32,
+                ..Obj::default()
+            },
+        );
+        if let Some(o) = self.objects.get_mut(&who) {
+            o.slots[slot] = item;
+        }
+    }
+
+    /// The calls of one word.
+    pub fn calls_of(&self, word: &str) -> Vec<Vec<i32>> {
+        self.calls
+            .iter()
+            .filter(|(w, _)| w == word)
+            .map(|(_, a)| a.clone())
+            .collect()
+    }
+}
+
+impl VmHost for World {
+    fn extension(&mut self, opcode: u16, vm: &mut Vm) -> Result<(), VmError> {
+        let call = extensions::decode_in(vm, &words(), opcode)?;
+        let name = call.spec.name;
+        let n = call.args.len();
+        // Operands in call order (the first pushed first).
+        let ops: Vec<i32> = (0..n).rev().map(|i| call.int(i)).collect();
+        self.calls.push((name.to_owned(), ops.clone()));
+        let obj = |i: usize| ops[i] as u32;
+        let value: Option<i32> = match name {
+            "global_var" => Some(self.globals[ops[0] as usize]),
+            "set_global_var" => {
+                self.globals[ops[0] as usize] = ops[1];
+                None
+            }
+            "local_var" => Some(self.locals[ops[0] as usize]),
+            "set_local_var" => {
+                self.locals[ops[0] as usize] = ops[1];
+                None
+            }
+            "self_obj" => Some(self.self_obj as i32),
+            "dude_obj" => Some(DUDE as i32),
+            "game_time" => Some(self.game_time),
+            "game_time_hour" => Some(1200),
+            "cur_map_index" => Some(1),
+            "get_pc_stat" => Some(if ops[0] == 1 { self.level } else { 0 }),
+            "get_critter_stat" => Some(if obj(0) == DUDE {
+                *self.stats.get(&ops[1]).unwrap_or(&5)
+            } else {
+                5
+            }),
+            "has_skill" => Some(if obj(0) == DUDE {
+                *self.skills.get(&ops[1]).unwrap_or(&10)
+            } else {
+                10
+            }),
+            "set_critter_stat" => {
+                if obj(0) == DUDE {
+                    *self.stats.entry(ops[1]).or_insert(5) += ops[2];
+                    Some(0)
+                } else {
+                    Some(-1)
+                }
+            }
+            "critter_mod_skill" => {
+                if obj(0) == DUDE && ops[2] > 0 {
+                    *self.skills.entry(ops[1]).or_insert(10) += ops[2];
+                }
+                Some(0)
+            }
+            "critter_inven_obj" => Some(
+                self.objects
+                    .get(&obj(0))
+                    .and_then(|o| o.slots.get(ops[1] as usize).copied())
+                    .unwrap_or(0) as i32,
+            ),
+            "obj_pid" => Some(self.objects.get(&obj(0)).map_or(-1, |o| o.pid)),
+            "obj_is_open" => Some(i32::from(self.objects.get(&obj(0)).is_some_and(|o| o.open))),
+            "tile_num" => Some(self.objects.get(&obj(0)).map_or(-1, |o| o.hex)),
+            "elevation" => Some(self.objects.get(&obj(0)).map_or(0, |o| o.elevation)),
+            "critter_add_trait" => {
+                if (ops[1], ops[2]) == (1, 6) {
+                    self.teams.insert(obj(0), ops[3]);
+                }
+                Some(-1)
+            }
+            "create_object_sid" => {
+                self.created.push((ops[0], ops[1], ops[2], ops[3]));
+                self.next_object += 1;
+                Some(self.next_object as i32)
+            }
+            "mark_area_known" => {
+                if ops[0] == 0 {
+                    self.areas.push((ops[1], ops[2]));
+                }
+                None
+            }
+            "gdialog_barter" => {
+                self.barters += 1;
+                None
+            }
+            "attack_setup" => {
+                self.attacks.push((obj(0), obj(1)));
+                None
+            }
+            "obj_can_see_obj" => Some(1),
+            _ => None,
+        };
+        match (call.spec.push, value) {
+            (PushKind::None, _) => {}
+            (PushKind::Text, _) => {
+                let v = vm.intern(b"")?;
+                vm.value_stack.push(v)?;
+            }
+            (_, v) => vm.value_stack.push(Value::integer(v.unwrap_or(0)))?,
+        }
+        Ok(())
+    }
+
+    fn export_variable(&mut self, _owner: u32, name: &[u8]) -> Result<(), VmError> {
+        self.exports.entry(name.to_ascii_lowercase()).or_insert(0);
+        Ok(())
+    }
+
+    fn fetch_variable(&mut self, name: &[u8]) -> Result<ExternalValue, VmError> {
+        let v = self
+            .exports
+            .get(&name.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0);
+        Ok(ExternalValue::Value(Value::integer(v)))
+    }
+
+    fn store_variable(&mut self, name: &[u8], value: ExternalValue) -> Result<(), VmError> {
+        if let ExternalValue::Value(v) = value {
+            self.exports
+                .insert(name.to_ascii_lowercase(), v.payload as i32);
+        }
+        Ok(())
+    }
+}
+
+/// One program instance.
+pub struct Instance {
+    pub vm: Vm,
+}
+
+fn run(vm: &mut Vm, world: &mut World) -> RunOutcome {
+    for _ in 0..10_000 {
+        match vm.run(world, 1000) {
+            Ok(RunOutcome::Budget) => {}
+            Ok(outcome) => return outcome,
+            Err(error) => panic!("VM error: {error}"),
+        }
+    }
+    panic!("the program did not finish");
+}
+
+impl Instance {
+    pub fn load(name: &str, bytes: &[u8], world: &mut World) -> Self {
+        let program = assert_program_ok(name, bytes);
+        let mut vm = Vm::new(program);
+        let outcome = run(&mut vm, world);
+        assert_eq!(outcome, RunOutcome::Ended, "{name}: the initial stream");
+        Self { vm }
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.vm
+            .program
+            .find_procedure(name.as_bytes(), true)
+            .is_some()
+    }
+
+    pub fn call(&mut self, world: &mut World, name: &str) -> RunOutcome {
+        let index = self
+            .vm
+            .program
+            .find_procedure(name.as_bytes(), true)
+            .unwrap_or_else(|| panic!("no procedure {name}"));
+        self.vm.prepare_host_call(index, true).expect("host call");
+        run(&mut self.vm, world)
+    }
+}

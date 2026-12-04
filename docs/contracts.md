@@ -1941,6 +1941,7 @@ The version is `sim::SIM_VERSION`.
 | `map stage key` | the text of `<out>/cache/map.key`, or `absent` (the stage keys stay in `<out>/cache` whatever `--cache-dir` says) |
 | `map <file> (<number>)` | hash of each registered map's bytes, in file-name order (an addition to the spec, which names only the map stage's key and the index) |
 | `placement index` | hash of the index's text as read (before the base fill-in) |
+| `hub area` | a hub layer's world map area (the one `[Area NN]` its `data/city.txt` adds to the install's, for `ShowMap`, 11.11), or `none` (2026-12-04) |
 
 The spec's program cache (hash of a program's lowered IR to its `.int`
 bytes) does not exist yet.
@@ -2631,6 +2632,153 @@ script packages' event scripts read; no arrival (no player `MoveTo` there
 targets a reference the hub places). The Rivet City hub gains 30 (2,181
 to 2,211): 12 groups of one, 14 package buses, 1 presence move and 3
 quest variables. Every program of both passes the stack model.
+
+### 11.11 Runtime state: reputations, factions, perks, markers, spawns (2026-12-04)
+
+The source keeps state on its records that Fallout 2 does not: New Vegas
+reputations, the player's perks, faction membership a script changes,
+faction hostility, map marker visibility. A middle pass
+(`transpile::runtime_state`, after `actor_state`) gives each a campaign
+global, **only for the records the module's scripts and conditions name**;
+the lowering is `transpile::codegen::runtime`, which gets the first look at
+every call (`call_value`, `call_stmt`) and passes on what it does not take.
+
+**Globals** (`GlobalPurpose::Runtime`, `vault13.gam` kind `RT`, last in
+allocation order so that every other global keeps its index):
+
+| Global | Id | Value |
+|---|---|---|
+| `REP_<rep>_FAME`, `REP_<rep>_INFAMY` | `SimId(Global, rep, sub::FAME / INFAMY)` | points, 0 at start, never below 0 |
+| `PERK_<perk>` | `SimId(Global, perk, sub::PERK)` | the player's rank of the perk |
+| `MEMBER_<faction>` | `SimId(Global, faction, sub::PLAYER_MEMBER)` | the player's rank + 1, 0 not a member |
+| `<actor>_IN_<faction>` | `SimId(Actor, base, sub::ACTOR_MEMBER + ordinal)` | the base's rank + 1; initially its record's |
+| `HOSTILE_<faction>` | `SimId(Global, faction, sub::HOSTILITY)` | 0 as the records say, 1 the player's enemy, 2 the player's ally |
+| `MARKER_<marker>` | `SimId(Global, marker, sub::MARKER)` | 0 hidden, 1 visible, 2 visible and travel; initially its `FNAM` flags |
+| `<actor>_BARTER` | `SimId(Actor, base, sub::BARTER)` | 1 while a barter opened outside dialogue waits |
+| `<actor>_AGGRESSION` | `SimId(Actor, base, sub::AGGRESSION)` | the aggression a script sets; initially the record's `AIDT` |
+
+A faction's ordinal is its rank among the factions some script changes
+membership of, in form order (`Module::runtime.factions`). `Module::runtime`
+(`RuntimeState`, left out of the JSON when empty) also keeps each named
+reputation's scale, the player's faction when a `SetEnemy`/`SetAlly` names
+it, the level-1 resolution of each leveled actor list a spawn names, and the
+flattened members of each form list a `GetEquipped` names. Real hubs:
+Megaton 130 runtime globals (63 actor memberships, 4 player memberships, 11
+hostility, 28 markers, 24 perks; 2,202 layer globals in all, 2,899 with the
+base), Rivet City 142 (77, 4, 12, 27, 22; 2,357 layer globals).
+
+**Sources** (`SimSource`, `source::load`): `reputations` (`REPU`: editor id,
+`DATA` value), `map_markers` (references of the `MapMarker` static: `FNAM`
+flags, cell), `leveled_actors` (`LVLN`, `LVLC` entries).
+
+**Condition rows** (`cond::functions`, each a function of the signature
+table with the same index). Each index was checked against the owner's own
+plugins: the compiled script data holds opcode `0x1000 + index` beside the
+name in the source (the "scripts" column), or, where no script calls it,
+the parameter record types and compared values of its conditions:
+
+| Index | Name | Checked by | Lowering |
+|---:|---|---|---|
+| 420, 421 | `GetObjectiveCompleted`, `GetObjectiveDisplayed` | scripts (both games' `QUST` parameter) | the objective global |
+| 546 | `GetQuestCompleted` (`GetQC`) | scripts | the quest's completed bit |
+| 573, 574, 575 | `GetReputation`, `GetReputationPct`, `GetReputationThreshold` | scripts, `REPU` parameter | reputation globals |
+| 73 | `GetFactionRank` | `FACT` parameter, ranks compared | membership global, else the record's rank |
+| 80 | `GetLevel` | scripts | `get_pc_stat(1)` for the player; 1 for a critter (fallback) |
+| 157 | `GetOpenState` | scripts | `3 - 2 obj_is_open(obj)` (1 open, 3 closed) |
+| 230 | `GetInCellParam` | `CELL` parameter, run on a reference | `GetInCell` of the reference |
+| 612 | `PlayerInRegion` | `REGN` parameter | fixed 0, reported |
+| 365 | `IsChild` | scripts (Fallout 3), no parameter, 0/1 | fixed 0 |
+| 471 | `GetDestructionStage` | scripts | fixed 0 |
+| 610 | `GetCasinoWinningStage` | `CSNO` parameter | fixed 0, reported |
+| 288 | `GetFriendHit` | scripts | fixed 0 |
+| 159 | `GetSitting` | scripts | fixed 0, reported (gap F) |
+| 438 | `GetIsCreatureType` | small integer parameter on the combat target | fixed 0, reported |
+| 449 | `HasPerk` | was a fixed 0 | the perk global (player) |
+| 492 | `GetMapMarkerVisible` | was a fixed 0 | the marker global |
+
+Left unknown (no script calls them and their conditions do not tell them
+apart): 117, 144, 416, 430.
+
+**Lowerings.**
+- **Reputations.** Axis 1 is fame, 0 infamy (the plugins' own scripts pair
+  axis 1 with positive karma). `AddReputation` and `RemoveReputation` of
+  amount 1 to 5 give `BUMPS` (1, 3, 5, 10, 20 points; the source's
+  `fReputationBump*` settings are not in the plugin), a larger amount is
+  points; the `Exact` forms and `SetReputation` take points. A side's level
+  is how many of `THRESHOLDS` (0.25, 0.5, 0.75 of the reputation's value,
+  at least 1 point; the source's `fReputationThreshold*` are not in the
+  plugin) it reaches. `GetReputationPct` is points × 100 / value.
+  `GetReputationThreshold rep kind` is 1 to 6 on the kind's axis, as the
+  games' conditions compare it (kind 0 the neutral, mixed standing, 1 the
+  good, 2 the bad, from the scripts' own comments): good `1 + f + max(0,
+  f - i)`, bad the same with `i`, neutral `1 + 2 min(f, i)`, at most 6. The
+  converter's rule.
+- **Quests.** `CompleteQuest`: the completed bit set, the running bit
+  cleared, displayed objectives completed (as a log entry's "complete
+  quest"). `CompleteAllObjectives`: every displayed objective completed.
+- **Perks.** The player's only: `AddPerk` adds a rank, `RemovePerk` clears,
+  `HasPerk` is rank > 0; on another actor a reported fallback.
+- **Factions.** `AddToFaction`, `SetFactionRank` (rank + 1) and
+  `RemoveFromFaction` (0) write the membership of the player, the running
+  actor, a placed reference's base or a linked reference's base;
+  `GetInFaction` and `GetFactionRank` read it, else the record's
+  membership (also of another placed actor, folded). A critter joining a
+  faction with a team takes its team (`critter_add_trait(obj, 1, 6,
+  team)`, spec 7.5). Build-time folding already leaves dynamic factions
+  alone (`cond::fold`).
+- **Hostility.** `SetEnemy` / `SetAlly` with the player's faction set the
+  other faction's `HOSTILE` global to 1 / 2. Every critter program of a
+  member of that faction (by its record) checks it on its tick
+  (`Gen::faction_hostile_tick`): a member hostile by its records attacks on
+  sight unless the global is 2 (or its aggression global is 0); any other
+  member attacks once it is 1 (or its aggression global is at least 2).
+  `SetActorValue`/`ModActorValue Aggression` write the aggression global.
+  Between two other factions: a reported fallback (Fallout 2's AI keeps no
+  faction relations).
+- **Equipment.** `GetEquipped item`: `critter_inven_obj(obj, 0/1/2)` (armour,
+  right, left hand) and `obj_pid` against the item's PID, or any member of a
+  form list (nested lists flattened), or any item of a leveled list's
+  level-1 resolution.
+- **Barter.** Inside a dialogue `gdialog_barter(0)` as before. Outside, on
+  an actor of the module, the actor's barter global is set; the actor's
+  `talk_p_proc` clears it and opens the barter screen right after the
+  dialogue starts (Fallout 2 barters only from a dialogue).
+- **Map markers.** `ShowMap marker [travel]` raises the marker global to 1
+  (2 with travel), never lowers it, and, when the marker stands in a cell of
+  the layer's maps and the layer is a hub (`LowerFacts::marker_areas`, from
+  `sim`: the one `[Area NN]` the layer's `data/city.txt` adds to the
+  install's), `mark_area_known(0, area, 1)`. `GetMapMarkerVisible` reads the
+  global.
+- **Spawns.** `PlaceAtMe base [count]` and `PlaceLeveledActorAtMe list`:
+  `create_object_sid(pid, tile_num(obj), elevation(obj), sid)` per object
+  (count at most 16), `sid` the actor's program row where the layer has
+  one, else -1; a leveled actor list stands for its level-1 resolution
+  (`items::resolve_leveled`'s rule), a leveled item list for the module's.
+  A form with no PID in the layer is a reported fallback. As a value the
+  object is spawned and 0 is read (a `ref` variable holds placed
+  references only; reported).
+- **Actor values.** SPECIAL: `set_critter_stat(dude_obj, stat, delta)`
+  (`delta` the amount, or the amount less `get_critter_stat` for
+  `SetActorValue`); skills: `critter_mod_skill(dude_obj, skill, delta)`
+  when `delta > 0`; both change the player only (on a critter a reported
+  fallback). Health and `Variable01` to `Variable10` keep their lowering;
+  `GetActorValue` reads every one back. `RestoreActorValue` of a stat,
+  a skill or a body-part condition is folded (nothing to restore:
+  conditions read 100, spec 4.7). Other AI values (Confidence, Assistance,
+  SpeedMult, Fatigue, ...) stay reported fallbacks.
+- **Object state.** `GetLocked` is `obj_is_locked`; `GetOpenState` above.
+
+**Audit stand-ins** (`transpile::audit`): a perk, a reputation, the player's
+faction (local id `0x01B2A4` of the first master in both games), a leveled
+actor list, map markers (the marker reference stand-ins), and the uses the
+generated block cannot spell (`RUNTIME_USES`).
+
+**Results** (`audit-story`, 2026-12-04; before → after):
+
+| | Fallout 3 | New Vegas |
+|---|---|---|
+| Script calls supported / given facts / fallback / dropped / unknown | 42.7 / 16.8 / 21.1 / 11.7 / 7.6 → 47.1 / 18.7 / 18.0 / 9.1 / 7.1 % | 43.6 / 11.3 / 19.6 / 14.1 / 11.5 → 49.8 / 12.2 / 17.5 / 11.6 / 8.9 % |
+| Condition terms | 81.2 / 12.1 / 4.9 / 0.0 / 1.8 → 82.9 / 12.5 / 3.8 / 0.0 / 0.8 % | 86.7 / 3.9 / 2.4 / 0.0 / 7.0 → 93.0 / 4.1 / 2.4 / 0.0 / 0.6 % |
 
 ## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
 

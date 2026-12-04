@@ -278,6 +278,10 @@ pub enum GlobalPurpose {
     /// [`crate::actor_state`]), one per placed actor and value. Last, so
     /// that a layer gaining them keeps every other global's index.
     ActorState,
+    /// Runtime state the source keeps on its records ([`crate::runtime_state`]):
+    /// reputations, perks, faction membership and hostility, map markers,
+    /// deferred barter. After [`Self::ActorState`], for the same reason.
+    Runtime,
 }
 
 /// One campaign global the layer appends to `vault13.gam`

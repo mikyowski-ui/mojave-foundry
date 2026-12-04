@@ -325,6 +325,7 @@ pub fn load(mir: &mir::Mir, slice: &SimSlice) -> Result<SimSource> {
     load_factions(&mut l, &mut source)?;
     load_form_lists(&mut l, &mut source)?;
     load_leveled(&mut l, &mut source)?;
+    load_runtime(&mut l, &mut source)?;
     load_messages(&mut l, &mut source)?;
     load_notes(&mut l, &mut source)?;
     load_terminals(&mut l, &mut source)?;
@@ -1068,6 +1069,85 @@ fn load_leveled(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()> {
             .filter_map(|e| Some((e.level, l.resolve(owner, e.form)?, e.count)))
             .collect();
         source.leveled.insert(
+            list,
+            super::SourceLeveled {
+                chance_none: decoded.chance_none.unwrap_or(0),
+                flags: decoded.flags.unwrap_or(0),
+                entries,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Reputations, map markers and leveled actor lists, for the runtime
+/// state ([`crate::runtime_state`]): each decoded from the raw store.
+fn load_runtime(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()> {
+    let raw = |l: &Loader<'_>, form: &FormKey, sig: &str| -> Result<Option<Vec<u8>>> {
+        let Some(k) = mir_key(form) else {
+            return Ok(None);
+        };
+        Ok(l.records
+            .raw_subrecords(&k)?
+            .into_iter()
+            .find(|(s, _)| s == sig)
+            .map(|(_, data)| data))
+    };
+    for (form, editor_id) in l.rows(
+        "reputations",
+        "SELECT form, editor_id FROM records WHERE sig = 'REPU' ORDER BY form",
+        |r| Some((key(r[0].clone()?)?, r[1].clone())),
+        2,
+    )? {
+        let value = raw(l, &form, "DATA")?
+            .and_then(|d| Some(f32::from_le_bytes(d.get(..4)?.try_into().ok()?)))
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        source
+            .reputations
+            .insert(form, super::SourceReputation { editor_id, value });
+    }
+    for (form, editor_id, cell) in l.rows(
+        "map markers",
+        "SELECT form, editor_id, cell FROM placed_refs \
+         WHERE base IS NOT NULL AND substr(base, -7) = ':000010' ORDER BY form",
+        |r| {
+            Some((
+                key(r[0].clone()?)?,
+                r[1].clone(),
+                r[2].clone().and_then(key),
+            ))
+        },
+        3,
+    )? {
+        let flags = raw(l, &form, "FNAM")?
+            .and_then(|d| d.first().copied())
+            .unwrap_or(0);
+        source.map_markers.insert(
+            form,
+            super::SourceMarker {
+                editor_id,
+                flags,
+                cell,
+            },
+        );
+    }
+    let lists = l.forms_of(
+        "leveled actor lists",
+        "SELECT form FROM records WHERE sig IN ('LVLN', 'LVLC') ORDER BY form",
+    )?;
+    for list in lists {
+        // Both list kinds decode alike; the entries are what is read.
+        let Some(Record::Leveled(decoded)) = l.decode(&list, b"LVLN")? else {
+            continue;
+        };
+        let owner = l.plugin_of(&list)?.unwrap_or(0);
+        let entries = decoded
+            .entries
+            .iter()
+            .filter_map(|e| Some((e.level, l.resolve(owner, e.form)?, e.count)))
+            .collect();
+        source.leveled_actors.insert(
             list,
             super::SourceLeveled {
                 chance_none: decoded.chance_none.unwrap_or(0),

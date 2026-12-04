@@ -339,6 +339,7 @@ fn kind_name(purpose: GlobalPurpose) -> &'static str {
         GlobalPurpose::OnceFlag => "ONCE",
         GlobalPurpose::Actor => "ACTOR",
         GlobalPurpose::ActorState => "AV",
+        GlobalPurpose::Runtime => "RT",
     }
 }
 

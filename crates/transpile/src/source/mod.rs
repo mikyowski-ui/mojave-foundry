@@ -613,6 +613,39 @@ pub struct SimSource {
     /// [`SourceRef::grid_cell`]), for `GetInCell` and `GetInWorldspace`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cells: BTreeMap<FormKey, SourceCell>,
+    /// Every reputation (`REPU`, New Vegas): its scale, for the reputation
+    /// globals and thresholds ([`crate::runtime_state`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reputations: BTreeMap<FormKey, SourceReputation>,
+    /// Every map marker reference (a reference of the `MapMarker` static,
+    /// with its `FNAM` flags), for `ShowMap` and `GetMapMarkerVisible`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub map_markers: BTreeMap<FormKey, SourceMarker>,
+    /// Every leveled NPC and creature list (`LVLN`, `LVLC`), for
+    /// `PlaceLeveledActorAtMe` and `PlaceAtMe` of a list.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub leveled_actors: BTreeMap<FormKey, SourceLeveled>,
+}
+
+/// A reputation (`REPU`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceReputation {
+    /// Editor id.
+    pub editor_id: Option<String>,
+    /// Its value (`DATA`): the scale the fame and infamy thresholds are
+    /// fractions of.
+    pub value: f32,
+}
+
+/// A map marker reference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceMarker {
+    /// Editor id of the reference.
+    pub editor_id: Option<String>,
+    /// `FNAM` flags: `0x01` visible from the start, `0x02` can travel to.
+    pub flags: u8,
+    /// The cell it stands in.
+    pub cell: Option<FormKey>,
 }
 
 impl SimSource {

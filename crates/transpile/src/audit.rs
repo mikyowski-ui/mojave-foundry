@@ -63,9 +63,10 @@ use crate::obscript::functions::{self, Status};
 use crate::obscript::{Compiled, DeclaredVar, NameTable};
 use crate::source::{
     SimSource, SourceActor, SourceBase, SourceBody, SourceCell, SourceCondition, SourceFaction,
-    SourceGlobal, SourceInfo, SourceLeveled, SourceLocation, SourceLogEntry, SourceMenuItem,
-    SourceMessage, SourceName, SourceNote, SourceObjective, SourcePackage, SourceQuest, SourceRef,
-    SourceResponse, SourceScript, SourceStage, SourceTerminal, SourceTopic,
+    SourceGlobal, SourceInfo, SourceLeveled, SourceLocation, SourceLogEntry, SourceMarker,
+    SourceMenuItem, SourceMessage, SourceName, SourceNote, SourceObjective, SourcePackage,
+    SourceQuest, SourceRef, SourceReputation, SourceResponse, SourceScript, SourceStage,
+    SourceTerminal, SourceTopic,
 };
 use crate::{TranspileError, build_module, lower_layer};
 
@@ -549,6 +550,10 @@ mod p {
     pub const VOICE: u32 = 0x141;
     pub const RACE: u32 = 0x142;
     pub const CLASS: u32 = 0x143;
+    pub const PERK: u32 = 0x144;
+    pub const REPUTATION: u32 = 0x145;
+    pub const PLAYER_FACTION: u32 = 0x146;
+    pub const LEVELED_ACTOR: u32 = 0x147;
     pub const R_ACTOR: u32 = 0x200;
     pub const R_CREATURE: u32 = 0x201;
     pub const R_DOOR: u32 = 0x202;
@@ -570,8 +575,11 @@ fn pk(id: u32) -> FormKey {
 fn stand_in_form(sig: &str) -> Option<u32> {
     Some(match sig {
         "QUST" => p::QUEST,
-        "NPC_" | "LVLN" => p::ACTOR,
-        "CREA" | "LVLC" => p::CREATURE,
+        "NPC_" => p::ACTOR,
+        "CREA" => p::CREATURE,
+        "LVLN" | "LVLC" => p::LEVELED_ACTOR,
+        "PERK" => p::PERK,
+        "REPU" => p::REPUTATION,
         "MISC" => p::MISC,
         "WEAP" => p::WEAP,
         "ARMO" => p::ARMO,
@@ -680,6 +688,9 @@ impl Mapper<'_> {
     fn form(&self, form: &FormKey) -> FormKey {
         match self.forms.sig(form) {
             Some(sig) if crate::obscript::is_placed_sig(sig) => self.placed(form),
+            // The player's own faction keeps a stand-in of its own, so that
+            // `SetEnemy` and `SetAlly` with it are probed as such.
+            Some("FACT") if is_player_faction(form) => pk(p::PLAYER_FACTION),
             Some(sig) => stand_in_form(sig).map_or_else(|| form.clone(), pk),
             None => form.clone(),
         }
@@ -711,6 +722,17 @@ impl Mapper<'_> {
         }
     }
 }
+
+/// The player's faction: local id `0x01B2A4` of the first master, the same
+/// in both games (as `PlayerRef` is `0x14`).
+fn is_player_faction(form: &FormKey) -> bool {
+    form.as_str()
+        .rsplit_once(':')
+        .is_some_and(|(_, id)| u32::from_str_radix(id, 16) == Ok(PLAYER_FACTION_ID))
+}
+
+/// The local id of the player's faction.
+const PLAYER_FACTION_ID: u32 = 0x01_B2A4;
 
 /// The counts of one probe lowering.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1137,6 +1159,24 @@ fn every_function(target: &str) -> String {
     lines.join("\n")
 }
 
+/// Runtime-state uses the generated block cannot spell (a form other than
+/// the first argument's, a call on the player or a reference with a form
+/// argument): so that the build makes the globals of membership, perks,
+/// hostility and deferred barter any probe reads ([`crate::runtime_state`]).
+const RUNTIME_USES: &str = "player.AddToFaction AuditProbeFaction 0\n\
+     AuditProbeActorRef.AddToFaction AuditProbeFaction 0\n\
+     AuditProbeCreatureRef.AddToFaction AuditProbeFaction 0\n\
+     SetEnemy AuditProbeFaction PlayerFaction\n\
+     AuditProbeActorRef.ShowBarterMenu\n\
+     player.AddPerk AuditProbePerk\n\
+     player.HasPerk AuditProbePerk\n\
+     ShowMap AuditProbeMarkerRef\n\
+     ShowMap AuditProbeMarkerRefInGroup\n\
+     ShowMap AuditProbeParentRef\n\
+     GetEquipped AuditProbeList\n\
+     PlaceLeveledActorAtMe AuditProbeLeveledActor\n\
+     GetReputation AuditProbeReputation 0";
+
 /// The stand-in base forms the generated block names.
 const BASE_STAND_INS: &[(u32, &str)] = &[
     (p::QUEST, "AuditProbeQuest"),
@@ -1167,6 +1207,10 @@ const BASE_STAND_INS: &[(u32, &str)] = &[
     (p::VOICE, "AuditProbeVoice"),
     (p::RACE, "AuditProbeRace"),
     (p::CLASS, "AuditProbeClass"),
+    (p::PERK, "AuditProbePerk"),
+    (p::REPUTATION, "AuditProbeReputation"),
+    (p::PLAYER_FACTION, "PlayerFaction"),
+    (p::LEVELED_ACTOR, "AuditProbeLeveledActor"),
 ];
 
 /// The stand-in references the generated block names.
@@ -1227,6 +1271,10 @@ fn probe_world(stages: &BTreeSet<i16>, objectives: &BTreeSet<i32>) -> (SimSource
         (p::VOICE, "VTYP", "AuditProbeVoice"),
         (p::RACE, "RACE", "AuditProbeRace"),
         (p::CLASS, "CLAS", "AuditProbeClass"),
+        (p::PERK, "PERK", "AuditProbePerk"),
+        (p::REPUTATION, "REPU", "AuditProbeReputation"),
+        (p::PLAYER_FACTION, "FACT", "PlayerFaction"),
+        (p::LEVELED_ACTOR, "LVLN", "AuditProbeLeveledActor"),
         (p::R_ACTOR, "ACHR", "AuditProbeActorRef"),
         (p::R_CREATURE, "ACRE", "AuditProbeCreatureRef"),
         (p::R_DOOR, "REFR", "AuditProbeDoorRef"),
@@ -1414,7 +1462,7 @@ fn probe_world(stages: &BTreeSet<i16>, objectives: &BTreeSet<i32>) -> (SimSource
         ]
     };
     let actor_script = format!(
-        "scn AuditProbeActorScript\nshort s\nfloat f\nref r\nbegin OnLoad\n{}\nend\nbegin GameMode\nend\n",
+        "scn AuditProbeActorScript\nshort s\nfloat f\nref r\nbegin OnLoad\n{}\n{RUNTIME_USES}\nend\nbegin GameMode\nend\n",
         every_function("f")
     );
     let quest_script = format!(
@@ -1606,6 +1654,40 @@ fn probe_world(stages: &BTreeSet<i16>, objectives: &BTreeSet<i32>) -> (SimSource
         },
     );
     s.form_lists.insert(pk(p::FORM_LIST), vec![pk(p::MISC)]);
+    s.factions.insert(
+        pk(p::PLAYER_FACTION),
+        SourceFaction {
+            editor_id: Some("PlayerFaction".to_owned()),
+            flags: 0,
+            flags2: 0,
+            relations: Vec::new(),
+        },
+    );
+    s.reputations.insert(
+        pk(p::REPUTATION),
+        SourceReputation {
+            editor_id: Some("AuditProbeReputation".to_owned()),
+            value: 50.0,
+        },
+    );
+    s.leveled_actors.insert(
+        pk(p::LEVELED_ACTOR),
+        SourceLeveled {
+            chance_none: 0,
+            flags: 0,
+            entries: vec![(1, pk(p::ACTOR), 1)],
+        },
+    );
+    for marker in [p::R_MARKER, p::R_MARKER + p::GROUPED, p::R_PARENT] {
+        s.map_markers.insert(
+            pk(marker),
+            SourceMarker {
+                editor_id: None,
+                flags: 0,
+                cell: Some(pk(p::CELL)),
+            },
+        );
+    }
     s.leveled.insert(
         pk(p::LEVELED),
         SourceLeveled {

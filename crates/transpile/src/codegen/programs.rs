@@ -301,7 +301,7 @@ impl Gen<'_, '_> {
 
         // critter_p_proc
         let has_runner = self.runner();
-        let hostile = self.hostile();
+        let hostile = self.hostile() || self.faction_hostility_live();
         let game_mode = Self::blocks_of(&blocks, |e| *e == Event::GameMode);
         let combat_end = Self::blocks_of(&blocks, |e| *e == Event::OnCombatEnd);
         if has_runner
@@ -365,7 +365,7 @@ impl Gen<'_, '_> {
                 });
             }
             if hostile {
-                self.hostile_tick(&mut p);
+                self.faction_hostile_tick(&mut p);
             }
             if has_runner {
                 p.call_stmt("pk_tick");
