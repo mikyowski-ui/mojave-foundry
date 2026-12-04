@@ -52,7 +52,6 @@ map-slicer = { path = "crates/map-slicer" }
 map-builder = { path = "crates/map-builder" }
 ragdoll = { path = "crates/ragdoll" }
 
-bytemuck = { version = "1.24", features = ["derive"] }
 clap = { version = "4.5", features = ["derive"] }
 flate2 = "1.1"
 png = "0.18"
