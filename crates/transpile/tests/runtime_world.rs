@@ -120,6 +120,15 @@ fn show_map_records_visibility_and_marks_a_built_area() {
 fn with_dialogue(
     script: &'static str,
 ) -> impl FnOnce(&mut transpile::source::SimSource, &mut transpile::lowered::LowerFacts) {
+    with_topic("GREETING", script)
+}
+
+/// Gives the merchant a topic `editor_id` with one INFO (result script
+/// `script`).
+fn with_topic(
+    editor_id: &'static str,
+    script: &'static str,
+) -> impl FnOnce(&mut transpile::source::SimSource, &mut transpile::lowered::LowerFacts) {
     move |source, _| {
         // The INFO's quest runs from the start.
         if let Some(q) = source.quests.get_mut(&key(f::QUEST)) {
@@ -129,13 +138,13 @@ fn with_dialogue(
         source.names.push(transpile::source::SourceName {
             form: topic.clone(),
             sig: "DIAL".to_owned(),
-            editor_id: "GREETING".to_owned(),
+            editor_id: editor_id.to_owned(),
         });
         source.names.sort();
         source.topics.insert(
             topic.clone(),
             SourceTopic {
-                editor_id: Some("GREETING".to_owned()),
+                editor_id: Some(editor_id.to_owned()),
                 name: Some("Greeting".to_owned()),
                 topic_type: 0,
                 flags: 0,
@@ -232,4 +241,216 @@ fn the_runtime_words_are_the_engines() {
         assert_eq!(spec.operands.len(), usize::from(word.args), "{}", word.name);
         assert_eq!(spec.push != PushKind::None, word.push, "{}", word.name);
     }
+}
+
+#[test]
+fn place_at_me_read_as_a_value_is_stack_correct() {
+    // A store pushes its operands before the value: the spawn must leave the
+    // stack as it found it (the stack model and the VM both check).
+    let built = build(
+        "if RtResult2 == 0\n\
+         set RtResult2 to 1\n\
+         set RtResult to PlaceAtMe RtMisc 1\n\
+         set s to RtMerchantRef.PlaceLeveledActorAtMe RtLeveledGuard\n\
+         endif\n",
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(
+        world.globals[built.result(1)],
+        0,
+        "the new reference is not kept"
+    );
+    assert_eq!(world.created.len(), 3, "{:?}", world.created);
+    assert!(
+        built
+            .fallbacks()
+            .iter()
+            .any(|r| r.contains("as a value: spawned"))
+    );
+}
+
+#[test]
+fn say_on_another_actor_is_floated_by_its_own_program() {
+    let built = build_with(
+        "if RtResult == 0\n\
+         set RtResult to 1\n\
+         RtMerchantRef.SayTo player RtNews\n\
+         endif\n",
+        with_topic("RtNews", ""),
+    );
+    let g = built.global(&rt::say_global(&key(f::MERCHANT)));
+    assert_eq!(
+        built.module.runtime.says[&key(f::MERCHANT)],
+        vec![key(0x870)]
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[g], 1, "requested");
+    let before = world.calls_of("float_msg").len();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[g], 0, "consumed");
+    assert_eq!(
+        world.calls_of("float_msg").len(),
+        before + 1,
+        "floated once"
+    );
+}
+
+#[test]
+fn stop_combat_teammates_and_equipment_run() {
+    let built = build(
+        "if RtResult == 0\n\
+         set RtResult to 1\n\
+         RtGuardRef.StopCombat player\n\
+         RtGuardRef.SetPlayerTeammate 1\n\
+         SetPlayerTeammate 1\n\
+         SetPlayerTeammate 0\n\
+         EquipItem RtRifle\n\
+         RtGuardRef.EquipItem RtArmor\n\
+         endif\n",
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    world
+        .exports
+        .insert(b"r2".to_vec(), object(f::R_GUARD) as i32);
+    world
+        .exports
+        .insert(b"r1".to_vec(), object(f::R_MERCHANT) as i32);
+    let rifle = world.give(object(f::R_MERCHANT), f::RIFLE);
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.stopped, vec![object(f::R_GUARD)]);
+    assert!(world.party.contains(&object(f::R_GUARD)));
+    assert!(
+        !world.party.contains(&object(f::R_MERCHANT)),
+        "added, then removed"
+    );
+    // The rifle it carries is wielded; the guard is given armour and wears it.
+    assert_eq!(world.objects[&object(f::R_MERCHANT)].slots[1], rifle);
+    let worn = world.objects[&object(f::R_GUARD)].slots[0];
+    assert_ne!(worn, 0);
+    assert_eq!(world.objects[&worn].pid, pid(f::ARMOR) as i32);
+}
+
+#[test]
+fn remove_all_typed_items_moves_one_type() {
+    let built = build(
+        "if RtResult == 0\n\
+         set RtResult to 1\n\
+         RemoveAllTypedItems RtGuardRef 1 0 40\n\
+         endif\n",
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    world
+        .exports
+        .insert(b"r2".to_vec(), object(f::R_GUARD) as i32);
+    let me = object(f::R_MERCHANT);
+    world.give(me, f::RIFLE);
+    world.give(me, f::MISC);
+    world.give(me, f::PISTOL);
+    world.give(me, f::ARMOR);
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(
+        world.carried(me),
+        vec![pid(f::MISC) as i32, pid(f::ARMOR) as i32]
+    );
+    let mut moved = world.carried(object(f::R_GUARD));
+    moved.sort_unstable();
+    assert_eq!(moved, vec![pid(f::RIFLE) as i32, pid(f::PISTOL) as i32]);
+    // A form type no Fallout 2 subtype holds: a reported fallback.
+    let other = build("RemoveAllTypedItems RtGuardRef 1 0 33\n");
+    assert!(other.fallbacks().iter().any(|r| r.contains("form type 33")));
+}
+
+#[test]
+fn in_same_cell_services_exists_and_body_conditions_read() {
+    let built = build(
+        "set RtResult to GetInSameCell RtGuardRef\n\
+         set RtResult2 to player.GetActorValue LeftMobilityCondition\n\
+         set s to GetOffersServicesNow\n",
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    world
+        .exports
+        .insert(b"r2".to_vec(), object(f::R_GUARD) as i32);
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(
+        world.globals[built.result(1)],
+        1,
+        "both here, one elevation"
+    );
+    assert_eq!(world.globals[built.result(2)], 100);
+    world.objects.get_mut(&DUDE).unwrap().damage = 0x04;
+    world
+        .objects
+        .get_mut(&object(f::R_GUARD))
+        .unwrap()
+        .elevation = 1;
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 0);
+    assert_eq!(world.globals[built.result(2)], 0, "left leg crippled");
+    assert!(
+        built
+            .fallbacks()
+            .iter()
+            .any(|r| r.contains("GetOffersServicesNow on the speaker"))
+    );
+}
+
+#[test]
+fn unconscious_and_exists_read() {
+    let built = build(
+        "SetUnconscious 1\n\
+         set RtResult to GetUnconscious\n\
+         set RtResult2 to Exists RtGuardRef\n",
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 1);
+    assert_eq!(world.globals[built.result(2)], 1);
+}
+
+#[test]
+fn limbs_damage_unequip_and_aliases_run() {
+    let built = build(
+        "if RtResult2 == 0\n\
+         set RtResult2 to 1\n\
+         player.SetActorValue LeftMobilityCondition 0\n\
+         player.DamageActorValue RightAttackCondition 100\n\
+         DamageActorValue Health 10\n\
+         player.AddItemHealthPercent RtMisc 2 0.5\n\
+         UnequipItem RtArmor\n\
+         UnequipItem RtRifle\n\
+         endif\n\
+         set RtResult to player.GetActorValue LeftMobilityCondition\n\
+         set s to GetQR RtQuest\n",
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    let me = object(f::R_MERCHANT);
+    world.equip(me, 0, f::ARMOR);
+    world.equip(me, 1, f::RIFLE);
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.objects[&DUDE].damage, 0x04 | 0x20);
+    assert_eq!(
+        world.globals[built.result(1)],
+        0,
+        "the left leg reads crippled"
+    );
+    assert_eq!(
+        world.calls_of("critter_damage"),
+        vec![vec![me as i32, 10, 0]]
+    );
+    assert_eq!(world.calls_of("add_mult_objs_to_inven").len(), 1);
+    assert_eq!(
+        world.objects[&me].slots,
+        [0, 0, 0],
+        "armour off, rifle away"
+    );
+    // A raise of a condition is a reported fallback: no word heals a limb.
+    let heal = build("player.RestoreActorValue LeftMobilityCondition 100\n");
+    assert!(
+        heal.fallbacks()
+            .iter()
+            .any(|r| r.contains("heals a crippled limb"))
+    );
 }

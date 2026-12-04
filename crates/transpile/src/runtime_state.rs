@@ -19,6 +19,7 @@
 //! | `HOSTILE_<faction>` | `SimId(Global, faction, sub::HOSTILITY)` | 0 as the records say, 1 enemy of the player, 2 ally of the player |
 //! | `MARKER_<marker>` | `SimId(Global, marker, sub::MARKER)` | 0 hidden, 1 visible, 2 visible and travel (initially its `FNAM` flags) |
 //! | `<actor>_BARTER` | `SimId(Actor, base, sub::BARTER)` | 1 while a barter opened outside dialogue waits for the next talk |
+//! | `<actor>_SAY` | `SimId(Actor, base, sub::SAY)` | a line another program asked the actor to say (request ordinal + 1), 0 none |
 //! | `<actor>_AGGRESSION` | `SimId(Actor, base, sub::AGGRESSION)` | the aggression a script sets, initially the record's (`AIDT`) |
 //!
 //! The ordinal of a faction is its rank among the factions whose
@@ -55,6 +56,9 @@ pub mod sub {
     pub const BARTER: u32 = 0x0001_0500;
     /// Under an actor base's id: its aggression, when a script sets it.
     pub const AGGRESSION: u32 = 0x0001_0600;
+    /// Under an actor base's id: a line another program asked it to say
+    /// (the request's ordinal + 1), 0 for none.
+    pub const SAY: u32 = 0x0001_0700;
 }
 
 /// Hostility values ([`sub::HOSTILITY`]).
@@ -112,6 +116,11 @@ pub fn aggression_global(base: &FormKey) -> SimId {
     SimId::new(SimKind::Actor, base.clone(), sub::AGGRESSION)
 }
 
+/// An actor base's say mailbox.
+pub fn say_global(base: &FormKey) -> SimId {
+    SimId::new(SimKind::Actor, base.clone(), sub::SAY)
+}
+
 /// What the lowering needs beyond the globals (`Module::runtime`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct RuntimeState {
@@ -132,6 +141,11 @@ pub struct RuntimeState {
     /// flattened (each once), in order.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub lists: BTreeMap<FormKey, Vec<FormKey>>,
+    /// The topics other programs ask each actor base to say (`X.Say`,
+    /// `X.SayTo`), in topic order: a request's ordinal + 1 is its value in
+    /// the base's say mailbox ([`say_global`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub says: BTreeMap<FormKey, Vec<FormKey>>,
 }
 
 impl RuntimeState {
@@ -269,6 +283,8 @@ struct Named {
     spawns: BTreeSet<FormKey>,
     lists: BTreeSet<FormKey>,
     aggression: BTreeSet<FormKey>,
+    says: BTreeSet<(FormKey, FormKey)>,
+    player_factions: bool,
 }
 
 impl Named {
@@ -299,6 +315,9 @@ impl Named {
                 if let Some(RefExpr::Placed(marker)) = &call.on {
                     self.markers.insert(marker.clone());
                 }
+            }
+            "GetInFaction" | "GetFactionRank" if matches!(call.on, Some(RefExpr::Player)) => {
+                self.player_factions = true;
             }
             n if MEMBERSHIP_WRITES.contains(&n) => {
                 if let Some(faction) = first_form(call)
@@ -334,6 +353,28 @@ impl Named {
                     if let Who::Base(base) = who {
                         self.aggression.insert(base);
                     }
+                }
+            }
+            "Say" | "SayTo" => {
+                let topic = match (name, call.args.as_slice()) {
+                    ("Say", [Expr::Form(t), ..]) | ("SayTo", [_, Expr::Form(t), ..]) => t,
+                    _ => return,
+                };
+                let Some(RefExpr::Placed(r)) = &call.on else {
+                    return;
+                };
+                if pass.names.is_player(r) {
+                    return;
+                }
+                let topic_id = SimId::of(SimKind::Topic, topic);
+                if let Some(base) = base_of(pass, r)
+                    && pass
+                        .module
+                        .dialogues
+                        .get(&base)
+                        .is_some_and(|d| d.topics.contains_key(&topic_id))
+                {
+                    self.says.insert((base, topic.clone()));
                 }
             }
             "GetEquipped" => {
@@ -434,7 +475,7 @@ pub fn compile(pass: &mut Pass<'_>) {
     }
 
     let mut state = RuntimeState {
-        player_faction: if named.hostile.is_empty() {
+        player_faction: if named.hostile.is_empty() && !named.player_factions {
             None
         } else {
             player_faction(pass)
@@ -551,6 +592,17 @@ pub fn compile(pass: &mut Pass<'_>) {
         if let Some(resolved) = crate::items::resolve_leveled(&pass.source.leveled_actors, list) {
             state.spawns.insert(list.clone(), resolved);
         }
+    }
+    for (base, topic) in &named.says {
+        state
+            .says
+            .entry(base.clone())
+            .or_default()
+            .push(topic.clone());
+    }
+    for base in state.says.keys() {
+        let aname = editor_id(pass, base);
+        add(pass, say_global(base), format!("{aname}_SAY"), 0);
     }
     for list in &named.lists {
         state.lists.insert(list.clone(), flatten(pass, list));

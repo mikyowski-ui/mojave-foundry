@@ -286,6 +286,8 @@ impl Gen<'_, '_> {
         // Its activation mailbox (`actor_state::ACTIVATION_AV`): what other
         // objects' code activates it waits there for its next tick.
         let mailbox = used && self.state_known(&None, crate::actor_state::ACTIVATION_AV);
+        // Lines other programs ask it to say (`runtime_state` say mailbox).
+        let said = self.say_requests_live();
         if used {
             let mut p = Proc::new("use_p_proc");
             self.scope.temps.clear();
@@ -310,6 +312,7 @@ impl Gen<'_, '_> {
             || !combat_end.is_empty()
             || self.say_done_live
             || mailbox
+            || said
             || presence
         {
             let mut p = Proc::new("critter_p_proc");
@@ -338,6 +341,9 @@ impl Gen<'_, '_> {
                     },
                     |_, _| {},
                 );
+            }
+            if said {
+                self.say_requests_tick(&mut p);
             }
             if self.say_done_live {
                 let skip = p.label();

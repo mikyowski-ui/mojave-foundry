@@ -86,13 +86,14 @@ pub static TABLE: &[CondFunction] = &[
     row(300, "IsInInterior", Static),
     row(84, "GetDeadCount", Runtime),
     fallback(117, "(index 117)", 0.0, true),
-    fallback(255, "GetOffersServicesNow", 1.0, false),
+    row(255, "GetOffersServicesNow", Runtime),
     row(449, "HasPerk", Runtime),
     row(492, "GetMapMarkerVisible", Runtime),
     row(56, "GetQuestRunning", Runtime),
     row(289, "IsInCombat", Runtime),
     row(46, "GetDead", Runtime),
     fallback(76, "GetDisposition", 50.0, false),
+    // Every condition term of the plugins names no reference: kept at 1.
     fallback(415, "Exists", 1.0, false),
     fallback(403, "HasFriendDisposition", 1.0, false),
     row(18, "GetCurrentTime", Runtime),
@@ -138,6 +139,12 @@ pub static TABLE: &[CondFunction] = &[
     fallback(288, "GetFriendHit", 0.0, false),
     fallback(159, "GetSitting", 0.0, true),
     fallback(438, "GetIsCreatureType", 0.0, true),
+    // Checked by the topics that use them: every term of 144 is in the
+    // guards' trespass topic, of 430 in intercom and radio lines.
+    fallback(144, "GetTrespassWarningLevel", 0.0, true),
+    fallback(430, "IsActorTalkingThroughActivator", 0.0, true),
+    row(242, "GetUnconscious", Runtime),
+    row(5, "GetLocked", Runtime),
 ];
 
 /// The row of an index.

@@ -459,6 +459,20 @@ pub struct Obj {
     pub open: bool,
     /// Worn armour, right hand, left hand: item object ids (0 none).
     pub slots: [u32; 3],
+    /// Carried item objects, in order.
+    pub inventory: Vec<u32>,
+    /// `critter_state`'s damage bits (crippled limbs, blind).
+    pub damage: i32,
+}
+
+/// The Fallout 2 item subtype of a test PID (0 armour, 3 weapon, 5 misc).
+pub fn subtype(pid: i32) -> i32 {
+    match pid as u32 {
+        p if p == self::pid(f::ARMOR) => 0,
+        p if p == self::pid(f::RIFLE) || p == self::pid(f::PISTOL) => 3,
+        p if p == self::pid(f::MISC) => 5,
+        _ => -1,
+    }
 }
 
 /// The player object.
@@ -487,6 +501,10 @@ pub struct World {
     pub areas: Vec<(i32, i32)>,
     pub barters: u32,
     pub attacks: Vec<(u32, u32)>,
+    /// `party_add` / `party_remove`: the party.
+    pub party: std::collections::BTreeSet<u32>,
+    /// `critter_stop_attacking`: the critters told to stop.
+    pub stopped: Vec<u32>,
     next_object: u32,
 }
 
@@ -532,6 +550,33 @@ impl World {
         if let Some(o) = self.objects.get_mut(&who) {
             o.slots[slot] = item;
         }
+    }
+
+    /// Gives `who` a carried item of `base`; returns its object.
+    pub fn give(&mut self, who: u32, base: u32) -> u32 {
+        self.next_object += 1;
+        let item = self.next_object;
+        self.objects.insert(
+            item,
+            Obj {
+                pid: pid(base) as i32,
+                ..Obj::default()
+            },
+        );
+        if let Some(o) = self.objects.get_mut(&who) {
+            o.inventory.push(item);
+        }
+        item
+    }
+
+    /// The bases of what `who` carries.
+    pub fn carried(&self, who: u32) -> Vec<i32> {
+        self.objects.get(&who).map_or_else(Vec::new, |o| {
+            o.inventory
+                .iter()
+                .map(|i| self.objects.get(i).map_or(0, |x| x.pid))
+                .collect()
+        })
     }
 
     /// The calls of one word.
@@ -594,6 +639,9 @@ impl VmHost for World {
                 }
                 Some(0)
             }
+            "critter_inven_obj" if ops[1] == -2 => {
+                Some(self.objects.get(&obj(0)).map_or(0, |o| o.inventory.len()) as i32)
+            }
             "critter_inven_obj" => Some(
                 self.objects
                     .get(&obj(0))
@@ -613,7 +661,17 @@ impl VmHost for World {
             "create_object_sid" => {
                 self.created.push((ops[0], ops[1], ops[2], ops[3]));
                 self.next_object += 1;
-                Some(self.next_object as i32)
+                let id = self.next_object;
+                self.objects.insert(
+                    id,
+                    Obj {
+                        pid: ops[0],
+                        hex: ops[1],
+                        elevation: ops[2],
+                        ..Obj::default()
+                    },
+                );
+                Some(id as i32)
             }
             "mark_area_known" => {
                 if ops[0] == 0 {
@@ -630,6 +688,97 @@ impl VmHost for World {
                 None
             }
             "obj_can_see_obj" => Some(1),
+            "critter_state" => Some(self.objects.get(&obj(0)).map_or(1, |o| o.damage)),
+            "critter_injure" => {
+                if let Some(o) = self.objects.get_mut(&obj(0)) {
+                    o.damage |= ops[1] & 0x7c;
+                }
+                None
+            }
+            "rm_obj_from_inven" => {
+                if let Some(o) = self.objects.get_mut(&obj(0)) {
+                    o.inventory.retain(|i| *i != obj(1));
+                    for slot in &mut o.slots {
+                        if *slot == obj(1) {
+                            *slot = 0;
+                        }
+                    }
+                }
+                None
+            }
+            "add_obj_to_inven" => {
+                if let Some(o) = self.objects.get_mut(&obj(0)) {
+                    o.inventory.push(obj(1));
+                }
+                None
+            }
+            "inven_unwield" => {
+                let me = self.self_obj;
+                if let Some(o) = self.objects.get_mut(&me) {
+                    o.slots[1] = 0;
+                    o.slots[2] = 0;
+                }
+                None
+            }
+            "party_add" => {
+                self.party.insert(obj(0));
+                None
+            }
+            "party_remove" => {
+                self.party.remove(&obj(0));
+                None
+            }
+            "critter_stop_attacking" => {
+                self.stopped.push(obj(0));
+                None
+            }
+            "inven_cmds" => Some(
+                self.objects
+                    .get(&obj(0))
+                    .and_then(|o| o.inventory.get(ops[2] as usize).copied())
+                    .unwrap_or(0) as i32,
+            ),
+            "obj_item_subtype" => Some(self.objects.get(&obj(0)).map_or(-1, |o| subtype(o.pid))),
+            "obj_is_carrying_obj_pid" => {
+                let n = self
+                    .carried(obj(0))
+                    .iter()
+                    .filter(|p| **p == ops[1])
+                    .count();
+                Some(n as i32)
+            }
+            "obj_carrying_pid_obj" => {
+                let found = self.objects.get(&obj(0)).and_then(|o| {
+                    o.inventory
+                        .iter()
+                        .find(|i| self.objects.get(i).is_some_and(|x| x.pid == ops[1]))
+                        .copied()
+                });
+                Some(found.unwrap_or(0) as i32)
+            }
+            "rm_mult_objs_from_inven" => {
+                if let Some(o) = self.objects.get_mut(&obj(0)) {
+                    o.inventory.retain(|i| *i != obj(1));
+                }
+                Some(ops[2])
+            }
+            "add_mult_objs_to_inven" => {
+                if let Some(o) = self.objects.get_mut(&obj(0)) {
+                    o.inventory.push(obj(1));
+                }
+                None
+            }
+            "wield_obj_critter" => {
+                let kind = self.objects.get(&obj(1)).map_or(-1, |o| subtype(o.pid));
+                if let Some(o) = self.objects.get_mut(&obj(0)) {
+                    match kind {
+                        0 => o.slots[0] = obj(1),
+                        3 => o.slots[1] = obj(1),
+                        _ => {}
+                    }
+                }
+                None
+            }
             _ => None,
         };
         match (call.spec.push, value) {

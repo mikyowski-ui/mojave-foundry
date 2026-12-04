@@ -59,6 +59,75 @@ pub mod words {
         push: true,
     };
 
+    /// `critter_stop_attacking(who)`: the critter stops its attack.
+    pub const CRITTER_STOP_ATTACKING: HostWord = HostWord {
+        name: "critter_stop_attacking",
+        args: 1,
+        push: false,
+    };
+    /// `wield_obj_critter(who, item)`: wields a weapon or wears armour it
+    /// carries.
+    pub const WIELD_OBJ_CRITTER: HostWord = HostWord {
+        name: "wield_obj_critter",
+        args: 2,
+        push: false,
+    };
+    /// `party_add(who)`.
+    pub const PARTY_ADD: HostWord = HostWord {
+        name: "party_add",
+        args: 1,
+        push: false,
+    };
+    /// `party_remove(who)`.
+    pub const PARTY_REMOVE: HostWord = HostWord {
+        name: "party_remove",
+        args: 1,
+        push: false,
+    };
+    /// `obj_item_subtype(item)`: 0 armour, 1 container, 2 drug, 3 weapon,
+    /// 4 ammo, 5 misc, 6 key; -1 for no item.
+    pub const OBJ_ITEM_SUBTYPE: HostWord = HostWord {
+        name: "obj_item_subtype",
+        args: 1,
+        push: true,
+    };
+    /// `inven_cmds(who, 13, index)`: the inventory entry at `index`.
+    pub const INVEN_CMDS: HostWord = HostWord {
+        name: "inven_cmds",
+        args: 3,
+        push: true,
+    };
+    /// `critter_injure(who, flags)`: sets crippled-limb and blind flags.
+    pub const CRITTER_INJURE: HostWord = HostWord {
+        name: "critter_injure",
+        args: 2,
+        push: false,
+    };
+    /// `critter_damage(who, amount, type)`.
+    pub const CRITTER_DAMAGE: HostWord = HostWord {
+        name: "critter_damage",
+        args: 3,
+        push: false,
+    };
+    /// `rm_obj_from_inven(who, item)` (worn armour comes off).
+    pub const RM_OBJ_FROM_INVEN: HostWord = HostWord {
+        name: "rm_obj_from_inven",
+        args: 2,
+        push: false,
+    };
+    /// `add_obj_to_inven(who, item)`.
+    pub const ADD_OBJ_TO_INVEN: HostWord = HostWord {
+        name: "add_obj_to_inven",
+        args: 2,
+        push: false,
+    };
+    /// `inven_unwield()`: the running critter puts its weapon away.
+    pub const INVEN_UNWIELD: HostWord = HostWord {
+        name: "inven_unwield",
+        args: 0,
+        push: false,
+    };
+
     /// Every word above.
     pub const ALL: &[HostWord] = &[
         SET_CRITTER_STAT,
@@ -66,7 +135,47 @@ pub mod words {
         CRITTER_INVEN_OBJ,
         MARK_AREA_KNOWN,
         OBJ_IS_OPEN,
+        CRITTER_STOP_ATTACKING,
+        WIELD_OBJ_CRITTER,
+        PARTY_ADD,
+        PARTY_REMOVE,
+        OBJ_ITEM_SUBTYPE,
+        INVEN_CMDS,
+        CRITTER_INJURE,
+        CRITTER_DAMAGE,
+        INVEN_UNWIELD,
+        RM_OBJ_FROM_INVEN,
+        ADD_OBJ_TO_INVEN,
     ];
+}
+
+/// `RemoveAllTypedItems`' form type codes (the source's record type
+/// numbers) to Fallout 2 item subtypes: armour 24 and clothing 26 to
+/// armour, book 25 and misc 31 to misc, weapon 40, ammo 41, key 46, aid 47
+/// to drug.
+pub const ITEM_TYPES: &[(i32, i32)] = &[
+    (24, 0),
+    (25, 5),
+    (26, 0),
+    (31, 5),
+    (40, 3),
+    (41, 4),
+    (46, 6),
+    (47, 2),
+];
+
+/// The `critter_state` bit of a body-part condition actor value: 25
+/// perception (the eyes: blind), 27 and 28 the left and right arm, 29 and
+/// 30 the left and right leg.
+pub fn crippled_bit(av: u32) -> Option<i32> {
+    Some(match av {
+        25 => 0x40,
+        27 => 0x10,
+        28 => 0x20,
+        29 => 0x04,
+        30 => 0x08,
+        _ => return None,
+    })
 }
 
 /// The most objects one spawn call creates (its count argument).
@@ -241,6 +350,19 @@ impl Gen<'_, '_> {
                         p.binary("sub");
                         compiled(self);
                     }
+                    (None, "GetInFaction")
+                        if matches!(whom, Whom::Player)
+                            && self.ctx.module.runtime.player_faction.is_some() =>
+                    {
+                        // No script changes the player's membership: its
+                        // own faction only.
+                        let own = self.ctx.module.runtime.player_faction.as_ref() == Some(&faction);
+                        p.push_i(i32::from(own));
+                        self.count(
+                            Outcome::Folded,
+                            "GetInFaction of the player, whose membership no script changes",
+                        );
+                    }
                     (None, "GetInFaction") => {
                         // Another actor than the running one, whose
                         // membership no script changes: its record's.
@@ -342,6 +464,125 @@ impl Gen<'_, '_> {
                 }
             }
             "GetEquipped" => self.get_equipped(p, call),
+            "GetActorValue" | "GetBaseActorValue" | "GetPermanentActorValue" if matches!(call.args.first(), Some(Expr::Int(v)) if crippled_bit(*v as u32).is_some()) =>
+            {
+                let Some(Expr::Int(v)) = call.args.first() else {
+                    return None;
+                };
+                let bit = crippled_bit(*v as u32)?;
+                // 0 crippled, 100 whole; 100 for no critter.
+                let t = p.temp();
+                self.subject(p, &call.on);
+                p.store_local(t);
+                let none = p.label();
+                let end = p.label();
+                p.branch_false(&none, |p| p.fetch_local(t));
+                p.fetch_local(t);
+                p.host(hw::CRITTER_STATE);
+                p.push_i(bit);
+                p.binary("band");
+                p.push_i(0);
+                p.binary("eq");
+                p.push_i(100);
+                p.binary("mul");
+                p.jump(&end);
+                p.place(&none);
+                p.push_i(100);
+                p.place(&end);
+                compiled(self);
+            }
+            "GetInSameCell" => {
+                let other = match call.args.first() {
+                    Some(Expr::Ref(r)) => r.clone(),
+                    _ => {
+                        self.fallback("GetInSameCell of no reference; read as 0");
+                        p.push_i(0);
+                        return Some(Ty::Int);
+                    }
+                };
+                // Both on the map that runs (a reference elsewhere reads
+                // as no object) and on one elevation.
+                let a = p.temp();
+                let b = p.temp();
+                let out = p.temp();
+                self.subject(p, &call.on);
+                p.store_local(a);
+                self.object(p, &other);
+                p.store_local(b);
+                let end = p.label();
+                p.branch_false(&end, |p| p.fetch_local(a));
+                p.branch_false(&end, |p| p.fetch_local(b));
+                p.fetch_local(a);
+                p.host(hw::ELEVATION);
+                p.fetch_local(b);
+                p.host(hw::ELEVATION);
+                p.binary("eq");
+                p.store_local(out);
+                p.place(&end);
+                p.fetch_local(out);
+                compiled(self);
+            }
+            "GetOffersServicesNow" => {
+                let services = match (&call.on, &self.actor) {
+                    (None | Some(RefExpr::SelfRef), Some(base)) => self
+                        .ctx
+                        .module
+                        .actors
+                        .get(base)
+                        .map(|a| a.ai.is_some_and(|ai| ai.services != 0)),
+                    _ => None,
+                };
+                match services {
+                    Some(v) => {
+                        p.push_i(i32::from(v));
+                        self.count(
+                            Outcome::Folded,
+                            "GetOffersServicesNow on the speaker: whether its record offers \
+                             services (hours not kept)",
+                        );
+                    }
+                    None => {
+                        self.fallback("GetOffersServicesNow on another actor; read as 1");
+                        p.push_i(1);
+                    }
+                }
+            }
+            "Exists" => match form_at(call, 0) {
+                Some(_) => {
+                    p.push_i(1);
+                    self.count(
+                        Outcome::Folded,
+                        "Exists of a reference of the plugin: it always exists (no reference \
+                         is deleted for good)",
+                    );
+                }
+                None => {
+                    self.fallback("Exists of a reference known only at run time; read as 1");
+                    p.push_i(1);
+                }
+            },
+            "GetUnconscious" => {
+                if self.actor.is_some() && matches!(call.on, None | Some(RefExpr::SelfRef)) {
+                    // The critter program's inactive bit (`SetUnconscious`).
+                    p.push_i(super::generator::locals::FLAGS as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(super::generator::locals::INACTIVE);
+                    p.binary("band");
+                    p.push_i(0);
+                    p.binary("ne");
+                    compiled(self);
+                } else {
+                    self.fallback(
+                        "GetUnconscious of another actor: the inactive state is per program; \
+                         read as 0",
+                    );
+                    p.push_i(0);
+                }
+            }
+            "GetIsCreature" if self.on_player(&call.on) => {
+                p.push_i(0);
+                self.count(Outcome::Folded, "GetIsCreature of the player: 0");
+            }
             "GetActorValue" | "GetBaseActorValue" | "GetPermanentActorValue"
                 if matches!(call.args.first(), Some(Expr::Int(0))) =>
             {
@@ -521,6 +762,48 @@ impl Gen<'_, '_> {
                 }
             }
             "PlaceAtMe" | "PlaceLeveledActorAtMe" => self.spawn(p, call, name),
+            "Say" | "SayTo" => return self.say_request(p, call, name),
+            "StopCombat" => {
+                self.with_object(p, &call.on, |_, p, t| {
+                    p.fetch_local(t);
+                    p.host(words::CRITTER_STOP_ATTACKING);
+                });
+                self.count_in(Section::Packages, Outcome::Compiled, "");
+                compiled(self);
+            }
+            "SetPlayerTeammate" => {
+                let flag = call.args.first().cloned().unwrap_or(Expr::Int(1));
+                self.with_object(p, &call.on, |g, p, t| {
+                    let remove = p.label();
+                    let end = p.label();
+                    g.expr_false(p, &flag, &remove);
+                    p.fetch_local(t);
+                    p.host(words::PARTY_ADD);
+                    p.jump(&end);
+                    p.place(&remove);
+                    p.fetch_local(t);
+                    p.host(words::PARTY_REMOVE);
+                    p.place(&end);
+                });
+                compiled(self);
+            }
+            "EquipItem" => self.equip_item(p, call),
+            "UnequipItem" => self.unequip_item(p, call),
+            "AddItemHealthPercent" => {
+                // An item's condition is not kept: `AddItem` of the item
+                // and count.
+                let Some(id) = crate::ir::FuncId::named("AddItem") else {
+                    return false;
+                };
+                let add = Call {
+                    func: crate::ir::Func::Known(id),
+                    on: call.on.clone(),
+                    args: call.args.iter().take(2).cloned().collect(),
+                };
+                self.call_stmt(p, &add);
+            }
+            "DamageActorValue" => self.damage_av(p, call),
+            "RemoveAllTypedItems" => self.remove_typed(p, call),
             "SetActorValue" | "ModActorValue" | "RestoreActorValue" => {
                 return self.stat_write(p, call, name);
             }
@@ -916,19 +1199,26 @@ impl Gen<'_, '_> {
             }
             return;
         }
-        self.with_object(p, &call.on, |_, p, t| {
-            for &(pid, sid, n) in &units {
-                for _ in 0..n {
-                    p.push_i(pid as i32);
-                    p.fetch_local(t);
-                    p.host(hw::TILE_NUM);
-                    p.fetch_local(t);
-                    p.host(hw::ELEVATION);
-                    p.push_i(sid);
-                    p.host_stmt(hw::CREATE_OBJECT_SID);
-                }
+        // Depth-neutral, so that it serves a statement and a value alike
+        // (`with_object` checks for statement depth: a spawn read as a value
+        // runs with the store's operands already pushed).
+        let t = p.temp();
+        self.subject(p, &call.on);
+        p.store_local(t);
+        let skip = p.label();
+        p.branch_false(&skip, |p| p.fetch_local(t));
+        for &(pid, sid, n) in &units {
+            for _ in 0..n {
+                p.push_i(pid as i32);
+                p.fetch_local(t);
+                p.host(hw::TILE_NUM);
+                p.fetch_local(t);
+                p.host(hw::ELEVATION);
+                p.push_i(sid);
+                p.host_stmt(hw::CREATE_OBJECT_SID);
             }
-        });
+        }
+        p.place(&skip);
         self.count(Outcome::Compiled, "");
     }
 
@@ -943,6 +1233,9 @@ impl Gen<'_, '_> {
         };
         if av.0 == 16 || av.is_state() {
             return false;
+        }
+        if let Some(bit) = crippled_bit(av.0) {
+            return self.limb_write(p, call, name, bit);
         }
         if name == "RestoreActorValue" && (25..=31).contains(&av.0) {
             self.count(
@@ -1038,6 +1331,355 @@ impl Gen<'_, '_> {
         self.count_in(Section::Packages, Outcome::Compiled, "");
         self.count(Outcome::Compiled, "");
         true
+    }
+
+    /// A body-part condition (eyes, arms, legs) written: `SetActorValue` of
+    /// 0 or less and `ModActorValue` of -100 or less cripple it
+    /// (`critter_injure`); Fallout 2 has no word that heals a crippled
+    /// limb, so a restore or a raise is a reported fallback.
+    fn limb_write(&mut self, p: &mut Proc, call: &Call, name: &str, bit: i32) -> bool {
+        let amount = call.args.get(1).cloned().unwrap_or(Expr::Int(0));
+        let limit = match name {
+            "SetActorValue" => 0,
+            "ModActorValue" | "DamageActorValue" => -100,
+            _ => {
+                self.fallback(&format!(
+                    "{name} of a body-part condition: Fallout 2 has no word that heals a \
+                     crippled limb; dropped"
+                ));
+                return true;
+            }
+        };
+        let sign = if name == "DamageActorValue" { -1 } else { 1 };
+        if let Some(v) = int_at(call, 1)
+            && v * sign > limit
+        {
+            self.fallback(&format!(
+                "{name} of a body-part condition that does not cripple it: Fallout 2 keeps \
+                 crippled or whole only; dropped"
+            ));
+            return true;
+        }
+        self.with_object(p, &call.on, |g, p, t| {
+            let skip = p.label();
+            p.branch_false(&skip, |p| {
+                g.expr_int(p, &amount);
+                p.push_i(sign);
+                p.binary("mul");
+                p.push_i(limit);
+                p.binary("le");
+            });
+            p.fetch_local(t);
+            p.push_i(bit);
+            p.host(words::CRITTER_INJURE);
+            p.place(&skip);
+        });
+        self.count(Outcome::Compiled, "");
+        true
+    }
+
+    /// `DamageActorValue`: Health through `critter_damage`, a body-part
+    /// condition through `critter_injure`; any other value a reported
+    /// fallback.
+    fn damage_av(&mut self, p: &mut Proc, call: &Call) {
+        let av = match call.args.first() {
+            Some(Expr::Int(v)) => *v as u32,
+            _ => {
+                self.fallback("DamageActorValue of a value that is not a constant; dropped");
+                return;
+            }
+        };
+        if let Some(bit) = crippled_bit(av) {
+            self.limb_write(p, call, "DamageActorValue", bit);
+            return;
+        }
+        if av != 16 {
+            self.fallback(&format!(
+                "DamageActorValue of actor value {av}, which Fallout 2 does not keep; dropped"
+            ));
+            return;
+        }
+        let amount = call.args.get(1).cloned().unwrap_or(Expr::Int(0));
+        self.with_object(p, &call.on, |g, p, t| {
+            p.fetch_local(t);
+            g.expr_int(p, &amount);
+            p.push_i(0);
+            p.host(words::CRITTER_DAMAGE);
+        });
+        self.count(Outcome::Compiled, "");
+    }
+
+    /// `UnequipItem item` on the running critter: armour it wears is taken
+    /// off (out of the inventory and back), a weapon in its hand put away
+    /// (`inven_unwield`). On another actor a reported fallback (the word
+    /// acts on the running critter only).
+    fn unequip_item(&mut self, p: &mut Proc, call: &Call) {
+        if !(self.actor.is_some() && matches!(call.on, None | Some(RefExpr::SelfRef))) {
+            self.fallback(
+                "UnequipItem on another actor: Fallout 2 unwields the running critter only; \
+                 dropped",
+            );
+            return;
+        }
+        let Some(form) = form_at(call, 0).cloned() else {
+            self.fallback("UnequipItem of no item; dropped");
+            return;
+        };
+        let Some(&pid) = self.ctx.numbers.pids.get(&form) else {
+            self.fallback("UnequipItem of an item with no PID; dropped");
+            return;
+        };
+        let worn = p.temp();
+        p.host(hw::SELF_OBJ);
+        p.push_i(0);
+        p.host(words::CRITTER_INVEN_OBJ);
+        p.store_local(worn);
+        let not_worn = p.label();
+        p.branch_false(&not_worn, |p| p.fetch_local(worn));
+        p.branch_false(&not_worn, |p| {
+            p.fetch_local(worn);
+            p.host(hw::OBJ_PID);
+            p.push_i(pid as i32);
+            p.binary("eq");
+        });
+        p.host(hw::SELF_OBJ);
+        p.fetch_local(worn);
+        p.host(words::RM_OBJ_FROM_INVEN);
+        p.host(hw::SELF_OBJ);
+        p.fetch_local(worn);
+        p.host(words::ADD_OBJ_TO_INVEN);
+        p.place(&not_worn);
+        for hand in [1, 2] {
+            let held = p.temp();
+            p.host(hw::SELF_OBJ);
+            p.push_i(hand);
+            p.host(words::CRITTER_INVEN_OBJ);
+            p.store_local(held);
+            let skip = p.label();
+            p.branch_false(&skip, |p| p.fetch_local(held));
+            p.branch_false(&skip, |p| {
+                p.fetch_local(held);
+                p.host(hw::OBJ_PID);
+                p.push_i(pid as i32);
+                p.binary("eq");
+            });
+            p.host(words::INVEN_UNWIELD);
+            p.place(&skip);
+        }
+        self.count(Outcome::Compiled, "");
+    }
+
+    /// `EquipItem item`: the critter wields (or wears) the item it carries,
+    /// given one first when it has none (the source adds a missing item).
+    fn equip_item(&mut self, p: &mut Proc, call: &Call) {
+        let Some(form) = form_at(call, 0).cloned() else {
+            self.fallback("EquipItem of no item; dropped");
+            return;
+        };
+        let item = self
+            .ctx
+            .module
+            .leveled
+            .get(&form)
+            .and_then(|r| r.first().map(|(i, _)| i.clone()))
+            .unwrap_or(form);
+        let Some(&pid) = self.ctx.numbers.pids.get(&item) else {
+            self.fallback("EquipItem of an item with no PID; dropped");
+            return;
+        };
+        self.with_object(p, &call.on, |_, p, t| {
+            let obj = p.temp();
+            p.fetch_local(t);
+            p.push_i(pid as i32);
+            p.host(hw::OBJ_CARRYING_PID_OBJ);
+            p.store_local(obj);
+            let have = p.label();
+            p.branch_false(&have, |p| {
+                p.fetch_local(obj);
+                p.unary("not");
+            });
+            p.push_i(pid as i32);
+            p.push_i(0);
+            p.push_i(0);
+            p.push_i(-1);
+            p.host(hw::CREATE_OBJECT_SID);
+            p.store_local(obj);
+            p.fetch_local(t);
+            p.fetch_local(obj);
+            p.push_i(1);
+            p.host(hw::ADD_MULT_OBJS_TO_INVEN);
+            p.place(&have);
+            p.fetch_local(t);
+            p.fetch_local(obj);
+            p.host(words::WIELD_OBJ_CRITTER);
+        });
+        self.count(Outcome::Compiled, "");
+    }
+
+    /// `X.RemoveAllTypedItems target retain unequip type`: every stack of
+    /// X's inventory of that type (`obj_item_subtype`, [`ITEM_TYPES`]) moves
+    /// to the target, or is destroyed with no target; the retain and
+    /// unequip flags are not kept.
+    fn remove_typed(&mut self, p: &mut Proc, call: &Call) {
+        let Some(code) = int_at(call, 3) else {
+            self.fallback("RemoveAllTypedItems of a type that is not a literal; dropped");
+            return;
+        };
+        let Some(&(_, subtype)) = ITEM_TYPES.iter().find(|(c, _)| *c == code) else {
+            self.fallback(&format!(
+                "RemoveAllTypedItems of form type {code}, which no Fallout 2 item subtype \
+                 holds; dropped"
+            ));
+            return;
+        };
+        let target = match call.args.first() {
+            Some(Expr::Ref(r)) => Some(r.clone()),
+            _ => None,
+        };
+        let dst = p.temp();
+        match &target {
+            Some(r) => self.object(p, r),
+            None => p.push_i(0),
+        }
+        p.store_local(dst);
+        self.with_object(p, &call.on, |_, p, src| {
+            let i = p.temp();
+            let item = p.temp();
+            let n = p.temp();
+            p.fetch_local(src);
+            p.push_i(-2);
+            p.host(words::CRITTER_INVEN_OBJ);
+            p.store_local(i);
+            let top = p.label();
+            let end = p.label();
+            p.place(&top);
+            p.branch_false(&end, |p| {
+                p.fetch_local(i);
+                p.push_i(0);
+                p.binary("gt");
+            });
+            p.fetch_local(i);
+            p.push_i(1);
+            p.binary("sub");
+            p.store_local(i);
+            p.fetch_local(src);
+            p.push_i(13);
+            p.fetch_local(i);
+            p.host(words::INVEN_CMDS);
+            p.store_local(item);
+            let next = p.label();
+            p.branch_false(&next, |p| p.fetch_local(item));
+            p.branch_false(&next, |p| {
+                p.fetch_local(item);
+                p.host(words::OBJ_ITEM_SUBTYPE);
+                p.push_i(subtype);
+                p.binary("eq");
+            });
+            p.fetch_local(src);
+            p.fetch_local(item);
+            p.host(hw::OBJ_PID);
+            p.host(hw::OBJ_IS_CARRYING_OBJ_PID);
+            p.store_local(n);
+            p.fetch_local(src);
+            p.fetch_local(item);
+            p.fetch_local(n);
+            p.host_stmt(hw::RM_MULT_OBJS_FROM_INVEN);
+            let destroy = p.label();
+            let moved = p.label();
+            p.branch_false(&destroy, |p| p.fetch_local(dst));
+            p.fetch_local(dst);
+            p.fetch_local(item);
+            p.fetch_local(n);
+            p.host(hw::ADD_MULT_OBJS_TO_INVEN);
+            p.jump(&moved);
+            p.place(&destroy);
+            p.fetch_local(item);
+            p.host(hw::DESTROY_OBJECT);
+            p.place(&moved);
+            p.place(&next);
+            p.jump(&top);
+            p.place(&end);
+        });
+        self.count(Outcome::Compiled, "");
+    }
+
+    /// `X.Say topic` / `X.SayTo target topic` on another actor than the
+    /// running one: the request's ordinal + 1 in X's say mailbox; X's own
+    /// program floats the line on its next tick ([`Gen::say_requests_tick`]).
+    /// `false` (the lowering it had) for any other `Say`.
+    fn say_request(&mut self, p: &mut Proc, call: &Call, name: &str) -> bool {
+        let topic = match (name, call.args.as_slice()) {
+            ("Say", [Expr::Form(t), ..]) | ("SayTo", [_, Expr::Form(t), ..]) => t.clone(),
+            _ => return false,
+        };
+        let Some(RefExpr::Placed(r)) = &call.on else {
+            return false;
+        };
+        let Some(base) = self.base_of_ref(r) else {
+            return false;
+        };
+        let Some(k) = self
+            .ctx
+            .module
+            .runtime
+            .says
+            .get(&base)
+            .and_then(|topics| topics.iter().position(|t| *t == topic))
+        else {
+            return false;
+        };
+        let Some(g) = self.ctx.numbers.global(&rt::say_global(&base)) else {
+            return false;
+        };
+        self.set_global(p, g, k as i32 + 1);
+        self.count(
+            Outcome::Compiled,
+            "Say on another actor: its own program floats the line on its next tick",
+        );
+        true
+    }
+
+    /// Whether the running actor has a say mailbox other programs fill.
+    pub(crate) fn say_requests_live(&self) -> bool {
+        self.actor.as_ref().is_some_and(|b| {
+            self.ctx.module.runtime.says.contains_key(b)
+                && self.ctx.numbers.global(&rt::say_global(b)).is_some()
+        })
+    }
+
+    /// The running actor's say mailbox, on its tick: a request is cleared
+    /// and its topic floated (`fl_<t>`, which picks the INFO at run time).
+    pub(crate) fn say_requests_tick(&mut self, p: &mut Proc) {
+        let Some(base) = self.actor.clone() else {
+            return;
+        };
+        let Some(g) = self.ctx.numbers.global(&rt::say_global(&base)) else {
+            return;
+        };
+        let topics = self
+            .ctx
+            .module
+            .runtime
+            .says
+            .get(&base)
+            .cloned()
+            .unwrap_or_default();
+        for (k, topic) in topics.iter().enumerate() {
+            let Some(t) = self.float_topic_index(&SimId::of(SimKind::Topic, topic)) else {
+                continue;
+            };
+            let skip = p.label();
+            p.branch_false(&skip, |p| {
+                p.push_i(g as i32);
+                p.host(hw::GLOBAL_VAR);
+                p.push_i(k as i32 + 1);
+                p.binary("eq");
+            });
+            self.set_global(p, g, 0);
+            self.pending_floats.insert(t);
+            p.call_stmt(&format!("fl_{}", t + 1));
+            p.place(&skip);
+        }
     }
 
     /// The faction hostility globals of the running actor: one per faction

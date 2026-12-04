@@ -205,7 +205,7 @@ fn aggression_a_script_sets_drives_hostility() {
         built
             .fallbacks()
             .iter()
-            .any(|r| r.contains("restoring one changes nothing")),
-        "restoring a body-part condition is folded"
+            .any(|r| r.contains("heals a crippled limb")),
+        "restoring a crippled limb is a reported fallback"
     );
 }

@@ -64,16 +64,17 @@ fn speaker_terms_are_folded_out() {
         "{:?}",
         either.condition
     );
-    // The guard's own INFO keeps its fallback and its quest variable.
+    // The guard's own INFO keeps its services term (a runtime read since
+    // contracts 11.11; it was a fallback of 1) and its quest variable.
     let own = node(guard, GUARD_INFO).unwrap();
     let Cond::All(terms) = &own.condition else {
         panic!("{:?}", own.condition)
     };
-    assert!(
-        terms
-            .iter()
-            .any(|t| matches!(t, Cond::Fallback { function: 255, .. }))
-    );
+    assert!(terms.iter().any(|t| matches!(
+        t,
+        Cond::Cmp { lhs: transpile::ir::Expr::Call(call), .. }
+            if matches!(&call.func, transpile::ir::Func::Known(id) if id.name() == "GetOffersServicesNow")
+    )));
     assert!(node(mayor, GUARD_INFO).is_none());
 }
 

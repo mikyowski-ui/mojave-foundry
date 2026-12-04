@@ -2720,7 +2720,8 @@ the parameter record types and compared values of its conditions:
 | 492 | `GetMapMarkerVisible` | was a fixed 0 | the marker global |
 
 Left unknown (no script calls them and their conditions do not tell them
-apart): 117, 144, 416, 430.
+apart): 117, 416. Named later (tier 2, below): 144, 430, 242, and the
+missing row of 5.
 
 **Lowerings.**
 - **Reputations.** Axis 1 is fame, 0 infamy (the plugins' own scripts pair
@@ -2785,10 +2786,11 @@ apart): 117, 144, 416, 430.
   `SetActorValue`); skills: `critter_mod_skill(dude_obj, skill, delta)`
   when `delta > 0`; both change the player only (on a critter a reported
   fallback). Health and `Variable01` to `Variable10` keep their lowering;
-  `GetActorValue` reads every one back. `RestoreActorValue` of a stat,
-  a skill or a body-part condition is folded (nothing to restore:
-  conditions read 100, spec 4.7). Other AI values (Confidence, Assistance,
-  SpeedMult, Fatigue, ...) stay reported fallbacks.
+  `GetActorValue` reads every one back. `RestoreActorValue` of a stat or
+  a skill, and of the torso and brain conditions (which read 100), is
+  folded; body-part conditions of the eyes, arms and legs are tier 2
+  (below). Other AI values (Confidence, Assistance, SpeedMult, Fatigue,
+  ...) stay reported fallbacks.
 - **Object state.** `GetLocked` is `obj_is_locked`; `GetOpenState` above.
 
 **Audit stand-ins** (`transpile::audit`): a perk, a reputation, the player's
@@ -2802,6 +2804,50 @@ generated block cannot spell (`RUNTIME_USES`).
 |---|---|---|
 | Script calls supported / given facts / fallback / dropped / unknown | 42.7 / 16.8 / 21.1 / 11.7 / 7.6 → 47.1 / 18.7 / 18.0 / 9.1 / 7.1 % | 43.6 / 11.3 / 19.6 / 14.1 / 11.5 → 49.8 / 12.2 / 17.5 / 11.6 / 8.9 % |
 | Condition terms | 81.2 / 12.1 / 4.9 / 0.0 / 1.8 → 82.9 / 12.5 / 3.8 / 0.0 / 0.8 % | 86.7 / 3.9 / 2.4 / 0.0 / 7.0 → 93.0 / 4.1 / 2.4 / 0.0 / 0.6 % |
+
+**Spawns read as a value** (fix, 2026-12-04). `PlaceAtMe` and
+`PlaceLeveledActorAtMe` emit their spawn depth-neutrally (a temporary and
+a branch, not `with_object`, which asserts statement depth), so the call
+is stack-correct inside an expression: `set x to PlaceAtMe ...` pushes the
+store's operands first. The audit's probe runner catches a panic per probe
+(`audit::guarded_verdict`): the call gets an `unknown` verdict naming the
+panic and the worker's other probes run on.
+
+**Tier 2** (2026-12-04, contracts 11.11 continued):
+
+| Function | Lowering |
+|---|---|
+| `X.Say t`, `X.SayTo target t` on another actor | the request's ordinal + 1 in X's say mailbox (`<actor>_SAY`, `SimId(Actor, base, sub::SAY)`, for the topics X's dialogue holds, `RuntimeState::says`); X's critter program clears it on its tick and floats the topic (`fl_<t>`, the INFO picked at run time) |
+| `StopCombat` | `critter_stop_attacking(obj)` |
+| `SetPlayerTeammate 1 / 0` | `party_add(obj)` / `party_remove(obj)` |
+| `EquipItem item` | `wield_obj_critter(obj, item)` of the carried item, created and given first when missing |
+| `UnequipItem item` | on the running critter: worn armour of that PID out of the inventory and back (`rm_obj_from_inven`, `add_obj_to_inven`), a weapon of it in a hand `inven_unwield`; on another actor a reported fallback (the word acts on the running critter only) |
+| `RemoveAllTypedItems target retain unequip type` | every inventory entry (`critter_inven_obj(obj, -2)`, `inven_cmds(obj, 13, i)`) whose `obj_item_subtype` matches the form type (`ITEM_TYPES`: 24 and 26 armour, 25 and 31 misc, 40 weapon, 41 ammo, 46 key, 47 drug) moves, stack whole, to the target (destroyed without one); retain and unequip are not kept; another type is a reported fallback |
+| `AddItemHealthPercent` | `AddItem` of the item and count (the condition is not kept) |
+| `DamageActorValue` | Health `critter_damage(obj, n, 0)`; a body-part condition below |
+| Body-part conditions 25 (eyes), 27/28 (arms), 29/30 (legs) | read: `critter_state(obj)` bit 0x40 / 0x10, 0x20 / 0x04, 0x08 → 0 crippled, 100 whole (also in conditions; the torso 26 stays 100); `SetActorValue` ≤ 0, `ModActorValue` and `DamageActorValue` of 100 or more cripple it (`critter_injure(obj, bit)`); a restore or raise is a reported fallback: Fallout 2 has no script word that heals a crippled limb (engine gap) |
+| `GetInSameCell r` | both objects on the running map and `elevation` equal |
+| `GetOffersServicesNow` | on the speaker: its record's `AIDT` services are not 0 (folded; hours not kept); else 1, reported |
+| `Exists r` (scripts) | 1 for a reference of the plugin (folded); the condition row stays a fixed 1 (every condition term of the plugins names no reference) |
+| `GetIsCreature` on the player | 0 (folded) |
+| `GetInFaction` on the player, whose membership no script changes | 1 only for the player's own faction (folded; `RuntimeState::player_faction` is kept when such a read exists) |
+| `GetUnconscious` (index 242, scripts paired 7/7) | the running critter's inactive bit (`SetUnconscious`); another actor 0, reported |
+| `GetLocked` (index 5) | the condition row the signature had and the table lacked |
+| `GetQR` | the alias of `GetQuestRunning` |
+| `IgnoreCrime` | dropped with a report line: Fallout 2 has no crime system |
+| 144 `GetTrespassWarningLevel`, 430 `IsActorTalkingThroughActivator` | named, fixed 0, reported: every term of 144 is in the guards' trespass topic, of 430 in intercom and radio lines (checked by the topics their INFOs belong to) |
+
+`RewardKarma` stays the shadow global (gap K): the engine shows the
+player's karma from the player sheet (`get_pc_stat(4)`, the character
+screen), and no Fallout 2 script word writes it (its setter is internal).
+
+Real hubs with tier 2: Megaton 135 runtime globals (5 say mailboxes),
+Rivet City 149 (7).
+
+**Results after tier 2** (`audit-story`; raw / gameplay-effective script
+calls supported + given facts; condition terms supported + given facts):
+Fallout 3 77.4 / 81.5 %, conditions 96.8 %; New Vegas 77.2 / 81.4 %,
+conditions 97.4 %.
 
 ## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
 

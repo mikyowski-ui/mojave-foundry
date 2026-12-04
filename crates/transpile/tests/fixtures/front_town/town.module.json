@@ -751,11 +751,20 @@
             }
           },
           {
-            "fallback": {
-              "function": 255,
-              "name": "GetOffersServicesNow",
-              "value": 1.0,
-              "report": false
+            "cmp": {
+              "lhs": {
+                "call": {
+                  "func": {
+                    "known": "GetOffersServicesNow"
+                  },
+                  "on": "self_ref",
+                  "args": []
+                }
+              },
+              "op": "eq",
+              "rhs": {
+                "int": 1
+              }
             }
           },
           {
@@ -2683,13 +2692,6 @@
     },
     {
       "severity": "note",
-      "category": "condition_fallback",
-      "owner": "info/testtown.esm:000894/0",
-      "subject": "GetOffersServicesNow",
-      "message": "GetOffersServicesNow taken as 1"
-    },
-    {
-      "severity": "note",
       "category": "ref_outside_slice",
       "subject": "testtown.esm:000c0b",
       "message": "reference testtown.esm:000c0b is named but not placed in the slice"
@@ -2937,11 +2939,20 @@
           "condition": {
             "all": [
               {
-                "fallback": {
-                  "function": 255,
-                  "name": "GetOffersServicesNow",
-                  "value": 1.0,
-                  "report": false
+                "cmp": {
+                  "lhs": {
+                    "call": {
+                      "func": {
+                        "known": "GetOffersServicesNow"
+                      },
+                      "on": "self_ref",
+                      "args": []
+                    }
+                  },
+                  "op": "eq",
+                  "rhs": {
+                    "int": 1
+                  }
                 }
               },
               {

@@ -129,6 +129,9 @@ fn newly_named_condition_indices_lower_by_name() {
         (546, "GetQuestCompleted", Some(f::QUEST), 0),
         (80, "GetLevel", None, 0),
         (157, "GetOpenState", None, 0),
+        (242, "GetUnconscious", None, 0),
+        (5, "GetLocked", None, 0),
+        (255, "GetOffersServicesNow", None, 0),
     ];
     for &(index, expected, form, param2) in cases {
         let mut c = SourceCondition::literal(index, "==", 1.0).with_params(0, param2);
@@ -149,7 +152,7 @@ fn newly_named_condition_indices_lower_by_name() {
     }
     // Named rows with a documented fixed value: a reported fallback by
     // name, never "no table entry".
-    for index in [612u16, 365, 471, 610, 288, 159, 438] {
+    for index in [612u16, 365, 471, 610, 288, 159, 438, 144, 430] {
         let row = functions::by_index(index).expect("a row");
         assert!(!row.name.starts_with('('), "{index}");
         let (cond, uses) = lower(SourceCondition::literal(index, "==", 1.0));
@@ -165,7 +168,7 @@ fn newly_named_condition_indices_lower_by_name() {
         );
     }
     // Left unknown: no row, so a reported unknown function.
-    for index in [117u16, 144, 416, 430] {
+    for index in [117u16, 416] {
         assert!(
             functions::by_index(index).is_none_or(|r| r.name.starts_with('(')),
             "{index}"

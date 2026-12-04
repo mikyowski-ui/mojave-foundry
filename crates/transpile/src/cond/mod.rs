@@ -260,10 +260,17 @@ fn term(
         },
         Lowering::ActorValue => {
             let av = ActorValue(condition.param1);
-            if (25..=30).contains(&av.0) {
+            // Body-part conditions: the arms, legs and eyes are crippled
+            // flags of the engine (`codegen::runtime`); the torso is 100.
+            if av.0 == 26 {
                 return fallback_term(condition, op, &rhs, 100.0, false, owner, uses);
             }
-            if av.stat().is_none() && av.0 != 16 && av.0 != 23 && !av.is_state() {
+            if av.stat().is_none()
+                && av.0 != 16
+                && av.0 != 23
+                && !av.is_state()
+                && !matches!(av.0, 25 | 27..=30)
+            {
                 return fallback_term(condition, op, &rhs, 0.0, true, owner, uses);
             }
             runtime_call(row, on, vec![Expr::Int(av.0 as i32)])

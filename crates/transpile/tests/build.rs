@@ -631,11 +631,13 @@ fn what_the_module_holds() {
     let Cond::All(guard_terms) = &info(0x894).condition else {
         panic!()
     };
-    assert!(
-        guard_terms
-            .iter()
-            .any(|t| matches!(t, Cond::Fallback { function: 255, .. }))
-    );
+    // `GetOffersServicesNow` (255) is a runtime read of the speaker's
+    // services since contracts 11.11 (it was a fallback of 1).
+    assert!(guard_terms.iter().any(|t| matches!(
+        t,
+        Cond::Cmp { lhs: Expr::Call(call), .. }
+            if matches!(&call.func, transpile::ir::Func::Known(id) if id.name() == "GetOffersServicesNow")
+    )));
     assert_eq!(
         info(0x891).choices,
         vec![SimId::of(SimKind::Topic, &key(JOB))]

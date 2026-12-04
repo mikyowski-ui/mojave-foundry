@@ -959,10 +959,11 @@ impl Prober {
         let mut outcome = [None, None];
         for (slot, with_facts) in [false, true].into_iter().enumerate() {
             let base = &self.base[&(host, context, with_facts)];
-            outcome[slot] = Some(match self.lower(host, body.clone(), with_facts) {
-                Ok(tally) => tally.verdict(base, context),
-                Err(e) => Verdict::new(Class::Unknown, format!("the lowering failed on it: {e}")),
-            });
+            outcome[slot] = Some(guarded_verdict(
+                || self.lower(host, body.clone(), with_facts),
+                base,
+                context,
+            ));
         }
         let [Some(bare), Some(full)] = outcome else {
             return Verdict::new(Class::Unknown, "not probed");
@@ -980,6 +981,36 @@ impl Prober {
             _ => full,
         }
     }
+}
+
+/// The verdict of one probe lowering. A lowering that panics costs this
+/// probe only: its call gets an `unknown` verdict naming the panic, and the
+/// other probes of the worker's chunk run on.
+fn guarded_verdict(
+    lower: impl FnOnce() -> Result<Tally, TranspileError>,
+    base: &Tally,
+    context: Context,
+) -> Verdict {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(lower)) {
+        Ok(Ok(tally)) => tally.verdict(base, context),
+        Ok(Err(e)) => Verdict::new(Class::Unknown, format!("the lowering failed on it: {e}")),
+        Err(payload) => Verdict::new(
+            Class::Unknown,
+            format!(
+                "the lowering panicked on it: {}",
+                panic_text(payload.as_ref())
+            ),
+        ),
+    }
+}
+
+/// The message of a caught panic.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_else(|| "a panic without a message".to_owned())
 }
 
 /// Classifies call sites: decided ones stay, the rest are probed.
@@ -1175,7 +1206,9 @@ const RUNTIME_USES: &str = "player.AddToFaction AuditProbeFaction 0\n\
      ShowMap AuditProbeParentRef\n\
      GetEquipped AuditProbeList\n\
      PlaceLeveledActorAtMe AuditProbeLeveledActor\n\
-     GetReputation AuditProbeReputation 0";
+     GetReputation AuditProbeReputation 0\n\
+     AuditProbeActorRef.Say AuditProbeTopic\n\
+     AuditProbeActorRef.SayTo player AuditProbeTopic";
 
 /// The stand-in base forms the generated block names.
 const BASE_STAND_INS: &[(u32, &str)] = &[
@@ -1740,6 +1773,17 @@ mod tests {
                 args,
             }),
         }
+    }
+
+    #[test]
+    fn a_panicking_probe_costs_only_its_own_call() {
+        let base = Tally::default();
+        let verdict = guarded_verdict(|| panic!("probe boom"), &base, Context::Value);
+        assert_eq!(verdict.class, Class::Unknown);
+        assert!(verdict.reason.contains("panicked") && verdict.reason.contains("probe boom"));
+        // The next lowering on the same thread still runs.
+        let fine = guarded_verdict(|| Ok(Tally::default()), &base, Context::Statement);
+        assert_eq!(fine.class, Class::Dropped);
     }
 
     #[test]
