@@ -24,6 +24,7 @@ pub(crate) mod asm;
 mod calls;
 mod dialogue;
 mod generator;
+mod items;
 mod package_bus;
 mod packages;
 mod places;
@@ -130,7 +131,7 @@ pub(crate) fn program(ctx: &Ctx<'_>, number: &ProgramNumber) -> Result<Program, 
 /// record).
 pub(crate) fn owned_locals(key: &ProgramKey, declared: u32) -> u32 {
     match key {
-        ProgramKey::Map(_) | ProgramKey::Dispatcher => 0,
+        ProgramKey::Map(_) | ProgramKey::Dispatcher | ProgramKey::ItemWatch => 0,
         _ => declared,
     }
 }

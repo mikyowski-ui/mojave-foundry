@@ -23,8 +23,9 @@
 //!   one whose parameter or run-on target the lowering cannot name.
 //! - `dropped`: the statement is removed (the lowering's dropped count, or
 //!   nothing emitted), also with every fact given; and every call inside a
-//!   block type the lowering does not run (`MenuMode`, `OnAdd`, the
-//!   effect blocks, ...).
+//!   block type the lowering does not run (`MenuMode`, the effect blocks,
+//!   an `OnAdd`, `OnEquip` or `OnUnequip` filtered on another actor or
+//!   container than the player, ...).
 //! - `unknown`: the front end has no entry: a script function the
 //!   signature table does not have, a call whose reference does not
 //!   resolve, or a condition function index with no row in the condition
@@ -309,14 +310,23 @@ pub fn script_sites(compiled: &Compiled, host: Host) -> ScriptSites {
             .collect()
     };
     for (i, block) in compiled.script.blocks.iter().enumerate() {
-        let runs = crate::obscript::is_supported(&block.event);
+        let watched = crate::item_events::watcher_runs(&block.event);
+        let runs = crate::obscript::is_supported(&block.event) && watched;
         let not_run = || {
             Verdict::new(
                 Class::Dropped,
-                format!(
-                    "in a {} block, which the lowering does not run",
-                    event_name(&block.event)
-                ),
+                if watched {
+                    format!(
+                        "in a {} block, which the lowering does not run",
+                        event_name(&block.event)
+                    )
+                } else {
+                    format!(
+                        "in a {} block filtered on another actor or container than the player, \
+                         which the item watcher does not run",
+                        event_name(&block.event)
+                    )
+                },
             )
         };
         ir_calls(&block.body, &mut |call, context| {

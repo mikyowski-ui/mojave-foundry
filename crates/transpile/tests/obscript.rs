@@ -299,9 +299,11 @@ fn every_block_type() {
             Event::OnPackageStart(sandbox.clone()),
             Event::OnPackageEnd(sandbox),
             Event::OnPackageChange(None),
-            Event::OnAdd,
-            Event::OnEquip,
-            Event::OnUnequip,
+            Event::OnAdd { to: None },
+            Event::OnEquip {
+                by: Some(RefExpr::Player)
+            },
+            Event::OnUnequip { by: None },
             Event::ScriptEffectStart,
             Event::ScriptEffectUpdate,
             Event::ScriptEffectFinish,
@@ -314,9 +316,10 @@ fn every_block_type() {
         .filter(|d| d.category == Category::UnsupportedBlock)
         .map(|d| d.at.unwrap().line)
         .collect();
-    // MenuMode, OnAdd, OnEquip, OnUnequip, the three effect blocks and the
-    // unknown one (spec 5.3); SayToDone runs after a floated line.
-    assert_eq!(unsupported, [7, 35, 37, 39, 41, 43, 45, 47]);
+    // MenuMode, the three effect blocks and the unknown one (spec 5.3);
+    // SayToDone runs after a floated line, OnAdd, OnEquip and OnUnequip in
+    // the item watcher.
+    assert_eq!(unsupported, [7, 41, 43, 45, 47]);
     assert_eq!(problems(script).len(), unsupported.len());
 }
 

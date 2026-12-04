@@ -1499,7 +1499,8 @@ pub enum Event {
     OnTriggerEnter { by: Option<RefExpr> }, OnTriggerLeave { by: Option<RefExpr> },
     OnStartCombat, OnCombatEnd, SayToDone, OnPackageStart(Option<FormKey>),
     OnPackageEnd(Option<FormKey>), OnPackageChange(Option<FormKey>),
-    OnAdd, OnEquip, OnUnequip, ScriptEffectStart, ScriptEffectUpdate,
+    OnAdd { to: Option<RefExpr> }, OnEquip { by: Option<RefExpr> },
+    OnUnequip { by: Option<RefExpr> }, ScriptEffectStart, ScriptEffectUpdate,
     ScriptEffectFinish, Result, Other(String),
 }
 pub enum Stmt {
@@ -2315,7 +2316,7 @@ counted as calls; the report gives their totals.
 | `supported` | Lowered to real Fallout 2 words with no facts beyond the module (no placement index, no PIDs, no map cells), or folded by the front end into a plain expression; for a condition, also a variable read. |
 | `supported_given_facts` | Lowered to real words only when a built layer's map facts are given (placed references with slots and object ids, PIDs, the cells each map stands for); without them the call reads a constant or emits nothing. |
 | `fallback` | Lowered to a constant or a notice with a recorded reason, even with every fact given; for a condition, a term the condition table takes with a fixed value, or whose parameter or run-on target the lowering cannot name. |
-| `dropped` | The statement is removed (counted as dropped, or nothing emitted), even with every fact given; also every call in a block type the lowering does not run (`MenuMode`, `OnAdd`, the effect blocks, ...). |
+| `dropped` | The statement is removed (counted as dropped, or nothing emitted), even with every fact given; also every call in a block type the lowering does not run (`MenuMode`, the effect blocks, an `OnAdd`, `OnEquip` or `OnUnequip` filtered on another actor or container than the player (11.12), ...). |
 | `unknown` | The front end has no entry: a function not in the signature table, a call whose reference does not resolve, or a condition function index with no row in the condition table. |
 
 `fallback`, `dropped` and `unknown` are the **blockers**.
@@ -2892,6 +2893,80 @@ Rivet City 149 (7).
 calls supported + given facts; condition terms supported + given facts):
 Fallout 3 77.4 / 81.5 %, conditions 96.8 %; New Vegas 77.2 / 81.4 %,
 conditions 97.4 %.
+
+### 11.12 Item events: `OnEquip`, `OnUnequip`, `OnAdd` (2026-12-04)
+
+**What the pinned engine offers.** No item procedure runs when an item
+goes on, comes off or enters an inventory by any route: an item's script
+gets `pickup_p_proc` for a pickup from the ground only, and
+`HOOK_INVENWIELD` runs for `wield_obj_critter`, `inven_unwield`, AI and
+the removal of an equipped item but not for the player's inventory
+screen, where a player equips (SPEC-024b 6.19); `HOOK_INVENTORYMOVE` runs
+before a drag's validity test, so it is no proof that the move happened.
+So the lowering polls.
+
+**The IR.** `Event::OnAdd { to }`, `Event::OnEquip { by }` and
+`Event::OnUnequip { by }` carry the block's filter (`player` and
+`playerref` are `RefExpr::Player`); `obscript::is_supported` takes all
+three.
+
+**Watched items** (`transpile::item_events`, the build's step
+`build::items`): an item base (`ITEM_SIGS`: the item record signatures)
+placed in the slice, or handed by the code built so far to an item
+function (`items::ITEM_FUNCTIONS`: what `AddItem` gives, what
+`GetItemCount` counts, ...), whose script has an `OnAdd`, `OnEquip` or
+`OnUnequip` block. The step runs before the quests are built (so that the
+quests the blocks name are built) and again after the script packages
+(the items the quests' code names). `Module::item_scripts` maps each to
+its script (left out when empty). A block filtered on another actor or
+container than the player is not run: a build diagnostic, and the
+watcher's dropped count, say so; the audit counts its calls dropped ("filtered on
+another actor or container than the player").
+
+**Globals** (purpose `Item`, `MF_ITEM_*`, after every other purpose, so a
+layer gaining them keeps every other index): per watched item with
+`OnEquip` or `OnUnequip` blocks `<ITEM>_EQUIPPED` (`SimId(Global, base,
+item_events::sub::EQUIPPED)`), with `OnAdd` blocks `<ITEM>_COUNT`
+(`sub::COUNT`); per variable of a watched script `<SCRIPT>_<VAR>`
+(`numbering::derived::hoisted(script form, index)`), which the watcher and
+a placed item's own program both use (`Ctx::hoisted`).
+
+**The watcher** `mxitems` (`ProgramKey::ItemWatch`, kind `items`; its
+stem sorts after every other, so a layer gaining it keeps every other
+script row): a `[[global_scripts]]` row (`repeat = 6`, type 0, after the
+dispatcher's) when a watched item has a PID and blocks to run. Its
+`start` calls one procedure `it_<k>` per such item, in item order:
+
+- `OnEquip`/`OnUnequip`: on = some `critter_inven_obj(dude_obj, 0..=2)`
+  (the worn armour, the player's active hand: the engine reads no other
+  hand of the player) is non-null with the item's PID; when on differs
+  from `_EQUIPPED`, the global takes it, then the `OnEquip` blocks run
+  (on) or the `OnUnequip` blocks (off);
+- `OnAdd`: n = `obj_is_carrying_obj_pid(dude_obj, pid)`; when n differs
+  from `_COUNT`, the global takes it, and when n rose the `OnAdd` blocks
+  run: once per poll in which the count rose, whatever brought the item
+  (a pickup, barter, a container, a script's `AddItem`, a debug spawn).
+
+The state is stored before the blocks run. It is in campaign globals, so
+a map change, a saved game loaded, or the watcher program loaded again
+fires nothing again; a new game starts at 0, so an item the player starts
+with or wearing fires once at the first poll. The blocks run with no
+object of their own (`has_self` false: what reads the item itself takes
+the usual fallback); their calls lower by the usual rules (reputations,
+messages, quest stages and objectives). A placed watched item's object
+program leaves the three blocks to the watcher. A layer with no watched
+item gains no code, no global and no row.
+
+**Results** (`audit-story`, from `out/audit-n2`): New Vegas
+`GetReputation` 182 dropped to 0 of 202, `SetReputation` 124 to 0 of 255,
+`ShowMessage` 147 to 109 of 1,005 (58 in `OnAdd` blocks filtered on
+another container, 35 in `ScriptEffectStart`); script calls supported +
+given facts 78.17 to 80.03 % (gameplay-effective 82.4 to 84.36 %);
+Fallout 3 78.07 to 78.67 % (82.17 to 82.8 %); conditions unchanged
+(97.75 %, 97.19 %). The logic-only Megaton and Rivet City hubs watch 38
+and 37 items (`MF_ITEM_*`); in the pinned engine, the `OnAdd player` block
+of a key given to the player in Megaton (`give_item`) completed its
+quest objective once (`test-story`).
 
 ## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
 

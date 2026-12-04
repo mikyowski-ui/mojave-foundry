@@ -6,14 +6,13 @@ use crate::diag::{Category, Diag};
 use crate::ir::{Block, Event, Expr, Func, RefExpr, Stmt};
 
 /// Whether Pass 2 runs a block type (spec 5.3). `SayToDone` runs in a
-/// critter program right after each line its `Say` or `SayTo` floats.
+/// critter program right after each line its `Say` or `SayTo` floats; an
+/// item's `OnAdd`, `OnEquip` and `OnUnequip` run in the item watcher
+/// (`crate::item_events`, contracts 11.12).
 pub fn is_supported(event: &Event) -> bool {
     !matches!(
         event,
         Event::MenuMode
-            | Event::OnAdd
-            | Event::OnEquip
-            | Event::OnUnequip
             | Event::ScriptEffectStart
             | Event::ScriptEffectUpdate
             | Event::ScriptEffectFinish
@@ -105,9 +104,15 @@ impl Resolver<'_> {
             "onpackagestart" => Event::OnPackageStart(self.event_form(args)),
             "onpackageend" => Event::OnPackageEnd(self.event_form(args)),
             "onpackagechange" => Event::OnPackageChange(self.event_form(args)),
-            "onadd" => Event::OnAdd,
-            "onequip" => Event::OnEquip,
-            "onunequip" => Event::OnUnequip,
+            "onadd" => Event::OnAdd {
+                to: self.event_ref(args),
+            },
+            "onequip" => Event::OnEquip {
+                by: self.event_ref(args),
+            },
+            "onunequip" => Event::OnUnequip {
+                by: self.event_ref(args),
+            },
             "scripteffectstart" => Event::ScriptEffectStart,
             "scripteffectupdate" => Event::ScriptEffectUpdate,
             "scripteffectfinish" => Event::ScriptEffectFinish,

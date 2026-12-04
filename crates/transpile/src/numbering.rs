@@ -52,6 +52,11 @@ pub enum ProgramKey {
     Terminal(SimId),
     /// The quest dispatcher, `mfquest` (spec 5.6).
     Dispatcher,
+    /// The item watcher, `mxitems` (contracts 11.12): a global script that
+    /// runs the watched items' `OnEquip`, `OnUnequip` and `OnAdd` blocks.
+    /// Its stem sorts after every other program's, so that a layer gaining
+    /// it keeps every other script row.
+    ItemWatch,
 }
 
 impl ProgramKey {
@@ -63,6 +68,7 @@ impl ProgramKey {
             Self::Object { .. } | Self::Note(_) => "mo",
             Self::Terminal(_) => "mt",
             Self::Dispatcher => "mfquest",
+            Self::ItemWatch => "mxitems",
         }
     }
 
@@ -75,6 +81,7 @@ impl ProgramKey {
             Self::Note(_) => "note",
             Self::Terminal(_) => "terminal",
             Self::Dispatcher => "dispatcher",
+            Self::ItemWatch => "items",
         }
     }
 
@@ -85,6 +92,7 @@ impl ProgramKey {
             Self::Critter(base) | Self::Object { base, .. } => base.to_string(),
             Self::Note(id) | Self::Terminal(id) => id.form.to_string(),
             Self::Dispatcher => "quests".to_owned(),
+            Self::ItemWatch => "items".to_owned(),
         }
     }
 }
@@ -340,6 +348,7 @@ fn kind_name(purpose: GlobalPurpose) -> &'static str {
         GlobalPurpose::Actor => "ACTOR",
         GlobalPurpose::ActorState => "AV",
         GlobalPurpose::Runtime => "RT",
+        GlobalPurpose::Item => "ITEM",
     }
 }
 
@@ -584,12 +593,22 @@ pub fn number(
     if !module.quests.is_empty() {
         keys.insert(ProgramKey::Dispatcher);
     }
+    // The item watcher, when a watched item has a PID and blocks to run.
+    if module.item_scripts.iter().any(|(base, script)| {
+        pids.contains_key(base)
+            && module
+                .scripts
+                .get(script)
+                .is_some_and(|s| !crate::item_events::watched_blocks(s).is_empty())
+    }) {
+        keys.insert(ProgramKey::ItemWatch);
+    }
     let mut ordinals: BTreeMap<&'static str, u32> = BTreeMap::new();
     let mut stems: Vec<(String, ProgramKey)> = keys
         .into_iter()
         .map(|key| {
             let prefix = key.prefix();
-            let stem = if key == ProgramKey::Dispatcher {
+            let stem = if matches!(key, ProgramKey::Dispatcher | ProgramKey::ItemWatch) {
                 prefix.to_owned()
             } else {
                 let n = ordinals.entry(prefix).or_insert(0);

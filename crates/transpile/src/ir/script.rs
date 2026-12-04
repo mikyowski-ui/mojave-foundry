@@ -124,12 +124,22 @@ pub enum Event {
     OnPackageEnd(Option<FormKey>),
     /// `OnPackageChange [package]`
     OnPackageChange(Option<FormKey>),
-    /// `OnAdd`
-    OnAdd,
-    /// `OnEquip`
-    OnEquip,
-    /// `OnUnequip`
-    OnUnequip,
+    /// `OnAdd [container]`: the item entered a container.
+    OnAdd {
+        /// Runs only for this container (`player`: the player's
+        /// inventory).
+        to: Option<RefExpr>,
+    },
+    /// `OnEquip [actor]`: the item went on.
+    OnEquip {
+        /// Runs only for this actor.
+        by: Option<RefExpr>,
+    },
+    /// `OnUnequip [actor]`: the item came off.
+    OnUnequip {
+        /// Runs only for this actor.
+        by: Option<RefExpr>,
+    },
     /// `ScriptEffectStart`
     ScriptEffectStart,
     /// `ScriptEffectUpdate`

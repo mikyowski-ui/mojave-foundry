@@ -701,6 +701,9 @@ impl Gen<'_, '_> {
             self.run_blocks(&mut p, &hit);
             self.asm.add(p);
         }
+        // A watched item's `OnAdd`, `OnEquip` and `OnUnequip` blocks are the
+        // item watcher's (`crate::item_events`).
+        let watched = self.ctx.module.item_scripts.contains_key(base);
         self.drop_blocks(
             &blocks,
             |e| {
@@ -711,7 +714,7 @@ impl Gen<'_, '_> {
                         | Event::GameMode
                         | Event::OnDeath { .. }
                         | Event::OnHit { .. }
-                )
+                ) || (watched && crate::item_events::is_item_event(e))
             },
             "not run by an object program in Pass 2 (trigger volumes have no geometry in the IR)",
         );
@@ -831,6 +834,7 @@ impl Gen<'_, '_> {
             ProgramKey::Note(note) => self.note_item_program(&note),
             ProgramKey::Terminal(terminal) => self.terminal_program(&terminal),
             ProgramKey::Dispatcher => self.dispatcher_program(),
+            ProgramKey::ItemWatch => self.item_watch_program(),
         }
         // Every kind: the group appliers its statements asked for
         // (`Enable`/`Disable` of a group parent calls `grp_<n>`).

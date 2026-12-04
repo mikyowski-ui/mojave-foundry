@@ -132,6 +132,20 @@ impl<'a> Ctx<'a> {
                     .or_insert_with(|| owner.clone());
             }
         }
+        // A watched item script's variables live in globals of their own
+        // (`crate::item_events`): the item watcher has no instance locals.
+        for script in module.item_scripts.values() {
+            for var in module.scripts.get(script).map_or(&[][..], |s| &s.vars) {
+                if numbers
+                    .global(&crate::item_events::var_global(script, var.index))
+                    .is_some()
+                {
+                    hoisted
+                        .entry((script.clone(), var.index))
+                        .or_insert_with(|| script.form.clone());
+                }
+            }
+        }
         // Reference codes, to a fixed point through copies.
         let mut ref_codes: BTreeMap<VarRef, BTreeSet<RefCode>> = BTreeMap::new();
         let mut copies: Vec<(VarRef, VarRef)> = Vec::new();

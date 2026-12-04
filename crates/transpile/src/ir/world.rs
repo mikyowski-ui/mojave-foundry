@@ -282,6 +282,10 @@ pub enum GlobalPurpose {
     /// reputations, perks, faction membership and hostility, map markers,
     /// deferred barter. After [`Self::ActorState`], for the same reason.
     Runtime,
+    /// The item watcher's state ([`crate::item_events`]): an item on the
+    /// player, the count carried, a watched script's variables. Last, for
+    /// the same reason.
+    Item,
 }
 
 /// One campaign global the layer appends to `vault13.gam`

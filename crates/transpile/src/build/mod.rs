@@ -8,7 +8,8 @@
 //!
 //! The phases, in order: names; the converter labels; the object scripts of
 //! the slice's bases; packages; INFOs and their result scripts; terminals;
-//! quests (those the slice's code and dialogue name, then
+//! the watched items' scripts ([`crate::item_events`]; again after the
+//! quests and script packages, for the items their code names); quests (those the slice's code and dialogue name, then
 //! [`SimConfig::quest_depth`] more levels of the quests their scripts
 //! name); the other loaded packages that code gives an actor with
 //! `AddScriptPackage`; topics; notes; globals; references; enable groups;
@@ -21,9 +22,12 @@
 //! holodisks, messages), [`crate::dialogue`] (per-speaker dialogues, checks,
 //! once-flags), [`crate::packages`] (runners, teams, presence),
 //! [`crate::actor_state`] (linked references, actor values used as state)
-//! and [`crate::package_bus`] (package bus, presence and arrival globals).
+//! and [`crate::package_bus`] (package bus, presence and arrival globals),
+//! [`crate::runtime_state`] and [`crate::item_events`] (the item watcher's
+//! globals).
 //! Lowering is task T8's.
 
+mod items;
 mod records;
 mod scripts;
 mod world;
@@ -126,6 +130,7 @@ pub fn build_module(
     crate::actor_state::compile(&mut pass);
     crate::package_bus::compile(&mut pass);
     crate::runtime_state::compile(&mut pass);
+    crate::item_events::compile(&mut pass);
     module.leveled = crate::items::leveled_of(&module, &source.leveled);
     module.texts = texts.into_texts();
     module.diagnostics.sort();
@@ -213,8 +218,13 @@ impl Builder<'_> {
         self.packages(false);
         self.infos();
         self.terminals();
+        // The watched items placed or named so far, before the quests, so
+        // that the quests their blocks name are built; then those the
+        // quests' and packages' code names.
+        self.item_scripts();
         self.quests();
         self.packages(true);
+        self.item_scripts();
         self.topics();
         self.notes();
         self.globals();

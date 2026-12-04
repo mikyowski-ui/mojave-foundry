@@ -34,7 +34,7 @@ begin OnPackageChange
 end
 begin OnAdd
 end
-begin OnEquip
+begin OnEquip player
 end
 begin OnUnequip
 end

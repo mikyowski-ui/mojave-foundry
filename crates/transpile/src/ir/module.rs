@@ -100,6 +100,12 @@ pub struct Module {
         skip_serializing_if = "crate::runtime_state::RuntimeState::is_empty"
     )]
     pub runtime: crate::runtime_state::RuntimeState,
+    /// The items whose script has an `OnAdd`, `OnEquip` or `OnUnequip`
+    /// block, by item base, with that script ([`crate::item_events`]): the
+    /// placed items' and the ones the slice's code names. Left out when
+    /// empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub item_scripts: BTreeMap<FormKey, SimId>,
 }
 
 impl Module {

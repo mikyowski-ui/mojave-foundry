@@ -26,6 +26,9 @@ use crate::tables;
 
 /// The dispatcher's repeat, in steps (spec 5.11).
 pub const DISPATCHER_REPEAT: u32 = 6;
+/// The item watcher's repeat, in steps (contracts 11.12): as the
+/// dispatcher's.
+pub const ITEM_WATCH_REPEAT: u32 = 6;
 
 /// Lowers a module with no facts beyond it: the programs and tables it
 /// alone determines. Nothing is attached to a map (no placement index).
@@ -217,7 +220,7 @@ pub fn lower_layer(
     }
 
     let dispatcher = numbers.program(&ProgramKey::Dispatcher);
-    let global_scripts = dispatcher
+    let mut global_scripts: Vec<GlobalScriptRow> = dispatcher
         .map(|p| {
             vec![GlobalScriptRow {
                 file: format!("{}.int", p.stem),
@@ -226,6 +229,14 @@ pub fn lower_layer(
             }]
         })
         .unwrap_or_default();
+    // The item watcher (contracts 11.12), after the dispatcher's row.
+    if let Some(p) = numbers.program(&ProgramKey::ItemWatch) {
+        global_scripts.push(GlobalScriptRow {
+            file: format!("{}.int", p.stem),
+            repeat: ITEM_WATCH_REPEAT,
+            kind: 0,
+        });
+    }
     let hooks = dispatcher
         .map(|p| {
             vec![HookRow {
