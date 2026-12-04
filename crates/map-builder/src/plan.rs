@@ -1712,7 +1712,13 @@ fn assign_critters(
         for critter in input.critters {
             let at = positions
                 .get(&critter.reference)
-                .and_then(|p| geometry.elevation_of(*p));
+                .copied()
+                .or_else(|| {
+                    critter
+                        .z
+                        .map(|z| [critter.position[0], critter.position[1], z])
+                })
+                .and_then(|p| geometry.elevation_of(p));
             elevation_of.push(at.unwrap_or(entrance_elevation));
             radius.push(Ok(critters::CRITTER_RADIUS));
             levels.push(if at.is_some() {
@@ -1747,7 +1753,7 @@ fn assign_critters(
         .map(|r| (r.form.to_string(), r.transform.position[2]))
         .collect();
     for critter in input.critters {
-        match heights.get(&critter.reference) {
+        match heights.get(&critter.reference).or(critter.z.as_ref()) {
             None => {
                 elevation_of.push(entrance_elevation);
                 radius.push(Ok(critters::CRITTER_RADIUS));

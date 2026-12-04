@@ -1153,7 +1153,9 @@ lie animation; gap F).
 Eight locals after the system locals: `L_PKG` (current package ordinal),
 `L_PHASE`, `L_GOAL` (target hex), `L_NEXT` (next evaluation tick),
 `L_STUCK`, `L_ANCHOR` (editor hex, set on first run), `L_SCRIPTPKG`,
-`L_EVP`. All integers, saved with the map.
+`L_EVP`. All integers, saved with the map. *(2026-12-04)* An actor with
+presence copies keeps in `L_GOAL` the door it walks to before it hides,
+and `L_STUCK` counts those walks (section 7.6).
 
 ### 7.5 Combat hand-off and teams
 
@@ -1210,6 +1212,44 @@ while the player watches first walks to the teleport door that leads
 there, then hides. A dead actor's other copies stay hidden. Inventories
 are not shared between copies (reported). Actors whose packages never
 leave their map get no copy.
+
+*(Made precise 2026-12-04.)* Every instance of such an actor, the
+original and each copy alike, applies one **presence rule** in its own
+`map_enter_p_proc` (by a fresh package selection, `pk_pick`, before its
+first tick) and again after every package evaluation (E6):
+
+1. A dead instance is left as it lies.
+2. With the shared dead global set, or a group (its enable parent, its own
+   state) hiding the actor, it hides.
+3. A presence move (`MF_ACTOR_<ref>_AT`, contracts 11.10) decides alone:
+   shown on its target map, hidden elsewhere.
+4. Otherwise the selected slot decides. A slot whose location is a fixed
+   spot (a reference other than the player, a cell, the linked reference,
+   a placed object) puts the actor on the maps of its places; "near the
+   editor location" puts it home; a follow, a wait, a fallback, "near the
+   current location", "near the player" and no selection at all put it
+   home (the map of its own reference; with none on the layer, nowhere).
+   On a map where the slot puts it the instance shows; one not yet shown
+   first moves, at map entry onto the place's first sandbox candidate,
+   fixed hex or first patrol point (else where it was placed), and while
+   watched onto the door it comes in by (the first door on the shortest
+   door path from this map toward home; the original reappears where it
+   left). Elsewhere it hides: at map entry at once, moved onto the door
+   it left by; while watched a shown instance first walks to that door
+   (the first door on the shortest door path to the nearest map where the
+   slot puts it, within one hex, or after four walks that do not get it
+   there) and hides there. A hidden or leaving instance runs no package
+   behaviour.
+
+The door paths run over every exit of the layer, teleport doors and hub
+exits alike (an actor with copies takes no hub exit place of its own),
+through maps with no copy, so a map two doors away is reached by the
+first door. A named actor whose own reference stands in a cell no map
+builds gets copies on the maps its packages lead to all the same (the
+cells the MIR holds; contracts 9.7, `presence_copies`); it shows only
+while a slot puts it on a copy's map. A copy stands on the storey of its
+location's reference. A layer without copies gains none of this code or
+its globals.
 
 ### 7.7 Cost
 

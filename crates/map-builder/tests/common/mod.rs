@@ -532,5 +532,6 @@ pub fn critter(
         female: false,
         hidden: false,
         presence_of: None,
+        z: None,
     }
 }

@@ -541,6 +541,7 @@ pub(crate) fn critter_inputs_into(
             female: entry.female,
             hidden: member.is_some_and(|m| m.starts_disabled),
             presence_of: None,
+            z: None,
         });
     }
     if interior {

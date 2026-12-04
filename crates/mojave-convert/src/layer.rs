@@ -5034,7 +5034,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     }
     // Hidden copies of named actors on the maps their packages lead to.
     let presence_notes = if layer.presence_copies {
-        add_presence_copies(inputs, &mir, &mut plan)?
+        add_presence_copies(inputs, &mir, &mut plan, &mut sets, &mut critter_art)?
     } else {
         Vec::new()
     };
@@ -6361,11 +6361,22 @@ fn trigger_elevation(map: &MapRun, reference: &mir::Reference) -> u8 {
 /// the original's sprite set, name and figures, is hidden
 /// (`CritterPlacement::hidden`) and is placed by the builder on the
 /// nearest walkable hex to the location, clear of every link's keep-clear
-/// hexes. Returns the notes for the report.
+/// hexes, on the storey of the location's reference
+/// (`CritterPlacement::z`, its height).
+///
+/// An actor whose own cell no map of the layer builds (a cell the MIR holds,
+/// such as an interior the layer leaves out) gets a copy the same way on
+/// each map its packages lead to, when its reference is persistent and
+/// named and no map places the actor: it has no original on the layer, so
+/// it shows only while a package puts it on a copy's map (spec 7.6). Its
+/// figure is placed as the map's own people are (`map::critter_inputs_into`,
+/// into the layer's shared sprite sets). Returns the notes for the report.
 fn add_presence_copies(
     inputs: &Inputs,
     mir: &Mir,
     plan: &mut Plan,
+    sets: &mut BTreeMap<String, usize>,
+    critter_art: &mut Vec<map_builder::CritterArt>,
 ) -> Result<Vec<String>, ConvertError> {
     let mut notes = Vec::new();
     let records = match mir.records() {
@@ -6477,11 +6488,13 @@ fn add_presence_copies(
                         continue;
                     };
                     let target = match location.location_type {
-                        0 | 6 => ref_at.get(&form).map(|(dest, at)| (*dest, [at[0], at[1]])),
-                        1 => cell_at.get(&form).map(|dest| (*dest, centre(*dest))),
+                        0 | 6 => ref_at
+                            .get(&form)
+                            .map(|(dest, at)| (*dest, [at[0], at[1]], Some(at[2]))),
+                        1 => cell_at.get(&form).map(|dest| (*dest, centre(*dest), None)),
                         _ => None,
                     };
-                    let Some((dest, at)) = target else {
+                    let Some((dest, at, z)) = target else {
                         unknown += 1;
                         continue;
                     };
@@ -6496,12 +6509,102 @@ fn add_presence_copies(
                     let mut copy = critter.clone();
                     copy.reference = format!("{}@{}", critter.reference, plan.maps[dest].stem);
                     copy.position = at;
+                    copy.z = z;
                     copy.hidden = true;
                     copy.presence_of = Some(critter.reference.clone());
                     additions.push((dest, copy));
                 }
             }
             present[m].insert(base);
+        }
+    }
+    // Actors whose own cell no map builds: the MIR's other cells.
+    let mut away: Vec<CellDoc> = Vec::new();
+    let interiors: Vec<mir::FormKey> = mir.interiors().map(|e| e.form.clone()).collect();
+    for form in interiors {
+        if !cell_at.contains_key(&form.to_string())
+            && let Some(doc) = mir.interior_by_form(&form).map_err(stage)?
+        {
+            away.push(doc);
+        }
+    }
+    let exteriors: Vec<mir::CellKey> = mir.cells().collect();
+    for key in exteriors {
+        if let Some(doc) = mir.cell(&key.worldspace, key.x, key.y).map_err(stage)?
+            && !cell_at.contains_key(&doc.form.to_string())
+        {
+            away.push(doc);
+        }
+    }
+    away.sort_by_key(|c| c.form.to_string());
+    let placed_anywhere: BTreeSet<String> = present.iter().flatten().cloned().collect();
+    let (mut homeless, mut homeless_actors) = (0usize, 0usize);
+    for cell in &away {
+        for reference in &cell.references {
+            let base = reference.base.to_string();
+            if reference.base_kind.as_deref() != Some("NPC_")
+                || reference.flags.deleted
+                || !reference.flags.persistent
+                || !named.contains(base.as_str())
+                || placed_anywhere.contains(&base)
+            {
+                continue;
+            }
+            let linked = reference.linked_ref.as_ref().map(ToString::to_string);
+            let mut dests: BTreeMap<usize, ([f32; 2], Option<f32>)> = BTreeMap::new();
+            for key in records.actor_packages(&reference.base).map_err(stage)? {
+                let row = match packages.get(&key.to_string()) {
+                    Some(row) => row.clone(),
+                    None => {
+                        let row = records.package(&key).map_err(stage)?;
+                        packages.insert(key.to_string(), row.clone());
+                        row
+                    }
+                };
+                let Some(row) = row else { continue };
+                for location in [&row.location, &row.location2].into_iter().flatten() {
+                    let form = match location.location_type {
+                        6 => linked.clone(),
+                        _ => location.form.as_ref().map(ToString::to_string),
+                    };
+                    let target = form.and_then(|form| match location.location_type {
+                        0 | 6 => ref_at
+                            .get(&form)
+                            .map(|(dest, at)| (*dest, [at[0], at[1]], Some(at[2]))),
+                        1 => cell_at.get(&form).map(|dest| (*dest, centre(*dest), None)),
+                        _ => None,
+                    });
+                    if let Some((dest, at, z)) = target {
+                        dests.entry(dest).or_insert((at, z));
+                    }
+                }
+            }
+            let mut copied = false;
+            for (dest, (at, z)) in dests {
+                if !wanted.insert((base.clone(), dest)) {
+                    continue;
+                }
+                let (people, _) = map::critter_inputs_into(
+                    &plan.maps[dest].inputs,
+                    std::slice::from_ref(cell),
+                    std::slice::from_ref(reference),
+                    sets,
+                    critter_art,
+                    None,
+                )?;
+                let Some(mut copy) = people.into_iter().next() else {
+                    continue;
+                };
+                copy.reference = format!("{}@{}", reference.form, plan.maps[dest].stem);
+                copy.position = at;
+                copy.z = z;
+                copy.hidden = true;
+                copy.presence_of = Some(reference.form.to_string());
+                additions.push((dest, copy));
+                homeless += 1;
+                copied = true;
+            }
+            homeless_actors += usize::from(copied);
         }
     }
     let count = additions.len();
@@ -6527,6 +6630,11 @@ fn add_presence_copies(
             kinds.join(", ")
         },
         here + elsewhere,
+    ));
+    notes.push(format!(
+        "{homeless} of them for {homeless_actors} named actors whose own cell no map builds \
+         ({} such cells in the MIR)",
+        away.len()
     ));
     Ok(notes)
 }

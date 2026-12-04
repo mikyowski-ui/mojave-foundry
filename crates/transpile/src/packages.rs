@@ -41,13 +41,33 @@
 //!   the non-crime faction (no "crime" in its editor id and no crime
 //!   tracking) with the most relations, so townsfolk share a team and
 //!   raiders share another.
-//! - **Presence** (spec 7.6, owner decision 5): the maps holding the actor,
-//!   its presence copies included, when there is more than one; a place on
-//!   a map with no copy is dropped with a note. Named actors with copies
-//!   get the shared dead global ([`actor_sub::DEAD`]). The districts of a
-//!   split source are maps like any other: a place or target in another
-//!   district needs the map stage's presence copy there, and a package
-//!   target named by its base prefers a reference on the actor's own maps.
+//! - **Presence** (spec 7.6, owner decision 5): the maps holding a named
+//!   actor, its presence copies included, when there is more than one, or
+//!   when its own reference stands on no map of the layer (only copies of
+//!   it do: its home is not built); a place on a map with no copy is
+//!   dropped with a note. Such an actor gets the shared dead global
+//!   ([`actor_sub::DEAD`]) and, per slot, one presence row per map
+//!   ([`crate::ir::SlotPresence`], [`presence_rows`]), with its idle rows
+//!   (no slot selected) on [`crate::ir::ActorRun::idle`]. A slot puts the
+//!   actor on the maps of its places when its location is a fixed spot (a
+//!   reference other than the player, a cell, the linked reference, a
+//!   placed object), on its home map for "near the editor location", and
+//!   on its home map alone otherwise (a follow, a wait, a fallback, "near
+//!   the current location", "near the player"; with no home, nowhere). A
+//!   row on a map where the slot puts it is `here`, with the hex an
+//!   instance not yet shown takes at map entry (the place's first sandbox
+//!   candidate, fixed hex or first patrol point, else where the instance
+//!   was placed) and, off the home map, the door it appears on while
+//!   watched (the first door on the shortest door path back home,
+//!   [`first_door`]); a row elsewhere has the first door on the shortest
+//!   door path to the nearest map where the slot puts it. The door paths
+//!   run over every entry of [`crate::ir::SimSlice::exits`], teleport doors
+//!   and hub exits alike, through maps with no copy too. Such an actor
+//!   takes no hub exit place ([`hub_exit_places`]): its rows do that work.
+//!   The districts of a split source are maps like any other: a place or
+//!   target in another district needs the map stage's presence copy there,
+//!   and a package target named by its base prefers a reference on the
+//!   actor's own maps.
 //! - **Hubs** (contracts 12.6): the pockets and interiors of a town-map hub
 //!   are maps like any other, each reference on the pocket owning its
 //!   level. A town-map exit of a hub map is listed in
@@ -64,7 +84,9 @@
 //!   there (written hidden) moves to that hex and shows itself when the
 //!   slot starts on its map, walks its place as usual, and hides when the
 //!   slot ends. Without a copy the actor is simply away while the slot
-//!   holds. Teleport doors' entries (any other key) change no package.
+//!   holds. Teleport doors' entries (any other key) change no package of
+//!   an actor without copies. An actor with copies goes by its presence
+//!   rows instead (above), over hub exits and teleport doors alike.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -76,7 +98,7 @@ use crate::diag::{Category, Diag};
 use crate::ir::{
     ActorRun, Anchor, Combat, FormKey, Global, GlobalPurpose, HexAt, Location, Package,
     PackageKind, Place, PlacedKind, PlacedObject, RunSlot, RunTarget, Runner, SimId, SimKind,
-    Target, VarTy, actor_sub, global_name,
+    SlotPresence, Target, VarTy, actor_sub, global_name,
 };
 
 /// `PKDT` general flag "always run": run rather than walk. Measured on the
@@ -331,8 +353,12 @@ pub fn compile(pass: &mut Pass<'_>) {
             slots.push(slot);
         }
         // A place on another pocket of a town-map hub ends at the exit
-        // that crosses there (module notes, "Hubs").
-        for slot in &mut slots {
+        // that crosses there (module notes, "Hubs"); an actor with copies
+        // goes by its presence rows instead (module notes, "Presence").
+        // Copied: a named actor on more than one map, or one whose own
+        // reference stands on no map of the layer (only copies of it do).
+        let copied = named && (maps.len() > 1 || objects.iter().all(|o| o.presence));
+        for slot in slots.iter_mut().filter(|_| !copied) {
             let added = hub_exit_places(&pass.slice.exits, &objects, slot);
             if added > 0 {
                 pass.module.diagnostics.push(
@@ -368,9 +394,17 @@ pub fn compile(pass: &mut Pass<'_>) {
                 }
             }
         }
+        // Where each slot puts an actor with copies, map by map.
+        let mut idle = Vec::new();
+        if copied && !maps.is_empty() {
+            for slot in &mut slots {
+                slot.presence = presence_rows(pass, Some(slot), &objects, &maps);
+            }
+            idle = presence_rows(pass, None, &objects, &maps);
+        }
         let combat = combat(pass, &actor.base, &objects, player_faction.as_ref());
         teams.extend(combat.team.clone());
-        let presence: Vec<String> = if named && maps.len() > 1 {
+        let presence: Vec<String> = if copied && !maps.is_empty() {
             maps.iter().cloned().collect()
         } else {
             Vec::new()
@@ -408,6 +442,7 @@ pub fn compile(pass: &mut Pass<'_>) {
                 combat,
                 factions: actor.factions.iter().map(|(f, _)| f.clone()).collect(),
                 presence,
+                idle,
             },
         );
     }
@@ -748,7 +783,159 @@ fn slot(
         target,
         fallback,
         script_only: false,
+        presence: Vec::new(),
     }
+}
+
+/// The radius, in hexes, within which an instance leaving by a door has
+/// reached it (module notes, "Presence").
+pub const DOOR_RADIUS: u32 = 1;
+
+/// The first door on the shortest door path from `from` to the nearest map
+/// of `targets` (module notes, "Presence"): a breadth-first walk over the
+/// maps the entries of [`crate::ir::SimSlice::exits`] join (teleport doors
+/// and hub exits alike, through maps with no copy too), neighbours in name
+/// order; of `from`'s entries leading to the first map on that path, the
+/// hex nearest `near`, ties to the lower hex. `None` when `from` is a
+/// target or no path leads to one.
+pub fn first_door(
+    exits: &BTreeMap<String, Vec<(FormKey, HexAt, String)>>,
+    from: &str,
+    near: Option<u32>,
+    targets: &BTreeSet<String>,
+) -> Option<HexAt> {
+    if targets.is_empty() || targets.contains(from) {
+        return None;
+    }
+    // The first hop on the way to each map reached.
+    let mut hop: BTreeMap<String, String> = BTreeMap::new();
+    let mut queue: VecDeque<String> = VecDeque::from([from.to_owned()]);
+    let mut seen: BTreeSet<String> = BTreeSet::from([from.to_owned()]);
+    let mut found: Option<String> = None;
+    while let Some(map) = queue.pop_front() {
+        if targets.contains(&map) {
+            found = hop.get(&map).cloned();
+            break;
+        }
+        let next: BTreeSet<&String> = exits
+            .get(&map)
+            .into_iter()
+            .flatten()
+            .map(|(_, _, dest)| dest)
+            .collect();
+        for dest in next {
+            if seen.insert(dest.clone()) {
+                let first = if map == from {
+                    dest.clone()
+                } else {
+                    hop[&map].clone()
+                };
+                hop.insert(dest.clone(), first);
+                queue.push_back(dest.clone());
+            }
+        }
+    }
+    let to = found?;
+    exits
+        .get(from)?
+        .iter()
+        .filter(|(_, _, dest)| *dest == to)
+        .min_by_key(|(_, at, _)| {
+            (
+                near.map_or(0, |f| {
+                    HexGrid::lattice_distance(f as i32, at.hex as i32).unwrap_or(i32::MAX)
+                }),
+                at.hex,
+            )
+        })
+        .map(|(_, at, _)| *at)
+}
+
+/// The maps a slot puts a presence actor on (module notes, "Presence"):
+/// those of its places when its location is a fixed spot (a reference
+/// other than the player, a cell, the linked reference, a placed object);
+/// home for "near the editor location"; none (home, by the caller) for a
+/// follow, a wait, a fallback, "near the current location" and "near the
+/// player".
+fn pinned(pass: &Pass<'_>, slot: &RunSlot, home: Option<&str>) -> BTreeSet<String> {
+    if !needs_place(slot.runner) || slot.fallback.is_some() {
+        return BTreeSet::new();
+    }
+    let maps = || slot.places.iter().map(|p| p.map.clone()).collect();
+    match pass
+        .module
+        .packages
+        .get(&slot.package)
+        .and_then(|p| p.location.as_ref())
+    {
+        Some(Location::NearRef { r, .. }) if !is_player(pass, r) => maps(),
+        Some(Location::InCell { .. } | Location::NearLinkedRef { .. } | Location::ObjectId(_)) => {
+            maps()
+        }
+        Some(Location::NearEditor { .. }) => home
+            .filter(|h| slot.places.iter().any(|p| p.map == *h))
+            .map(|h| BTreeSet::from([h.to_owned()]))
+            .unwrap_or_default(),
+        _ => BTreeSet::new(),
+    }
+}
+
+/// One slot's presence rows (module notes, "Presence"), one per map of
+/// `maps`; `slot` `None` for the actor's idle rows (no slot selected).
+fn presence_rows(
+    pass: &Pass<'_>,
+    slot: Option<&RunSlot>,
+    objects: &[PlacedObject],
+    maps: &BTreeSet<String>,
+) -> Vec<SlotPresence> {
+    let exits = &pass.slice.exits;
+    let home = objects.iter().find(|o| !o.presence).map(|o| o.map.clone());
+    let mut targets = slot.map_or_else(BTreeSet::new, |s| pinned(pass, s, home.as_deref()));
+    if targets.is_empty() {
+        targets.extend(home.clone());
+    }
+    let own = |map: &str| objects.iter().find(|o| o.map == map);
+    let homes: BTreeSet<String> = home.iter().cloned().collect();
+    maps.iter()
+        .map(|map| {
+            let near = own(map).map(|o| o.hex);
+            if targets.contains(map) {
+                let place = slot.and_then(|s| s.places.iter().find(|p| p.map == *map));
+                let enter = place
+                    .and_then(|p| {
+                        p.candidates
+                            .first()
+                            .or_else(|| p.patrol.first())
+                            .copied()
+                            .or(match &p.anchor {
+                                Anchor::Hex(at) => Some(*at),
+                                _ => None,
+                            })
+                    })
+                    .or_else(|| {
+                        own(map).map(|o| HexAt {
+                            elevation: o.elevation,
+                            hex: o.hex,
+                        })
+                    });
+                SlotPresence {
+                    map: map.clone(),
+                    here: true,
+                    enter,
+                    arrive: first_door(exits, map, near, &homes),
+                    door: None,
+                }
+            } else {
+                SlotPresence {
+                    map: map.clone(),
+                    here: false,
+                    enter: None,
+                    arrive: None,
+                    door: first_door(exits, map, near, &targets),
+                }
+            }
+        })
+        .collect()
 }
 
 /// The most points a patrol chain is followed for.

@@ -246,6 +246,11 @@ pub struct ActorRun {
     /// copy of the actor, sorted, its own map included; empty when the
     /// actor is not copied.
     pub presence: Vec<String>,
+    /// With copies: where the actor is when no slot is selected (home, its
+    /// copies hidden), one row per map of `presence` (spec 7.6). Empty when
+    /// the actor is not copied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub idle: Vec<SlotPresence>,
 }
 
 /// One package slot of an actor.
@@ -274,6 +279,38 @@ pub struct RunSlot {
     /// the schedule walk (`crate::package_bus`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub script_only: bool,
+    /// Where an actor with presence copies (spec 7.6) is while this slot
+    /// runs: one row per map of [`ActorRun::presence`], in its order.
+    /// Empty for an actor with no copies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presence: Vec<SlotPresence>,
+}
+
+/// One map's row of a slot's presence (spec 7.6, `crate::packages` notes,
+/// "Presence"): whether the slot puts the actor on the map, and the hexes
+/// its instance there appears on or leaves by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotPresence {
+    /// The map's stem.
+    pub map: String,
+    /// The slot puts the actor here: its instance on this map shows itself.
+    pub here: bool,
+    /// Here: the hex an instance not yet shown moves to at map entry (the
+    /// place's first sandbox candidate, its fixed hex or first patrol
+    /// point, else where the instance was placed). `None`: it stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enter: Option<HexAt>,
+    /// Here, on another map than the actor's home: the door hex it appears
+    /// on while the player watches (the first door on the shortest door
+    /// path from this map toward home: the way it came). `None`: `enter`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrive: Option<HexAt>,
+    /// Not here: the first door on the shortest door path from this map to
+    /// the nearest map where the slot puts the actor (home when it puts it
+    /// nowhere). A shown instance walks there while the player watches,
+    /// then hides; `None`: it hides at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<HexAt>,
 }
 
 /// A package location resolved on one map (spec 7.3, "Locations to

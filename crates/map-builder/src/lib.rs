@@ -1182,6 +1182,11 @@ pub struct CritterPlacement {
     /// critter copies; it is carried into [`HiddenCritter::presence_of`]
     /// and the placement index. Only meaningful with `hidden`.
     pub presence_of: Option<String>,
+    /// The source height the critter's elevation is chosen by when its
+    /// `reference` is not one of the map's cells' (a presence copy: its
+    /// location's height, so that it stands on that location's storey).
+    /// `None`: the reference's own height, else the entrance elevation.
+    pub z: Option<f32>,
 }
 
 /// Everything one map is built from. The lead fills it from

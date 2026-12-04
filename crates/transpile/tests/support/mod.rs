@@ -63,6 +63,8 @@ pub struct Obj {
     pub locked: bool,
     pub open: bool,
     pub inventory: Vec<i32>,
+    /// A dead critter: `critter_state` has bit 0.
+    pub dead: bool,
 }
 
 /// The test world.
@@ -308,7 +310,10 @@ impl VmHost for World {
             "obj_pid" => int(vm, self.objects.get(&obj(0)).map_or(-1, |o| o.pid))?,
             "tile_num" => int(vm, self.objects.get(&obj(0)).map_or(-1, |o| o.hex))?,
             "elevation" => int(vm, self.objects.get(&obj(0)).map_or(0, |o| o.elevation))?,
-            "critter_state" => int(vm, 0)?,
+            "critter_state" => {
+                let dead = self.objects.get(&obj(0)).is_some_and(|o| o.dead);
+                int(vm, i32::from(dead))?;
+            }
             "anim_busy" => int(vm, 0)?,
             "combat_is_initialized" => int(vm, 0)?,
             "obj_can_see_obj" => int(vm, i32::from(self.can_see))?,

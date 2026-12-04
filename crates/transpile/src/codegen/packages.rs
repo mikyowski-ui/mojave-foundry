@@ -7,12 +7,23 @@
 //! patrol walks its place's chain of points (`L_PHASE` the point, the
 //! next within one hex of it); a travel near the player walks toward the
 //! player while farther than the place's radius.
+//!
+//! An actor with presence copies (spec 7.6, `crate::packages` notes,
+//! "Presence") also runs the presence rule ([`Gen::presence_rule`]): in
+//! `map_enter_p_proc`, judged by `pk_pick` (the selection walk as a
+//! procedure, before the first tick selects), and after every evaluation
+//! in `pk_tick`. It shows or hides the instance by its slot's row on the
+//! current map (`L_FLAGS` bit `HERE` while shown); a shown instance whose
+//! slot puts it elsewhere walks to its row's door while watched (bit
+//! `LEAVING`, the door in `L_GOAL`) and hides there; one that is hidden or
+//! leaving runs no package behaviour.
 
 use super::asm::Proc;
 use super::generator::{Gen, Section, locals};
 use super::words::{self as hw};
 use crate::ir::{
-    Anchor, Event, HexAt, PackageEvent, Place, RunSlot, RunTarget, Runner, Schedule, SimId, Stmt,
+    Anchor, Event, HexAt, PackageEvent, Place, RunSlot, RunTarget, Runner, Schedule, SimId,
+    SlotPresence, Stmt,
 };
 use crate::lowered::Outcome;
 
@@ -433,7 +444,7 @@ impl Gen<'_, '_> {
     }
 
     /// `L_FLAGS` with `mask` set (`on`) or cleared.
-    fn flag_bit(&mut self, p: &mut Proc, mask: i32, on: bool) {
+    pub(crate) fn flag_bit(&mut self, p: &mut Proc, mask: i32, on: bool) {
         self.set_local_with(p, locals::FLAGS, |_, p| {
             p.push_i(locals::FLAGS as i32);
             p.host(hw::LOCAL_VAR);
@@ -618,6 +629,7 @@ impl Gen<'_, '_> {
         if slots.is_empty() {
             return false;
         }
+        let copied = self.copied();
         self.scope.section = Some(Section::Packages);
         let mut p = Proc::new("pk_tick");
         self.scope.temps.clear();
@@ -644,34 +656,12 @@ impl Gen<'_, '_> {
             p.binary("add");
         });
         let selected = p.temp();
-        let chosen = p.label();
-        let none_scripted = p.label();
-        p.branch_false(&none_scripted, |p| {
-            p.push_i(locals::SCRIPTPKG as i32);
-            p.host(hw::LOCAL_VAR);
-        });
-        p.push_i(locals::SCRIPTPKG as i32);
-        p.host(hw::LOCAL_VAR);
-        p.store_local(selected);
-        p.jump(&chosen);
-        p.place(&none_scripted);
-        for (i, slot) in slots.iter().enumerate() {
-            if slot.script_only {
-                // Selected only while a script holds it.
-                continue;
-            }
-            self.scope.owner = slot.package.form.to_string();
-            let mark = p.mark();
-            let next = p.label();
-            self.schedule_false(&mut p, &slot.schedule, &next);
-            self.cond_false(&mut p, &slot.condition, &next);
-            p.push_i(i as i32 + 1);
+        if copied {
+            p.call(PICK);
             p.store_local(selected);
-            p.jump(&chosen);
-            p.place(&next);
-            p.release(mark);
+        } else {
+            self.select_walk(&mut p, &slots, selected);
         }
-        p.place(&chosen);
         let same = p.label();
         p.branch_false(&same, |p| {
             p.fetch_local(selected);
@@ -703,7 +693,18 @@ impl Gen<'_, '_> {
             |g, p, slot| g.package_event(p, &slot.package, PackageEvent::Begin),
         );
         p.place(&same);
+        if copied {
+            // Where it belongs now (spec 7.6), at every evaluation.
+            self.presence_rule(&mut p, false);
+        }
         p.place(&behave);
+        // An instance the presence rule hides, or one on its way out,
+        // runs no package behaviour.
+        let after = p.label();
+        if copied {
+            Self::unless_flag(&mut p, locals::HERE, true, &after);
+            Self::unless_flag(&mut p, locals::LEAVING, false, &after);
+        }
         self.slot_switch(
             &mut p,
             |p| {
@@ -713,7 +714,335 @@ impl Gen<'_, '_> {
             &slots,
             |g, p, slot| g.behave(p, slot),
         );
+        if copied {
+            p.place(&after);
+            self.leave_step(&mut p);
+        }
         self.asm.add(p);
         true
     }
+
+    /// The selection walk (spec 7.2): the script package when one is set,
+    /// else the first slot whose schedule holds and whose condition passes;
+    /// its ordinal (0 none) into the temporary `selected`.
+    fn select_walk(&mut self, p: &mut Proc, slots: &[RunSlot], selected: u32) {
+        let chosen = p.label();
+        let none_scripted = p.label();
+        p.branch_false(&none_scripted, |p| {
+            p.push_i(locals::SCRIPTPKG as i32);
+            p.host(hw::LOCAL_VAR);
+        });
+        p.push_i(locals::SCRIPTPKG as i32);
+        p.host(hw::LOCAL_VAR);
+        p.store_local(selected);
+        p.jump(&chosen);
+        p.place(&none_scripted);
+        for (i, slot) in slots.iter().enumerate() {
+            if slot.script_only {
+                // Selected only while a script holds it.
+                continue;
+            }
+            self.scope.owner = slot.package.form.to_string();
+            let mark = p.mark();
+            let next = p.label();
+            self.schedule_false(p, &slot.schedule, &next);
+            self.cond_false(p, &slot.condition, &next);
+            p.push_i(i as i32 + 1);
+            p.store_local(selected);
+            p.jump(&chosen);
+            p.place(&next);
+            p.release(mark);
+        }
+        p.place(&chosen);
+    }
+
+    /// The actor's run when it has presence copies (spec 7.6): its maps,
+    /// its idle rows and its slots' rows.
+    fn copied_run(&self) -> Option<&crate::ir::ActorRun> {
+        let run = self.ctx.module.runs.get(self.actor.as_ref()?)?;
+        (!run.presence.is_empty() && run.idle.len() == run.presence.len()).then_some(run)
+    }
+
+    /// Whether this program's actor has presence copies with presence
+    /// rows (spec 7.6).
+    pub(crate) fn copied(&self) -> bool {
+        self.copied_run().is_some()
+    }
+
+    /// `pk_pick`, the selection walk as a procedure returning the slot
+    /// ordinal (0 none), for an actor with presence copies: its map entry
+    /// judges by it before the first tick selects.
+    pub fn pick_procedure(&mut self) -> bool {
+        if !self.copied() {
+            return false;
+        }
+        let slots = self.run_slots();
+        if slots.is_empty() {
+            return false;
+        }
+        // The program's own report scope is kept for what follows.
+        let (owner, section) = (self.scope.owner.clone(), self.scope.section);
+        self.scope.section = Some(Section::Packages);
+        let mut p = Proc::with_result(PICK);
+        self.scope.temps.clear();
+        let result = p.result_slot().unwrap_or(0);
+        self.select_walk(&mut p, &slots, result);
+        self.asm.add(p);
+        self.scope.owner = owner;
+        self.scope.section = section;
+        true
+    }
+
+    /// Shows the instance (spec 7.6): one not yet shown first moves, at map
+    /// entry onto `row.enter`, while watched onto `row.arrive`.
+    fn presence_here(&mut self, p: &mut Proc, row: &SlotPresence, entering: bool) {
+        let shown = p.label();
+        Self::unless_flag(p, locals::HERE, false, &shown);
+        if let Some(at) = if entering { row.enter } else { row.arrive } {
+            Self::move_self(p, at);
+        }
+        self.flag_bit(p, locals::HERE, true);
+        p.place(&shown);
+        self.flag_bit(p, locals::LEAVING, false);
+        Self::visibility(p, false);
+    }
+
+    /// Hides the instance (spec 7.6). While watched, a shown instance with
+    /// a door to leave by walks there first ([`Gen::leave_step`]); at map
+    /// entry it is moved onto that door, hidden, so that it reappears
+    /// there.
+    fn presence_gone(&mut self, p: &mut Proc, row: &SlotPresence, entering: bool) {
+        match row.door {
+            Some(door) if !entering => {
+                let hidden = p.label();
+                let end = p.label();
+                Self::unless_flag(p, locals::HERE, true, &hidden);
+                self.set_local(p, locals::GOAL, door.hex as i32);
+                self.set_local(p, locals::STUCK, 0);
+                self.flag_bit(p, locals::LEAVING, true);
+                p.jump(&end);
+                p.place(&hidden);
+                Self::visibility(p, true);
+                p.place(&end);
+            }
+            door => {
+                if let Some(at) = door {
+                    Self::move_self(p, at);
+                }
+                Self::visibility(p, true);
+                self.flag_bit(p, locals::HERE | locals::LEAVING, false);
+            }
+        }
+    }
+
+    /// The presence rule of an actor with copies (spec 7.6), in
+    /// `map_enter_p_proc` (`entering`, judged by a fresh selection) and at
+    /// every package evaluation (by the selected slot): a dead instance is
+    /// left as it lies; with the shared dead global set, or a group hiding
+    /// the actor, the instance hides; a presence move then decides alone
+    /// (shown on its map, where [`Gen::presence_check`] put it, hidden
+    /// elsewhere); otherwise it shows when the slot (or, with none, the
+    /// idle row) puts the actor on the current map, and hides, or leaves by
+    /// its door, when the slot puts it elsewhere.
+    pub(crate) fn presence_rule(&mut self, p: &mut Proc, entering: bool) {
+        let Some(run) = self.copied_run().cloned() else {
+            return;
+        };
+        let reference = self
+            .actor
+            .as_ref()
+            .and_then(|b| self.ctx.module.actors.get(b))
+            .and_then(|a| match a.placements.as_slice() {
+                [only] => Some(only.clone()),
+                _ => None,
+            });
+        let end = p.label();
+        // A dead instance stays as it lies.
+        let alive = p.label();
+        p.branch_false(&alive, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::CRITTER_STATE);
+            p.push_i(1);
+            p.binary("band");
+        });
+        p.jump(&end);
+        p.place(&alive);
+        let hide = p.label();
+        if let Some(d) = reference
+            .as_ref()
+            .and_then(|r| self.ctx.numbers.global(&crate::numbering::derived::dead(r)))
+        {
+            let t = p.temp();
+            self.get_global(p, d);
+            p.store_local(t);
+            let living = p.label();
+            p.branch_false(&living, |p| p.fetch_local(t));
+            self.flag_bit(p, locals::HERE | locals::LEAVING, false);
+            p.jump(&hide);
+            p.place(&living);
+        }
+        if let Some(reference) = &reference {
+            let list = self.memberships(reference);
+            let t = p.temp();
+            if self.push_hidden(p, &list) {
+                p.store_local(t);
+                let enabled = p.label();
+                p.branch_false(&enabled, |p| p.fetch_local(t));
+                p.jump(&hide);
+                p.place(&enabled);
+            }
+        }
+        // A presence move decides alone: shown on its map, hidden elsewhere
+        // (`Gen::presence_check` has moved the instance there).
+        if let Some(g) = self.own_presence() {
+            let t = p.temp();
+            self.get_global(p, g);
+            p.store_local(t);
+            let packages = p.label();
+            p.branch_false(&packages, |p| p.fetch_local(t));
+            let elsewhere = p.label();
+            p.branch_false(&elsewhere, |p| {
+                p.fetch_local(t);
+                p.push_i(crate::package_bus::at::MAP_UNIT);
+                p.binary("div");
+                p.host(hw::CUR_MAP_INDEX);
+                p.binary("eq");
+            });
+            self.flag_bit(p, locals::HERE, true);
+            Self::visibility(p, false);
+            p.jump(&end);
+            p.place(&elsewhere);
+            self.flag_bit(p, locals::HERE | locals::LEAVING, false);
+            p.jump(&hide);
+            p.place(&packages);
+        }
+        let selected = p.temp();
+        if entering {
+            if self.run_slots().is_empty() {
+                p.push_i(0);
+            } else {
+                p.call(PICK);
+            }
+        } else {
+            p.push_i(locals::PKG as i32);
+            p.host(hw::LOCAL_VAR);
+        }
+        p.store_local(selected);
+        for (i, map) in run.presence.iter().enumerate() {
+            let Some(number) = self.ctx.numbers.map_number(map) else {
+                continue;
+            };
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.host(hw::CUR_MAP_INDEX);
+                p.push_i(number as i32);
+                p.binary("eq");
+            });
+            let idle = run.idle[i].clone();
+            // The slots whose row here differs from the idle one, by row.
+            let mut groups: Vec<(SlotPresence, Vec<i32>)> = Vec::new();
+            for (k, slot) in run.slots.iter().enumerate() {
+                let Some(row) = slot.presence.iter().find(|r| r.map == *map) else {
+                    continue;
+                };
+                if *row == idle {
+                    continue;
+                }
+                match groups.iter_mut().find(|(r, _)| r == row) {
+                    Some((_, list)) => list.push(k as i32 + 1),
+                    None => groups.push((row.clone(), vec![k as i32 + 1])),
+                }
+            }
+            for (row, ordinals) in groups {
+                let skip = p.label();
+                p.branch_false(&skip, |p| {
+                    for (n, ordinal) in ordinals.iter().enumerate() {
+                        p.fetch_local(selected);
+                        p.push_i(*ordinal);
+                        p.binary("eq");
+                        if n > 0 {
+                            p.binary("bor");
+                        }
+                    }
+                });
+                self.presence_row(p, &row, entering);
+                p.jump(&end);
+                p.place(&skip);
+            }
+            self.presence_row(p, &idle, entering);
+            p.jump(&end);
+            p.place(&next);
+        }
+        p.jump(&end);
+        p.place(&hide);
+        Self::visibility(p, true);
+        p.place(&end);
+    }
+
+    fn presence_row(&mut self, p: &mut Proc, row: &SlotPresence, entering: bool) {
+        if row.here {
+            self.presence_here(p, row, entering);
+        } else {
+            self.presence_gone(p, row, entering);
+        }
+    }
+
+    /// Each tick of an instance on its way out (spec 7.6, `L_FLAGS` bit
+    /// [`locals::LEAVING`]): within [`crate::packages::DOOR_RADIUS`] of the
+    /// door in `L_GOAL`, or after [`LEAVE_TRIES`] walks that did not get it
+    /// there, it hides; otherwise, when not busy, it walks there.
+    fn leave_step(&mut self, p: &mut Proc) {
+        let skip = p.label();
+        let gone = p.label();
+        Self::unless_flag(p, locals::LEAVING, true, &skip);
+        let far = p.label();
+        p.branch_false(&far, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::TILE_NUM);
+            p.push_i(locals::GOAL as i32);
+            p.host(hw::LOCAL_VAR);
+            p.host(hw::TILE_DISTANCE);
+            p.push_i(crate::packages::DOOR_RADIUS as i32);
+            p.binary("le");
+        });
+        p.jump(&gone);
+        p.place(&far);
+        let trying = p.label();
+        p.branch_false(&trying, |p| {
+            p.push_i(locals::STUCK as i32);
+            p.host(hw::LOCAL_VAR);
+            p.push_i(LEAVE_TRIES);
+            p.binary("ge");
+        });
+        p.jump(&gone);
+        p.place(&trying);
+        p.branch_false(&skip, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::ANIM_BUSY);
+            p.unary("not");
+        });
+        self.set_local_with(p, locals::STUCK, |_, p| {
+            p.push_i(locals::STUCK as i32);
+            p.host(hw::LOCAL_VAR);
+            p.push_i(1);
+            p.binary("add");
+        });
+        p.host(hw::SELF_OBJ);
+        p.push_i(locals::GOAL as i32);
+        p.host(hw::LOCAL_VAR);
+        p.push_i(0);
+        p.host(hw::ANIMATE_MOVE_OBJ_TO_TILE);
+        p.jump(&skip);
+        p.place(&gone);
+        Self::visibility(p, true);
+        self.flag_bit(p, locals::HERE | locals::LEAVING, false);
+        p.place(&skip);
+    }
 }
+
+/// The selection procedure of an actor with presence copies.
+const PICK: &str = "pk_pick";
+
+/// The walks toward its door after which a leaving instance hides where it
+/// stands (a door it cannot reach).
+const LEAVE_TRIES: i32 = 4;

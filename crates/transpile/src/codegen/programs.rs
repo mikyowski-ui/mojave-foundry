@@ -221,6 +221,9 @@ impl Gen<'_, '_> {
         // (`crate::package_bus`).
         let bus = self.bus_procedure();
         let presence = self.own_presence().is_some();
+        // An actor with presence copies judges where it belongs at map
+        // entry by its own selection (spec 7.6).
+        self.pick_procedure();
 
         // map_enter_p_proc
         let mut p = Proc::new("map_enter_p_proc");
@@ -232,6 +235,7 @@ impl Gen<'_, '_> {
             p.call_stmt("pk_bus");
         }
         self.apply_self_groups(&mut p);
+        self.presence_rule(&mut p, true);
         let on_load = Self::blocks_of(&blocks, |e| *e == Event::OnLoad);
         self.run_blocks(&mut p, &on_load);
         self.asm.add(p);
@@ -464,17 +468,34 @@ impl Gen<'_, '_> {
                     .map(|g| (slot.k, g))
             })
             .collect();
+        // Every instance of an actor with presence copies is its one
+        // reference: whichever dies sets the shared dead global (spec 7.6),
+        // a reference no code names (no slot) included.
+        let copied = self.copied();
+        let mut dead = dead;
+        if copied
+            && dead.is_empty()
+            && let Some([only]) = actor.as_ref().map(|a| a.placements.as_slice())
+            && let Some(g) = self
+                .ctx
+                .numbers
+                .global(&crate::numbering::derived::dead(only))
+        {
+            dead.push((0, g));
+        }
         if !death.is_empty() || counter.is_some() || !dead.is_empty() {
             let mut p = Proc::new("destroy_p_proc");
             self.scope.temps.clear();
             for (k, g) in dead {
                 let skip = p.label();
-                p.branch_false(&skip, |p| {
-                    p.push_i(locals::SLOT as i32);
-                    p.host(hw::LOCAL_VAR);
-                    p.push_i(k as i32);
-                    p.binary("eq");
-                });
+                if !copied {
+                    p.branch_false(&skip, |p| {
+                        p.push_i(locals::SLOT as i32);
+                        p.host(hw::LOCAL_VAR);
+                        p.push_i(k as i32);
+                        p.binary("eq");
+                    });
+                }
                 self.set_global(&mut p, g, 1);
                 p.place(&skip);
             }

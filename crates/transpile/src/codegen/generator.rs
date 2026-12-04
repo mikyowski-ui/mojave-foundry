@@ -49,6 +49,9 @@ pub(crate) mod locals {
     /// The first runner local of a critter program (spec 7.4).
     pub const PKG: u32 = 5;
     pub const PHASE: u32 = 6;
+    /// The door hex an instance of an actor with presence copies walks to
+    /// before it hides (spec 7.6, [`LEAVING`]).
+    pub const GOAL: u32 = 7;
     pub const NEXT: u32 = 8;
     pub const STUCK: u32 = 9;
     pub const ANCHOR: u32 = 10;
@@ -68,8 +71,13 @@ pub(crate) mod locals {
     /// The `L_FLAGS` bit of an actor gone through a hub exit on its home
     /// map (hidden until its slot ends; `packages` notes, "Hubs").
     pub const AWAY: i32 = 32;
-    /// The `L_FLAGS` bit of a presence copy shown at a hub arrival.
+    /// The `L_FLAGS` bit of a presence copy shown at a hub arrival; for an
+    /// actor with presence copies (spec 7.6), of every instance the
+    /// presence rule shows (cleared when it hides it).
     pub const HERE: i32 = 64;
+    /// The `L_FLAGS` bit of a shown instance of an actor with presence
+    /// copies walking to the door in [`GOAL`], to hide there (spec 7.6).
+    pub const LEAVING: i32 = 128;
     /// System and runner locals of a critter program.
     pub const CRITTER: u32 = 13;
 }

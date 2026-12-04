@@ -18,7 +18,7 @@
 //!   subject or target known only at run time (same map only).
 
 use super::asm::Proc;
-use super::generator::{Gen, Section};
+use super::generator::{Gen, Section, locals};
 use super::words::{self as hw, HostWord};
 use crate::ir::{Call, Expr, FormKey, PlacedKind, RefExpr};
 use crate::lowered::Outcome;
@@ -424,18 +424,29 @@ impl Gen<'_, '_> {
         p.host(hw::SELF_OBJ);
         p.push_i(0);
         p.host(hw::SET_OBJ_VISIBILITY);
+        // With presence copies, the rule's own state follows (spec 7.6).
+        let copied = self.copied();
+        if copied {
+            self.flag_bit(p, locals::HERE, true);
+        }
         p.jump(&end);
         p.place(&settled);
         if entering {
             p.host(hw::SELF_OBJ);
             p.push_i(0);
             p.host(hw::SET_OBJ_VISIBILITY);
+            if copied {
+                self.flag_bit(p, locals::HERE, true);
+            }
         }
         p.jump(&end);
         p.place(&away);
         p.host(hw::SELF_OBJ);
         p.push_i(1);
         p.host(hw::SET_OBJ_VISIBILITY);
+        if copied {
+            self.flag_bit(p, locals::HERE | locals::LEAVING, false);
+        }
         p.place(&end);
         p.place(&skip);
     }

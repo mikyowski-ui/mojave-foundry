@@ -29,7 +29,7 @@ pub use module::{
 };
 pub use package::{
     ActorRun, Anchor, Combat, HexAt, Location, Package, PackageEvent, PackageKind, Place, RunSlot,
-    RunTarget, Runner, Schedule, Target,
+    RunTarget, Runner, Schedule, SlotPresence, Target,
 };
 pub use quest::{
     Journal, JournalRow, LogEntry, Objective, Quest, Stage, objective_state, quest_flags,

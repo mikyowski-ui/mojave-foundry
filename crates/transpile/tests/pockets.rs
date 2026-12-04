@@ -5,11 +5,13 @@
 //! across a former ramp. The ramp is a town-map exit on both pockets,
 //! listed in `SimSlice::exits` with a `hub:` key. The guard walks to the
 //! exit and vanishes there while its package holds; with a presence copy
-//! above, the copy shows itself at the upper end of the ramp and walks to
-//! the door, and when the package ends the copy hides and the guard shows
-//! again at the exit below. Every program loads under the engine's word set
-//! with no stack-model finding (and runs in the VM), and each pocket gets
-//! its own map script and attachments.
+//! above, the presence rows decide (spec 7.6): the guard walks to the
+//! nearest way up and hides, the copy shows itself at the upper end of the
+//! ramp and walks to the door, and when the package ends the copy walks
+//! back to the ramp and hides while the guard shows again where it left.
+//! Every program loads under the engine's word set with no stack-model
+//! finding (and runs in the VM), and each pocket gets its own map script and
+//! attachments.
 
 mod support;
 
@@ -130,6 +132,29 @@ fn nearest_exit(slice: &SimSlice) -> HexAt {
         .unwrap()
 }
 
+/// The way up nearest the guard below: of every entry leading up (the ramp
+/// and the teleport door alike), the nearest, ties to the lower hex.
+fn nearest_way_up(slice: &SimSlice) -> HexAt {
+    let guard = slice
+        .placement
+        .objects
+        .iter()
+        .find(|o| o.reference == Some(key(R_GUARD)) && o.map == GROUND)
+        .unwrap();
+    slice.exits[GROUND]
+        .iter()
+        .filter(|(_, _, to)| to == UPPER)
+        .map(|(_, at, _)| *at)
+        .min_by_key(|at| {
+            (
+                vault_formats::geometry::HexGrid::lattice_distance(guard.hex as i32, at.hex as i32)
+                    .unwrap(),
+                at.hex,
+            )
+        })
+        .unwrap()
+}
+
 #[test]
 fn without_a_copy_the_guard_walks_to_the_ramp_exit_and_vanishes() {
     let (slice, _) = pockets(false);
@@ -156,14 +181,30 @@ fn with_a_copy_the_copy_above_takes_the_door_and_both_pockets_lower() {
     let guard = &m.runs[&key(GUARD)];
     let slot = &guard.slots[0];
     assert_eq!(slot.runner, Runner::Travel);
+    // With a copy the presence rows decide: no exit place below.
     let maps: Vec<&str> = slot.places.iter().map(|p| p.map.as_str()).collect();
-    assert_eq!(maps, vec![GROUND, UPPER]);
-    assert_eq!(slot.places[0].anchor, Anchor::Hex(nearest_exit(&slice)));
-    assert_eq!(slot.places[1].anchor, Anchor::Ref(key(R_DOOR)));
-    assert_eq!(slot.places[0].exit_to.as_deref(), Some(UPPER));
-    // The copy arrives at the upper end of the ramp (the exit leading home).
-    assert_eq!(slot.places[1].arrive, Some(slice.exits[UPPER][0].1));
+    assert_eq!(maps, vec![UPPER]);
+    assert_eq!(slot.places[0].anchor, Anchor::Ref(key(R_DOOR)));
+    assert!(slot.places[0].exit_to.is_none() && slot.places[0].arrive.is_none());
     assert_eq!(guard.presence, vec![GROUND.to_owned(), UPPER.to_owned()]);
+    // Below, the package puts it elsewhere: it leaves by the nearest way
+    // up. Above, it is here, arriving at the upper end of the ramp (the
+    // way back home) and placed where the map stage put the copy.
+    let [below, above] = slot.presence.as_slice() else {
+        panic!("{:?}", slot.presence)
+    };
+    assert_eq!((below.map.as_str(), below.here), (GROUND, false));
+    assert_eq!(below.door, Some(nearest_way_up(&slice)));
+    assert_eq!((above.map.as_str(), above.here), (UPPER, true));
+    assert_eq!(above.arrive, Some(slice.exits[UPPER][0].1));
+    assert_eq!(above.enter.map(|at| at.hex), Some(10_030));
+    // With no package: home below, the copy leaving by the ramp's top.
+    let [home, away] = guard.idle.as_slice() else {
+        panic!("{:?}", guard.idle)
+    };
+    assert!(home.here && home.door.is_none() && home.arrive.is_none());
+    assert!(!away.here);
+    assert_eq!(away.door, Some(slice.exits[UPPER][0].1));
 
     let out = transpile::lower_layer(
         &m,
@@ -286,46 +327,62 @@ fn in_the_vm_the_guard_vanishes_at_the_exit_and_its_copy_shows_above() {
     let facts = facts(&slice);
     let out =
         transpile::lower_layer(&m, &facts, &BaseFiles::default(), &SimConfig::default()).unwrap();
-    let exit = nearest_exit(&slice);
+    let way_up = nearest_way_up(&slice);
     let slot = &m.runs[&key(GUARD)].slots[0];
-    let arrive = slot.places[1].arrive.unwrap();
+    let arrive = slot.presence[1].arrive.unwrap();
+    let top = slice.exits[UPPER][0].1;
     let tick = |world: &mut World, guard: &mut Instance| {
         guard.call(world, "critter_p_proc");
     };
 
-    // Home, the ground pocket (map 1). The package holds (a draw under 50).
+    // Home, the ground pocket (map 1). The player arrives while the
+    // package does not hold (a draw of 50 or more): the guard stays.
     let (mut world, mut guard) = world_on(&out, &facts, &m, GROUND, 1);
     let me = world.self_obj;
+    world.randoms.extend([90]);
+    guard.call(&mut world, "map_enter_p_proc");
+    assert!(!world.objects[&me].hidden);
+    // The package holds (a draw under 50) at the next evaluation: the
+    // guard walks to the way up, still shown.
+    world.game_time += 300;
     world.randoms.extend([10]);
     tick(&mut world, &mut guard);
     assert!(
-        world.transcript.contains(&Event::Move(exit.hex as i32)),
-        "walks to the exit: {:?}",
+        world.transcript.contains(&Event::Move(way_up.hex as i32)),
+        "walks to the way up: {:?}",
         world.transcript
     );
     assert!(!world.objects[&me].hidden);
-    // Arrived at the exit: hidden there, and stays so.
-    world.objects.get_mut(&me).unwrap().hex = exit.hex as i32;
+    // Arrived: hidden there, and stays so.
+    world.objects.get_mut(&me).unwrap().hex = way_up.hex as i32;
     tick(&mut world, &mut guard);
     assert!(world.objects[&me].hidden, "vanishes at the exit");
     world.transcript.clear();
     tick(&mut world, &mut guard);
     assert!(world.objects[&me].hidden);
     assert!(!world.transcript.iter().any(|e| matches!(e, Event::Move(_))));
-    // The package ends (a draw of 50 or more at the next evaluation): back
-    // on the exit, shown, its routine resumed.
-    world.objects.get_mut(&me).unwrap().hex = 1234;
+    // The package ends (a draw of 50 or more at the next evaluation): shown
+    // again where it left, its routine resumed.
     world.game_time += 300;
     world.randoms.extend([90]);
     tick(&mut world, &mut guard);
     assert!(!world.objects[&me].hidden, "visible again at home");
-    assert_eq!(world.objects[&me].hex, exit.hex as i32, "on the exit");
+    assert_eq!(world.objects[&me].hex, way_up.hex as i32, "on the exit");
 
-    // The far end, the upper pocket (map 2): the hidden copy.
+    // The far end, the upper pocket (map 2): the hidden copy. The player is
+    // there before the package holds: it stays hidden, put at the ramp's
+    // top.
     let (mut world, mut copy) = world_on(&out, &facts, &m, UPPER, 2);
     let me = world.self_obj;
     assert!(world.objects[&me].hidden, "the map stage writes it hidden");
+    world.randoms.extend([90]);
+    copy.call(&mut world, "map_enter_p_proc");
+    assert!(world.objects[&me].hidden);
+    // The package starts while the player watches: it shows at the ramp's
+    // top and walks on to the door.
+    world.game_time += 300;
     world.randoms.extend([10]);
+    world.objects.get_mut(&me).unwrap().hex = 1234;
     tick(&mut world, &mut copy);
     assert!(!world.objects[&me].hidden, "shown while the package holds");
     assert_eq!(
@@ -336,8 +393,15 @@ fn in_the_vm_the_guard_vanishes_at_the_exit_and_its_copy_shows_above() {
         world.transcript.iter().any(|e| matches!(e, Event::Move(_))),
         "walks on to the door"
     );
+    // It ends: back to the ramp's top, then hidden there.
+    world.transcript.clear();
+    world.objects.get_mut(&me).unwrap().hex = 1234;
     world.game_time += 300;
     world.randoms.extend([90]);
+    tick(&mut world, &mut copy);
+    assert!(!world.objects[&me].hidden, "walks out first");
+    assert!(world.transcript.contains(&Event::Move(top.hex as i32)));
+    world.objects.get_mut(&me).unwrap().hex = top.hex as i32;
     tick(&mut world, &mut copy);
     assert!(world.objects[&me].hidden, "hidden when it ends");
 }

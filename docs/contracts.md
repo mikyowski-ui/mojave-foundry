@@ -966,6 +966,19 @@ one-map path of 9.4 to 9.6, byte for byte. The code is
     map already places a reference to the actor. The index lists the copy as
     a placed entry whose `reference` is `<original>@<map stem>` and
     `presence_of` is the original's. The key is part of the layer's cache key.
+    *(2026-12-04)* A copy at a reference's location is placed on that
+    reference's storey (`CritterPlacement::z`, the reference's height: the
+    builder chooses the elevation by it when the copy's own key is none of
+    the map's cells' references; `None`, as before, the entrance
+    elevation). A named actor whose own persistent reference stands in a
+    cell of the MIR that no map of the layer builds (an interior the layer
+    leaves out) and that no map places gets a copy the same way on each map
+    one of its packages leads to, its figure placed as the map's own people
+    are (`map::critter_inputs_into`, into the layer's shared sprite sets);
+    the report counts them ("of them for N named actors whose own cell no
+    map builds"). Measured 2026-12-04: 0 such copies on the Rivet City hub (1
+    such cell, no actor in it) and on the Megaton hub (3 such cells; their
+    one actor's packages lead to no built map).
   - `hostile_packet = <n>` (slice key): the AI packet number hostile people
     take when `loot` is on, instead of the rebalance table's (the packet
     named by `convert.hostility.hostile_packet`, "Merc Raider" by default,
@@ -2599,6 +2612,37 @@ critter (objects do not travel). A target on a map the layer does not
 build is a counted fallback (gap M); a target or a subject known only at
 run time keeps the old same-map move, counted.
 
+**Presence rows** (spec 7.6, 2026-12-04; `transpile::packages` notes,
+"Presence"; `codegen::packages`, `presence_rule`). An actor with copies (a
+named actor on two or more maps, or one whose own reference is on no map of
+the layer) has, on each `RunSlot::presence` and on `ActorRun::idle` (no slot
+selected), one `SlotPresence` per map of `ActorRun::presence`: `here`,
+`enter` (the hex an instance not yet shown takes at map entry), `arrive`
+(the door it appears on while watched, off the home map) and `door` (where
+it leaves by, off the slot's maps); both serialised only when not empty, so
+an actor without copies keeps its exact IR and code. The door paths are
+breadth-first over every `SimSlice::exits` entry (`packages::first_door`):
+the first door on the shortest path, of its map's entries to the first map
+on it the one nearest the instance's placed hex, ties to the lower hex.
+Such an actor takes no hub exit place. Its program gets `pk_pick` (the
+selection walk returning the slot ordinal; `pk_tick` calls it too), runs
+the rule in `map_enter_p_proc` after its group state and after every
+evaluation, and keeps `L_FLAGS` bits 64 (`HERE`, shown by the rule) and 128
+(`LEAVING`, walking to the door in `L_GOAL`, local 7, within
+`packages::DOOR_RADIUS` or after four walks it hides). Order: a dead
+instance stays as it lies; the shared dead global or a hiding group hides;
+a presence move decides alone (shown on its map, hidden elsewhere: a group
+state no longer shows an instance the move has hidden); then the rows. Its
+`destroy_p_proc` sets the shared dead global whichever instance dies (a
+reference with no slot included). Measured 2026-12-04 (logic-only builds):
+Rivet City hub, Doctor Li's copy in the Science Lab shows when the player
+enters it and her original on the Upper Deck is hidden then (engine
+`has_trait(1, obj, 666)` probe; before, the reverse); 1 global more (2,403
+to 2,404: a copy-only actor's dead global); 31 of the 78 copies moved, 29
+of them onto their location's storey. Megaton hub: globals unchanged
+(2,236). The three Fallout 3 storyline scenarios pass with 0 script
+refusals.
+
 **Groups of one** (spec 8.1). Every placed reference with no enable parent
 that some script or condition runs `Enable`, `Disable`, `MarkForDelete` or
 `GetDisabled` on (a placed reference, the linked reference of one, or the
@@ -3842,7 +3886,9 @@ lowest pocket. `map-sim.json` gets `HubPlan::sim_exits` in each map's
 exit reads (`transpile::packages`, "Hubs"): an actor whose package place is
 on another pocket walks to the exit that crosses there, hides, and its
 presence copy (`presence_copies = true` in the layer file) shows at the far
-end while the package holds.
+end while the package holds. *(2026-12-04)* An actor with copies goes by
+its presence rows instead (contracts 11.10, "Presence rows"), over hub exits
+and teleport doors alike.
 
 **Exits seen** (`hub::exit_marks`, `hub::stamp`, in the compose loop). The
 builder places every exit grid on its final walkable set, which the painted
