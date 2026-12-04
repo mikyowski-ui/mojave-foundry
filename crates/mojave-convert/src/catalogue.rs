@@ -1354,7 +1354,10 @@ impl<'a> ItemArt<'a> {
         kind: &str,
         label: &str,
     ) -> (ArtImage, Option<ItemIcon>) {
-        let rendered = model.and_then(|model| {
+        // A logic-only build renders nothing: every item takes the
+        // placeholder (`crate::logic_only`).
+        let logic_only = self.inputs.logic_only;
+        let rendered = model.filter(|_| !logic_only).and_then(|model| {
             let (mesh, id) = self.mesh(model)?;
             let textures = ItemTextures {
                 mir: self.mir,
@@ -2014,6 +2017,70 @@ fn code_items(mir: &Mir, references: &[&mir::Reference], notes: &mut Vec<String>
     }
 }
 
+/// [`code_items`] for a logic-only build (`crate::logic_only`), kept in
+/// `<out>/cache/code-items/<key>.json`: the key hashes the extract's
+/// manifest, the transpiler revision (`crate::sim::TRANSPILER_REVISION`)
+/// and every reference's form, base and kind, so that a forced rebuild of
+/// the same layer skips the simulation module's build. A rendered build
+/// never reads or writes it.
+fn logic_only_code_items(
+    inputs: &Inputs,
+    mir: &Mir,
+    references: &[&mir::Reference],
+    notes: &mut Vec<String>,
+) -> Vec<FormKey> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"code-items-1\0");
+    hasher.update(crate::sim::TRANSPILER_REVISION.as_bytes());
+    hasher.update([0]);
+    if let Ok(digest) = crate::map::manifest_digest(inputs) {
+        hasher.update(digest.as_bytes());
+    }
+    let mut rows: Vec<String> = references
+        .iter()
+        .map(|r| {
+            format!(
+                "{} {} {}",
+                r.form,
+                r.base,
+                r.base_kind.as_deref().unwrap_or("")
+            )
+        })
+        .collect();
+    rows.sort();
+    for row in &rows {
+        hasher.update(row.as_bytes());
+        hasher.update([0]);
+    }
+    let key: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let path = inputs
+        .out
+        .join("cache")
+        .join("code-items")
+        .join(format!("{key}.json"));
+    if let Ok(text) = std::fs::read_to_string(&path)
+        && let Ok(list) = serde_json::from_str::<Vec<String>>(&text)
+    {
+        return list
+            .iter()
+            .filter_map(|k| k.parse::<FormKey>().ok())
+            .collect();
+    }
+    let found = code_items(mir, references, notes);
+    let list: Vec<String> = found.iter().map(ToString::to_string).collect();
+    if let Some(dir) = path.parent()
+        && std::fs::create_dir_all(dir).is_ok()
+        && let Ok(text) = serde_json::to_string(&list)
+    {
+        let _ = std::fs::write(&path, text);
+    }
+    found
+}
+
 /// Builds the catalogue (module notes).
 pub fn build(input: &CatalogueInput<'_>) -> Result<Built, ConvertError> {
     let records = input.mir.records().map_err(stage)?;
@@ -2135,7 +2202,12 @@ pub fn build(input: &CatalogueInput<'_>) -> Result<Built, ConvertError> {
         // simulation stage's slice (its placed entries and the markers of
         // the maps' cells), so that whatever its build names is here.
         let code_refs: Vec<&mir::Reference> = by_key.values().copied().collect();
-        for item in code_items(input.mir, &code_refs, &mut report.notes) {
+        let items = if input.inputs.logic_only {
+            logic_only_code_items(input.inputs, input.mir, &code_refs, &mut report.notes)
+        } else {
+            code_items(input.mir, &code_refs, &mut report.notes)
+        };
+        for item in items {
             want(&item, "code", &mut wanted);
         }
     }

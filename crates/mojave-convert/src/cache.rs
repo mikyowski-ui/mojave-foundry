@@ -1017,6 +1017,61 @@ pub fn cached_ground<E>(
     Ok((ground, false))
 }
 
+// ---- The referenced set, once per process ------------------------------------
+
+/// A records file's length and modification time.
+type RecordsStamp = (u64, Option<std::time::SystemTime>);
+type Memoized = std::sync::Arc<dyn std::any::Any + Send + Sync>;
+/// What [`records_memo`] keeps: per records file and query, its stamp and
+/// the answer.
+type RecordsMemo = BTreeMap<(PathBuf, &'static str), (RecordsStamp, Memoized)>;
+
+static RECORDS_MEMO: std::sync::Mutex<RecordsMemo> = std::sync::Mutex::new(BTreeMap::new());
+
+/// The answer of `query` over `mir`'s records, computed once per process
+/// for as long as the records file keeps its length and modification time.
+/// A layer's plan asks the same whole-records questions once per map (the
+/// referenced set, the naming facts, the quest items), and each scans every
+/// record. The answer is the same as a fresh one's; nothing reaches a file
+/// through this cache.
+pub fn records_memo<T: std::any::Any + Send + Sync>(
+    mir: &mir::Mir,
+    what: &'static str,
+    query: impl FnOnce(&mir::Records) -> Result<T, mir::MirError>,
+) -> Result<std::sync::Arc<T>, mir::MirError> {
+    let path = mir.dir().join("records.sqlite");
+    let stamp = std::fs::metadata(&path)
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()));
+    let key = (path, what);
+    {
+        let memo = RECORDS_MEMO
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let (Some(stamp), Some((s, answer))) = (stamp, memo.get(&key))
+            && *s == stamp
+            && let Ok(answer) = answer.clone().downcast::<T>()
+        {
+            return Ok(answer);
+        }
+    }
+    let answer = std::sync::Arc::new(query(&mir.records()?)?);
+    if let Some(stamp) = stamp {
+        let mut memo = RECORDS_MEMO
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        memo.insert(key, (stamp, answer.clone() as Memoized));
+    }
+    Ok(answer)
+}
+
+/// `mir::Records::referenced_refs`, once per process ([`records_memo`]).
+pub fn referenced_refs(
+    mir: &mir::Mir,
+) -> Result<std::sync::Arc<std::collections::BTreeSet<mir::FormKey>>, mir::MirError> {
+    records_memo(mir, "referenced_refs", mir::Records::referenced_refs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

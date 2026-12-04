@@ -3926,3 +3926,222 @@ twins, the context run; the town picture's lines
 (`TownMapStats::to_markdown`), the city line and every entrance with its
 label width in the label font. The gallery gets `townmap-<stem>.png` and
 `townmap-<stem>-3x.png` (the engine's triangles drawn on it).
+
+## 13. Logic-only builds and scripted storyline tests (2026-12-04)
+
+Quest logic tested end to end in the headless engine in seconds:
+`--logic-only` builds a layer without drawing it (`mojave_convert::logic_only`),
+and `mojave-convert test-story` plays a declarative scenario over it
+(`mojave_convert::story`).
+
+### 13.1 The logic-only build
+
+`--logic-only` on `map` and `all` (`Inputs::logic_only`; a layer file only,
+a one-map slice is refused). The layer is **planned exactly as a rendered
+build** (`layer::plan`: windows, spacings, references, levels, hub pockets,
+links, open hexes, routes). Then:
+
+- **Objects.** Each elevation's slicer run (`map_slicer::slice_with`) gets
+  only the references that can be objects (`logic_only::run_references`:
+  the item, door and container kinds; on a painted map the backdrop
+  settings' interactive forms and kinds, which is the slicer's own rule;
+  elsewhere the builder's interactive set and terminals; and every static
+  within the twin reach of a teleport door), and a renderer that draws
+  nothing (`logic_only::StubRenderer`: one 8 by 14 grey box standing on
+  the anchor). The slicer's own classification, skips and anchor rule give
+  every object its hex; the art is one placeholder entry per list.
+- **Skipped:** the estimate (each run gets the whole budget), the
+  lower-level context, the ground and terrain (every square is the blank
+  tile), the backdrop composition (no backdrop rows), previews, the items
+  page, the town picture's models and land (a flat frame; the markers are
+  placed by the same rule), item renders (every item takes the catalogue's
+  placeholder).
+- **People.** `all` replaces the critter stage with
+  `logic_only::critter_stage`: the same actor index (an actor the rendered
+  stage would draw at its level and `only` selection, `critters::
+  placeholder_index`) pointing at one placeholder set (a grey figure; stand,
+  a two-hex walk, every unarmed animation filled from the stand), under
+  `<out>/critters-logic/`.
+- **Object ids.** `map_builder::LayerOptions::object_id_base =
+  Some(logic_only::OBJECT_ID_BASE)` (2^20, map `m` from `m * 2^16` higher;
+  default `None`: ids from 1 as before). The engine numbers the player and
+  every object it makes in play from 1 and renumbers a loaded map's object
+  whose id is taken, so ids from 1 shift on load.
+- **The code's items** (`catalogue::code_items`, the simulation module's
+  build) are kept in `<out>/cache/code-items/<key>.json` (key: the
+  extract's manifest, `sim::TRANSPILER_REVISION`, every reference's form,
+  base and kind); a rendered build neither reads nor writes it.
+- **Marked:** the map stage key and every per-map key start with
+  `logic_only::KEY_TAG` (`logic-only-2`), so neither kind of build ever
+  takes the other's output; `vault-mod.toml` names the layer
+  `"Mojave Foundry: <name> (logic-only)"`; `map-report.md` says so after its
+  first lines; `<out>/logic-only.txt` is written (and removed by a rendered
+  build of the same directory). The simulation stage's key holds the map
+  key, so it differs too.
+- **Unchanged when off:** with the flag off no code path changes (the
+  Goodsprings and Prospector Saloon baselines stay byte-identical). The
+  plan's whole-records questions are now asked once per process
+  (`cache::records_memo`: the referenced set, the naming facts, the quest
+  items), the same answers faster.
+
+**Fidelity** (what a logic-only build has that a rendered build of the
+same layer has): every placed person, item, door, container, terminal,
+exit grid, link, ladder, trigger, marker, and after the simulation stage
+every program, `[[readers]]` and `[[scripts]]` row, with the same hexes
+for what stands where its reference stands (doors, containers, terminals,
+activators, items). What differs:
+
+- the painted walls and sliced statics do not block (no geometry is
+  painted): the walkable sets are supersets of the rendered ones (Megaton
+  1,047 against 1,037 hexes on the plaza), so what the builder derives from
+  walkable hexes can land elsewhere: a town-map entrance's arrival hex (6 of
+  15 in Megaton, all into interiors), a presence copy's or an item's hex
+  where the builder moves it to walkable ground (11 objects in Megaton, 38
+  in Rivet City), a ladder or a component closed as unreached;
+- an object the rendered build drops because its render is empty (small
+  items, wall posters seen edge on; 48 in Megaton, 26 in Rivet City) is
+  placed;
+- PIDs, object ids and global indices are the build's own (the index below
+  names them).
+
+### 13.2 `test-story`
+
+```
+mojave-convert test-story --layer <layer.toml> --scenario <story.json> --engine <vault-platform>
+  --fo3|--fnv|--game-dir <dir> --f2 <dir> --out <dir> [--built <dir>] [--standalone]
+  [--keep-sim] [--jobs N] [--timeout SECONDS]
+```
+
+Without `--built` it builds the layer logic-only into `--out` (`all
+--logic-only`, then the simulation stage again unless `--keep-sim`); with
+it, the given build is only read. It writes `<out>/story-index.json`
+(13.4) and `<out>/story/<scenario name>/`: `table.txt`, `story-report.md`,
+`evidence.json` (every probe value and outcome), `input.jsonl` (the input
+log), `probe.asm`, `engine.err` and `engine.out`, `final.png`, and `run/`
+(the run directory). It prints the checklist and exits non-zero when any
+check fails, the engine fails or the scenario does not parse or resolve.
+
+### 13.3 The scenario
+
+JSON: `name` (required), `description`, `game` (`fo3`/`fnv`, checked),
+`start_map` (a stem; the layer's start map when absent), `premade` (0 to
+2, the selection screen's Right presses), `steps`. Each step: `do`, an
+optional `name`, an optional `wait` (ticks of 16 ms after it). Unknown
+keys, wrong types and values out of range are errors naming the step.
+
+| `do` | Fields | What it sends |
+|---|---|---|
+| `wait` | `wait` | ticks |
+| `teleport` | `near` (REF) or `hex` [+ `elevation`] | debug teleport of the player: beside REF (a walkable neighbour, else a free neighbour, else a walkable hex within 4), then Home |
+| `walk` | `near` or `hex` | the agent's walk (the engine's route) |
+| `use`, `talk`, `look` | `target` (REF) | the agent's interact with that verb, as a click on it |
+| `dialogue` | `choice` (1 to 9) or `"end": true` | the agent's dialogue option, or Esc |
+| `reader` | `entry` (1 to 9) and/or `label` | the agent's reader entry (its number key); a label resolves when one reader has it and no conditional entry stands before it |
+| `close` | `times` (default 1) | the agent's Esc |
+| `key` | `key` (winit name) | a key press |
+| `goto_map` | `map` [+ `near`/`hex`] | debug map transition (the pinned engine refuses map numbers of 65 and above, 13.7) |
+| `exit` | `to` (a stem, `town_map`, `world_map`) | debug teleport two or three hexes from an exit grid of the current map that leads there, then the agent's walk onto it |
+| `town_entrance` | `label` | the agent's town map entrance (its slot in `data/city.txt`) |
+| `set_skill` | `skill` (name or 0 to 17), `value` | the probe raises the skill to at least the value |
+| `give_item` | `item` (form key) | debug item into the inventory (`count`) |
+| `set_global` | `global` (name or index), `value` | debug global |
+| `set_quest_stage` | `quest`, `stage` | debug: the quest's stage global, and its done bits of every stage up to it (no stage script runs) |
+| `assert_quest_stage` | `quest`, `stage`, `compare` (eq, ne, ge, gt, le, lt; default eq), `done` | the stage global (the highest stage set), and the stage's done bit |
+| `assert_gvar` | `global`, `value`, `compare`, `mask` | a global |
+| `assert_map` | `map` | the player's map |
+| `assert_inventory_has` | `item`, `count` (default 1, at least) | items the player carries |
+| `assert_message_contains` | `text` | **unsupported** (13.7): fails with the reason |
+| `assert_zero_refusals` | | no engine line that says something was refused so far (debug commands' refusals fail their own step) |
+
+A REF is a form key (`fallout3.esm:003f91`; it also matches a presence
+copy `<form>@<map>`), `editor:<EditorId>` or `base:<EditorId>`, resolved in
+the index preferring the current map, then a shown object. Consecutive
+assertions share one checkpoint.
+
+### 13.4 `story-index.json`
+
+Schema 1, from the build's own files: `game`, `logic_only`, `layer`,
+`start_map` (the manifest's first `[[maps]]` row); `maps` (stem, number,
+file); `globals` (every `data/vault13.gam` name: index, initial value);
+`quests` (per quest editor id: `stage`, `flags`, `done`, `pend` global
+indices of `MF_QUEST_<Q>_*`, and `stages`, the quest record's stages
+decoded from the MIR as the transpiler reads them; a stage's done bit is
+its position in that list, 31 to a global); `references` (every placed
+reference of `map-placements.json`: map, elevation, hex, object id, kind,
+hidden, presence copy); `items` (`map-sim.json`'s item PIDs); `exits`
+(every exit grid of the written maps, read back with the engine's map
+parser: map, elevation, hex, destination map, stem, hex, elevation; -1 is
+the town map, 0 and -2 the world map); `town_entrances` (the hub area of
+`data/city.txt`: slot, label, map, elevation, hex); `readers` (every
+`data/readers/*.toml`: kind, entries with label and whether conditional);
+`first_load_ids` (per map, the engine's ids of its objects when it is the
+first map loaded after the new game: `story::index::engine_ids`); `notes`.
+The walkable hexes of `map-sim.json` are read but not written.
+
+**Object ids in a rendered build.** The engine inserts a loaded map's
+objects in elevation and file order, each followed by its inventory, and
+gives an object whose id is taken (the player holds 1) the next free id.
+The runner replays that rule for the map the game starts on, with only the
+player in the world; on later maps it uses the ids as written, except 1.
+An object the player picked up earlier that holds an id a later map uses
+would shift that map's ids, which the runner cannot know. A logic-only
+build's ids never meet the engine's own.
+
+### 13.5 Driving
+
+`story::plan::compile` (pure) makes one input log in the engine's
+`--replay-inputs` format: a 640 by 480 surface, the `mod_stack` record (the
+layers whose manifests turn scripting on: the build's and the probe's, with
+their manifests' FNV-1a), the enhanced settings (fixed 640 by 480 view), the
+new game's keys (Space, Space, N, Right per premade, T, Space, 100 ticks
+apart, then 300), then each step's records: the autoplay agent's logged
+actions (`kind: bot`: `walk`, `interact`, `dialogue`, `reader_entry`,
+`close_screen`, `town_entrance`), debug commands (`teleport_object` of the
+player, object 1; `teleport_map`; `spawn_item`; `set_global_var`), keys, and
+F8 at each checkpoint and skill setting. One replay: `--replay-inputs
+input.jsonl --replay-frame final.ppm --game --game-profile fallout2
+--sfall --preset enhanced --master-dat --critter-dat --mod-list
+load_order.toml`, `RUST_LOG=info,vault_debug=debug`, in `run/` where
+`mods/mojave` mirrors the build's layer with hard links (the engine refuses
+symbolic links in a loose mount; the build is never written),
+`mods/play-start` holds `ddraw.ini`'s `StartingMap` and
+`mods/story-probe` the probe.
+
+### 13.6 Observing
+
+A replay keeps its saves in memory (no saved game reaches the disk), and
+the engine dumps no state but a digest. So a generated manifest-scripting
+layer (`story-probe`, SPEC-024a) puts `emit::probe`'s program on
+`HOOK_KEYPRESS`: on each F8 press (scan 66, no game action) it counts the
+press, raises the skills that press sets, and writes to the mod log, which
+the engine prints on stderr (target `vault_debug`, prefixed
+`story-probe: `): `probe <n> begin`, `set <n> <skill> <before> <after>`,
+`map <n> <map> <elevation> <hex>` (`cur_map_index`, the player's
+`elevation` and `tile_num`), `g <n> <index> <value>` (`global_var`) per
+global an assertion names, `p <n> <pid> <count>`
+(`obj_is_carrying_obj_pid`) per item, `s <n> <skill> <value>`, `probe <n>
+end`. The key reaches the hook whatever screen is open (a reader, a
+dialogue). `story::evidence::read` takes those lines, every `debug command
+applied`/`refused` in order (the n-th is the n-th debug record), `world
+diagnostic` lines, `interactive map preview loaded` (the session's first
+map only), lines saying something was refused, error lines and the end
+(`replay finished`); `evaluate` makes one row per step and one for the
+engine (exit 0 and finished). A step's verdict: DONE (an action sent, no
+debug command of it refused), PASS, FAIL, or UNSUPPORTED (counted as a
+failure).
+
+### 13.7 What the pinned engine (`73a02a7`) does not offer headless
+
+- no message-window text in any output (`assert_message_contains` is
+  unsupported);
+- no outcome of an agent action in a replay (a refused walk or interact
+  leaves no line; only its effects show), and no state of the screen in
+  front (whether a reader or dialogue is open, its page);
+- the debug map transition accepts map numbers 1 to 64 only (a Fallout 1
+  bound), so a converted map (150 and above) is reached through its exit
+  grids or the town map;
+- map object ids are not stable: an id taken by an object of the world
+  (the player is 1, its starting inventory, what it carries) is
+  renumbered when the map loads;
+- no saved game from a replay (saves stay in memory).
+

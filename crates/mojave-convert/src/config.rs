@@ -921,6 +921,11 @@ pub struct Inputs {
     /// `--backdrop KEY=VALUE` (repeatable, later wins): over the `[backdrop]`
     /// tables, key by key.
     pub backdrop_cli: crate::target_b::BackdropSpec,
+    /// `--logic-only` (contracts 13, `crate::logic_only`): a layer's maps
+    /// with every object, link and trigger and no picture: nothing is
+    /// rendered, sliced into art or painted. Default `false`: every byte of
+    /// a rendered build as before.
+    pub logic_only: bool,
 }
 
 impl Inputs {
@@ -977,6 +982,7 @@ impl Inputs {
             readability_cli: crate::readability::ReadabilitySpec::default(),
             render_target_cli: None,
             backdrop_cli: crate::target_b::BackdropSpec::default(),
+            logic_only: false,
         })
     }
 
@@ -1270,8 +1276,15 @@ impl Inputs {
     pub fn sprites_dir(&self) -> PathBuf {
         self.out.join("sprites")
     }
+    /// The critter stage's output: `critters/`, or `critters-logic/` for a
+    /// logic-only build (its placeholder index never mixes with rendered
+    /// sets).
     pub fn critters_dir(&self) -> PathBuf {
-        self.out.join("critters")
+        if self.logic_only {
+            self.out.join(crate::logic_only::CRITTERS_DIR)
+        } else {
+            self.out.join("critters")
+        }
     }
     pub fn gallery_dir(&self) -> PathBuf {
         self.out.join("gallery")
@@ -1576,6 +1589,7 @@ interior = "TestRoomInterior"
             readability_cli: crate::readability::ReadabilitySpec::default(),
             render_target_cli: None,
             backdrop_cli: crate::target_b::BackdropSpec::default(),
+            logic_only: false,
         };
         let error = inputs.check_mode().expect_err("refused").to_string();
         assert!(error.contains("--standalone"), "{error}");
@@ -1613,6 +1627,7 @@ interior = "TestRoomInterior"
             readability_cli: crate::readability::ReadabilitySpec::default(),
             render_target_cli: None,
             backdrop_cli: crate::target_b::BackdropSpec::default(),
+            logic_only: false,
         };
         let look = |i: &Inputs| i.critter_settings().expect("settings").look;
         // Declutter off: nothing set, at any level.

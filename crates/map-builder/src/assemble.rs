@@ -1576,7 +1576,10 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             report.critter_ai_packet = Some(critter_ai.0);
             report.critter_team = Some(critter_ai.1);
         }
-        let mut next_id = 1u32;
+        let mut next_id = match options.object_id_base {
+            Some(base) => base.saturating_add((m as u32).saturating_mul(crate::OBJECT_ID_STRIDE)),
+            None => 1u32,
+        };
         let mut take_id = || {
             let id = next_id;
             next_id += 1;

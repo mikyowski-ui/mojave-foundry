@@ -165,6 +165,13 @@ struct Mode {
     /// clean_descriptions, extended_art.
     #[arg(long, value_name = "KEY=VALUE")]
     backdrop: Vec<String>,
+    /// A logic-only build of a layer file (contracts 13): every placed
+    /// person, item, door, container, terminal, exit and trigger on a blank
+    /// floor with placeholder art, and nothing rendered, for testing quest
+    /// logic in the engine (`test-story`). Marked as such; never mixed with
+    /// a rendered build.
+    #[arg(long)]
+    logic_only: bool,
 }
 
 impl Common {
@@ -172,6 +179,7 @@ impl Common {
         let mut inputs = self.inputs()?;
         inputs.standalone = mode.standalone;
         inputs.with_interiors = mode.with_interiors;
+        inputs.logic_only = mode.logic_only;
         for text in &mode.readability {
             let one = mojave_convert::readability::ReadabilitySpec::parse_assignment(text)
                 .map_err(|e| ConvertError::stage("arguments", e))?;
@@ -410,6 +418,61 @@ enum Command {
     /// totals. Writes <out>/storyline-audit.md and storyline-audit.json. No
     /// Fallout 2 install needed; read-only on the install.
     AuditStory(AuditStoryArgs),
+    /// Build a layer logic-only (or take an existing build) and play a
+    /// scenario through the headless engine: a pass/fail checklist per
+    /// step, written with the raw evidence under <out>/story/<name>/.
+    /// Exits non-zero on any failed check or engine error.
+    TestStory(TestStoryArgs),
+}
+
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("source").required(true).args(["game_dir", "fnv", "fo3"])))]
+struct TestStoryArgs {
+    /// The layer file (`<name>.layer.toml`) to build logic-only.
+    #[arg(long)]
+    layer: PathBuf,
+    /// The scenario (JSON; contracts 13.3).
+    #[arg(long)]
+    scenario: PathBuf,
+    /// A vault-platform executable.
+    #[arg(long)]
+    engine: PathBuf,
+    /// The source install directory (or its Data directory).
+    #[arg(long, value_name = "DIR")]
+    game_dir: Option<PathBuf>,
+    /// The source game, when the install should not decide it: fo3 or fnv.
+    #[arg(long, value_name = "GAME")]
+    game: Option<String>,
+    /// A Fallout: New Vegas install: --game-dir with --game fnv.
+    #[arg(long, value_name = "DIR")]
+    fnv: Option<PathBuf>,
+    /// A Fallout 3 install: --game-dir with --game fo3.
+    #[arg(long, value_name = "DIR")]
+    fo3: Option<PathBuf>,
+    /// The Fallout 2 install directory (holding master.dat and critter.dat).
+    #[arg(long)]
+    f2: PathBuf,
+    /// Output: the logic-only build, `story-index.json` and
+    /// `story/<scenario>/`. Keep it outside git.
+    #[arg(long)]
+    out: PathBuf,
+    /// Test this existing build (a --out of `all`) instead of building one;
+    /// it is only read.
+    #[arg(long, value_name = "DIR")]
+    built: Option<PathBuf>,
+    /// Build the layer standalone (as the town-map hubs are built).
+    #[arg(long)]
+    standalone: bool,
+    /// Keep a cached simulation stage (default: it runs again, so that
+    /// the transpiler's current output is tested).
+    #[arg(long)]
+    keep_sim: bool,
+    /// Worker threads of the build. Output never depends on this.
+    #[arg(long)]
+    jobs: Option<usize>,
+    /// Seconds the engine run may take.
+    #[arg(long, default_value_t = 300)]
+    timeout: u64,
 }
 
 #[derive(Args)]
@@ -847,7 +910,54 @@ fn run(cli: Cli) -> Result<(), String> {
             from,
         }) => probe::walk(&layer, &map, elevation, hop, &from),
         Command::AuditStory(args) => audit_story_cli(&args),
+        Command::TestStory(args) => test_story_cli(&args),
     }
+}
+
+fn test_story_cli(args: &TestStoryArgs) -> Result<(), String> {
+    let asked = match &args.game {
+        Some(text) => Some(
+            text.parse::<GameVariant>()
+                .map_err(|_| format!("--game {text}: expected fo3 or fnv"))?,
+        ),
+        None => None,
+    };
+    let install = match (&args.game_dir, &args.fnv, &args.fo3) {
+        (Some(dir), None, None) => Install::any(dir, asked),
+        (None, Some(dir), None) => Install::new_vegas(dir),
+        (None, None, Some(dir)) => Install::fallout3(dir),
+        _ => return Err("give exactly one of --game-dir, --fnv and --fo3".to_owned()),
+    };
+    let jobs = args
+        .jobs
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().min(8)));
+    let outcome = mojave_convert::story::run(&mojave_convert::story::StoryOptions {
+        layer: args.layer.clone(),
+        scenario: args.scenario.clone(),
+        engine: args.engine.clone(),
+        install,
+        f2: args.f2.clone(),
+        out: args.out.clone(),
+        built: args.built.clone(),
+        jobs,
+        standalone: args.standalone,
+        timeout: std::time::Duration::from_secs(args.timeout),
+        keep_sim: args.keep_sim,
+    })?;
+    print!("{}", outcome.table);
+    println!(
+        "time: build {:.1} s, run {:.1} s; evidence: {}",
+        outcome.build_seconds,
+        outcome.run_seconds,
+        outcome.evidence_dir.display()
+    );
+    if outcome.failed > 0 {
+        return Err(format!(
+            "{}: {} checks failed",
+            outcome.name, outcome.failed
+        ));
+    }
+    Ok(())
 }
 
 fn audit_story_cli(args: &AuditStoryArgs) -> Result<(), String> {

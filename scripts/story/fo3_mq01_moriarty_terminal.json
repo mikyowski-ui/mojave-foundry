@@ -1,0 +1,24 @@
+{
+  "name": "fo3_mq01_moriarty_terminal",
+  "description": "Moriarty's Saloon: the proprietor's terminal (MQ01MoriartysTerminal, difficulty 2: Science 50) unlocked with the skill, Visitors, then the entry about the player's father. In the data the Visitors item runs SetStage MQ01 40 and the father's entry adds the note MQ01MoriartyDadInfo and runs SetStage MQ01 40.",
+  "game": "fo3",
+  "start_map": "moriarty",
+  "premade": 1,
+  "steps": [
+    {"do": "assert_map", "name": "the new game starts in the saloon", "map": "moriarty"},
+    {"do": "assert_quest_stage", "name": "MQ01 is short of stage 40", "quest": "MQ01", "stage": 40, "compare": "lt"},
+    {"do": "assert_gvar", "name": "no father's note yet", "global": "MF_NOTE_NOTE_MQ01MORIARTYDADINFO", "value": 0},
+    {"do": "set_skill", "name": "Science 50, the terminal's lock (difficulty 2)", "skill": "science", "value": 50},
+    {"do": "teleport", "name": "beside the terminal (setup)", "near": "fallout3.esm:003f91"},
+    {"do": "use", "name": "use the terminal", "target": "fallout3.esm:003f91", "wait": 150},
+    {"do": "reader", "name": "lock screen: use the skill", "entry": 1, "wait": 90},
+    {"do": "assert_gvar", "name": "the terminal is unlocked", "global": "MF_ONCE_MQ01MORIARTYSTERMINAL_UNLOCKED", "value": 1},
+    {"do": "reader", "name": "Visitors", "label": "Visitors", "wait": 90},
+    {"do": "reader", "name": "the father's entry", "entry": 2, "label": "James (Vault 101)", "wait": 120},
+    {"do": "assert_quest_stage", "name": "MQ01 at stage 40, its done bit set", "quest": "MQ01", "stage": 40, "compare": "ge", "done": true},
+    {"do": "assert_gvar", "name": "the father's note is added", "global": "MF_NOTE_NOTE_MQ01MORIARTYDADINFO", "value": 1},
+    {"do": "close", "name": "close the document, back, close the terminal", "times": 3},
+    {"do": "assert_map", "name": "still in the saloon", "map": "moriarty"},
+    {"do": "assert_zero_refusals", "name": "no refusal through the terminal"}
+  ]
+}

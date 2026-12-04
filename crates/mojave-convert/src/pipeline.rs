@@ -45,6 +45,9 @@ pub fn all(inputs: &Inputs) -> Result<AllSummary, ConvertError> {
         let _t = crate::timings::span("extract");
         extract(inputs)?
     };
+    if inputs.logic_only {
+        return logic_only(inputs, extract);
+    }
     let sprites = {
         let _t = crate::timings::span("sprites");
         crate::sprites::sprites(inputs)?
@@ -76,6 +79,43 @@ pub fn all(inputs: &Inputs) -> Result<AllSummary, ConvertError> {
         critters,
         map,
         gallery,
+        sim,
+    })
+}
+
+/// [`all`] of a logic-only build (`crate::logic_only`): after extract, the
+/// placeholder critter index, the map stage and the simulation stage
+/// (when the layer asks for it); no sprite, critter render or gallery.
+fn logic_only(inputs: &Inputs, extract: mir::ExtractSummary) -> Result<AllSummary, ConvertError> {
+    if inputs.layer_spec().is_none() {
+        return Err(ConvertError::stage(
+            "arguments",
+            "--logic-only builds a layer file (`<name>.layer.toml`)",
+        ));
+    }
+    let critters = {
+        let _t = crate::timings::span("critters (logic-only placeholder)");
+        crate::logic_only::critter_stage(inputs)?
+    };
+    let map = crate::map::map(inputs)?;
+    let sim = if inputs.sim_on() {
+        let _t = crate::timings::span("sim");
+        let options = crate::sim::SimOptions {
+            f2: Some(inputs.f2.clone()),
+            report_only: false,
+            force: false,
+            config: inputs.sim.clone(),
+        };
+        Some(crate::sim::sim(&inputs.out, &options).map_err(|e| ConvertError::stage("sim", e))?)
+    } else {
+        None
+    };
+    Ok(AllSummary {
+        extract,
+        sprites: crate::sprites::SpritesSummary::default(),
+        critters,
+        map,
+        gallery: crate::gallery::GallerySummary::default(),
         sim,
     })
 }

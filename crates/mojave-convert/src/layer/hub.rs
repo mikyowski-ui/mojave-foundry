@@ -633,9 +633,11 @@ pub(super) fn plan_maps(
         )));
     }
     // The whole exterior, its navmesh in the camera box, with its levels.
+    let probe_time = crate::timings::span("hub probe");
     let probe_inputs = focus_probe(&one, mir)?;
     let mut probe_stairs = Vec::new();
     let (whole, split) = plan_exterior_with(&probe_inputs, mir, 0, &mut probe_stairs, None, None)?;
+    drop(probe_time);
     let Some(split) = split.filter(|s| s.level_count() > 1) else {
         return Err(fail(format!(
             "the start map {} has one level: a hub needs levels = \"auto\" and stacked levels",
@@ -645,9 +647,12 @@ pub(super) fn plan_maps(
     // The layer's other maps, numbered from 0 for now (moved behind the
     // pockets below).
     for map in &maps[1..] {
+        let _t = crate::timings::span(format!("plan {}", map.slice.map_stem()));
         plan_one(inputs, mir, maps, map, plan)?;
     }
+    let facts_time = crate::timings::span("hub facts");
     let (mut input, mut levels) = facts(inputs, mir, &whole, &split, &plan.maps)?;
+    drop(facts_time);
     let mut options = *options;
     let mut why = Vec::new();
     // The exterior mode first (contracts 12.6, "Exterior").
@@ -759,6 +764,7 @@ pub(super) fn plan_maps(
     // One map per pocket.
     let mut pockets: Vec<MapRun> = Vec::new();
     for (k, pocket) in hub_plan.pockets.iter().enumerate() {
+        let _t = crate::timings::span(format!("plan pocket {}", pocket.stem));
         let mut extra: Vec<[f64; 2]> = vec![pocket.entrance_target];
         extra.extend(
             hub_plan
@@ -3322,10 +3328,13 @@ fn town_picture(
     state: &HubState,
     report: &HubReport,
     palette_map: &PaletteMap,
+    logic_only: bool,
 ) -> Result<(TownMap, Vec<String>), ConvertError> {
     let mut meshes: BTreeMap<String, Option<nif::StaticMesh>> = BTreeMap::new();
     let mut placed: Vec<(String, [[f32; 4]; 3], u32)> = Vec::new();
-    for (k, r) in state.references.iter().enumerate() {
+    // A logic-only build (`crate::logic_only`) draws no model and no land:
+    // a flat frame, its markers placed by the same rule.
+    for (k, r) in state.references.iter().enumerate().filter(|_| !logic_only) {
         if r.flags.deleted || r.flags.initially_disabled || r.trigger_volume {
             continue;
         }
@@ -3429,20 +3438,24 @@ fn town_picture(
         ..TownMapOptions::default()
     };
     let reach = options.land_context;
-    let land = map_terrain::land_raster(
-        &map_terrain::MirLand {
-            mir,
-            worldspace: &state.worldspace,
-        },
-        &state.window,
-        &state.sampler,
-        &state.projection,
-        &state.calibration,
-        &state.tone,
-        [b[0] - reach, b[1] - reach, b[2] + reach, b[3] + reach],
-        128.0,
-    )
-    .ok();
+    let land = (!logic_only)
+        .then(|| {
+            map_terrain::land_raster(
+                &map_terrain::MirLand {
+                    mir,
+                    worldspace: &state.worldspace,
+                },
+                &state.window,
+                &state.sampler,
+                &state.projection,
+                &state.calibration,
+                &state.tone,
+                [b[0] - reach, b[1] - reach, b[2] + reach, b[3] + reach],
+                128.0,
+            )
+            .ok()
+        })
+        .flatten();
     let textures = Textures {
         mir,
         cache: Default::default(),
@@ -3551,7 +3564,7 @@ pub(super) fn finish(
         )));
     }
     // The town picture.
-    let (town, picture_lines) = town_picture(mir, state, &report, palette_map)?;
+    let (town, picture_lines) = town_picture(mir, state, &report, palette_map, inputs.logic_only)?;
     lines.extend(picture_lines);
     let code: String = state
         .stem

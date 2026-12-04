@@ -1193,8 +1193,7 @@ pub(crate) fn apply_declutter(
         return Ok(choice);
     }
     let records = mir.records().map_err(stage)?;
-    let referenced: BTreeSet<String> = records
-        .referenced_refs()
+    let referenced: BTreeSet<String> = crate::cache::referenced_refs(mir)
         .map_err(stage)?
         .iter()
         .map(ToString::to_string)
@@ -1248,13 +1247,14 @@ pub(crate) fn apply_declutter(
         // ID a robot here asks for, a part a quest here counts), or a
         // quest item by its flags, is not decoration; one only some
         // unrelated script names is.
-        let names = records
-            .naming_facts()
+        let names = crate::cache::records_memo(mir, "naming_facts", mir::Records::naming_facts)
             .map(|facts| {
                 facts.named_by_present(&crate::declutter::present_forms(&scene.references))
             })
             .unwrap_or_default();
-        let quest_items = records.quest_item_forms().unwrap_or_default();
+        let quest_items =
+            crate::cache::records_memo(mir, "quest_item_forms", mir::Records::quest_item_forms)
+                .unwrap_or_default();
         let kept = crate::declutter::kept_by_present_logic(
             &items,
             &scene.references,
@@ -2137,6 +2137,12 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     // Several maps, storeys or levels: the layer path (`crate::layer`).
     if let Some(layer) = inputs.layer_spec() {
         return crate::layer::map_layer(inputs, &layer);
+    }
+    if inputs.logic_only {
+        return Err(stage(
+            "--logic-only builds a layer file (`<name>.layer.toml`); a one-map slice has no \
+             logic-only path",
+        ));
     }
     let mir = Mir::open(&inputs.mir_dir()).map_err(stage)?;
     let palette_bytes = inputs.f2_file("color.pal")?;

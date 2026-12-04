@@ -1,0 +1,751 @@
+//! The scenario file of `mojave-convert test-story` (contracts 13.3): a
+//! declarative JSON list of steps and assertions. It carries no game data:
+//! form ids, editor ids, map stems, menu labels and numbers only. Names
+//! resolve through the build's own tables (`super::index`).
+//!
+//! The parser is strict: an unknown key, a wrong type, a missing field or
+//! a value out of range is an error that names the step (by number and
+//! `name`) and the key.
+
+use serde_json::{Map, Value};
+
+/// The most steps a scenario may have.
+pub const MAX_STEPS: usize = 2000;
+/// The most ticks one step may wait (about ten minutes of game time).
+pub const MAX_WAIT: u32 = 40_000;
+
+/// A parsed scenario.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scenario {
+    pub name: String,
+    pub description: Option<String>,
+    /// `fo3` or `fnv`: checked against the build's game when given.
+    pub game: Option<String>,
+    /// The map the new game starts on (a stem); the layer's start map
+    /// when absent.
+    pub start_map: Option<String>,
+    /// The premade character taken on the selection screen (0, 1 or 2).
+    pub premade: u32,
+    pub steps: Vec<Step>,
+}
+
+/// One step, with its optional label and wait.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    /// One-based position in the file.
+    pub number: usize,
+    pub name: Option<String>,
+    /// Ticks (16 ms) to wait after the step; the action's default when
+    /// absent.
+    pub wait: Option<u32>,
+    pub action: Action,
+}
+
+impl Step {
+    /// `"<n> <name or kind>"`.
+    pub fn label(&self) -> String {
+        format!(
+            "{:>2} {}",
+            self.number,
+            self.name
+                .clone()
+                .unwrap_or_else(|| self.action.kind().to_owned())
+        )
+    }
+}
+
+/// A reference to a placed object: a form key (`fallout3.esm:003f91`),
+/// `editor:<EditorId>` (the reference's own editor id) or
+/// `base:<EditorId>` (its base's).
+pub type Ref = String;
+
+/// Where a walk or teleport goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Place {
+    /// Next to a placed object (a walkable hex near its hex).
+    Near(Ref),
+    /// A hex of the current map, on `elevation` (the player's own when
+    /// absent).
+    Hex { hex: i32, elevation: Option<u8> },
+}
+
+/// How a value is compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compare {
+    Eq,
+    Ne,
+    Ge,
+    Gt,
+    Le,
+    Lt,
+}
+
+impl Compare {
+    fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "eq" => Self::Eq,
+            "ne" => Self::Ne,
+            "ge" => Self::Ge,
+            "gt" => Self::Gt,
+            "le" => Self::Le,
+            "lt" => Self::Lt,
+            _ => return None,
+        })
+    }
+    pub fn holds(self, got: i64, want: i64) -> bool {
+        match self {
+            Self::Eq => got == want,
+            Self::Ne => got != want,
+            Self::Ge => got >= want,
+            Self::Gt => got > want,
+            Self::Le => got <= want,
+            Self::Lt => got < want,
+        }
+    }
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Ge => ">=",
+            Self::Gt => ">",
+            Self::Le => "<=",
+            Self::Lt => "<",
+        }
+    }
+}
+
+/// A campaign global, by its name in the layer's `vault13.gam` or its
+/// index.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GlobalRef {
+    Name(String),
+    Index(u32),
+}
+
+/// What a step does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// Only waits.
+    Wait,
+    /// A debug teleport of the player (setup, not play).
+    Teleport(Place),
+    /// The player walks there (the engine's own route, as a click).
+    Walk(Place),
+    /// Use, talk to or look at a placed object (the engine's own action,
+    /// as a click on it).
+    Use(Ref),
+    Talk(Ref),
+    Look(Ref),
+    /// A dialogue option, numbered from 1 as shown; `None` ends the
+    /// dialogue (Esc).
+    Dialogue(Option<u32>),
+    /// A reader menu entry: its number key (from 1) and/or its label.
+    Reader {
+        entry: Option<u32>,
+        label: Option<String>,
+    },
+    /// Esc on the screen in front, `times` times.
+    Close {
+        times: u32,
+    },
+    /// A key press (winit key name, such as `Escape` or `Digit1`).
+    Key(String),
+    /// A map transition by debug teleport: to `map`, near an object or on
+    /// a hex, else at its default entrance.
+    GotoMap {
+        map: String,
+        place: Option<Place>,
+    },
+    /// Walk onto an exit grid of the current map that leads to `to` (a
+    /// map stem, or `town_map` / `world_map`).
+    Exit {
+        to: String,
+    },
+    /// On the town map: take the entrance labelled `label`.
+    TownEntrance {
+        label: String,
+    },
+    /// Preconditions. A skill below `value` is raised to it (the engine
+    /// lowers none); one at or above is left.
+    SetSkill {
+        skill: String,
+        value: i32,
+    },
+    GiveItem {
+        item: Ref,
+        count: u32,
+    },
+    SetGlobal {
+        global: GlobalRef,
+        value: i32,
+    },
+    SetQuestStage {
+        quest: String,
+        stage: i32,
+    },
+    /// Assertions (each a checkpoint, with the assertions next to it).
+    AssertQuestStage {
+        quest: String,
+        stage: i32,
+        compare: Compare,
+        /// Also the stage's own done bit.
+        done: Option<bool>,
+    },
+    AssertGvar {
+        global: GlobalRef,
+        value: i32,
+        compare: Compare,
+        /// Only these bits are compared.
+        mask: Option<i32>,
+    },
+    AssertMap {
+        map: String,
+    },
+    AssertInventoryHas {
+        item: Ref,
+        count: u32,
+    },
+    AssertMessageContains {
+        text: String,
+    },
+    AssertZeroRefusals,
+}
+
+impl Action {
+    /// The `do` word of the step.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Wait => "wait",
+            Self::Teleport(_) => "teleport",
+            Self::Walk(_) => "walk",
+            Self::Use(_) => "use",
+            Self::Talk(_) => "talk",
+            Self::Look(_) => "look",
+            Self::Dialogue(_) => "dialogue",
+            Self::Reader { .. } => "reader",
+            Self::Close { .. } => "close",
+            Self::Key(_) => "key",
+            Self::GotoMap { .. } => "goto_map",
+            Self::Exit { .. } => "exit",
+            Self::TownEntrance { .. } => "town_entrance",
+            Self::SetSkill { .. } => "set_skill",
+            Self::GiveItem { .. } => "give_item",
+            Self::SetGlobal { .. } => "set_global",
+            Self::SetQuestStage { .. } => "set_quest_stage",
+            Self::AssertQuestStage { .. } => "assert_quest_stage",
+            Self::AssertGvar { .. } => "assert_gvar",
+            Self::AssertMap { .. } => "assert_map",
+            Self::AssertInventoryHas { .. } => "assert_inventory_has",
+            Self::AssertMessageContains { .. } => "assert_message_contains",
+            Self::AssertZeroRefusals => "assert_zero_refusals",
+        }
+    }
+    /// Whether the step is an assertion (read at a checkpoint).
+    pub fn is_assertion(&self) -> bool {
+        self.kind().starts_with("assert_")
+    }
+}
+
+/// Every `do` word, for the error of an unknown one.
+pub const KINDS: &[&str] = &[
+    "wait",
+    "teleport",
+    "walk",
+    "use",
+    "talk",
+    "look",
+    "dialogue",
+    "reader",
+    "close",
+    "key",
+    "goto_map",
+    "exit",
+    "town_entrance",
+    "set_skill",
+    "give_item",
+    "set_global",
+    "set_quest_stage",
+    "assert_quest_stage",
+    "assert_gvar",
+    "assert_map",
+    "assert_inventory_has",
+    "assert_message_contains",
+    "assert_zero_refusals",
+];
+
+/// Fallout 2 skill names to numbers.
+pub const SKILLS: [&str; 18] = [
+    "small_guns",
+    "big_guns",
+    "energy_weapons",
+    "unarmed",
+    "melee_weapons",
+    "throwing",
+    "first_aid",
+    "doctor",
+    "sneak",
+    "lockpick",
+    "steal",
+    "traps",
+    "science",
+    "repair",
+    "speech",
+    "barter",
+    "gambling",
+    "outdoorsman",
+];
+
+/// The skill number of a name (or of a number written as text).
+pub fn skill_number(name: &str) -> Option<u32> {
+    let folded = name.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    if let Ok(n) = folded.parse::<u32>() {
+        return (n < 18).then_some(n);
+    }
+    SKILLS.iter().position(|s| *s == folded).map(|p| p as u32)
+}
+
+/// Reads one step's fields, refusing what it does not take.
+struct Fields<'a> {
+    step: String,
+    map: &'a Map<String, Value>,
+    used: Vec<&'static str>,
+}
+
+impl<'a> Fields<'a> {
+    fn err(&self, message: impl std::fmt::Display) -> String {
+        format!("step {}: {message}", self.step)
+    }
+    fn get(&mut self, key: &'static str) -> Option<&'a Value> {
+        self.used.push(key);
+        self.map.get(key)
+    }
+    fn string(&mut self, key: &'static str) -> Result<Option<String>, String> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(Value::String(s)) if !s.trim().is_empty() && s.len() <= 256 => Ok(Some(s.clone())),
+            Some(_) => Err(self.err(format!(
+                "`{key}` must be a non-empty text of at most 256 bytes"
+            ))),
+        }
+    }
+    fn need_string(&mut self, key: &'static str) -> Result<String, String> {
+        self.string(key)?
+            .ok_or_else(|| self.err(format!("`{key}` is required")))
+    }
+    fn int(&mut self, key: &'static str, min: i64, max: i64) -> Result<Option<i64>, String> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(v) => match v.as_i64() {
+                Some(n) if (min..=max).contains(&n) => Ok(Some(n)),
+                _ => Err(self.err(format!(
+                    "`{key}` must be a whole number from {min} to {max}"
+                ))),
+            },
+        }
+    }
+    fn need_int(&mut self, key: &'static str, min: i64, max: i64) -> Result<i64, String> {
+        self.int(key, min, max)?
+            .ok_or_else(|| self.err(format!("`{key}` is required")))
+    }
+    fn bool(&mut self, key: &'static str) -> Result<Option<bool>, String> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(self.err(format!("`{key}` must be true or false"))),
+        }
+    }
+    fn compare(&mut self, default: Compare) -> Result<Compare, String> {
+        match self.string("compare")? {
+            None => Ok(default),
+            Some(text) => Compare::parse(&text).ok_or_else(|| {
+                self.err(format!(
+                    "`compare` is `{text}`; expected eq, ne, ge, gt, le or lt"
+                ))
+            }),
+        }
+    }
+    fn global(&mut self) -> Result<GlobalRef, String> {
+        match self.get("global") {
+            Some(Value::String(s)) if !s.trim().is_empty() => Ok(GlobalRef::Name(s.clone())),
+            Some(v) if v.as_u64().is_some_and(|n| n < 100_000) => {
+                Ok(GlobalRef::Index(v.as_u64().unwrap_or(0) as u32))
+            }
+            Some(_) => Err(self.err("`global` must be a global's name or index")),
+            None => Err(self.err("`global` is required")),
+        }
+    }
+    fn reference(&mut self, key: &'static str) -> Result<Ref, String> {
+        let text = self.need_string(key)?;
+        check_ref(&text).map_err(|e| self.err(format!("`{key}`: {e}")))?;
+        Ok(text)
+    }
+    fn place(&mut self) -> Result<Option<Place>, String> {
+        let near = self.string("near")?;
+        let hex = self.int("hex", 0, 39_999)?;
+        let elevation = self.int("elevation", 0, 2)?;
+        match (near, hex) {
+            (Some(_), Some(_)) => Err(self.err("give `near` or `hex`, not both")),
+            (Some(r), None) => {
+                check_ref(&r).map_err(|e| self.err(format!("`near`: {e}")))?;
+                if elevation.is_some() {
+                    return Err(self.err("`elevation` goes with `hex`, not `near`"));
+                }
+                Ok(Some(Place::Near(r)))
+            }
+            (None, Some(h)) => Ok(Some(Place::Hex {
+                hex: h as i32,
+                elevation: elevation.map(|e| e as u8),
+            })),
+            (None, None) if elevation.is_some() => Err(self.err("`elevation` needs `hex`")),
+            (None, None) => Ok(None),
+        }
+    }
+    fn need_place(&mut self) -> Result<Place, String> {
+        self.place()?
+            .ok_or_else(|| self.err("give `near` (a reference) or `hex`"))
+    }
+    /// Refuses keys no reader took.
+    fn finish(&self) -> Result<(), String> {
+        for key in self.map.keys() {
+            if !self.used.contains(&key.as_str()) && !["do", "name", "wait"].contains(&key.as_str())
+            {
+                return Err(self.err(format!("unknown key `{key}`")));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A reference's form: `plugin.esm:xxxxxx`, `editor:<id>` or `base:<id>`.
+pub fn check_ref(text: &str) -> Result<(), String> {
+    if let Some(id) = text
+        .strip_prefix("editor:")
+        .or_else(|| text.strip_prefix("base:"))
+    {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(format!("`{text}`: an editor id is letters, digits and `_`"));
+        }
+        return Ok(());
+    }
+    match text.split_once(':') {
+        Some((plugin, form))
+            if !plugin.is_empty()
+                && form.len() == 6
+                && form.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            Ok(())
+        }
+        _ => Err(format!(
+            "`{text}` is no reference: give `plugin.esm:xxxxxx` (six hex digits), \
+             `editor:<EditorId>` or `base:<EditorId>`"
+        )),
+    }
+}
+
+/// Parses a scenario file's text.
+pub fn parse(text: &str) -> Result<Scenario, String> {
+    let root: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
+    let Value::Object(root) = root else {
+        return Err("the scenario must be a JSON object".to_owned());
+    };
+    for key in root.keys() {
+        if ![
+            "name",
+            "description",
+            "game",
+            "start_map",
+            "premade",
+            "steps",
+        ]
+        .contains(&key.as_str())
+        {
+            return Err(format!(
+                "unknown top-level key `{key}` (name, description, game, start_map, premade, steps)"
+            ));
+        }
+    }
+    let text_of = |key: &str| -> Result<Option<String>, String> {
+        match root.get(key) {
+            None => Ok(None),
+            Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.clone())),
+            Some(_) => Err(format!("`{key}` must be a non-empty text")),
+        }
+    };
+    let name = text_of("name")?.ok_or("`name` is required")?;
+    let description = text_of("description")?;
+    let game = text_of("game")?;
+    if let Some(g) = &game
+        && g != "fo3"
+        && g != "fnv"
+    {
+        return Err(format!("`game` is `{g}`; expected fo3 or fnv"));
+    }
+    let start_map = text_of("start_map")?;
+    let premade = match root.get("premade") {
+        None => 0,
+        Some(v) => match v.as_u64() {
+            Some(n) if n <= 2 => n as u32,
+            _ => return Err("`premade` must be 0, 1 or 2".to_owned()),
+        },
+    };
+    let Some(Value::Array(raw)) = root.get("steps") else {
+        return Err("`steps` is required: a list of steps".to_owned());
+    };
+    if raw.is_empty() {
+        return Err("`steps` is empty".to_owned());
+    }
+    if raw.len() > MAX_STEPS {
+        return Err(format!("{} steps; at most {MAX_STEPS}", raw.len()));
+    }
+    let mut steps = Vec::with_capacity(raw.len());
+    for (k, value) in raw.iter().enumerate() {
+        steps.push(parse_step(k + 1, value)?);
+    }
+    Ok(Scenario {
+        name,
+        description,
+        game,
+        start_map,
+        premade,
+        steps,
+    })
+}
+
+fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
+    let Value::Object(map) = value else {
+        return Err(format!("step {number}: must be a JSON object"));
+    };
+    let name = match map.get("name") {
+        None => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err(format!("step {number}: `name` must be a text")),
+    };
+    let label = match &name {
+        Some(n) => format!("{number} ({n})"),
+        None => number.to_string(),
+    };
+    let kind = match map.get("do") {
+        Some(Value::String(s)) => s.clone(),
+        _ => {
+            return Err(format!(
+                "step {label}: `do` is required (one of {})",
+                KINDS.join(", ")
+            ));
+        }
+    };
+    let wait = match map.get("wait") {
+        None => None,
+        Some(v) => match v.as_u64() {
+            Some(n) if n <= u64::from(MAX_WAIT) => Some(n as u32),
+            _ => {
+                return Err(format!(
+                    "step {label}: `wait` must be a whole number of ticks from 0 to {MAX_WAIT}"
+                ));
+            }
+        },
+    };
+    let mut f = Fields {
+        step: label.clone(),
+        map,
+        used: Vec::new(),
+    };
+    let action = match kind.as_str() {
+        "wait" => {
+            if wait.is_none() {
+                return Err(f.err("`wait` needs its `wait` ticks"));
+            }
+            Action::Wait
+        }
+        "teleport" => Action::Teleport(f.need_place()?),
+        "walk" => Action::Walk(f.need_place()?),
+        "use" => Action::Use(f.reference("target")?),
+        "talk" => Action::Talk(f.reference("target")?),
+        "look" => Action::Look(f.reference("target")?),
+        "dialogue" => {
+            let choice = f.int("choice", 1, 9)?;
+            let end = f.bool("end")?.unwrap_or(false);
+            match (choice, end) {
+                (Some(_), true) => return Err(f.err("give `choice` or `end`, not both")),
+                (None, false) => return Err(f.err("give `choice` (1 to 9) or `\"end\": true`")),
+                (c, _) => Action::Dialogue(c.map(|c| c as u32)),
+            }
+        }
+        "reader" => {
+            let entry = f.int("entry", 1, 9)?.map(|e| e as u32);
+            let label = f.string("label")?;
+            if entry.is_none() && label.is_none() {
+                return Err(f.err("give `entry` (1 to 9), `label`, or both"));
+            }
+            Action::Reader { entry, label }
+        }
+        "close" => Action::Close {
+            times: f.int("times", 1, 9)?.unwrap_or(1) as u32,
+        },
+        "key" => {
+            let key = f.need_string("key")?;
+            if !key.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err(f.err(format!(
+                    "`key` `{key}` is no key name (such as Escape, Digit1)"
+                )));
+            }
+            Action::Key(key)
+        }
+        "goto_map" => Action::GotoMap {
+            map: f.need_string("map")?,
+            place: f.place()?,
+        },
+        "exit" => Action::Exit {
+            to: f.need_string("to")?,
+        },
+        "town_entrance" => Action::TownEntrance {
+            label: f.need_string("label")?,
+        },
+        "set_skill" => {
+            let skill = f.need_string("skill")?;
+            if skill_number(&skill).is_none() {
+                return Err(f.err(format!(
+                    "`skill` `{skill}` is no Fallout 2 skill ({})",
+                    SKILLS.join(", ")
+                )));
+            }
+            Action::SetSkill {
+                skill,
+                value: f.need_int("value", 0, 300)? as i32,
+            }
+        }
+        "give_item" => Action::GiveItem {
+            item: f.reference("item")?,
+            count: f.int("count", 1, 100_000)?.unwrap_or(1) as u32,
+        },
+        "set_global" => Action::SetGlobal {
+            global: f.global()?,
+            value: f.need_int("value", i64::from(i32::MIN), i64::from(i32::MAX))? as i32,
+        },
+        "set_quest_stage" => Action::SetQuestStage {
+            quest: f.need_string("quest")?,
+            stage: f.need_int("stage", 0, 32_767)? as i32,
+        },
+        "assert_quest_stage" => Action::AssertQuestStage {
+            quest: f.need_string("quest")?,
+            stage: f.need_int("stage", 0, 32_767)? as i32,
+            compare: f.compare(Compare::Eq)?,
+            done: f.bool("done")?,
+        },
+        "assert_gvar" => Action::AssertGvar {
+            global: f.global()?,
+            value: f.need_int("value", i64::from(i32::MIN), i64::from(i32::MAX))? as i32,
+            compare: f.compare(Compare::Eq)?,
+            mask: f
+                .int("mask", i64::from(i32::MIN), i64::from(i32::MAX))?
+                .map(|m| m as i32),
+        },
+        "assert_map" => Action::AssertMap {
+            map: f.need_string("map")?,
+        },
+        "assert_inventory_has" => Action::AssertInventoryHas {
+            item: f.reference("item")?,
+            count: f.int("count", 1, 100_000)?.unwrap_or(1) as u32,
+        },
+        "assert_message_contains" => Action::AssertMessageContains {
+            text: f.need_string("text")?,
+        },
+        "assert_zero_refusals" => Action::AssertZeroRefusals,
+        other => {
+            return Err(format!(
+                "step {label}: `do` is `{other}`; expected one of {}",
+                KINDS.join(", ")
+            ));
+        }
+    };
+    f.finish()?;
+    Ok(Step {
+        number,
+        name,
+        wait,
+        action,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_minimal_scenario_parses() {
+        let s = parse(
+            r#"{"name": "t", "premade": 1, "steps": [
+                {"do": "teleport", "near": "fallout3.esm:014bc8"},
+                {"do": "use", "target": "editor:MegatonBomb"},
+                {"do": "reader", "entry": 2, "label": "Disarm"},
+                {"do": "assert_quest_stage", "quest": "MS11", "stage": 20, "compare": "ge"},
+                {"do": "set_skill", "skill": "science", "value": 100}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(s.premade, 1);
+        assert_eq!(s.steps.len(), 5);
+        assert!(s.steps[3].action.is_assertion());
+        assert_eq!(skill_number("Science"), Some(12));
+    }
+
+    #[test]
+    fn malformed_scenarios_say_what_is_wrong() {
+        let cases = [
+            ("[]", "JSON object"),
+            (
+                r#"{"steps": [{"do": "wait", "wait": 1}]}"#,
+                "`name` is required",
+            ),
+            (r#"{"name": "t", "steps": []}"#, "empty"),
+            (
+                r#"{"name": "t", "steps": [{"do": "fly"}]}"#,
+                "`do` is `fly`",
+            ),
+            (
+                r#"{"name": "t", "steps": [{"do": "use"}]}"#,
+                "`target` is required",
+            ),
+            (
+                r#"{"name": "t", "steps": [{"do": "use", "target": "nope"}]}"#,
+                "no reference",
+            ),
+            (
+                r#"{"name": "t", "steps": [{"do": "use", "target": "a.esm:00000g"}]}"#,
+                "no reference",
+            ),
+            (
+                r#"{"name": "t", "steps": [{"do": "dialogue", "choice": 12}]}"#,
+                "from 1 to 9",
+            ),
+            (
+                r#"{"name": "t", "steps": [{"do": "assert_gvar", "global": "G", "value": 1, "colour": 3}]}"#,
+                "unknown key `colour`",
+            ),
+            (
+                r#"{"name": "t", "steps": [{"do": "assert_quest_stage", "quest": "Q", "stage": 1, "compare": "about"}]}"#,
+                "expected eq",
+            ),
+            (
+                r#"{"name": "t", "bogus": 1, "steps": []}"#,
+                "unknown top-level key",
+            ),
+            (r#"{"name": "t", "premade": 5, "steps": []}"#, "premade"),
+            (
+                r#"{"name": "t", "steps": [{"do": "teleport", "near": "a.esm:000001", "hex": 4}]}"#,
+                "not both",
+            ),
+            (
+                r#"{"name": "t", "steps": [{"do": "set_skill", "skill": "flying", "value": 1}]}"#,
+                "no Fallout 2 skill",
+            ),
+            (
+                r#"{"name": "t", "steps": [{"do": "wait"}]}"#,
+                "needs its `wait`",
+            ),
+        ];
+        for (text, want) in cases {
+            let error = parse(text).expect_err(text);
+            assert!(error.contains(want), "{text}: {error}");
+        }
+    }
+}

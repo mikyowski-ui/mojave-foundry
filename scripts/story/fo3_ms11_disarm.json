@@ -1,0 +1,23 @@
+{
+  "name": "fo3_ms11_disarm",
+  "description": "Megaton plaza: use the bomb, its message box reader (word 0x8320), Disarm. The bomb's script (MS11BombScript) disarms at Explosives 25 (Traps in Fallout 2): MS11.Disarm 2 and SetStage MS11 30; stage 30's result sets MegatonDestroyed to -1 and stage 11 of MSObjectives (the reward from the sheriff, Lucas Simms, waits on MS11.Disarm 2 at stage 30).",
+  "game": "fo3",
+  "start_map": "megaton",
+  "premade": 1,
+  "steps": [
+    {"do": "assert_map", "name": "the new game starts in the plaza", "map": "megaton"},
+    {"do": "assert_quest_stage", "name": "the bomb is not disarmed yet", "quest": "MS11", "stage": 30, "compare": "lt"},
+    {"do": "assert_gvar", "name": "MS11.Disarm is 0", "global": "MF_QVAR_MS11_DISARM", "value": 0},
+    {"do": "assert_zero_refusals", "name": "no refusal at the start"},
+    {"do": "set_skill", "name": "Explosives (Traps) 25, the bomb script's disarm threshold", "skill": "traps", "value": 25},
+    {"do": "teleport", "name": "beside the bomb (setup)", "near": "fallout3.esm:014bc8"},
+    {"do": "use", "name": "use the bomb", "target": "fallout3.esm:014bc8", "wait": 180},
+    {"do": "reader", "name": "Disarm", "entry": 2, "label": "Attempt to disarm the bomb.", "wait": 240},
+    {"do": "assert_quest_stage", "name": "MS11 at stage 30, its done bit set", "quest": "MS11", "stage": 30, "done": true},
+    {"do": "assert_gvar", "name": "MS11.Disarm is 2 (Simms's reward condition)", "global": "MF_QVAR_MS11_DISARM", "value": 2},
+    {"do": "assert_gvar", "name": "MegatonDestroyed is -1", "global": "MF_GLOB_MEGATONDESTROYED", "value": -1},
+    {"do": "assert_quest_stage", "name": "MSObjectives stage 11 done (the objectives' update)", "quest": "MSObjectives", "stage": 11, "compare": "ge", "done": true},
+    {"do": "assert_map", "name": "still in the plaza", "map": "megaton"},
+    {"do": "assert_zero_refusals", "name": "no refusal through the disarm"}
+  ]
+}

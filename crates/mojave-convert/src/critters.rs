@@ -3273,6 +3273,72 @@ pub fn read_index(inputs: &Inputs) -> Result<Vec<CritterEntry>, ConvertError> {
     serde_json::from_str(&text).map_err(|e| ConvertError::stage("critters", e))
 }
 
+/// The `set.json` of a logic-only build's placeholder set
+/// (`crate::logic_only`): `animations` written, `bytes` in all.
+pub fn placeholder_meta(animations: Vec<String>, bytes: u64) -> CritterSetMeta {
+    CritterSetMeta {
+        schema: SET_SCHEMA,
+        appearance: "placeholder".to_owned(),
+        label: "logic-only placeholder".to_owned(),
+        stand_frames: 1,
+        walk_frames: 8,
+        walk_cycle_units: 0.0,
+        animations,
+        missing_textures: Vec::new(),
+        level: None,
+        real: BTreeMap::new(),
+        placeholders: Vec::new(),
+        weapons: BTreeMap::new(),
+        bytes,
+        rig: None,
+        notes: Vec::new(),
+    }
+}
+
+/// The actor index of a logic-only build (`crate::logic_only`): each actor
+/// the rendered stage would draw under `options` (renderable at its level
+/// and selected by `only`) gets the set `key`; the others keep the reason
+/// the rendered stage gives.
+pub fn placeholder_index(
+    docs: &[ActorDoc],
+    options: &CritterOptions,
+    key: &str,
+) -> Vec<CritterEntry> {
+    let selected = |doc: &ActorDoc| {
+        options.only.is_empty()
+            || doc.editor_id.as_deref().is_some_and(|id| {
+                options
+                    .only
+                    .iter()
+                    .any(|wanted| wanted.eq_ignore_ascii_case(id))
+            })
+    };
+    docs.iter()
+        .map(|doc| {
+            let verdict = Shared::renderable(doc, options.level).and_then(|()| {
+                if selected(doc) {
+                    Ok(())
+                } else {
+                    Err("not selected for this run".to_owned())
+                }
+            });
+            let (set, error) = match verdict {
+                Ok(()) => (Some(key.to_owned()), None),
+                Err(reason) => (None, Some(reason)),
+            };
+            CritterEntry {
+                actor: doc.form.to_string(),
+                editor_id: doc.editor_id.clone(),
+                name: doc.name.clone(),
+                female: doc.female,
+                health: doc.health,
+                set,
+                error,
+            }
+        })
+        .collect()
+}
+
 /// Reads `<key>/set.json`.
 pub fn read_meta(inputs: &Inputs, key: &str) -> Result<CritterSetMeta, ConvertError> {
     let meta_path = inputs.critters_dir().join(key).join("set.json");

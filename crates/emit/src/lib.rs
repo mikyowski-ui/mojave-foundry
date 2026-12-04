@@ -70,6 +70,7 @@ pub mod maps_table;
 pub mod msg;
 pub mod objects;
 mod overlay;
+pub mod probe;
 pub mod proto;
 pub mod reader;
 pub mod rebalance;

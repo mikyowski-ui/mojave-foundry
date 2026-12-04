@@ -1368,7 +1368,7 @@ fn focus_fit_from(
         .map(str::to_ascii_lowercase)
         .collect();
     let records = mir.records().map_err(stage)?;
-    let (referenced, _) = crate::placements::referenced_of(mir);
+    let referenced = crate::cache::referenced_refs(mir).unwrap_or_default();
     let (mut all_destinations, occupied, _) =
         route_lists(probe, &records, &referenced, &frame, Some(&cells));
     if let Some(level) = level {
@@ -1998,8 +1998,12 @@ fn plan_interior(
 ) -> Result<Vec<MapRun>, ConvertError> {
     let slice = &inputs.slice;
     let id = slice.interior.clone().unwrap_or_default();
+    let scene_time = crate::timings::span("interior scene");
     let mut scene = map::interior_scene(inputs, mir, &id)?;
+    drop(scene_time);
+    let declutter_time = crate::timings::span("declutter");
     let declutter = map::apply_declutter(inputs, mir, &mut scene)?;
+    drop(declutter_time);
     let footprints_on = slice.footprints == Some(true);
     if footprints_on {
         scene.slicer_config.furniture = Some(map_slicer::FurnitureRule::default());
@@ -2424,28 +2428,38 @@ fn plan(
         stairs: Vec::new(),
         hub: None,
     };
-    if let Some(options) = hub {
-        // A town-map hub (contracts 12.6): the start exterior's pockets
-        // first, then the layer's other maps.
-        hub::plan_maps(inputs, mir, maps, options, &mut plan)?;
-    } else {
-        for map in maps {
-            plan_one(inputs, mir, maps, map, &mut plan)?;
+    {
+        let _t = crate::timings::span("plan the maps");
+        if let Some(options) = hub {
+            // A town-map hub (contracts 12.6): the start exterior's pockets
+            // first, then the layer's other maps.
+            hub::plan_maps(inputs, mir, maps, options, &mut plan)?;
+        } else {
+            for map in maps {
+                plan_one(inputs, mir, maps, map, &mut plan)?;
+            }
         }
     }
-    apply_backdrop(&mut plan, mir)?;
-    apply_routes(&mut plan, mir)?;
-    // A hub interior's storeys nothing arrives on go, then the routes are
-    // planned again over what is left.
-    if hub.is_some() && hub::drop_all_dead_storeys(&mut plan) {
+    {
+        let _t = crate::timings::span("backdrop and routes");
+        apply_backdrop(&mut plan, mir)?;
         apply_routes(&mut plan, mir)?;
+        // A hub interior's storeys nothing arrives on go, then the routes
+        // are planned again over what is left.
+        if hub.is_some() && hub::drop_all_dead_storeys(&mut plan) {
+            apply_routes(&mut plan, mir)?;
+        }
+        apply_floorplate(&mut plan);
+        if hub.is_some() {
+            hub::configure(&mut plan)?;
+        }
     }
-    apply_floorplate(&mut plan);
-    if hub.is_some() {
-        hub::configure(&mut plan)?;
+    {
+        let _t = crate::timings::span("dressing");
+        apply_dressing(&mut plan, mir)?;
     }
-    apply_dressing(&mut plan, mir)?;
     if hub.is_some() {
+        let _t = crate::timings::span("overhead, rigid and arrival cutaways");
         apply_overhead(&mut plan, mir)?;
         apply_rigid(&mut plan, mir)?;
         hub::arrival_cutaways(&mut plan, mir)?;
@@ -3373,7 +3387,7 @@ fn reference_elevation(map: &MapRun, reference: &mir::Reference) -> u8 {
 /// elevation's slicer as the walkway tone (`RouteTone`).
 fn apply_routes(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
     let records = mir.records().map_err(stage)?;
-    let (referenced, _) = crate::placements::referenced_of(mir);
+    let referenced = crate::cache::referenced_refs(mir).unwrap_or_default();
     for m in 0..plan.maps.len() {
         let settings = plan.maps[m].inputs.target_b()?.routes;
         if !settings.coherent_routes {
@@ -3864,7 +3878,7 @@ fn plan_districts(
 /// exclusive kinds (quest and script targets, enable parents and
 /// children, both ends of a linked reference).
 fn exclusive_of(mir: &Mir, references: &[mir::Reference]) -> BTreeSet<String> {
-    let (referenced, _) = crate::placements::referenced_of(mir);
+    let referenced = crate::cache::referenced_refs(mir).unwrap_or_default();
     let mut out: BTreeSet<String> = BTreeSet::new();
     for r in references {
         let key = r.form.to_string();
@@ -4458,6 +4472,21 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         write_sim_options(&inputs.out, layer, start_units, &BTreeMap::new())?;
     }
     let (key, per_map_keys) = layer_key(inputs, layer, &maps, &palette_bytes, &base)?;
+    // A logic-only build's keys carry its tag: neither kind of build ever
+    // takes the other's output for its own (`crate::logic_only`).
+    let logic_only = inputs.logic_only;
+    let (key, per_map_keys) = if logic_only {
+        let tag = crate::logic_only::KEY_TAG;
+        (
+            format!("{tag} {key}"),
+            per_map_keys
+                .into_iter()
+                .map(|(stem, k)| (stem, format!("{tag} {k}")))
+                .collect(),
+        )
+    } else {
+        (key, per_map_keys)
+    };
     let cache_dir = inputs.out.join("cache");
     let key_path = cache_dir.join("map.key");
     let summary_path = cache_dir.join("map.summary");
@@ -4501,9 +4530,17 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     check_clips(&plan)?;
     turn_teleports(&mut plan);
     drop(plan_time);
-    let estimate_time = crate::timings::span("estimate");
-    estimate_runs(&assets, &mut plan, &budgets)?;
-    drop(estimate_time);
+    if logic_only {
+        // No art is made to share out: every run may use the whole list
+        // for its few placeholder entries.
+        for run in plan.maps.iter_mut().flat_map(|m| m.runs.iter_mut()) {
+            run.budget = budgets.slicer;
+        }
+    } else {
+        let estimate_time = crate::timings::span("estimate");
+        estimate_runs(&assets, &mut plan, &budgets)?;
+        drop(estimate_time);
+    }
 
     // Slice every run in order, passing on what each leaves unused. One
     // renderer per calibration the maps project with (`units_per_hex`):
@@ -4539,34 +4576,52 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             run.budget.scenery += carry[1];
             run.budget.items += carry[2];
             let _t = crate::timings::span(format!("slice {}", run.label));
-            let calibration_toml = map.calibration.to_toml().map_err(stage)?;
-            if !renderers.contains_key(&calibration_toml) {
-                let renderer =
-                    foundry_render::renderer(inputs.backend, &map.calibration).map_err(stage)?;
-                renderers.insert(calibration_toml.clone(), renderer);
-            }
-            let renderer = renderers
-                .get_mut(&calibration_toml)
-                .expect("a renderer for every calibration");
-            let mut cached = crate::cache::CachedRenderer::new(
-                renderer.as_mut(),
-                &calibration_toml,
-                &store,
-                &texture_id,
-            );
-            let sliced = map_slicer::slice_with(
-                &assets,
-                &run.references,
-                &map.window,
-                run.slicer_sampler.as_ref().unwrap_or(&map.sampler),
-                &map.projection,
-                &mut cached,
-                &palette_map,
-                &run.budget,
-                &run.slicer_config,
-            )
-            .map_err(|e| stage(format!("{}: {e}", run.label)))?;
-            cached.note("renderer");
+            let sliced = if logic_only {
+                // The objects alone, through the stub renderer
+                // (`crate::logic_only`): their hexes, no art.
+                crate::logic_only::slice_run(
+                    &assets,
+                    &run.references,
+                    &map.build_options.interactive,
+                    &map.window,
+                    run.slicer_sampler.as_ref().unwrap_or(&map.sampler),
+                    &map.projection,
+                    &palette_map,
+                    &run.budget,
+                    &run.slicer_config,
+                )
+                .map_err(|e| stage(format!("{}: {e}", run.label)))?
+            } else {
+                let calibration_toml = map.calibration.to_toml().map_err(stage)?;
+                if !renderers.contains_key(&calibration_toml) {
+                    let renderer = foundry_render::renderer(inputs.backend, &map.calibration)
+                        .map_err(stage)?;
+                    renderers.insert(calibration_toml.clone(), renderer);
+                }
+                let renderer = renderers
+                    .get_mut(&calibration_toml)
+                    .expect("a renderer for every calibration");
+                let mut cached = crate::cache::CachedRenderer::new(
+                    renderer.as_mut(),
+                    &calibration_toml,
+                    &store,
+                    &texture_id,
+                );
+                let sliced = map_slicer::slice_with(
+                    &assets,
+                    &run.references,
+                    &map.window,
+                    run.slicer_sampler.as_ref().unwrap_or(&map.sampler),
+                    &map.projection,
+                    &mut cached,
+                    &palette_map,
+                    &run.budget,
+                    &run.slicer_config,
+                )
+                .map_err(|e| stage(format!("{}: {e}", run.label)))?;
+                cached.note("renderer");
+                sliced
+            };
             let used = [
                 category_use(&sliced.report, map_slicer::ArtCategory::Walls),
                 category_use(&sliced.report, map_slicer::ArtCategory::Scenery),
@@ -4607,8 +4662,8 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     }
     // A hub pocket's context run (the level below, for the composer's
     // dimmed `lower` only): sliced with its pocket's budget, nothing
-    // passed on.
-    for map in &mut plan.maps {
+    // passed on. A logic-only build draws no context.
+    for map in plan.maps.iter_mut().filter(|_| !logic_only) {
         let budget = map.runs.first().map(|r| r.budget);
         let Some(run) = map.context_run.as_deref_mut() else {
             continue;
@@ -4689,6 +4744,13 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     let under = under_floor_budget(&plan, &order, budgets.tile_cap);
     let mut under_carry = 0usize;
     for (m, r) in order {
+        if logic_only {
+            // No ground: every square is the blank tile.
+            let run = &mut plan.maps[m].runs[r];
+            run.tile_cap = 0;
+            run.squares = vec![map_builder::BLANK_SQUARE; 10_000];
+            continue;
+        }
         if plan.maps[m].backdrop.is_some() {
             // Target B: the ground is one image under the painted
             // statics (no tile library; every square is the blank tile).
@@ -4902,8 +4964,8 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         }
     }
 
-    // A hub pocket's context run: its ground image.
-    for map in &mut plan.maps {
+    // A hub pocket's context run: its ground image (none when logic-only).
+    for map in plan.maps.iter_mut().filter(|_| !logic_only) {
         let image = match map.context_run.as_deref() {
             Some(run) if map.backdrop.is_some() => {
                 let mut image = ground_image_of(inputs, &mir, &palette_map, map, run, true)?;
@@ -5038,7 +5100,15 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         }
     }
 
-    let layer_name = format!("Mojave Foundry: {}", layer.name);
+    let layer_name = if logic_only {
+        format!(
+            "Mojave Foundry: {}{}",
+            layer.name,
+            crate::logic_only::NAME_SUFFIX
+        )
+    } else {
+        format!("Mojave Foundry: {}", layer.name)
+    };
     let layer_options = map_builder::LayerOptions {
         standalone: inputs.standalone,
         catalogue: catalogue
@@ -5055,6 +5125,9 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         // tile merge by display colour.
         under_floor_tile_cap: under.option,
         under_floor_palette: Some(std::sync::Arc::new(palette_rgb)),
+        // A logic-only build's object ids never meet the engine's own
+        // (`crate::logic_only::OBJECT_ID_BASE`).
+        object_id_base: logic_only.then_some(crate::logic_only::OBJECT_ID_BASE),
         ..map_builder::LayerOptions::default()
     };
     let build_time = crate::timings::span("build the layer");
@@ -5140,7 +5213,8 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     {
         let _t = crate::timings::span("compose the backdrops");
         for (m, map) in plan.maps.iter_mut().enumerate() {
-            let Some(settings) = map.backdrop.clone() else {
+            // A logic-only build composes no picture.
+            let Some(settings) = map.backdrop.clone().filter(|_| !logic_only) else {
                 backdrops.push(None);
                 interaction.push(None);
                 exit_stamps.push(Vec::new());
@@ -5362,8 +5436,11 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     // Previews, features, the items page.
     let preview_time = crate::timings::span("previews");
     let gallery_dir = inputs.gallery_dir();
-    std::fs::create_dir_all(&gallery_dir).map_err(io(&gallery_dir))?;
-    for map in &plan.maps {
+    if !logic_only {
+        std::fs::create_dir_all(&gallery_dir).map_err(io(&gallery_dir))?;
+    }
+    // A logic-only build has no picture to preview.
+    for map in plan.maps.iter().filter(|_| !logic_only) {
         for run in &map.runs {
             let sliced = run.sliced.as_ref().expect("sliced above");
             let (indexed, width, height) = match &run.ground {
@@ -5390,6 +5467,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     }
     if let Some((town, _)) = hub_done.as_ref().and_then(|d| d.picture.as_ref())
         && let Some(state) = &plan.hub
+        && !logic_only
     {
         let (one, three) = hub::picture_pngs(town, &palette)?;
         for (name, png) in [
@@ -5401,7 +5479,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         }
     }
     // A hub pocket's world below, as composed (`map-<stem>-below.png`).
-    for map in &plan.maps {
+    for map in plan.maps.iter().filter(|_| !logic_only) {
         let Some(run) = map.context_run.as_deref() else {
             continue;
         };
@@ -5419,7 +5497,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         std::fs::write(&path, png).map_err(io(&path))?;
     }
     drop(preview_time);
-    if let Some(catalogue) = &catalogue {
+    if let Some(catalogue) = catalogue.as_ref().filter(|_| !logic_only) {
         let _t = crate::timings::span("items page");
         crate::gallery::items_page(inputs, &catalogue.report.items, &palette)?;
     }
@@ -5681,8 +5759,26 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         let path = inputs.out.join("hub-report.md");
         std::fs::write(&path, text).map_err(io(&path))?;
     }
+    if logic_only {
+        // After the title and the game (the second line, which tools read).
+        let mut lines: Vec<&str> = report.splitn(3, '\n').collect();
+        let rest = if lines.len() == 3 { lines.pop() } else { None };
+        let mut text = lines.join("\n");
+        text.push_str(&format!(
+            "\n\n**Logic-only build** (`--logic-only`, map stage key tag `{}`): every placed \
+             object, link, exit and trigger on a blank floor with placeholder art; nothing \
+             rendered, no ground, no backdrop picture. Not for playing or for pictures.\n",
+            crate::logic_only::KEY_TAG
+        ));
+        if let Some(rest) = rest {
+            text.push('\n');
+            text.push_str(rest);
+        }
+        report = text;
+    }
     let report_path = inputs.out.join("map-report.md");
     std::fs::write(&report_path, report).map_err(io(&report_path))?;
+    crate::logic_only::mark(&inputs.out, logic_only, &layer.name)?;
 
     let start = &built.maps[0];
     let summary = MapSummary {

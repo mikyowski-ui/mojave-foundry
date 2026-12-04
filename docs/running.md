@@ -722,6 +722,56 @@ function). Keep `--out` outside git.
 The output is byte-identical across runs and `--jobs` values. A whole game
 takes a few seconds on four threads (3 to 4 s here; 2,577 and 3,449 distinct probes).
 
+### Logic-only builds and storyline tests
+
+```
+mojave-convert all --logic-only --standalone --fo3 <Fallout 3> --f2 <Fallout 2> --slice slices/fo3/megaton-hub.layer.toml --out out/<dir>
+mojave-convert test-story --layer slices/fo3/megaton-hub.layer.toml --scenario scripts/story/fo3_ms11_disarm.json \
+  --engine <vault-platform> --fo3 <Fallout 3> --f2 <Fallout 2> --out out/<dir> --standalone
+mojave-convert test-story ... --out out/<other dir> --built out/<a rendered build>
+```
+
+`--logic-only` (on `map` and `all`, layer files only) builds every placed
+person, item, door, container, terminal, exit, ladder and trigger of the
+layer, and with `sim = true` every program, reader and script row, on a
+blank floor with one placeholder picture per art list and one placeholder
+figure for every person: nothing is rendered, sliced into art or painted.
+The maps are planned as a rendered build plans them, so objects stand on the
+same hexes; the walls do not block, so an arrival hex beside a door can
+differ (contracts 13.1 lists what differs). A logic-only build is marked
+(`logic-only.txt`, "(logic-only)" in the layer's name, its own cache keys)
+and never mixes with a rendered build of the same `--out`. Times here
+(Megaton, 15 maps; Rivet City, 11 maps): a new `--out` 20 s and 29 s (the
+extract 8 s and 13 s of it); the map and simulation stages forced again 10 s
+and 13 s; nothing changed 1.7 s and 1.5 s.
+
+`test-story` builds the layer logic-only into `--out` (or reads the build
+given with `--built`, untouched), runs the simulation stage again (unless
+`--keep-sim`), writes `story-index.json` (every map, global, quest state
+global and stage list, placed reference, item PID, exit grid, town map
+entrance and reader of the build), plays the scenario in one headless
+replay of a new game, and prints a checklist, one row per step:
+
+```
+step                                 kind                  result  detail
+ 9 MS11 at stage 30, its done bit set assert_quest_stage    PASS    MS11 stage 30 (GVAR 794), wanted == 30; stage 30 done bit set ...
+```
+
+It exits non-zero when a check fails. Evidence goes to
+`<out>/story/<scenario>/` (the engine's log, the probe values in
+`evidence.json`, the input log, the last frame). Steps drive the engine's
+own autoplay agent actions (walk, use, talk, look, a dialogue option, a
+reader entry, Esc, a town map entrance), debug setup (teleports, items,
+globals, quest stages) and keys; a generated scripting layer reads the
+state at each checkpoint (the map, globals, carried items, skills) and sets
+skills (contracts 13.3 to 13.6). Scenarios in `scripts/story/` carry form
+ids, editor ids, labels and numbers only. A run takes 1.5 to 3.5 s; the
+three Fallout 3 scenarios there pass on logic-only builds, and the first
+two on the rendered `out/wave-n1/megaton-hub`. Not available headless in the
+pinned engine: message-window text, the outcome of an agent action, debug
+transitions to map numbers of 65 and above (use `exit` or `town_entrance`),
+stable object ids (the runner predicts them) (contracts 13.7).
+
 ## Building
 
 ```

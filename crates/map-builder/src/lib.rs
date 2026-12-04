@@ -1982,7 +1982,18 @@ pub struct LayerOptions {
     /// merge ([`under_cap`]). Default `None`: tiles are compared by their
     /// indexes.
     pub under_floor_palette: Option<std::sync::Arc<[[u8; 3]; 256]>>,
+    /// The first object id of the layer's first map; map `m` numbers its
+    /// objects from `base + m * OBJECT_ID_STRIDE` ([`OBJECT_ID_STRIDE`]).
+    /// `None` (the default): every map numbers its objects from 1, every
+    /// byte as before. A test build (`mojave-convert --logic-only`) sets it
+    /// so that no map object shares an id with an object the engine makes
+    /// itself (the player, items given in play), which would renumber the
+    /// map's objects on load.
+    pub object_id_base: Option<u32>,
 }
+
+/// Object ids each map of [`LayerOptions::object_id_base`] may use.
+pub const OBJECT_ID_STRIDE: u32 = 1 << 16;
 
 impl Default for LayerOptions {
     fn default() -> Self {
@@ -1998,6 +2009,7 @@ impl Default for LayerOptions {
             prune_dead_end_stairs: false,
             under_floor_tile_cap: UNDER_FLOOR_TILE_CAP,
             under_floor_palette: None,
+            object_id_base: None,
         }
     }
 }

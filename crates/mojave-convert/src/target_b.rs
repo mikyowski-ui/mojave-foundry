@@ -1519,6 +1519,7 @@ mod tests {
             readability_cli: crate::readability::ReadabilitySpec::default(),
             render_target_cli: None,
             backdrop_cli: BackdropSpec::default(),
+            logic_only: false,
         }
     }
 
