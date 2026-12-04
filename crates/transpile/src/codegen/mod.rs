@@ -83,18 +83,41 @@ pub struct Program {
     pub diagnostics: Vec<Diag>,
 }
 
-/// Generates and assembles one program.
+/// Whether a generated program's stack fits: no procedure above
+/// [`asm::MAX_FRAME_VALUES`], and the deepest chain of local calls from
+/// any entry within [`asm::STACK_VALUES`] ([`asm::ProgramAsm::stack_peak`]).
+fn stack_fits(asm: &asm::ProgramAsm) -> bool {
+    asm.deepest().0 <= asm::MAX_FRAME_VALUES
+        && asm
+            .stack_peak()
+            .is_ok_and(|(peak, _)| peak <= asm::STACK_VALUES)
+}
+
+/// Generates and assembles one program. A program whose plain code does
+/// not fit the engine's stack ([`stack_fits`]) is generated again as
+/// compact code ([`generator::Gen::compact`]); every other program is
+/// generated once, as before.
 pub(crate) fn program(ctx: &Ctx<'_>, number: &ProgramNumber) -> Result<Program, String> {
     let mut gw = generator::Gen::new(ctx, number.key.clone(), number.list());
     gw.generate();
+    if !stack_fits(&gw.asm) {
+        gw = generator::Gen::new(ctx, number.key.clone(), number.list());
+        gw.compact = true;
+        gw.generate();
+        let owner = number.stem.clone();
+        gw.counts
+            .scripts
+            .count(crate::lowered::Outcome::Compiled, COMPACT_REASON, &owner);
+    }
     let editor_id = comment(&gw.scope.owner);
     let title = format!("{} {} for {}", number.stem, number.key.kind(), editor_id);
     let (deepest, proc_name) = gw.asm.deepest().clone();
     if deepest > asm::MAX_FRAME_VALUES {
         return Err(format!(
-            "{}: procedure {proc_name} holds {deepest} values above its frame (limit {})",
+            "{}: procedure {proc_name} holds {deepest} values above its frame (limit {}{})",
             number.stem,
-            asm::MAX_FRAME_VALUES
+            asm::MAX_FRAME_VALUES,
+            if gw.compact { ", compact code" } else { "" }
         ));
     }
     if gw.asm.pvar_count() > MAX_PROGRAM_VARIABLES {
@@ -105,6 +128,18 @@ pub(crate) fn program(ctx: &Ctx<'_>, number: &ProgramNumber) -> Result<Program, 
         ));
     }
     check_locals(&number.stem, &number.key, gw.local_count, &gw.asm)?;
+    let (peak, entry) = gw
+        .asm
+        .stack_peak()
+        .map_err(|e| format!("{}: {e}", number.stem))?;
+    if peak > asm::STACK_VALUES {
+        return Err(format!(
+            "{}: entered at procedure {entry}, its value stack would hold {peak} values \
+             (the engine holds {})",
+            number.stem,
+            asm::STACK_VALUES
+        ));
+    }
     let source = gw.asm.text(&title);
     let bytes = emit::int::assemble(&source, &WORDS)
         .map_err(|e| format!("{}: assembling: {e}", number.stem))?;
@@ -121,6 +156,61 @@ pub(crate) fn program(ctx: &Ctx<'_>, number: &ProgramNumber) -> Result<Program, 
         editor_id,
         counts: gw.counts,
         diagnostics: gw.diags,
+    })
+}
+
+/// The reason line a program generated as compact code is counted under
+/// (compiled, the `scripts` section; its owners name the programs).
+pub const COMPACT_REASON: &str =
+    "program generated as compact code: its plain code would not fit the engine's value stack";
+
+/// The reason line a program that fell back is counted under (the
+/// `scripts` section; its owners name the programs).
+pub const FALLBACK_REASON: &str =
+    "program fell back to an empty program: it could not be compiled (see the diagnostics)";
+
+/// The program a number gets when [`program`] fails with `why`: only an
+/// empty `start`, on the same row and stem, so that the rest of the layer
+/// (its map attachments, the other programs) is written. Counted under
+/// [`FALLBACK_REASON`] and named in an error diagnostic.
+pub(crate) fn fallback_program(number: &ProgramNumber, why: &str) -> Result<Program, String> {
+    let mut asm = asm::ProgramAsm::default();
+    asm.add(asm::Proc::new("start"));
+    let title = format!("{} {} fallback", number.stem, number.key.kind());
+    let source = asm.text(&title);
+    let bytes = emit::int::assemble(&source, &WORDS)
+        .map_err(|e| format!("{}: assembling the fallback: {e}", number.stem))?;
+    let mut counts = Counts::default();
+    counts.scripts.count(
+        crate::lowered::Outcome::Dropped,
+        FALLBACK_REASON,
+        &number.stem,
+    );
+    let diagnostics = vec![
+        Diag::error(
+            crate::diag::Category::ProgramFallback,
+            format!(
+                "program {} ({} for {}) fell back to an empty program: {why}",
+                number.stem,
+                number.key.kind(),
+                number.key.owner()
+            ),
+        )
+        .about(number.stem.clone()),
+    ];
+    Ok(Program {
+        key: number.key.clone(),
+        stem: number.stem.clone(),
+        row: number.row,
+        source,
+        bytes,
+        messages: BTreeMap::new(),
+        book: None,
+        local_vars: 0,
+        procedures: asm.procedure_names(),
+        editor_id: comment(&number.key.owner()),
+        counts,
+        diagnostics,
     })
 }
 

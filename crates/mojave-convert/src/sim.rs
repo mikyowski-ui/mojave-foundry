@@ -72,7 +72,7 @@ pub const SIM_VERSION: &str = "sim-1";
 
 /// The transpiler revision the key names. `transpile` exposes no version
 /// of its own; this constant moves with every change of its output.
-pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix8 (2026-12-04): package bus, cross-map MoveTo, groups of one, presence rows across doors, sandbox holds near the player; runtime state (reputations, factions, perks, markers, spawns, actor values); item events (OnEquip, OnUnequip, OnAdd watcher)";
+pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix9 (2026-12-04): package bus, cross-map MoveTo, groups of one, presence rows across doors, sandbox holds near the player; runtime state (reputations, factions, perks, markers, spawns, actor values); item events (OnEquip, OnUnequip, OnAdd watcher); the value stack bound (compact code, programs falling back alone)";
 
 /// The report's name, beside `map-report.md`.
 pub const REPORT_FILE: &str = "sim-report.md";
@@ -1331,7 +1331,21 @@ impl SimReport {
             game_id: inputs.game.id().to_owned(),
             layer: inputs.layer.clone(),
             report_only,
-            warnings: inputs.warnings.clone(),
+            // A program that could not be compiled fell back alone: named
+            // here, counted in the scripts section.
+            warnings: inputs
+                .warnings
+                .iter()
+                .cloned()
+                .chain(built.lowered.iter().flat_map(|l| {
+                    l.plan.fallbacks.iter().map(|f| {
+                        format!(
+                            "program {} ({} for {}) fell back to an empty program: {}",
+                            f.stem, f.kind, f.owner, f.reason
+                        )
+                    })
+                }))
+                .collect(),
             errors: built.errors.clone(),
             program_count: programs.values().sum(),
             programs,

@@ -355,6 +355,14 @@ pub(crate) struct Gen<'c, 'a> {
     pub say_done_live: bool,
     /// The program's readers and their message file, when it has any.
     pub book: Option<super::readers::ReaderBook>,
+    /// Compact code: every condition test frees the temporaries it took
+    /// as soon as its branch is taken, so that a procedure's frame stops
+    /// growing with the number of conditions it tests (a long `elseif`
+    /// chain, a dialogue topic with many candidate INFOs). Only a program
+    /// whose plain code would not fit the engine's stack is generated
+    /// again this way ([`super::program`]), so every other program's bytes
+    /// stay as they were.
+    pub compact: bool,
 }
 
 impl<'c, 'a> Gen<'c, 'a> {
@@ -378,6 +386,7 @@ impl<'c, 'a> Gen<'c, 'a> {
             polls: Vec::new(),
             pending_floats: BTreeSet::new(),
             say_done_live: false,
+            compact: false,
             book: None,
         }
     }
@@ -1220,11 +1229,26 @@ impl<'c, 'a> Gen<'c, 'a> {
             }
             Expr::Unary(UnOp::Not, inner) => self.expr_true(p, inner, label),
             Expr::Binary(BinOp::Cmp(op), a, b) => {
+                let mark = p.mark();
                 p.branch_false(label, |p| self.compare(p, a, *op, b));
+                self.free_test(p, mark);
             }
-            other => p.branch_false(label, |p| {
-                self.expr(p, other);
-            }),
+            other => {
+                let mark = p.mark();
+                p.branch_false(label, |p| {
+                    self.expr(p, other);
+                });
+                self.free_test(p, mark);
+            }
+        }
+    }
+
+    /// In compact code, frees the temporaries one condition test took
+    /// (from `mark`): its value is consumed by the branch, so nothing
+    /// after it reads them.
+    pub fn free_test(&self, p: &mut Proc, mark: u32) {
+        if self.compact {
+            p.release(mark);
         }
     }
 
@@ -1243,12 +1267,18 @@ impl<'c, 'a> Gen<'c, 'a> {
             }
             Expr::Unary(UnOp::Not, inner) => self.expr_false(p, inner, label),
             Expr::Binary(BinOp::Cmp(op), a, b) => {
+                let mark = p.mark();
                 p.branch_false(label, |p| self.compare(p, a, op.negated(), b));
+                self.free_test(p, mark);
             }
-            other => p.branch_false(label, |p| {
-                self.expr(p, other);
-                p.unary("not");
-            }),
+            other => {
+                let mark = p.mark();
+                p.branch_false(label, |p| {
+                    self.expr(p, other);
+                    p.unary("not");
+                });
+                self.free_test(p, mark);
+            }
         }
     }
 
@@ -1279,7 +1309,9 @@ impl<'c, 'a> Gen<'c, 'a> {
                 p.place(&ok);
             }
             Cond::Cmp { lhs, op, rhs } => {
+                let mark = p.mark();
                 p.branch_false(label, |p| self.compare(p, lhs, *op, rhs));
+                self.free_test(p, mark);
             }
         }
     }
@@ -1304,7 +1336,9 @@ impl<'c, 'a> Gen<'c, 'a> {
                 }
             }
             Cond::Cmp { lhs, op, rhs } => {
+                let mark = p.mark();
                 p.branch_false(label, |p| self.compare(p, lhs, op.negated(), rhs));
+                self.free_test(p, mark);
             }
         }
     }

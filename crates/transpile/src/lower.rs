@@ -106,9 +106,23 @@ pub fn lower_layer(
     let (message_readers, message_book) = codegen::message_book(module, &numbers);
     ctx.message_readers = message_readers;
 
+    // A program that cannot be compiled falls back alone (counted, named):
+    // the rest of the layer is written.
     let mut programs: Vec<Program> = Vec::with_capacity(numbers.programs.len());
+    let mut fallbacks = Vec::new();
     for number in &numbers.programs {
-        programs.push(codegen::program(&ctx, number).map_err(failed)?);
+        match codegen::program(&ctx, number) {
+            Ok(program) => programs.push(program),
+            Err(why) => {
+                fallbacks.push(crate::lowered::ProgramFallback {
+                    stem: number.stem.clone(),
+                    kind: number.key.kind(),
+                    owner: number.key.owner(),
+                    reason: why.clone(),
+                });
+                programs.push(codegen::fallback_program(number, &why).map_err(failed)?);
+            }
+        }
     }
 
     let mut counts = Counts::default();
@@ -290,6 +304,7 @@ pub fn lower_layer(
         counts,
         summary,
         sources,
+        fallbacks,
     };
     diagnostics.sort();
     diagnostics.dedup();

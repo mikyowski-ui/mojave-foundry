@@ -65,6 +65,11 @@ pub(crate) struct Proc {
     placed: std::collections::BTreeSet<String>,
     /// The instance locals the procedure reads or writes.
     locals: LocalUse,
+    /// Each local call: the procedure called, the expression depth above
+    /// the temporaries when the call begins, and, for a dispatching
+    /// procedure called with a known choice ([`Proc::call_via`]), the only
+    /// procedures it goes on to call.
+    calls: Vec<(String, u32, Option<Vec<String>>)>,
 }
 
 /// The instance locals (`local_var`, `set_local_var`) code uses.
@@ -102,8 +107,21 @@ impl LocalUse {
 /// temporaries plus its deepest expression). The value stack holds 341
 /// values (SPEC-004 section 3.1, the stack model's limit); the rest is
 /// left for the program variables, the saved host-call context and the
-/// frames of nested local calls.
+/// frames of nested local calls. A procedure the generator would make
+/// larger is made again compact or split ([`super::generator`]); whether
+/// a whole program fits is [`ProgramAsm::stack_peak`]'s test against
+/// [`STACK_VALUES`].
 pub const MAX_FRAME_VALUES: usize = 160;
+
+/// The values a program's value stack holds (SPEC-004 section 3.1: 2048
+/// bytes, a push that would end at or beyond byte 2048 fails, six bytes a
+/// value).
+pub const STACK_VALUES: usize = 341;
+
+/// What a host-initiated call leaves on the value stack below the called
+/// procedure's frame (SPEC-004 section 3.6): the saved context triple. Its
+/// argument count (zero) is consumed by the procedure's `frame`.
+pub const HOST_CALL_VALUES: usize = 3;
 
 impl Proc {
     pub fn new(name: &str) -> Self {
@@ -123,6 +141,7 @@ impl Proc {
             known_at_label: BTreeMap::new(),
             placed: std::collections::BTreeSet::new(),
             locals: LocalUse::default(),
+            calls: Vec::new(),
         }
     }
 
@@ -415,6 +434,21 @@ impl Proc {
     /// A local call of a procedure of this program (no arguments); pushes
     /// its result.
     pub fn call(&mut self, procedure: &str) {
+        self.call_reaching(procedure, None);
+    }
+
+    /// [`Proc::call`] of a dispatching procedure (one that calls one of
+    /// several procedures by a program variable the caller set) that
+    /// reaches only `reaches` from here: the same code, recorded so that
+    /// [`ProgramAsm::stack_peak`] follows only those calls of it.
+    pub fn call_via(&mut self, procedure: &str, reaches: Vec<String>) {
+        self.call_reaching(procedure, Some(reaches));
+    }
+
+    fn call_reaching(&mut self, procedure: &str, reaches: Option<Vec<String>>) {
+        if self.reachable {
+            self.calls.push((procedure.to_owned(), self.depth, reaches));
+        }
         let back = self.label();
         self.push_a(&back);
         self.core("v_to_r", 1, 0);
@@ -429,6 +463,12 @@ impl Proc {
     /// A local call as a statement.
     pub fn call_stmt(&mut self, procedure: &str) {
         self.call(procedure);
+        self.pop();
+    }
+
+    /// [`Proc::call_via`] as a statement.
+    pub fn call_via_stmt(&mut self, procedure: &str, reaches: Vec<String>) {
+        self.call_via(procedure, reaches);
         self.pop();
     }
 
@@ -526,6 +566,17 @@ pub(crate) struct ProgramAsm {
     deepest: (usize, String),
     /// Each procedure's instance locals, by name.
     proc_locals: Vec<(String, LocalUse)>,
+    /// Each procedure's stack use, by name: its frame values, its
+    /// temporaries, and its local calls ([`Proc`]'s `calls`).
+    proc_stack: BTreeMap<String, ProcStack>,
+}
+
+/// One procedure's stack use, for [`ProgramAsm::stack_peak`].
+#[derive(Debug, Clone, Default)]
+struct ProcStack {
+    frame: usize,
+    temps: usize,
+    calls: Vec<(String, u32, Option<Vec<String>>)>,
 }
 
 impl ProgramAsm {
@@ -577,6 +628,14 @@ impl ProgramAsm {
             self.deepest = (proc.frame_values(), name.clone());
         }
         self.proc_locals.push((name.clone(), proc.locals().clone()));
+        self.proc_stack.insert(
+            name.clone(),
+            ProcStack {
+                frame: proc.frame_values(),
+                temps: proc.temps.len(),
+                calls: proc.calls.clone(),
+            },
+        );
         self.procs.push((name, proc.finish()));
     }
 
@@ -599,6 +658,76 @@ impl ProgramAsm {
     /// with what it uses.
     pub fn local_offender(&self, count: u32) -> Option<&(String, LocalUse)> {
         self.proc_locals.iter().find(|(_, u)| !u.fits(count))
+    }
+
+    /// The most values the program's value stack can hold while one of its
+    /// procedures runs, and the procedure entered: the program variables,
+    /// a host call's saved context, then the entered procedure's frame,
+    /// and for each local call on the way the caller's temporaries and
+    /// expression values under the callee's frame, along the deepest chain
+    /// (SPEC-004 sections 3.1 and 3.6). Every procedure counts as an entry
+    /// point (the host may call any by name). `Err` for a call cycle or a
+    /// call of a procedure the program does not have.
+    pub fn stack_peak(&self) -> Result<(usize, String), String> {
+        fn peak(
+            name: &str,
+            all: &BTreeMap<String, ProcStack>,
+            memo: &mut BTreeMap<String, usize>,
+            on_path: &mut Vec<String>,
+        ) -> Result<usize, String> {
+            if let Some(&v) = memo.get(name) {
+                return Ok(v);
+            }
+            if on_path.iter().any(|n| n == name) {
+                return Err(format!(
+                    "procedure {name} calls itself through {}",
+                    on_path.join(" -> ")
+                ));
+            }
+            let Some(p) = all.get(name) else {
+                return Err(format!(
+                    "a call of procedure {name}, which the program does not have"
+                ));
+            };
+            on_path.push(name.to_owned());
+            let mut best = p.frame;
+            for (callee, depth, reaches) in &p.calls {
+                let under = p.temps + *depth as usize;
+                let inner = match reaches {
+                    None => peak(callee, all, memo, on_path)?,
+                    Some(only) => {
+                        // The dispatcher's own frame, and its calls of the
+                        // procedures this call can reach.
+                        let Some(d) = all.get(callee) else {
+                            return Err(format!(
+                                "a call of procedure {callee}, which the program does not have"
+                            ));
+                        };
+                        on_path.push(callee.clone());
+                        let mut most = d.frame;
+                        for (target, at, _) in d.calls.iter().filter(|c| only.contains(&c.0)) {
+                            let below = d.temps + *at as usize;
+                            most = most.max(below + peak(target, all, memo, on_path)?);
+                        }
+                        on_path.pop();
+                        most
+                    }
+                };
+                best = best.max(under + inner);
+            }
+            on_path.pop();
+            memo.insert(name.to_owned(), best);
+            Ok(best)
+        }
+        let mut memo = BTreeMap::new();
+        let mut worst = (0, String::new());
+        for name in self.proc_stack.keys() {
+            let v = peak(name, &self.proc_stack, &mut memo, &mut Vec::new())?;
+            if v > worst.0 {
+                worst = (v, name.clone());
+            }
+        }
+        Ok((self.pvars.len() + HOST_CALL_VALUES + worst.0, worst.1))
     }
 
     /// How many program variables (values of the global area) it has.
@@ -658,5 +787,107 @@ impl ProgramAsm {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod stack_tests {
+    use super::*;
+    use vault_vm::stack_check::{self, Table};
+    use vault_vm::{ExternalValue, IntProgram, RunOutcome, Value, Vm, VmError, VmHost, WordSet};
+
+    /// A procedure holding `temps` temporaries that calls `next`.
+    fn proc_with(name: &str, temps: usize, next: Option<&str>) -> Proc {
+        let mut p = Proc::new(name);
+        for _ in 0..temps {
+            p.temp();
+        }
+        if let Some(next) = next {
+            p.call_stmt(next);
+        }
+        p
+    }
+
+    /// `start` -> `a` -> `b` -> `c`, each holding `temps` values.
+    fn chain(temps: usize) -> ProgramAsm {
+        let mut asm = ProgramAsm::default();
+        asm.add(proc_with("start", 1, Some("a")));
+        asm.add(proc_with("a", temps, Some("b")));
+        asm.add(proc_with("b", temps, Some("c")));
+        asm.add(proc_with("c", temps, None));
+        asm
+    }
+
+    struct NoHost;
+    impl VmHost for NoHost {
+        fn extension(&mut self, opcode: u16, _vm: &mut Vm) -> Result<(), VmError> {
+            Err(VmError::Opcode(opcode))
+        }
+        fn export_variable(&mut self, _owner: u32, _name: &[u8]) -> Result<(), VmError> {
+            Ok(())
+        }
+        fn fetch_variable(&mut self, _name: &[u8]) -> Result<ExternalValue, VmError> {
+            Ok(ExternalValue::Value(Value::integer(0)))
+        }
+        fn store_variable(&mut self, _name: &[u8], _value: ExternalValue) -> Result<(), VmError> {
+            Ok(())
+        }
+    }
+
+    /// The program's initial stream run in the engine's machine (`start`
+    /// runs there, calling down the chain).
+    fn run(asm: &ProgramAsm) -> (Result<(), VmError>, usize) {
+        let source = asm.text("chain");
+        let words = WordSet::FALLOUT2.with_mods(true);
+        let bytes = emit::int::assemble(&source, &super::super::WORDS).expect("assembles");
+        let program = IntProgram::parse_in(&bytes, &words, false).expect("loads");
+        let findings = stack_check::check("chain.int", &program, &Table::new(words), &[]);
+        let mut vm = Vm::new(program);
+        let mut outcome = Ok(());
+        for _ in 0..1000 {
+            match vm.run(&mut NoHost, 1000) {
+                Ok(RunOutcome::Budget) => {}
+                Ok(_) => break,
+                Err(e) => {
+                    outcome = Err(e);
+                    break;
+                }
+            }
+        }
+        (outcome, findings.len())
+    }
+
+    #[test]
+    fn the_stack_peak_adds_the_frames_of_a_call_chain() {
+        let asm = chain(120);
+        // Every frame is under the per-procedure limit...
+        assert!(asm.deepest().0 <= MAX_FRAME_VALUES);
+        // ...but `a`, `b` and `c` hold 120 each on top of one another,
+        // under the saved host context.
+        let (peak, entry) = asm.stack_peak().unwrap();
+        assert_eq!(entry, "start");
+        assert!(peak > STACK_VALUES, "{peak}");
+        // The engine's stack model checks each procedure alone and finds
+        // nothing; the machine overflows when the chain runs.
+        let (outcome, findings) = run(&asm);
+        assert_eq!(findings, 0);
+        assert!(matches!(outcome, Err(VmError::Overflow)), "{outcome:?}");
+        // A chain within the bound runs.
+        let small = chain(60);
+        let (peak, _) = small.stack_peak().unwrap();
+        assert!(peak <= STACK_VALUES, "{peak}");
+        let (outcome, findings) = run(&small);
+        assert_eq!((outcome, findings), (Ok(()), 0));
+    }
+
+    #[test]
+    fn a_call_cycle_or_a_missing_procedure_has_no_peak() {
+        let mut asm = ProgramAsm::default();
+        asm.add(proc_with("start", 0, Some("a")));
+        asm.add(proc_with("a", 0, Some("start")));
+        assert!(asm.stack_peak().unwrap_err().contains("calls itself"));
+        let mut asm = ProgramAsm::default();
+        asm.add(proc_with("start", 0, Some("gone")));
+        assert!(asm.stack_peak().unwrap_err().contains("does not have"));
     }
 }

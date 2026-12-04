@@ -828,7 +828,63 @@ impl Gen<'_, '_> {
         }
     }
 
-    fn challenge(&mut self, plan: &DialoguePlan, n: usize, k_sel: u32) {
+    /// Whether INFO `n` is a challenge (a percent skill check).
+    fn is_challenge(&self, plan: &DialoguePlan, n: usize) -> bool {
+        matches!(
+            self.ctx.module.infos[&plan.infos[n].id].check,
+            Some(SkillCheck::Percent { .. })
+        )
+    }
+
+    /// The challenges whose failure can lead back to themselves: a failed
+    /// challenge says a line its shared failure topic picks, and when that
+    /// line is a challenge too, it rolls (`ch_<m>` from `say`). A chain
+    /// that comes back to a challenge already failed would fail again
+    /// (its outcome is remembered) and call `say` again without end, each
+    /// call deeper on the engine's value stack. Such a challenge says its
+    /// failure line without a new roll (`say_f`); every other failure
+    /// route is unchanged. Compact code only ([`super::generator::Gen::
+    /// compact`]).
+    fn cyclic_challenges(&self, plan: &DialoguePlan) -> std::collections::BTreeSet<usize> {
+        use std::collections::BTreeSet;
+        let next = |n: usize| -> Vec<usize> {
+            let Some(SkillCheck::Percent {
+                failure: FailureRoute::SharedTopic(_),
+                ..
+            }) = &self.ctx.module.infos[&plan.infos[n].id].check
+            else {
+                return Vec::new();
+            };
+            let Some(t) = plan.infos[n].failure else {
+                return Vec::new();
+            };
+            plan.topics[t]
+                .picks
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|&m| self.is_challenge(plan, m))
+                .collect()
+        };
+        let mut out = BTreeSet::new();
+        for start in (0..plan.infos.len()).filter(|&n| self.is_challenge(plan, n)) {
+            // Does `start` reach itself?
+            let mut seen = BTreeSet::new();
+            let mut todo = next(start);
+            while let Some(m) = todo.pop() {
+                if m == start {
+                    out.insert(start);
+                    break;
+                }
+                if seen.insert(m) {
+                    todo.extend(next(m));
+                }
+            }
+        }
+        out
+    }
+
+    fn challenge(&mut self, plan: &DialoguePlan, n: usize, k_sel: u32, plain_failure: bool) {
         let info = self.ctx.module.infos[&plan.infos[n].id].clone();
         let Some(SkillCheck::Percent {
             difficulty,
@@ -903,7 +959,25 @@ impl Gen<'_, '_> {
                 p.branch_false(&none, |p| p.fetch_local(k));
                 p.fetch_local(k);
                 p.store_global(k_sel);
-                p.call_stmt("say");
+                // `say` goes on to the line the failure topic picked: one
+                // of its members (for the stack bound, `ProgramAsm::
+                // stack_peak`; the code is a plain call). A challenge whose
+                // failure can come back to it says the line with no roll
+                // (`say_f`, `cyclic_challenges`).
+                let reaches: Vec<String> = plan.topics[t]
+                    .picks
+                    .iter()
+                    .flatten()
+                    .map(|&m| {
+                        if !plain_failure && self.is_challenge(plan, m) {
+                            format!("ch_{}", m + 1)
+                        } else {
+                            format!("i_{}", m + 1)
+                        }
+                    })
+                    .collect();
+                let dispatcher = if plain_failure { "say_f" } else { "say" };
+                p.call_via_stmt(dispatcher, reaches);
                 p.ret();
                 p.place(&none);
                 p.call_stmt("relist");
@@ -931,14 +1005,29 @@ impl Gen<'_, '_> {
         for t in 0..plan.topics.len() {
             self.pick(plan, t);
         }
+        // Only compact code breaks the cycles: a program with one fails the
+        // stack bound in plain code (`super::stack_fits`) and is made again.
+        let cyclic = if self.compact {
+            self.cyclic_challenges(plan)
+        } else {
+            std::collections::BTreeSet::new()
+        };
         for n in 0..plan.infos.len() {
             self.say_info(plan, n, pending);
             if matches!(
                 module.infos[&plan.infos[n].id].check,
                 Some(SkillCheck::Percent { .. })
             ) {
-                self.challenge(plan, n, k_sel);
+                self.challenge(plan, n, k_sel, cyclic.contains(&n));
             }
+        }
+        if !cyclic.is_empty() {
+            self.count_in(
+                Section::Dialogue,
+                Outcome::Fallback,
+                "challenge whose failure line can lead back to it: the failure line is said \
+                 without a new roll",
+            );
         }
         // Lists.
         let mut hub = Proc::new("hub");
@@ -1015,6 +1104,23 @@ impl Gen<'_, '_> {
             p.place(&next);
         }
         self.asm.add(p);
+        // say_f: a failure line said with no roll, for the challenges
+        // whose failure can lead back to them (`cyclic_challenges`).
+        if !cyclic.is_empty() {
+            let mut p = Proc::new("say_f");
+            for n in 0..plan.infos.len() {
+                let next = p.label();
+                p.branch_false(&next, |p| {
+                    p.fetch_global(k_sel);
+                    p.push_i(DialoguePlan::ordinal(n));
+                    p.binary("eq");
+                });
+                p.call_stmt(&format!("i_{}", n + 1));
+                p.ret();
+                p.place(&next);
+            }
+            self.asm.add(p);
+        }
         // run_end
         let mut p = Proc::new("run_end");
         self.scope.temps.clear();

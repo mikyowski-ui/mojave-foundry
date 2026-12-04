@@ -279,6 +279,10 @@ pub struct LoweredPlan {
     /// Each program's assembler source, by stem (for the report, the debug
     /// overlay and the program cache of spec 10.3).
     pub sources: BTreeMap<String, String>,
+    /// The programs that could not be compiled and fell back to an empty
+    /// program (each also counted and named in a diagnostic). Empty when
+    /// every program compiled.
+    pub fallbacks: Vec<ProgramFallback>,
 }
 
 /// One program.
@@ -437,4 +441,17 @@ impl SectionCounts {
             entry.owners.push(owner.to_owned());
         }
     }
+}
+
+/// A program that fell back to an empty program ([`LoweredPlan::fallbacks`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramFallback {
+    /// Its stem.
+    pub stem: String,
+    /// Its kind (`critter`, `object`, ...).
+    pub kind: &'static str,
+    /// What it is for.
+    pub owner: String,
+    /// Why it could not be compiled.
+    pub reason: String,
 }

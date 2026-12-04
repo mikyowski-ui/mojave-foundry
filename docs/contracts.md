@@ -2968,6 +2968,63 @@ and 37 items (`MF_ITEM_*`); in the pinned engine, the `OnAdd player` block
 of a key given to the player in Megaton (`give_item`) completed its
 quest objective once (`test-story`).
 
+### 11.13 Fitting the engine's value stack (2026-12-04)
+
+**The engine's limit.** A program has one value stack of 2048 bytes, six
+a value: 341 values (SPEC-004 3.1). Its program variables stay on it for
+the program's life; a host-initiated call adds the saved context triple
+under the called procedure (3.6); a local call leaves the caller's
+temporaries and expression values under the callee's frame. The engine's
+on-load stack model (SPEC-017 8) checks each procedure alone, from its
+own entry, so a chain of local calls whose frames together pass 341 loads
+and then overflows when it runs.
+
+**The rule** (`codegen::program`, `asm::ProgramAsm::stack_peak`). A
+program fits when no procedure holds more than `MAX_FRAME_VALUES` (160)
+values above its frame base and, for every procedure taken as an entry,
+the program variables + `HOST_CALL_VALUES` (3) + its peak along its
+deepest chain of local calls stays within `STACK_VALUES` (341). The peak
+of a procedure is the larger of its own frame and, per local call, the
+caller's temporaries and expression depth at the call plus the callee's
+peak. A dispatching procedure called with a known choice (a failed
+challenge's `say` of its failure topic's pick) counts only the procedures
+that choice reaches (`Proc::call_via`, same code). A call cycle has no
+peak and does not fit.
+
+Every program is generated once, as before. One that does not fit is
+generated again as **compact code** (`Gen::compact`), counted under
+`codegen::COMPACT_REASON` (compiled, scripts section, owners the stems):
+
+- every condition test frees the temporaries it took once its branch is
+  taken (`Gen::free_test`), so a frame stops growing with the number of
+  conditions one statement or one dialogue selection tests (a random
+  group of many INFOs, a long `elseif` chain); a freed slot is zeroed
+  when taken again;
+- a challenge whose failure route can lead back to it (its shared failure
+  topic picks it, directly or through other challenges: a cycle of
+  `ch_<n>` → `say` → `ch_<n>`, which at run time fails again, the outcome
+  being remembered, and calls deeper without end) says its failure line
+  without a new roll (`say_f`, dispatching to the lines `i_<n>`), counted
+  as a dialogue fallback.
+
+A program that fits in plain code keeps its bytes. A program that still
+does not fit, or fails for another reason (a table limit, locals outside
+its slice), **falls back alone**: an empty program (`start` only) on its
+row and stem (`codegen::fallback_program`), counted under
+`codegen::FALLBACK_REASON` (dropped, scripts section), an error
+diagnostic `ProgramFallback` naming it, and `LoweredPlan::fallbacks`,
+which the `sim` stage lists in `sim-report.md` under "Warnings" and on
+stderr. The rest of the layer is written; before, the first such program
+stopped the lowering and the layer got no program at all.
+
+**Results** (logic-only whole-world builds, `mojave-convert world`):
+Fallout 3 2,070 programs compiled, 0 fallen back, 8,933 layer globals,
+the engine's stack model passes 2,070 of 2,070 (8 programs break a
+challenge cycle); New Vegas 2,431 compiled, 0 fallen back, 10,404 layer
+globals, 2,431 of 2,431 pass (670 programs compact). The Megaton and Rivet
+City hubs' programs are byte-identical to the generator's before this
+rule.
+
 ## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
 
 Engine pin: `c35b55c` (Engine Wave 2B-2b, 2026-12-02: the data-driven

@@ -140,6 +140,10 @@ pub enum Category {
     QuestDepth,
     /// A game setting the build reads is missing; a default is used.
     MissingSetting,
+    /// A program that could not be compiled (its stack would not fit the
+    /// engine's, a table limit): it fell back to an empty program and the
+    /// rest of the layer was written.
+    ProgramFallback,
     // ---- dialogue (task T5, spec 4)
     /// Bark INFOs of a speaker that are not lowered (hello, combat,
     /// detection, conversation; owner decision 14).
@@ -300,7 +304,8 @@ impl Category {
             | ConditionBadParameter
             | ConditionRunOn
             | ConditionComparison => "condition",
-            MissingRecord | RefOutsideSlice | IgnoredFlag | QuestDepth | MissingSetting => "build",
+            MissingRecord | RefOutsideSlice | IgnoredFlag | QuestDepth | MissingSetting
+            | ProgramFallback => "build",
             DialogueBark | GreetingLabel | NoFailureTopic | PerkLabel | MissingTopic
             | SayUnresolved => "dialogue",
             StageOrdering | SelfDestroyOrdering | NoJournal => "quest",
