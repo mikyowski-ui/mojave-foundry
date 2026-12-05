@@ -72,7 +72,7 @@ pub const SIM_VERSION: &str = "sim-1";
 
 /// The transpiler revision the key names. `transpile` exposes no version
 /// of its own; this constant moves with every change of its output.
-pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix10 (2026-12-04): no word of the sfall overlap (RemoveAllTypedItems dropped); package bus, cross-map MoveTo, groups of one, presence rows across doors, sandbox holds near the player; runtime state (reputations, factions, perks, markers, spawns, actor values); item events (OnEquip, OnUnequip, OnAdd watcher); the value stack bound (compact code, programs falling back alone)";
+pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix11 (2026-12-05): no word of the sfall overlap (RemoveAllTypedItems dropped); package bus, cross-map MoveTo, groups of one, presence rows across doors, sandbox holds near the player; runtime state (reputations, factions, perks, markers, spawns, actor values); item events (OnEquip, OnUnequip, OnAdd watcher); the value stack bound (compact code, programs falling back alone)";
 
 /// The report's name, beside `map-report.md`.
 pub const REPORT_FILE: &str = "sim-report.md";
@@ -412,6 +412,7 @@ pub fn placed_object(p: &PlacedRef) -> PlacedObject {
         hostile: p.hostile,
         presence: p.presence_of.is_some(),
         marker: false,
+        trigger: None,
     }
 }
 
@@ -431,6 +432,31 @@ pub fn sim_slice(index: &PlacementIndex, facts: Option<&StageFacts>) -> Result<S
             reference: Some(IrKey(marker.reference.clone())),
             base: marker.base.clone().map(IrKey),
             marker: true,
+            ..PlacedObject::default()
+        });
+    }
+    // The trigger volumes (spec 5.7): no object, a spatial script at the
+    // hex. One with no covering radius (no box or sphere primitive) fires
+    // on its hex alone.
+    for trigger in &index.triggers {
+        objects.push(PlacedObject {
+            map: trigger.map.clone(),
+            map_number: trigger.map_number,
+            elevation: trigger.elevation,
+            hex: trigger.hex.max(0) as u32,
+            kind: IrKind::Scenery,
+            object_id: None,
+            pid: None,
+            reference: Some(IrKey(trigger.reference.clone())),
+            base: trigger.base.clone().map(IrKey),
+            group: trigger.group.as_ref().map(|g| PlacedGroup {
+                root: IrKey(g.root.clone()),
+                opposite: g.opposite,
+                initially_enabled: g.initially_enabled,
+            }),
+            linked_ref: trigger.linked_ref.clone().map(IrKey),
+            marker: true,
+            trigger: Some(trigger.radius.unwrap_or(0)),
             ..PlacedObject::default()
         });
     }
@@ -824,8 +850,20 @@ impl SimInputs {
                 facts.pids.insert(IrKey(key.clone()), pid);
             }
         }
+        // A trigger volume starts disabled as its source does
+        // (`PlacedObject::hidden`, spec 5.7).
+        for object in &mut facts.placement.objects {
+            if object.trigger.is_some()
+                && let Some(reference) = &object.reference
+            {
+                object.hidden = source
+                    .refs
+                    .get(reference)
+                    .is_some_and(|r| r.initially_disabled);
+            }
+        }
         for object in &self.slice.placement.objects {
-            if object.kind == IrKind::Critter || object.marker {
+            if object.kind == IrKind::Critter || (object.marker && object.trigger.is_none()) {
                 continue;
             }
             if let Some(base) = &object.base

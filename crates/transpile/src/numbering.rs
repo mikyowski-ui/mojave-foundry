@@ -3,7 +3,8 @@
 //!
 //! - **Programs**: one per [`ProgramKey`]; stems are a prefix (`mm` map
 //!   scripts, `md` actor programs, `mo` object and note programs, `mt`
-//!   terminals, `mfquest` the dispatcher) and six base-36 digits, numbered
+//!   terminals, `mz` trigger volumes, `mfquest` the dispatcher) and six
+//!   base-36 digits, numbered
 //!   from 1 in key order within the prefix. Rows are the base list's count
 //!   plus the rank of the stem: `emit::append_script_rows` numbers rows by
 //!   ascending key, and the key is the stem.
@@ -57,6 +58,11 @@ pub enum ProgramKey {
     /// Its stem sorts after every other program's, so that a layer gaining
     /// it keeps every other script row.
     ItemWatch,
+    /// A trigger volume's program, by the volume's reference: a spatial
+    /// script running its script's trigger blocks (spec 5.7). Its prefix
+    /// `mz` sorts after every other, so that a layer gaining one keeps
+    /// every other script row.
+    Trigger(FormKey),
 }
 
 impl ProgramKey {
@@ -69,6 +75,7 @@ impl ProgramKey {
             Self::Terminal(_) => "mt",
             Self::Dispatcher => "mfquest",
             Self::ItemWatch => "mxitems",
+            Self::Trigger(_) => "mz",
         }
     }
 
@@ -82,6 +89,7 @@ impl ProgramKey {
             Self::Terminal(_) => "terminal",
             Self::Dispatcher => "dispatcher",
             Self::ItemWatch => "items",
+            Self::Trigger(_) => "trigger",
         }
     }
 
@@ -89,7 +97,9 @@ impl ProgramKey {
     pub fn owner(&self) -> String {
         match self {
             Self::Map(stem) => stem.clone(),
-            Self::Critter(base) | Self::Object { base, .. } => base.to_string(),
+            Self::Critter(base) | Self::Object { base, .. } | Self::Trigger(base) => {
+                base.to_string()
+            }
             Self::Note(id) | Self::Terminal(id) => id.form.to_string(),
             Self::Dispatcher => "quests".to_owned(),
             Self::ItemWatch => "items".to_owned(),
@@ -462,6 +472,9 @@ pub fn object_key(
     if object.kind == PlacedKind::Critter {
         return None;
     }
+    if object.trigger.is_some() {
+        return trigger_key(module, facts, object);
+    }
     let terminal = SimId::of(SimKind::Terminal, base);
     if module.terminal_programs.contains_key(&terminal) || module.terminals.contains_key(&terminal)
     {
@@ -480,6 +493,37 @@ pub fn object_key(
         base: base.clone(),
         lock,
     })
+}
+
+/// Whether a block runs from a trigger volume's spatial script.
+pub fn is_trigger_event(event: &crate::ir::Event) -> bool {
+    matches!(
+        event,
+        crate::ir::Event::OnTrigger { .. }
+            | crate::ir::Event::OnTriggerEnter { .. }
+            | crate::ir::Event::OnTriggerLeave { .. }
+    )
+}
+
+/// The program key of a trigger volume (spec 5.7): one per volume whose
+/// base's script has a trigger block, unless the volume starts disabled
+/// and no group can ever enable it (no rule of its own or of a parent:
+/// it never fires).
+fn trigger_key(module: &Module, facts: &LowerFacts, object: &PlacedObject) -> Option<ProgramKey> {
+    let reference = object.reference.as_ref()?;
+    let script = facts.base_scripts.get(object.base.as_ref()?)?;
+    let blocks = &module.scripts.get(script)?.blocks;
+    if !blocks.iter().any(|b| is_trigger_event(&b.event)) {
+        return None;
+    }
+    let grouped = module
+        .groups
+        .values()
+        .any(|g| &g.id.form == reference || g.children.iter().any(|(c, _)| c == reference));
+    if object.hidden && !grouped {
+        return None;
+    }
+    Some(ProgramKey::Trigger(reference.clone()))
 }
 
 /// Allocates every number.

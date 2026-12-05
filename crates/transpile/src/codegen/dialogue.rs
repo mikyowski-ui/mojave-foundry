@@ -73,6 +73,8 @@ pub(crate) struct InfoPlan {
     pub prompt: Option<crate::ir::TextId>,
     pub failure: Option<usize>,
     pub topic: usize,
+    /// The follow-up INFOs (`Node::follow_ups`), by index.
+    pub follow_ups: Vec<usize>,
 }
 
 /// One speaker's dialogue, from `Module::dialogues` (task T5's
@@ -166,6 +168,12 @@ impl Gen<'_, '_> {
             .enumerate()
             .map(|(i, t)| (t.clone(), i))
             .collect();
+        let info_index: BTreeMap<&SimId, usize> = dialogue
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (&n.info, i))
+            .collect();
         let mut plan = DialoguePlan::default();
         for topic in dialogue.topics.values() {
             let picks = topic
@@ -223,6 +231,11 @@ impl Gen<'_, '_> {
                     .as_ref()
                     .and_then(|t| topic_index.get(t).copied()),
                 topic: topic_index.get(&node.topic).copied().unwrap_or(0),
+                follow_ups: node
+                    .follow_ups
+                    .iter()
+                    .filter_map(|f| info_index.get(f).copied())
+                    .collect(),
             });
         }
         plan.greeting = dialogue
@@ -751,6 +764,22 @@ impl Gen<'_, '_> {
     }
 
     fn info_options(&mut self, p: &mut Proc, plan: &DialoguePlan, n: usize) {
+        if !plan.infos[n].follow_ups.is_empty() {
+            // A follow-up (`TCFU`): "[Continue]" says it (`fu_<n>`).
+            let label = self.label(1);
+            p.push_i(self.list);
+            p.push_i(label);
+            p.push_p(&format!("fu_{}", n + 1));
+            p.push_i(50);
+            p.host(hw::GSAY_OPTION);
+            return;
+        }
+        self.own_options(p, plan, n);
+    }
+
+    /// The options of INFO `n` itself: Done for goodbye, the same list for
+    /// a refusal, its choices, or the hub.
+    fn own_options(&mut self, p: &mut Proc, plan: &DialoguePlan, n: usize) {
         let flags = self.ctx.module.infos[&plan.infos[n].id].flags;
         if flags.goodbye {
             p.push_i(-2);
@@ -1173,6 +1202,39 @@ impl Gen<'_, '_> {
         let mut p = Proc::new("x_end");
         p.call_stmt("run_end");
         self.asm.add(p);
+        // fu_<n>: the follow-up of INFO n (`TCFU`): its pending end block
+        // runs, then the first follow-up INFO that passes is said; when
+        // none passes, INFO n's own options are offered (a goodbye ends).
+        for n in 0..plan.infos.len() {
+            if plan.infos[n].follow_ups.is_empty() {
+                continue;
+            }
+            let mut p = Proc::new(&format!("fu_{}", n + 1));
+            self.scope.temps.clear();
+            p.call_stmt("run_end");
+            for m in plan.infos[n].follow_ups.clone() {
+                let mark = p.mark();
+                let next = p.label();
+                self.passes_false(&mut p, plan, m, &next);
+                let challenge = matches!(
+                    module.infos[&plan.infos[m].id].check,
+                    Some(SkillCheck::Percent { .. })
+                );
+                let target = if challenge {
+                    format!("ch_{}", m + 1)
+                } else {
+                    format!("i_{}", m + 1)
+                };
+                p.call_stmt(&target);
+                p.ret();
+                p.place(&next);
+                p.release(mark);
+            }
+            if !module.infos[&plan.infos[n].id].flags.goodbye {
+                self.own_options(&mut p, plan, n);
+            }
+            self.asm.add(p);
+        }
     }
 
     /// The dialogue part of `talk_p_proc` (spec 4.3).

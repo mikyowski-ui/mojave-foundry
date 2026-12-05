@@ -181,6 +181,7 @@ fn with_topic(
                 label: None,
                 knam: None,
                 knam_sig: None,
+                follow_up: Vec::new(),
             },
         );
     }

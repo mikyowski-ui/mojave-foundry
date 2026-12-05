@@ -214,6 +214,14 @@ pub(crate) fn fallback_program(number: &ProgramNumber, why: &str) -> Result<Prog
     })
 }
 
+/// The radius of a trigger volume's spatial script (spec 5.7): one hex
+/// beyond the volume's covering radius, so that a mover's first step out
+/// of the volume still runs `spatial_p_proc` and its `OnTriggerLeave`
+/// blocks are seen.
+pub(crate) fn trigger_reach(radius: u32) -> i32 {
+    radius.min(200) as i32 + 1
+}
+
 /// The instance-local slice a program owns in the engine: its row's
 /// `local_vars`, except for a map script and a manifest global script,
 /// which own none (the engine runs both as system scripts, whose local

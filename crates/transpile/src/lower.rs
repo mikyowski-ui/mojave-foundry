@@ -190,6 +190,23 @@ pub fn lower_layer(
     let row_of =
         |key: &ProgramKey| -> Option<&Program> { numbers.by_key.get(key).map(|&i| &programs[i]) };
     for object in &placement.objects {
+        // A trigger volume: a spatial script one hex wider than the
+        // volume, so that the step out of it is seen (spec 5.7).
+        if let Some(radius) = object.trigger {
+            let program = object_key(module, facts, object).as_ref().and_then(&row_of);
+            if let (Some(program), Some(plan)) = (program, maps.get_mut(&object.map)) {
+                plan.attachments.push(ScriptAttachment {
+                    site: ScriptSite::Spatial {
+                        hex: object.hex as i32,
+                        elevation: object.elevation,
+                        radius: codegen::trigger_reach(radius),
+                    },
+                    script_index: program.row,
+                    local_vars: program.local_vars,
+                });
+            }
+            continue;
+        }
         let key = if object.kind == PlacedKind::Critter {
             object
                 .base

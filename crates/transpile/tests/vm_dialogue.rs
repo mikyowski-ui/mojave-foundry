@@ -62,6 +62,7 @@ fn module() -> Module {
                 choices: Vec::new(),
                 link_from: Vec::new(),
                 add_topics: Vec::new(),
+                follow_ups: Vec::new(),
                 begin: None,
                 end: None,
                 check: None,
@@ -120,6 +121,7 @@ fn module() -> Module {
             prompt: None,
             choices: Vec::new(),
             failure: None,
+            follow_ups: Vec::new(),
         })
         .collect();
     m.dialogues.insert(
@@ -219,6 +221,7 @@ fn later_talk_module(generic: bool) -> Module {
                 choices: Vec::new(),
                 link_from: Vec::new(),
                 add_topics: Vec::new(),
+                follow_ups: Vec::new(),
                 begin: None,
                 end: None,
                 check: None,
@@ -269,6 +272,7 @@ fn later_talk_module(generic: bool) -> Module {
             prompt: (topic == &ask).then_some(ask_name),
             choices: Vec::new(),
             failure: None,
+            follow_ups: Vec::new(),
         })
         .collect();
     let greeting_picks = (1..=greeting_infos.len() as u32).map(Pick::Info).collect();
@@ -352,4 +356,122 @@ fn a_later_talk_with_no_passing_greeting_says_the_label_and_offers_the_hub() {
     );
     assert_ne!(talks[1].0, "[Continue]");
     assert_eq!(talks[1].1, ["Ask", "Goodbye."], "the hub, not only Goodbye");
+}
+
+// ---- follow-ups (`TCFU`, spec 4.4 `fu_<n>`) ------------------------------
+
+/// The say-once greeting of [`later_talk_module`] with two follow-up INFOs
+/// of a topic nothing else leads to: the first never passes, the second
+/// does.
+fn follow_up_module() -> Module {
+    let mut m = later_talk_module(false);
+    let speaker = key(0x10);
+    let quest = SimId::of(SimKind::Quest, &key(0x30));
+    let after = SimId::of(SimKind::Topic, &key(0x60));
+    let follow: Vec<(FormKey, &str, Cond)> = vec![
+        (key(0x61), "Never said.", Cond::False),
+        (key(0x62), "Before you go.", Cond::True),
+    ];
+    for (form, line, condition) in &follow {
+        let id = SimId::of(SimKind::Info, form);
+        let t = text(&mut m, &id, line);
+        m.infos.insert(
+            id.clone(),
+            Info {
+                id: id.clone(),
+                topic: after.clone(),
+                quest: quest.clone(),
+                speakers: SpeakerSet::Any,
+                condition: condition.clone(),
+                flags: InfoFlags::default(),
+                responses: vec![Response {
+                    number: 1,
+                    text: t,
+                    emotion: (0, 0),
+                }],
+                prompt: None,
+                choices: Vec::new(),
+                link_from: Vec::new(),
+                add_topics: Vec::new(),
+                follow_ups: Vec::new(),
+                begin: None,
+                end: None,
+                check: None,
+            },
+        );
+    }
+    let ids: Vec<SimId> = follow
+        .iter()
+        .map(|(f, _, _)| SimId::of(SimKind::Info, f))
+        .collect();
+    let greeting_info = SimId::of(SimKind::Info, &key(0x21));
+    m.infos.get_mut(&greeting_info).unwrap().follow_ups = ids.clone();
+    m.topics.insert(
+        after.clone(),
+        Topic {
+            id: after.clone(),
+            editor_id: "HandAfter".into(),
+            kind: TopicKind::Topic,
+            name: None,
+            priority: 0.0,
+            top_level: false,
+            infos: ids.clone(),
+        },
+    );
+    let dialogue = m.dialogues.get_mut(&speaker).unwrap();
+    // Ordinals in INFO id order: 0x21, 0x51, 0x61, 0x62.
+    dialogue.nodes[0].follow_ups = ids.clone();
+    for (i, ((_, _, condition), id)) in follow.iter().zip(&ids).enumerate() {
+        dialogue.nodes.push(Node {
+            ordinal: 3 + i as u32,
+            info: id.clone(),
+            topic: after.clone(),
+            condition: condition.clone(),
+            prompt: None,
+            choices: Vec::new(),
+            failure: None,
+            follow_ups: Vec::new(),
+        });
+    }
+    dialogue.topics.insert(
+        after.clone(),
+        SpeakerTopic {
+            topic: after,
+            picks: vec![Pick::Info(3), Pick::Info(4)],
+        },
+    );
+    m
+}
+
+#[test]
+fn a_follow_up_is_said_on_continue_the_first_that_passes() {
+    let module = follow_up_module();
+    let out = lower(&module, &BaseFiles::default(), &SimConfig::default()).unwrap();
+    let bytes = &out.files["scripts/md000001.int"];
+    let mut world = World::new(module.globals.len(), 13);
+    world.self_obj = 50;
+    load_messages(
+        &mut world,
+        1,
+        &out.files["text/english/dialog/md000001.msg"],
+    );
+    let mut speaker = Instance::load("md000001.int", bytes, &mut world);
+    speaker.call(&mut world, "talk_p_proc");
+    assert_eq!(world.replies(), ["First meeting."]);
+    assert_eq!(
+        world.option_texts(),
+        ["[Continue]"],
+        "the follow-up waits behind [Continue]"
+    );
+    assert!(speaker.choose_text(&mut world, "[Continue]"));
+    assert_eq!(
+        world.replies(),
+        ["First meeting.", "Before you go."],
+        "the first follow-up that passes"
+    );
+    assert_eq!(
+        world.option_texts(),
+        ["Ask", "Goodbye."],
+        "then its own options"
+    );
 }

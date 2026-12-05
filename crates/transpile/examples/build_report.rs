@@ -86,6 +86,7 @@ fn placement(index: &Value) -> Placement {
             // Markers are in the index's unplaced list without a hex; the
             // `sim` stage adds them with their projected hex.
             marker: false,
+            trigger: None,
         });
     }
     Placement { objects }

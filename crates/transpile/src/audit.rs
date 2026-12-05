@@ -1620,6 +1620,7 @@ fn probe_world(stages: &BTreeSet<i16>, objectives: &BTreeSet<i32>) -> (SimSource
             label: None,
             knam: None,
             knam_sig: None,
+            follow_up: Vec::new(),
         },
     );
     s.terminals.insert(

@@ -187,6 +187,10 @@ pub struct SourceInfo {
     /// The signature of the `KNAM` record (`AVIF`, `PERK`).
     #[serde(default)]
     pub knam_sig: Option<String>,
+    /// `TCFU` (New Vegas): the INFOs said right after this one, the first
+    /// whose conditions pass, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_up: Vec<FormKey>,
 }
 
 /// A dialogue topic (`DIAL`).

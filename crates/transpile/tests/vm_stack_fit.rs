@@ -96,6 +96,7 @@ fn module(n: u32) -> Module {
                 choices: Vec::new(),
                 link_from: Vec::new(),
                 add_topics: Vec::new(),
+                follow_ups: Vec::new(),
                 begin: None,
                 end: None,
                 check: None,
@@ -143,6 +144,7 @@ fn module(n: u32) -> Module {
             prompt: None,
             choices: Vec::new(),
             failure: None,
+            follow_ups: Vec::new(),
         })
         .collect();
     m.dialogues.insert(
@@ -308,6 +310,7 @@ fn cyclic_challenge_module() -> Module {
                 choices: Vec::new(),
                 link_from: Vec::new(),
                 add_topics: Vec::new(),
+                follow_ups: Vec::new(),
                 begin: None,
                 end: None,
                 check,
@@ -351,6 +354,7 @@ fn cyclic_challenge_module() -> Module {
             prompt: Some(prompt),
             choices: Vec::new(),
             failure: (ordinal == 2).then(|| ask.clone()),
+            follow_ups: Vec::new(),
         });
     }
     dialogue.topics.insert(

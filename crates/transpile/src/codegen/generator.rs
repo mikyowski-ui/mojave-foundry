@@ -983,7 +983,7 @@ impl<'c, 'a> Gen<'c, 'a> {
             .placement
             .objects
             .iter()
-            .filter(|o| !o.marker && self.program_owns(o))
+            .filter(|o| (!o.marker || o.trigger.is_some()) && self.program_owns(o))
             .filter_map(|o| o.reference.clone())
             .collect();
         out.sort();

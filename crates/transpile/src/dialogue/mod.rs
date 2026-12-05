@@ -524,6 +524,11 @@ fn speaker_dialogue(
             let info = &module.infos[info];
             pending.extend(info.choices.iter().cloned());
             pending.extend(info.add_topics.iter().cloned());
+            pending.extend(
+                info.follow_ups
+                    .iter()
+                    .filter_map(|f| module.infos.get(f).map(|f| f.topic.clone())),
+            );
         }
         if let Some(next) = leads_to.get(&topic) {
             pending.extend(next.iter().cloned());
@@ -626,6 +631,12 @@ fn speaker_dialogue(
         let prompt = info
             .prompt
             .or_else(|| module.topics.get(&info.topic).and_then(|t| t.name));
+        let follow_ups = info
+            .follow_ups
+            .iter()
+            .filter(|f| nodes_by_info.contains_key(*f))
+            .cloned()
+            .collect();
         nodes.push(Node {
             ordinal: ordinal[info_id],
             info: info_id.clone(),
@@ -634,6 +645,7 @@ fn speaker_dialogue(
             prompt,
             choices,
             failure: failure_topic,
+            follow_ups,
         });
     }
     // Picks, in each topic's file order.

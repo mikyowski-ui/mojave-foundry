@@ -90,6 +90,10 @@ pub struct Info {
     pub link_from: Vec<SimId>,
     /// `NAME`.
     pub add_topics: Vec<SimId>,
+    /// `TCFU` (New Vegas): the INFOs said right after this one, the first
+    /// whose conditions pass, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<SimId>,
     /// The result script before `NEXT`.
     pub begin: Option<Block>,
     /// The result script after `NEXT`.
@@ -472,6 +476,11 @@ pub struct Node {
     /// is said on a failed roll; `None` when the speaker has none, and the
     /// player then stays in the current list.
     pub failure: Option<SimId>,
+    /// The follow-up INFOs this speaker can say (`Info::follow_ups`, in
+    /// order): after the reply a "[Continue]" option says the first that
+    /// passes (spec 4.4, `fu_<n>`). Empty: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<SimId>,
 }
 
 /// What the dialogue compiler did for one speaker.

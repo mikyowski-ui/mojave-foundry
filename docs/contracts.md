@@ -1685,7 +1685,8 @@ pub struct Diag { pub severity: Severity, pub category: Category,
 pub enum PlacedKind { Critter, Door, Container, Item, Terminal, Scenery }   // snake_case; as 11.2's `kind`
 pub struct PlacedObject { pub map: String, pub map_number: u32, pub elevation: u8, pub hex: u32,
                           pub kind: PlacedKind, pub object_id: Option<u32>, pub pid: Option<u32>,
-                          pub reference: Option<FormKey>, pub base: Option<FormKey>, pub hidden: bool }
+                          pub reference: Option<FormKey>, pub base: Option<FormKey>, pub hidden: bool,
+                          /* ..., */ pub trigger: Option<u32> }   // a trigger volume's covering radius (11.14)
 pub struct Placement { pub objects: Vec<PlacedObject> }   // sorted (map, elevation, object id (none last), hex,
                                                           //   reference); sort(), of_reference(&FormKey)
 pub struct SimSlice { pub name: String, pub placement: Placement }
@@ -3024,6 +3025,51 @@ challenge cycle); New Vegas 2,431 compiled, 0 fallen back, 10,404 layer
 globals, 2,431 of 2,431 pass (670 programs compact). The Megaton and Rivet
 City hubs' programs are byte-identical to the generator's before this
 rule.
+
+### 11.14 Trigger volumes and follow-up lines (2026-12-05)
+
+**Trigger volumes** (spec 5.7). The `sim` stage passes every `TriggerRef`
+of the placement index (11.2) into the slice as a `PlacedObject` with
+`marker: true` and `trigger: Some(radius)` (`radius` absent: 0, the hex
+alone), its `group` and `linked_ref` as for a placed reference, and in
+`LowerFacts` its `hidden` set to the source's initially disabled flag
+(`SourceRef::initially_disabled`) and its base's script in
+`base_scripts`. `PlacedObject::trigger: Option<u32>` is serialised only
+when set, so a module without triggers keeps its JSON.
+
+- `numbering::object_key` gives a trigger object
+  `ProgramKey::Trigger(reference)` (kind `trigger`, prefix `mz`, sorting
+  after every other stem so that a layer gaining one keeps every other
+  script row) when its base's script has a trigger block
+  (`numbering::is_trigger_event`: `OnTrigger`, `OnTriggerEnter`,
+  `OnTriggerLeave`), unless it is `hidden` and no enable group has it as
+  root or child (it never fires); else none.
+- `lower_layer` attaches the program as `emit::map::ScriptSite::Spatial
+  { hex, elevation, radius: codegen::trigger_reach(radius) }`, the
+  covering radius plus one (capped at 201).
+- The program's procedures: `start` (the init guard),
+  `spatial_p_proc` (the mover is `source_obj`), `map_enter_p_proc` and
+  `map_update_p_proc` (the movers looked for); its instance locals are
+  the object system locals, the script's variables, then one "inside"
+  flag per distinct mover filter. `Gen::own_references` counts the
+  volume as the program's own reference, so `Disable`, `GetDisabled` and
+  `MarkForDelete` on self use its group.
+- Counts (whole-world logic-only New Vegas build): 1,157 volumes, 999
+  programs, 999 spatial records.
+
+**Follow-up lines** (`TCFU`, spec 4.1, 4.4). `info_links` rows of kind
+`follow_up` name INFOs (not topics). `SourceInfo::follow_up:
+Vec<FormKey>` (INFO forms, in order; serialised only when not empty)
+is read by `source::load`, which also loads each follow-up's topic;
+`ir::Info::follow_ups: Vec<SimId>` (kind `info`) and
+`ir::Node::follow_ups: Vec<SimId>` (only the follow-ups the speaker can
+say) carry them, both serialised only when not empty. The dialogue
+compiler lowers a follow-up's topic with the INFO that names it. In the
+program, `i_<n>` of an INFO with follow-ups offers one option, label 1
+(`[Continue]`), calling `fu_<n>`: `run_end`, then the first follow-up that
+passes (`i_<m>` or `ch_<m>`), else INFO n's own options (none after a
+goodbye). A line's end script that only assigns variables still runs
+before its options (`codegen::dialogue::plain_assignments`).
 
 ## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
 

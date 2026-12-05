@@ -198,6 +198,14 @@ pub struct PlacedObject {
     /// package locations and `MoveTo` use its hex as a constant.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub marker: bool,
+    /// A trigger volume (the index's `triggers`, contracts 11.2
+    /// `TriggerRef`): no object stands for it (`marker` is set too), and
+    /// its script's `OnTrigger`, `OnTriggerEnter` and `OnTriggerLeave`
+    /// blocks run from a spatial script at `hex` covering this hex radius
+    /// (spec 5.7, [`crate::numbering::ProgramKey::Trigger`]). `hidden` is
+    /// the source's initially disabled flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<u32>,
 }
 
 /// An enable group as the placement index states it (schema 2 `group`).

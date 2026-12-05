@@ -27,6 +27,15 @@ fn event_name(event: &Event) -> String {
         .unwrap_or_else(|| format!("{event:?}"))
 }
 
+/// A trigger volume's facts its program reads (spec 5.7).
+struct TriggerVolume {
+    reference: FormKey,
+    map: String,
+    hex: i32,
+    radius: i32,
+    first_flag: u32,
+}
+
 impl Gen<'_, '_> {
     fn script_blocks(&self, script: Option<&SimId>) -> Vec<Block> {
         script
@@ -720,6 +729,290 @@ impl Gen<'_, '_> {
         );
     }
 
+    /// A trigger volume's program (spec 5.7). The engine runs a spatial
+    /// script's `spatial_p_proc` for each step a critter takes onto a hex
+    /// within its radius ([`super::trigger_reach`]: the volume's covering
+    /// radius and one hex more), the mover being `source_obj`; and every
+    /// script's `map_enter_p_proc` and `map_update_p_proc`, where the
+    /// program looks for the movers its blocks name (the player; an actor
+    /// by its slot or, placed once, by its PID on the hexes its instances
+    /// stand on this map: a presence copy shown there at once never steps
+    /// in). A disabled volume (a rule of its groups hides it) does
+    /// nothing. For each distinct mover filter an instance local says
+    /// whether that mover is inside: seen within the volume's radius with
+    /// the flag clear sets it and runs the `OnTriggerEnter` blocks, seen
+    /// outside it with the flag set clears it and runs the
+    /// `OnTriggerLeave` blocks. `OnTrigger` blocks run each time the mover
+    /// is seen inside (the source runs them every frame it stands inside).
+    /// A block with no filter runs for any mover stepping (the player when
+    /// looked for).
+    pub fn trigger_program(&mut self, reference: &FormKey) {
+        self.scope.has_self = true;
+        let object = self
+            .ctx
+            .facts
+            .placement
+            .of_reference(reference)
+            .find(|o| o.trigger.is_some())
+            .cloned();
+        let script = object
+            .as_ref()
+            .and_then(|o| o.base.as_ref())
+            .and_then(|b| self.ctx.facts.base_scripts.get(b))
+            .cloned();
+        self.scope.owner = script
+            .as_ref()
+            .and_then(|s| self.ctx.module.scripts.get(s))
+            .map(|s| s.editor_id.clone())
+            .unwrap_or_else(|| reference.to_string());
+        self.local_count = locals::OBJECT;
+        if let Some(script) = &script {
+            self.local_count = self.declare_script_locals(script, locals::OBJECT);
+        }
+        let blocks = self.script_blocks(script.as_ref());
+        let mut filters: Vec<Option<crate::ir::RefExpr>> = Vec::new();
+        for block in &blocks {
+            if let Event::OnTrigger { by }
+            | Event::OnTriggerEnter { by }
+            | Event::OnTriggerLeave { by } = &block.event
+                && !filters.contains(by)
+            {
+                filters.push(by.clone());
+            }
+        }
+        let first_flag = self.local_count;
+        self.local_count += filters.len() as u32;
+
+        let mut p = Proc::new("start");
+        self.init_guard(&mut p, |_, _| {});
+        self.asm.add(p);
+
+        if let Some(object) = object.filter(|o| o.trigger.is_some()) {
+            let volume = TriggerVolume {
+                reference: reference.clone(),
+                map: object.map.clone(),
+                hex: object.hex as i32,
+                radius: object.trigger.unwrap_or(0) as i32,
+                first_flag,
+            };
+            for (name, look) in [
+                ("spatial_p_proc", false),
+                ("map_enter_p_proc", true),
+                ("map_update_p_proc", true),
+            ] {
+                let mut p = Proc::new(name);
+                self.scope.temps.clear();
+                self.trigger_body(&mut p, &volume, &filters, &blocks, look);
+                self.asm.add(p);
+            }
+        }
+        self.drop_blocks(
+            &blocks,
+            crate::numbering::is_trigger_event,
+            "not run by a trigger volume's spatial script (it has no object)",
+        );
+    }
+
+    /// One pass of a trigger volume's blocks: for the mover that stepped
+    /// (`look` false) or for each mover the filters name, looked for
+    /// (`look` true).
+    fn trigger_body(
+        &mut self,
+        p: &mut Proc,
+        volume: &TriggerVolume,
+        filters: &[Option<crate::ir::RefExpr>],
+        blocks: &[Block],
+        look: bool,
+    ) {
+        let end = p.label();
+        let list = self.memberships(&volume.reference);
+        let hidden = p.temp();
+        p.keep(hidden);
+        if self.push_hidden(p, &list) {
+            p.store_local(hidden);
+            p.branch_false(&end, |p| {
+                p.fetch_local(hidden);
+                p.unary("not");
+            });
+        }
+        // Per filter: inside, entered, left (and the flag updated).
+        let mut seen: Vec<(u32, u32, u32)> = Vec::new();
+        for (i, filter) in filters.iter().enumerate() {
+            let flag = volume.first_flag + i as u32;
+            let mover = p.temp();
+            p.keep(mover);
+            let matched = p.temp();
+            p.keep(matched);
+            if look {
+                self.push_looked_for(p, volume, filter);
+                p.store_local(mover);
+                p.fetch_local(mover);
+                p.push_i(0);
+                p.binary("ne");
+            } else {
+                p.host(hw::SOURCE_OBJ);
+                p.store_local(mover);
+                self.push_mover_is(p, filter);
+            }
+            p.store_local(matched);
+            let inside = p.temp();
+            p.keep(inside);
+            let far = p.label();
+            p.branch_false(&far, |p| p.fetch_local(matched));
+            p.fetch_local(mover);
+            p.host(hw::TILE_NUM);
+            p.push_i(volume.hex);
+            p.host(hw::TILE_DISTANCE);
+            p.push_i(volume.radius);
+            p.binary("le");
+            p.store_local(inside);
+            p.place(&far);
+            let entered = p.temp();
+            p.keep(entered);
+            p.fetch_local(inside);
+            self.get_local(p, flag);
+            p.push_i(0);
+            p.binary("eq");
+            p.binary("band");
+            p.store_local(entered);
+            let left = p.temp();
+            p.keep(left);
+            p.fetch_local(matched);
+            p.fetch_local(inside);
+            p.push_i(0);
+            p.binary("eq");
+            p.binary("band");
+            self.get_local(p, flag);
+            p.push_i(0);
+            p.binary("ne");
+            p.binary("band");
+            p.store_local(left);
+            let skip = p.label();
+            p.branch_false(&skip, |p| p.fetch_local(entered));
+            self.set_local(p, flag, 1);
+            p.place(&skip);
+            let skip = p.label();
+            p.branch_false(&skip, |p| p.fetch_local(left));
+            self.set_local(p, flag, 0);
+            p.place(&skip);
+            seen.push((inside, entered, left));
+        }
+        // The blocks, in the script's order.
+        for block in blocks {
+            let (by, which) = match &block.event {
+                Event::OnTrigger { by } => (by, 0),
+                Event::OnTriggerEnter { by } => (by, 1),
+                Event::OnTriggerLeave { by } => (by, 2),
+                _ => continue,
+            };
+            let i = filters.iter().position(|f| f == by).unwrap_or(0);
+            let gate = match which {
+                0 => seen[i].0,
+                1 => seen[i].1,
+                _ => seen[i].2,
+            };
+            let skip = p.label();
+            p.branch_false(&skip, |p| p.fetch_local(gate));
+            self.run_blocks(p, std::slice::from_ref(&block.body));
+            p.place(&skip);
+        }
+        p.place(&end);
+    }
+
+    /// Pushes the object of the mover a filter names, looked for on the
+    /// volume's map, or 0: the player for no filter or `player`; an actor
+    /// placed once by its PID on the hexes its instances stand on this map
+    /// (`tile_contains_pid_obj`), then by its slot; any other reference by
+    /// its slot or value.
+    fn push_looked_for(
+        &mut self,
+        p: &mut Proc,
+        volume: &TriggerVolume,
+        filter: &Option<crate::ir::RefExpr>,
+    ) {
+        use crate::ir::RefExpr;
+        match filter {
+            None | Some(RefExpr::Player) => p.host(hw::DUDE_OBJ),
+            Some(RefExpr::Placed(form)) => {
+                let found = p.temp();
+                if let Some(pid) = self.unique_actor_pid(form) {
+                    let spots: Vec<(u32, u8)> = self
+                        .ctx
+                        .facts
+                        .placement
+                        .of_reference(form)
+                        .filter(|o| o.map == volume.map && o.kind == PlacedKind::Critter)
+                        .map(|o| (o.hex, o.elevation))
+                        .collect();
+                    for (hex, elevation) in spots {
+                        let skip = p.label();
+                        p.branch_false(&skip, |p| {
+                            p.fetch_local(found);
+                            p.push_i(0);
+                            p.binary("eq");
+                        });
+                        p.push_i(hex as i32);
+                        p.push_i(i32::from(elevation));
+                        p.push_i(pid as i32);
+                        p.host(hw::TILE_CONTAINS_PID_OBJ);
+                        p.store_local(found);
+                        p.place(&skip);
+                    }
+                }
+                let skip = p.label();
+                p.branch_false(&skip, |p| {
+                    p.fetch_local(found);
+                    p.push_i(0);
+                    p.binary("eq");
+                });
+                self.slot_object(p, form);
+                p.store_local(found);
+                p.place(&skip);
+                p.fetch_local(found);
+            }
+            Some(r) => self.object(p, r),
+        }
+    }
+
+    /// The PID of an actor reference whose base no other reference of the
+    /// slice places (its presence copies share the PID).
+    fn unique_actor_pid(&self, form: &FormKey) -> Option<u32> {
+        let object = self
+            .ctx
+            .facts
+            .placement
+            .of_reference(form)
+            .find(|o| o.kind == PlacedKind::Critter && o.pid.is_some())?;
+        let base = object.base.as_ref()?;
+        let actor = self.ctx.module.actors.get(base)?;
+        (actor.placements.len() == 1 && actor.placements[0] == *form)
+            .then_some(object.pid)
+            .flatten()
+    }
+
+    /// Pushes whether the mover (`source_obj`) is the filter's reference
+    /// (1 with no filter).
+    fn push_mover_is(&mut self, p: &mut Proc, filter: &Option<crate::ir::RefExpr>) {
+        match filter {
+            None => p.push_i(1),
+            Some(crate::ir::RefExpr::Placed(form)) if self.unique_actor_pid(form).is_some() => {
+                // An actor placed once: whichever of its instances (the
+                // original or a presence copy on another map) moves, by
+                // its PID; its slot names an object on its own map only.
+                let pid = self.unique_actor_pid(form).unwrap_or(0);
+                p.host(hw::SOURCE_OBJ);
+                p.host(hw::OBJ_PID);
+                p.push_i(pid as i32);
+                p.binary("eq");
+            }
+            Some(r) => {
+                self.object(p, r);
+                p.host(hw::SOURCE_OBJ);
+                p.binary("eq");
+            }
+        }
+    }
+
     /// A terminal's program (spec 9.1), with its base's own script: its
     /// `GameMode` blocks run as an object program's do, and its
     /// `OnActivate` blocks run when the terminal is used, before the
@@ -886,6 +1179,7 @@ impl Gen<'_, '_> {
             ProgramKey::Terminal(terminal) => self.terminal_program(&terminal),
             ProgramKey::Dispatcher => self.dispatcher_program(),
             ProgramKey::ItemWatch => self.item_watch_program(),
+            ProgramKey::Trigger(reference) => self.trigger_program(&reference),
         }
         // Every kind: the group appliers its statements asked for
         // (`Enable`/`Disable` of a group parent calls `grp_<n>`).

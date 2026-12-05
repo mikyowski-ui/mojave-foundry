@@ -292,6 +292,7 @@ fn town_with_a_generic_quest() -> Module {
                 label: None,
                 knam: None,
                 knam_sig: None,
+                follow_up: Vec::new(),
             },
         );
     }

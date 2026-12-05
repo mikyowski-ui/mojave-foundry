@@ -1401,6 +1401,7 @@ fn info_from_row(
         label,
         knam: opt(row.knam.as_ref()),
         knam_sig: row.knam_sig.clone(),
+        follow_up: topics(&row.follow_up),
     })
 }
 
@@ -1511,6 +1512,13 @@ fn load_dialogue(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()> {
             let loaded = info_from_row(l, owner, &topic, position, row)?;
             for next in loaded.choices.iter().chain(&loaded.add_topics) {
                 pending.push(next.clone());
+            }
+            // A follow-up INFO's topic is said too (`TCFU`).
+            for info in &loaded.follow_up {
+                if let Some(next) = info_topics.get(info) {
+                    pending.push(next.clone());
+                    topics.insert(next.clone());
+                }
             }
             topics.extend(loaded.choices.iter().cloned());
             topics.extend(loaded.link_from.iter().cloned());

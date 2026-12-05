@@ -278,6 +278,11 @@ impl Builder<'_> {
                 choices: topics(&info.choices),
                 link_from: topics(&info.link_from),
                 add_topics: topics(&info.add_topics),
+                follow_ups: info
+                    .follow_up
+                    .iter()
+                    .map(|i| SimId::of(SimKind::Info, i))
+                    .collect(),
                 begin: block(begin, &self.module),
                 end: block(end, &self.module),
                 check: None,

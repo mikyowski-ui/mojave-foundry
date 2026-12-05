@@ -536,6 +536,13 @@ As the editor presents them, and as this compiler reproduces them:
 - **Option text** is the passing INFO's prompt, else the topic's name.
 - **Greeting**: talking says the first passing INFO of `GREETING`.
 - **Goodbye** on an INFO ends the conversation after it.
+- **Follow-ups** (`TCFU`, New Vegas): an INFO may name INFOs said right
+  after it, in order; the first whose conditions pass for this speaker is
+  said next (its result scripts run, its choices follow). A follow-up's
+  topic is lowered with the INFO that names it, whether or not anything
+  else leads to it. *(Added 2026-12-05: follow-ups were not read, so a
+  line that continues through them, such as a farewell whose last line
+  starts the next quest, ended at its first reply.)*
 - **Say once**: never again after being said. **Say once a day**: not
   again the same game day. **Info refusal**: said, but the player stays in
   the same choice list.
@@ -590,6 +597,13 @@ reply (option callback or Done), which is when the source runs it. With
   variable `k_<slot>`; the callback says that INFO, so the option shown is
   the INFO said even with random groups.
 - `i_<n>()`: say INFO n (mark say-once, the talked-to flag, then 4.3).
+  An INFO with follow-ups offers one option, the converter's "[Continue]"
+  label, whose callback is `fu_<n>`.
+- `fu_<n>()`: INFO n's follow-up: its pending end script runs, then the
+  first follow-up INFO that passes (as `p_<t>` tests it: condition,
+  say-once, say-once-a-day) is said (`i_<m>`, or `ch_<m>` for a
+  challenge); when none passes, INFO n's own options are listed (none
+  after a goodbye: the conversation ends).
 - `o_<slot>()`: option callbacks, one per option slot (at most 30).
 - `c_<n>()`: INFO n's condition as a predicate, shared by the picks.
 
@@ -923,15 +937,54 @@ A quest's `MenuMode` blocks are not run.
 
 ### 5.7 Trigger volumes
 
-A reference with a primitive on a scripted activator (`mir::Reference::
-trigger_volume`) becomes a spatial script record on its map: centre = the
-hex under the primitive's centre, radius = the smallest hex radius that
-covers the primitive's footprint. `spatial_p_proc` fires on every step
-inside (E8), so the program keeps "inside" per mover in `L_FLAGS` for the
-player (the slice's triggers all test the player) and runs
-`OnTriggerEnter` on the first step in; a 10-tick timer checks the
-player's distance and runs `OnTriggerLeave` when the player is outside.
-`OnTrigger` runs on every step. Non-player movers are reported.
+A reference with a primitive on an activator (`mir::Reference::
+trigger_volume`; the placement index's `triggers`, contracts 11.2) whose
+base's script has an `OnTrigger`, `OnTriggerEnter` or `OnTriggerLeave`
+block gets a program of its own (`mz` stems, `numbering::ProgramKey::
+Trigger`, one per volume) attached to its map as a spatial script record:
+centre = the hex under the primitive's centre, radius = the smallest hex
+radius that covers the footprint **plus one** (the step out of the volume
+is still inside the record's radius, so a mover leaving is seen). A
+volume that starts disabled and is in no enable group gets none (it never
+fires). The volume reaches the build as a `PlacedObject` with `trigger`
+set (its radius) and `marker` set (no object stands for it); `hidden` is
+the source's initially disabled flag.
+
+The program (`codegen::programs`, `trigger_program`):
+
+- **When it looks.** The engine runs a spatial record's `spatial_p_proc`
+  for each step a critter takes onto a hex within its radius, the mover
+  being `source_obj` (E8), and every script's `map_enter_p_proc` and
+  `map_update_p_proc`. In those two the program looks for the movers its
+  blocks name: the player; an actor by its slot, or, for an actor whose
+  base the slice places once, by its PID on each hex an instance of it
+  (the original or a presence copy, 7.6) stands on this map
+  (`tile_contains_pid_obj`): a presence copy shown at once on its hex
+  never steps in.
+- **Disabled.** A rule of the volume's groups that hides it (8) stops
+  every pass: a disabled volume does nothing.
+- **Inside.** A mover is inside when `tile_distance` from its hex to the
+  centre is at most the covering radius.
+- **Enter and leave.** For each distinct mover filter of the blocks
+  (`OnTriggerEnter player`, `OnTriggerEnter SomeRef`, no filter) an
+  instance local says whether that mover is inside: seen inside with the
+  flag clear sets it and runs the filter's `OnTriggerEnter` blocks; seen
+  outside with it set clears it and runs its `OnTriggerLeave` blocks.
+- **`OnTrigger`** blocks run each time their mover is seen inside (the
+  source runs them every frame a mover stands inside; here at its steps,
+  at map entry and at each map update).
+- **Filters.** `player` is `dude_obj`; an actor placed once is told by its
+  PID (its slot names an object on its own map only); another reference
+  by its slot or value. A block with no filter runs for any stepping
+  mover, and for the player when looked for. `GetActionRef` and
+  `IsActionRef` read `source_obj`, the mover (0 in the two looking
+  procedures). `Disable` on the volume itself switches its own group.
+- **Known gaps.** No Fallout 2 word reads an object's hidden flag, so a
+  hidden presence copy standing on its hex counts as inside when looked
+  for (sfall's `get_object_data` could; the lowering emits plain words
+  only). A volume's box is approximated by its covering circle. Other
+  blocks of a volume's script (`GameMode`, `OnLoad`) are not run: no
+  object stands for it (counted as dropped).
 
 ### 5.8 References at run time
 
