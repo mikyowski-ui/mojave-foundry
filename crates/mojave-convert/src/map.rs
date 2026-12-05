@@ -454,7 +454,9 @@ pub(crate) fn critter_inputs_into(
                 });
             }
         };
-        if creature && !reference.flags.deleted && !with_creatures {
+        // A logic-only build places every creature with the placeholder
+        // set (`crate::critters::placeholder_index`), as a plain critter.
+        if creature && !reference.flags.deleted && !with_creatures && !inputs.logic_only {
             skip("a creature: creatures are not rendered yet".to_owned());
             continue;
         }
@@ -1132,6 +1134,28 @@ pub(crate) struct DeclutterChoice {
     pub(crate) kept_by_logic: usize,
 }
 
+/// The interactive set of a logic-only build with the declutter pass off:
+/// every activator or furniture (`ACTI`, `TACT`, `FURN`; not a trigger
+/// volume) that a quest target or a script names (`named`), so that a
+/// console a quest sends the player to, or a switch a script reads, is an
+/// object the player can use rather than painted geometry. A rendered build
+/// with the pass off paints them (its baselines are unchanged).
+pub(crate) fn logic_only_usable(
+    references: &[mir::Reference],
+    named: &BTreeSet<mir::FormKey>,
+) -> BTreeSet<String> {
+    references
+        .iter()
+        .filter(|r| {
+            matches!(r.base_kind.as_deref(), Some("ACTI" | "TACT" | "FURN"))
+                && !r.trigger_volume
+                && !r.flags.deleted
+                && named.contains(&r.form)
+        })
+        .map(|r| r.form.to_string())
+        .collect()
+}
+
 /// Sets the scene's declutter profile (`crate::declutter::profile`) and,
 /// with it on, the builder's interactive set: the protected references
 /// (quest and script targets) and every reference of the window whose
@@ -1191,6 +1215,12 @@ pub(crate) fn apply_declutter(
             dials.narrow_width_hexes,
         )
         .map_err(refuse)?;
+        if inputs.logic_only {
+            let named = crate::backdrop_stage::activation_named(mir);
+            let interactive = logic_only_usable(&scene.references, &named);
+            choice.interactive = interactive.len();
+            scene.build_options.interactive = interactive;
+        }
         return Ok(choice);
     }
     let records = mir.records().map_err(stage)?;
@@ -3827,6 +3857,47 @@ mod tests {
         }
         .expect("a list");
         list.remaining().saturating_sub(BUILDER_RESERVE)
+    }
+
+    fn placed(id: u32, kind: &str, trigger: bool) -> mir::Reference {
+        serde_json::from_value(serde_json::json!({
+            "form": format!("falloutnv.esm:{id:06x}"),
+            "kind": "object",
+            "group": "temporary",
+            "base": "falloutnv.esm:000100",
+            "base_kind": kind,
+            "transform": {"position": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": 1.0},
+            "flags": {"persistent": false, "initially_disabled": false, "deleted": false},
+            "trigger_volume": trigger
+        }))
+        .expect("a reference")
+    }
+
+    #[test]
+    fn a_logic_only_build_keeps_named_activators_usable() {
+        let console = placed(0x10, "ACTI", false);
+        let chair = placed(0x11, "FURN", false);
+        let volume = placed(0x12, "ACTI", true);
+        let wall = placed(0x13, "STAT", false);
+        let unnamed = placed(0x14, "ACTI", false);
+        let switch = placed(0x15, "TACT", false);
+        let named: BTreeSet<mir::FormKey> = [&console, &chair, &volume, &wall, &switch]
+            .iter()
+            .map(|r| r.form.clone())
+            .collect();
+        let refs = [console, chair, volume, wall, unnamed, switch];
+        let usable = logic_only_usable(&refs, &named);
+        let want: BTreeSet<String> = [
+            "falloutnv.esm:000010",
+            "falloutnv.esm:000011",
+            "falloutnv.esm:000015",
+        ]
+        .map(str::to_owned)
+        .into();
+        assert_eq!(
+            usable, want,
+            "a trigger volume, a static or an unnamed activator stays out"
+        );
     }
 
     #[test]

@@ -548,3 +548,77 @@ fn a_message_that_cannot_open_waits_for_the_dispatcher() {
     assert_eq!(w.globals[button], 2);
     w.locals = locals;
 }
+
+/// The terminal's base given a script: `OnActivate` shows the bomb's
+/// message box (calling `Activate` when `open` is set), `GameMode` reads
+/// the button into result global 2.
+fn scripted_terminal(open: bool) -> (Module, LowerOutput) {
+    let mut m = module();
+    let script = SimId::of(SimKind::Script, &key(0x320));
+    let mut on_activate = vec![Stmt::Call(call(
+        "ShowMessage",
+        None,
+        vec![Expr::Form(key(MESSAGE))],
+    ))];
+    if open {
+        on_activate.push(Stmt::Call(call("Activate", None, Vec::new())));
+    }
+    m.scripts.insert(
+        script.clone(),
+        Script {
+            id: script.clone(),
+            editor_id: "RDReactorScript".into(),
+            kind: ScriptKind::Object,
+            vars: Vec::new(),
+            blocks: vec![
+                Block {
+                    event: IrEvent::OnActivate,
+                    body: on_activate,
+                },
+                Block {
+                    event: IrEvent::GameMode,
+                    body: vec![Stmt::Set(
+                        VarRef::Global(result_global(2)),
+                        Expr::Call(Box::new(call("GetButtonPressed", None, Vec::new()))),
+                    )],
+                },
+            ],
+            diagnostics: Vec::new(),
+        },
+    );
+    let mut facts = facts();
+    facts.base_scripts.insert(key(TERM), script);
+    let out = transpile::lower_layer(&m, &facts, &BaseFiles::default(), &SimConfig::default())
+        .expect("lowers");
+    (m, out)
+}
+
+#[test]
+fn a_terminal_runs_its_base_script_and_opens_only_when_it_activates() {
+    for open in [false, true] {
+        let (m, out) = scripted_terminal(open);
+        let term = program(&out, "terminal");
+        assert_program_ok(
+            &term.stem,
+            &out.lowered.files[&format!("scripts/{}.int", term.stem)],
+        );
+        let top = format!("r{}-1", term.row);
+        let mut w = world(&m, term.local_vars as usize);
+        w.self_obj = 101;
+        let mut terminal = instance(&out, "terminal", &mut w);
+        // The message box: "Disarm it" (button 1); then the terminal, left
+        // with Esc, when the script activates it.
+        w.reader_results = [2, 0].into();
+        terminal.call(&mut w, "use_p_proc");
+        let opened: Vec<&str> = w.readers_opened.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(opened.len(), 1 + usize::from(open), "{opened:?}");
+        assert_ne!(opened[0], top, "the script's message box opens first");
+        assert_eq!(opened.get(1).copied() == Some(top.as_str()), open);
+        // The script's game mode reads the button once.
+        w.fixed = 1;
+        terminal.call(&mut w, "timed_event_p_proc");
+        assert_eq!(w.globals[index(&m, &result_global(2))], 1);
+        terminal.call(&mut w, "timed_event_p_proc");
+        assert_eq!(w.globals[index(&m, &result_global(2))], -1, "read once");
+    }
+}

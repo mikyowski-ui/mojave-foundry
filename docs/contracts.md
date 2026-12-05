@@ -4172,6 +4172,13 @@ links, open hexes, routes). Then:
   nothing (`logic_only::StubRenderer`: one 8 by 14 grey box standing on
   the anchor). The slicer's own classification, skips and anchor rule give
   every object its hex; the art is one placeholder entry per list.
+  With the declutter pass off (the New Vegas default, so the builder's
+  interactive set would be empty), a logic-only build hands the builder
+  as interactive every activator or furniture reference (`ACTI`, `TACT`,
+  `FURN`, not a trigger volume) that a quest target or a script names
+  (`map::logic_only_usable` over `backdrop_stage::activation_named`, in
+  `map::apply_declutter`): a console a quest sends the player to stays an
+  object to use. A rendered build with the pass off is unchanged.
 - **Skipped:** the estimate (each run gets the whole budget), the
   lower-level context, the ground and terrain (every square is the blank
   tile), the backdrop composition (no backdrop rows), previews, the items
@@ -4183,7 +4190,11 @@ links, open hexes, routes). Then:
   stage would draw at its level and `only` selection, `critters::
   placeholder_index`) pointing at one placeholder set (a grey figure; stand,
   a two-hex walk, every unarmed animation filled from the stand), under
-  `<out>/critters-logic/`.
+  `<out>/critters-logic/`. A creature selected by `only` gets the set
+  whatever its art and the level (`placeholder_index`), and the map stage
+  places it as a plain critter (no fighter figures) on every map, not only
+  on painted ones (`map::critter_inputs_into`): a talking robot or a
+  terminal screen that speaks has its dialogue program.
 - **Object ids.** `map_builder::LayerOptions::object_id_base =
   Some(logic_only::OBJECT_ID_BASE)` (2^20, map `m` from `m * 2^16` higher;
   default `None`: ids from 1 as before). The engine numbers the player and
@@ -4269,6 +4280,7 @@ keys, wrong types and values out of range are errors naming the step.
 | `give_item` | `item` (form key) | debug item into the inventory (`count`) |
 | `set_global` | `global` (name or index), `value` | debug global |
 | `set_quest_stage` | `quest`, `stage` | debug: the quest's stage global, and its done bits of every stage up to it (no stage script runs) |
+| `set_area_known` | `area` (AREA) | a probe press of its own that marks the area known (`mark_area_known(0, area, 1)`, as a `ShowMap` of its marker does), then reads its state back: the step passes when it reads known (act-boundary state) |
 | `assert_quest_stage` | `quest`, `stage`, `compare` (eq, ne, ge, gt, le, lt; default eq), `done` | the stage global (the highest stage set), and the stage's done bit |
 | `assert_gvar` | `global`, `value`, `compare`, `mask` | a global |
 | `assert_map` | `map` | the player's map |
@@ -4343,7 +4355,22 @@ on, label, map stem, elevation, hex and whether it has a town map marker;
 `data/readers/*.toml`: kind, entries with label and whether conditional);
 `first_load_ids` (per map, the engine's ids of its objects when it is the
 first map loaded after the new game: `story::index::engine_ids`); `notes`.
-The walkable hexes of `map-sim.json` are read but not written.
+The walkable hexes of `map-sim.json` are read but not written, and so
+are the **occupied hexes**: per map and elevation, the hex of every object
+of the written map (read back with the engine's parser) that is not flat,
+not marked non-blocking and not an exit grid. A teleport beside an object
+(`teleport near`, the setup of `use`/`talk`) takes a walkable neighbour
+that is no exit grid and no placed or occupied hex first, then a walkable
+one that is no exit grid, then a free neighbour, then a walkable hex within
+4 steps that is no exit grid and not occupied; never an exit grid (the
+engine takes the player off the map at once). `exit` starts two or three
+steps from the grid on a free hex (walkable, no grid, not occupied), at
+two steps with a free hex between it and the grid first; with `via`, the
+grids nearest that door first; when the player's elevation has no grid
+that leads there, a grid of the map's other elevations (the detail names
+it). An `assert_map` makes the asserted map the plan's current map, so
+that the steps after a transition the plan does not make (a script's
+`MoveTo`, an elevator's menu) act on it.
 
 **Object ids in a rendered build.** The engine inserts a loaded map's
 objects in elevation and file order, each followed by its inventory, and
@@ -4381,7 +4408,8 @@ A replay keeps its saves in memory (no saved game reaches the disk), and
 the engine dumps no state but a digest. So a generated manifest-scripting
 layer (`story-probe`, SPEC-024a) puts `emit::probe`'s program on
 `HOOK_KEYPRESS`: on each F8 press (scan 66, no game action) it counts the
-press, raises the skills that press sets, and writes to the mod log, which
+press, raises the skills that press sets, marks known the world map areas
+that press marks (`set_area_known`), and writes to the mod log, which
 the engine prints on stderr (target `vault_debug`, prefixed
 `story-probe: `): `probe <n> begin`, `set <n> <skill> <before> <after>`,
 `map <n> <map> <elevation> <hex>` (`cur_map_index`, the player's

@@ -1,7 +1,8 @@
 //! The state probe of a scripted test run (`mojave-convert test-story`): a
 //! manifest-scripting program (SPEC-024a) on the key-press hook that, on
 //! each press of [`PROBE_KEY`], first applies that press's group of skill
-//! settings (each skill below its value raised to it), then writes what a
+//! settings (each skill below its value raised to it) and marks that
+//! press's world map areas known, then writes what a
 //! test asserts on to the mod log, one line
 //! per value:
 //!
@@ -22,7 +23,8 @@
 //! its debug log (`RUST_LOG=vault_debug=debug`), prefixed with the layer's
 //! id. The program reads only the player, the campaign globals, the world
 //! map's areas and the placed objects it is asked about, and changes
-//! nothing but the skills it is told to set; it hands the key on unchanged.
+//! nothing but the skills it is told to set and the areas it is told to
+//! mark known; it hands the key on unchanged.
 //!
 //! An area's known state is `metarule(17, area)` (what `mark_area_known`
 //! sets: known at all), the current map's area `metarule3(111, ...)`. An
@@ -100,6 +102,10 @@ pub struct ProbeSpec {
     /// Per press (the first press is index 0), the map object ids that
     /// press looks up; presses past the list look up nothing.
     pub objects: Vec<Vec<u32>>,
+    /// Per press (the first press is index 0), the world map areas that
+    /// press marks known before it reads (`mark_area_known(0, area, 1)`,
+    /// as a `ShowMap` does); presses past the list mark nothing.
+    pub marks: Vec<Vec<u32>>,
 }
 
 impl ProbeSpec {
@@ -117,7 +123,8 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
         + spec.skills.len()
         + spec.areas.len()
         + spec.sets.iter().map(Vec::len).sum::<usize>()
-        + spec.objects.iter().map(Vec::len).sum::<usize>();
+        + spec.objects.iter().map(Vec::len).sum::<usize>()
+        + spec.marks.iter().map(Vec::len).sum::<usize>();
     if values > MAX_VALUES {
         return Err(AsmError {
             line: 0,
@@ -248,6 +255,25 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
             let _ = writeln!(s, "{kept}:");
             sep_int(&mut s, &skill_of(set.skill));
             let _ = writeln!(s, "    mod_log");
+        }
+        let _ = writeln!(s, "{skip}:");
+    }
+    // The areas this press marks known.
+    for (k, group) in spec.marks.iter().enumerate() {
+        if group.is_empty() {
+            continue;
+        }
+        let skip = format!("skip_mark_{k}");
+        let _ = writeln!(s, "    push.a {skip}");
+        push_n(&mut s);
+        let _ = writeln!(s, "    push.i {}", k + 1);
+        let _ = writeln!(s, "    eq");
+        let _ = writeln!(s, "    bz");
+        for area in group {
+            let _ = writeln!(s, "    push.i 0");
+            let _ = writeln!(s, "    push.i {area}");
+            let _ = writeln!(s, "    push.i 1");
+            let _ = writeln!(s, "    mark_area_known");
         }
         let _ = writeln!(s, "{skip}:");
     }
@@ -661,6 +687,28 @@ mod tests {
             assemble(&source, &Words::FALLOUT2.with_mods(true)).is_err(),
             "the sfall words are outside the plain set"
         );
+    }
+
+    #[test]
+    fn a_press_marks_its_areas_known_before_it_reads() {
+        let spec = ProbeSpec {
+            areas: vec![51],
+            marks: vec![Vec::new(), vec![51, 55]],
+            ..ProbeSpec::default()
+        };
+        assert!(!spec.needs_sfall(), "mark_area_known is a Fallout 2 word");
+        let source = probe_source(&spec).unwrap();
+        let mark = source.find("mark_area_known").expect("a mark");
+        assert!(
+            mark < source.find("push.s l_map").unwrap(),
+            "marked before the reads"
+        );
+        assert_eq!(source.matches("mark_area_known").count(), 2);
+        assert!(
+            source.contains("push.i 2\n    eq"),
+            "only on the second press"
+        );
+        assert!(probe_program(&spec).is_ok());
     }
 
     #[test]

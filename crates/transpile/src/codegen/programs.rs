@@ -720,15 +720,66 @@ impl Gen<'_, '_> {
         );
     }
 
-    /// A terminal's program (spec 9.1).
+    /// A terminal's program (spec 9.1), with its base's own script: its
+    /// `GameMode` blocks run as an object program's do, and its
+    /// `OnActivate` blocks run when the terminal is used, before the
+    /// terminal opens; the terminal opens only when they call `Activate`
+    /// (the source's rule for a scripted activation: a script that shows a
+    /// message box instead of the menu decides). A terminal with no
+    /// `OnActivate` block opens as before.
     pub fn terminal_program(&mut self, terminal: &SimId) {
         self.scope.has_self = true;
         self.scope.owner = terminal.form.to_string();
         self.local_count = locals::UNLOCKED + 1;
+        let script = self
+            .ctx
+            .facts
+            .base_scripts
+            .get(&terminal.form)
+            .filter(|s| self.ctx.module.scripts.contains_key(s))
+            .cloned();
+        if let Some(script) = &script {
+            self.local_count = self.declare_script_locals(script, locals::UNLOCKED + 1);
+        }
+        let blocks = self.script_blocks(script.as_ref());
         let mut p = Proc::new("start");
         self.init_guard(&mut p, |_, _| {});
         self.asm.add(p);
-        self.terminal_readers(terminal);
+        let game_mode = Self::blocks_of(&blocks, |e| *e == Event::GameMode);
+        if !game_mode.is_empty() {
+            let mut p = Proc::new("map_enter_p_proc");
+            p.host(hw::SELF_OBJ);
+            p.push_i(10);
+            p.push_i(1);
+            p.host(hw::ADD_TIMER_EVENT);
+            self.asm.add(p);
+            let mut p = Proc::new("timed_event_p_proc");
+            self.scope.temps.clear();
+            let skip = p.label();
+            p.branch_false(&skip, |p| {
+                p.host(hw::FIXED_PARAM);
+                p.push_i(1);
+                p.binary("eq");
+            });
+            self.scope.seconds = None;
+            self.scope.seconds_const = 1.0;
+            self.run_blocks(&mut p, &game_mode);
+            p.host(hw::SELF_OBJ);
+            p.push_i(10);
+            p.push_i(1);
+            p.host(hw::ADD_TIMER_EVENT);
+            p.place(&skip);
+            self.asm.add(p);
+        }
+        let activate = Self::blocks_of(&blocks, |e| *e == Event::OnActivate);
+        self.terminal_readers(terminal, &activate);
+        if script.is_some() {
+            self.drop_blocks(
+                &blocks,
+                |e| matches!(e, Event::GameMode | Event::OnActivate),
+                "not run by a terminal program in Pass 2",
+            );
+        }
     }
 
     /// A note item's program (spec 9.2).

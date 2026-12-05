@@ -324,6 +324,40 @@ fn every_block_type() {
 }
 
 #[test]
+fn a_message_box_menu_block_runs_with_game_mode() {
+    // A console's buttons: the source reads them in `MenuMode 1001` (the
+    // message box menu), or in a bare `MenuMode`; the lowered box is a
+    // reader whose button is read after it closes, in game mode.
+    let compiled = record(
+        "scn TSConsoleScript\nshort Button\n\
+         begin MenuMode 1001\nset Button to GetButtonPressed\nend\n\
+         begin MenuMode\nif GetButtonPressed == 1\nset Button to 2\nendif\nend\n\
+         begin MenuMode 1002\nset Button to GetButtonPressed\nend\n\
+         begin MenuMode\nset Button to 3\nend\n",
+    );
+    let script = &compiled.script;
+    assert_eq!(
+        script
+            .blocks
+            .iter()
+            .map(|b| b.event.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            Event::GameMode,
+            Event::GameMode,
+            Event::MenuMode,
+            Event::MenuMode
+        ]
+    );
+    let unsupported = script
+        .diagnostics
+        .iter()
+        .filter(|d| d.category == Category::UnsupportedBlock)
+        .count();
+    assert_eq!(unsupported, 2, "another menu's block stays unsupported");
+}
+
+#[test]
 fn case_does_not_matter() {
     let compiled = record(include_str!("fixtures/obscript/case.txt"));
     let script = &compiled.script;

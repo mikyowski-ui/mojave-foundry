@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use vault_formats::map::{MapFile, ObjectDetail, ObjectState};
+use vault_formats::pro::BasicFlags;
 use vault_formats::{
     ByteSource, Dat2Archive, Dat2Provider, GameProfile, HexGrid, LayeredVfs, LocalPrototypeCatalog,
     MemoryDir, ModLayer,
@@ -261,6 +262,11 @@ pub struct StoryIndex {
     /// Per map stem and elevation, the walkable hexes (not written).
     #[serde(skip)]
     pub walkable: BTreeMap<(String, u8), BTreeSet<i32>>,
+    /// Per map stem and elevation, the hexes a blocking object of the
+    /// written map stands on (not flat, not marked non-blocking, not an
+    /// exit grid; not written): a teleport beside an object avoids them.
+    #[serde(skip)]
+    pub occupied: BTreeMap<(String, u8), BTreeSet<i32>>,
     /// Per map, its object ids as the engine numbers them when the map is
     /// the first one loaded after the new game (map id to engine id; only
     /// those that differ): [`engine_ids`].
@@ -727,9 +733,10 @@ impl StoryIndex {
         }
         // Exit grids, read back from the written maps.
         match read_maps(&layer, f2, &out.maps) {
-            Ok((exits, ids)) => {
+            Ok((exits, ids, occupied)) => {
                 out.exits = exits;
                 out.first_load_ids = ids;
+                out.occupied = occupied;
             }
             Err(e) => out
                 .notes
@@ -921,38 +928,44 @@ impl StoryIndex {
     }
 
     /// Where a teleport puts the player to act on the object at `hex`: a
-    /// walkable neighbour that is no exit grid (standing on one leaves the
-    /// map, as beside a teleport door); else a neighbour no placed object and no exit
-    /// grid stands on (an object in a closed or blocked spot is reached
-    /// from beside it, as a click from there would); else [`near_hex`].
+    /// walkable neighbour no exit grid stands on (one no placed object
+    /// stands on first); else a neighbour no placed
+    /// object and no exit grid stands on (an object in a closed or blocked
+    /// spot is reached from beside it, as a click from there would); else
+    /// [`near_hex`]. Never an exit grid: the engine takes the player off the
+    /// map the moment it stands on one (a door's own grids lie beside it).
     ///
     /// [`near_hex`]: StoryIndex::near_hex
     pub fn beside_hex(&self, map: &str, elevation: u8, hex: i32) -> Option<i32> {
         let open = self.walkable.get(&(map.to_owned(), elevation));
-        let grids = self.grid_hexes(map, elevation);
+        let grids = self.exit_hexes(map, elevation);
         let neighbours: Vec<i32> = (0..6u8)
             .filter_map(|o| HexGrid::neighbor(hex, o).ok().flatten())
             .collect();
-        if let Some(h) = neighbours
-            .iter()
-            .copied()
-            .filter(|h| open.is_some_and(|o| o.contains(h)) && !grids.contains(h))
-            .min()
-        {
-            return Some(h);
-        }
-        let taken: BTreeSet<i32> = self
+        let placed: BTreeSet<i32> = self
             .references
             .iter()
             .filter(|r| r.map.eq_ignore_ascii_case(map) && r.elevation == elevation)
             .map(|r| r.hex)
             .chain(
-                self.exits
-                    .iter()
-                    .filter(|x| x.map.eq_ignore_ascii_case(map) && x.elevation == elevation)
-                    .map(|x| x.hex),
+                self.occupied
+                    .get(&(map.to_owned(), elevation))
+                    .into_iter()
+                    .flatten()
+                    .copied(),
             )
             .collect();
+        let walkable = |h: &i32| open.is_some_and(|o| o.contains(h)) && !grids.contains(h);
+        // A walkable neighbour no object stands on first (an object there
+        // may block it), then any walkable one.
+        if let Some(h) = (neighbours.iter().copied())
+            .filter(|h| walkable(h) && !placed.contains(h))
+            .min()
+            .or_else(|| neighbours.iter().copied().filter(walkable).min())
+        {
+            return Some(h);
+        }
+        let taken: BTreeSet<i32> = placed.into_iter().chain(grids).collect();
         neighbours
             .iter()
             .copied()
@@ -961,24 +974,16 @@ impl StoryIndex {
             .or_else(|| self.near_hex(map, elevation, hex))
     }
 
-    /// The exit grid hexes of `map` on `elevation`: a player standing on
-    /// one leaves the map.
-    fn grid_hexes(&self, map: &str, elevation: u8) -> BTreeSet<i32> {
-        self.exits
-            .iter()
-            .filter(|x| x.map.eq_ignore_ascii_case(map) && x.elevation == elevation)
-            .map(|x| x.hex)
-            .collect()
-    }
-
     /// A walkable hex of `map` on `elevation` near `hex` (1 to 4 steps,
-    /// nearest first, then lowest), not `hex` itself and no exit grid.
+    /// nearest first, then lowest), not `hex` itself, no exit grid and no
+    /// hex a blocking object stands on.
     pub fn near_hex(&self, map: &str, elevation: u8, hex: i32) -> Option<i32> {
         let open = self.walkable.get(&(map.to_owned(), elevation))?;
-        let grids = self.grid_hexes(map, elevation);
+        let grids = self.exit_hexes(map, elevation);
+        let occupied = self.occupied.get(&(map.to_owned(), elevation));
         let mut best: Option<(i32, i32)> = None;
         for &h in open {
-            if h == hex || grids.contains(&h) {
+            if h == hex || grids.contains(&h) || occupied.is_some_and(|o| o.contains(&h)) {
                 continue;
             }
             let Ok(d) = HexGrid::lattice_distance(h, hex) else {
@@ -989,6 +994,16 @@ impl StoryIndex {
             }
         }
         best.map(|(_, h)| h)
+    }
+
+    /// The exit grid hexes of `map` on `elevation`: a player standing on
+    /// one leaves the map.
+    pub(crate) fn exit_hexes(&self, map: &str, elevation: u8) -> BTreeSet<i32> {
+        self.exits
+            .iter()
+            .filter(|x| x.map.eq_ignore_ascii_case(map) && x.elevation == elevation)
+            .map(|x| x.hex)
+            .collect()
     }
 
     /// The id the engine gives the object written with `id` on `map`, in
@@ -1210,14 +1225,16 @@ fn tree_ids(o: &vault_formats::map::MapObject, out: &mut Vec<u32>) {
     }
 }
 
-/// Every exit grid of the layer's maps, and per map its engine ids when it
-/// is the first map loaded.
+/// Every exit grid of the layer's maps, per map its engine ids when it is
+/// the first map loaded, and per map and elevation the hexes blocking
+/// objects stand on.
 type FirstLoadIds = BTreeMap<String, BTreeMap<u32, u32>>;
+type Occupied = BTreeMap<(String, u8), BTreeSet<i32>>;
 fn read_maps(
     layer: &Path,
     f2: &Path,
     maps: &[IndexMap],
-) -> Result<(Vec<IndexExit>, FirstLoadIds), String> {
+) -> Result<(Vec<IndexExit>, FirstLoadIds, Occupied), String> {
     let open = |p: &Path| Dat2Archive::open(p).map_err(|e| format!("{}: {e}", p.display()));
     let mut masters = vec![Arc::new(open(&f2.join("master.dat"))?)];
     let patch = f2.join("patch000.dat");
@@ -1236,6 +1253,7 @@ fn read_maps(
     };
     let mut out = Vec::new();
     let mut ids = BTreeMap::new();
+    let mut occupied: Occupied = BTreeMap::new();
     for m in maps {
         let path = layer.join(&m.file);
         let Ok(bytes) = std::fs::read(&path) else {
@@ -1278,6 +1296,15 @@ fn read_maps(
                     ..
                 } = &o.state
                 else {
+                    let open = BasicFlags(BasicFlags::FLAT.0 | BasicFlags::NONBLOCKING.0);
+                    if let Some(at) = o.hex
+                        && o.flags.0 & open.0 == 0
+                    {
+                        occupied
+                            .entry((m.stem.clone(), elevation as u8))
+                            .or_default()
+                            .insert(at);
+                    }
                     continue;
                 };
                 let Some(at) = o.hex else { continue };
@@ -1294,7 +1321,7 @@ fn read_maps(
         }
     }
     out.sort_by(|a, b| (&a.map, a.elevation, a.hex).cmp(&(&b.map, b.elevation, b.hex)));
-    Ok((out, ids))
+    Ok((out, ids, occupied))
 }
 
 #[cfg(test)]

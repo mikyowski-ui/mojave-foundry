@@ -217,6 +217,11 @@ pub enum Action {
         quest: String,
         stage: i32,
     },
+    /// The probe marks a world map area known (`mark_area_known`, as a
+    /// `ShowMap` of its marker does): act-boundary state.
+    SetAreaKnown {
+        area: AreaRef,
+    },
     /// Assertions (each a checkpoint, with the assertions next to it).
     AssertQuestStage {
         quest: String,
@@ -277,6 +282,7 @@ impl Action {
             Self::GiveItem { .. } => "give_item",
             Self::SetGlobal { .. } => "set_global",
             Self::SetQuestStage { .. } => "set_quest_stage",
+            Self::SetAreaKnown { .. } => "set_area_known",
             Self::AssertQuestStage { .. } => "assert_quest_stage",
             Self::AssertGvar { .. } => "assert_gvar",
             Self::AssertMap { .. } => "assert_map",
@@ -313,6 +319,7 @@ pub const KINDS: &[&str] = &[
     "give_item",
     "set_global",
     "set_quest_stage",
+    "set_area_known",
     "assert_quest_stage",
     "assert_gvar",
     "assert_map",
@@ -706,6 +713,7 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
             global: f.global()?,
             value: f.need_int("value", i64::from(i32::MIN), i64::from(i32::MAX))? as i32,
         },
+        "set_area_known" => Action::SetAreaKnown { area: f.area()? },
         "set_quest_stage" => Action::SetQuestStage {
             quest: f.need_string("quest")?,
             stage: f.need_int("stage", 0, 32_767)? as i32,

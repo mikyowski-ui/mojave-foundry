@@ -199,3 +199,24 @@ fn objective_and_quest_completion_reads_run() {
     let objective = built.global(&SimId::objective(&key(f::QUEST), 10));
     assert_eq!(world.globals[objective], 2);
 }
+
+#[test]
+fn showing_an_objective_starts_its_quest() {
+    let built = build(
+        "SetObjectiveDisplayed RtQuest 10 1\n\
+         set RtResult to GetQuestRunning RtQuest\n",
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    let flags = built.global(&SimId::quest_state(
+        &key(f::QUEST),
+        transpile::ir::quest_sub::FLAGS,
+    ));
+    world.globals[flags] = 0;
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[flags] & 1, 1, "running");
+    assert_eq!(
+        world.globals[built.result(1)],
+        1,
+        "GetQuestRunning reads it"
+    );
+}

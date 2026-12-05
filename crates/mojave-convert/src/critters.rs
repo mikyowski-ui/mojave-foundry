@@ -3298,7 +3298,10 @@ pub fn placeholder_meta(animations: Vec<String>, bytes: u64) -> CritterSetMeta {
 /// The actor index of a logic-only build (`crate::logic_only`): each actor
 /// the rendered stage would draw under `options` (renderable at its level
 /// and selected by `only`) gets the set `key`; the others keep the reason
-/// the rendered stage gives.
+/// the rendered stage gives. A creature selected by `only` gets the set
+/// whatever its art and the level: nothing is drawn, and a creature's
+/// logic (a talking robot, a terminal screen that speaks, a script that
+/// moves or enables it) needs it placed.
 pub fn placeholder_index(
     docs: &[ActorDoc],
     options: &CritterOptions,
@@ -3315,7 +3318,12 @@ pub fn placeholder_index(
     };
     docs.iter()
         .map(|doc| {
-            let verdict = Shared::renderable(doc, options.level).and_then(|()| {
+            let drawable = if doc.kind == ActorKind::Npc {
+                Shared::renderable(doc, options.level)
+            } else {
+                Ok(())
+            };
+            let verdict = drawable.and_then(|()| {
                 if selected(doc) {
                     Ok(())
                 } else {

@@ -7,7 +7,8 @@
 //!   groups (one `random(1, n)` over the passing members), say-once and
 //!   say-once-a-day. No side effect but the draw.
 //! - `i_<n>`: say INFO n: flags, the talked-to local, its begin block, its
-//!   end block pending (or at once with run-immediately), the reply, then
+//!   end block pending (or at once with run-immediately, or when it only
+//!   assigns variables: [`plain_assignments`]), the reply, then
 //!   its options: Done for goodbye, the same list for a refusal, its
 //!   choices, or the hub. `cn_<n>_<r>`: the continuation parts of a reply
 //!   longer than one message.
@@ -32,6 +33,24 @@ use super::words::{self as hw};
 use crate::ir::{CmpOp, Cond, FailureRoute, Pick, Remember, SimId, SkillCheck, Stat};
 use crate::lowered::Outcome;
 use crate::numbering::derived;
+
+/// Whether an INFO's end block only assigns variables (no call, no
+/// `return`, in any arm): such a block runs when the line is said, before
+/// its options are listed, as the source runs an end script when the line
+/// ends, before the topic list (a choice can be gated on what it sets: a
+/// briefing's step counter). A block with calls stays pending until an
+/// option is picked or the dialogue ends.
+pub(crate) fn plain_assignments(body: &[crate::ir::Stmt]) -> bool {
+    use crate::ir::Stmt;
+    fn plain(stmts: &[Stmt]) -> bool {
+        stmts.iter().all(|s| match s {
+            Stmt::Set(..) => true,
+            Stmt::If { arms, otherwise } => arms.iter().all(|(_, b)| plain(b)) && plain(otherwise),
+            Stmt::Call(_) | Stmt::Return => false,
+        })
+    }
+    plain(body) && crate::ir::visit::calls_in_stmts(body).is_empty()
+}
 
 /// The most bytes one reply message holds (SPEC-006 section 3.10).
 pub const REPLY_BYTES: usize = 899;
@@ -785,7 +804,7 @@ impl Gen<'_, '_> {
             self.scope.section = Some(Section::Dialogue);
         }
         if let Some(end) = self.end_block(plan, n) {
-            if info.flags.run_immediately {
+            if info.flags.run_immediately || plain_assignments(&end) {
                 self.scope.section = Some(Section::Scripts);
                 self.block(&mut p, &end);
                 self.scope.section = Some(Section::Dialogue);
@@ -1195,5 +1214,54 @@ impl Gen<'_, '_> {
         p.host(hw::GSAY_END);
         p.call_stmt("run_end");
         p.host(hw::END_DIALOGUE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_assignments;
+    use crate::ir::{BinOp, Call, CmpOp, Expr, Func, SimId, SimKind, Stmt, VarRef};
+
+    fn var() -> VarRef {
+        VarRef::Global(SimId::of(
+            SimKind::Global,
+            &crate::ir::FormKey::new("t.esm", 1),
+        ))
+    }
+
+    #[test]
+    fn only_an_end_block_of_assignments_runs_before_the_options() {
+        let set = Stmt::Set(var(), Expr::Int(1));
+        let call = Call {
+            func: Func::Unsupported {
+                name: "SetStage".into(),
+            },
+            on: None,
+            args: Vec::new(),
+        };
+        let guarded = Stmt::If {
+            arms: vec![(
+                Expr::Binary(
+                    BinOp::Cmp(CmpOp::Eq),
+                    Box::new(Expr::Var(var())),
+                    Box::new(Expr::Int(0)),
+                ),
+                vec![set.clone()],
+            )],
+            otherwise: vec![set.clone()],
+        };
+        assert!(plain_assignments(std::slice::from_ref(&set)));
+        assert!(plain_assignments(&[guarded.clone(), set.clone()]));
+        assert!(!plain_assignments(&[set.clone(), Stmt::Call(call.clone())]));
+        assert!(!plain_assignments(&[Stmt::Set(
+            var(),
+            Expr::Call(Box::new(call.clone()))
+        )]));
+        let nested = Stmt::If {
+            arms: vec![(Expr::Int(1), vec![Stmt::Call(call)])],
+            otherwise: Vec::new(),
+        };
+        assert!(!plain_assignments(&[nested]));
+        assert!(!plain_assignments(&[set, Stmt::Return]));
     }
 }

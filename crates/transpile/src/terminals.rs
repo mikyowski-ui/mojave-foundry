@@ -426,6 +426,26 @@ fn holodisks(pass: &mut Pass<'_>) {
     }
 }
 
+/// A message box button's conditions as the lowering reads them: a term
+/// run on the subject (run-on 0) runs on the player, who is shown the
+/// box and presses its buttons (the data gates a button on what the player
+/// carries with subject terms: an override chip, a key), never on the
+/// object whose script shows it.
+pub fn button_conditions(
+    conditions: &[crate::source::SourceCondition],
+) -> Vec<crate::source::SourceCondition> {
+    conditions
+        .iter()
+        .cloned()
+        .map(|mut c| {
+            if c.run_on == 0 {
+                c.run_on = 1;
+            }
+            c
+        })
+        .collect()
+}
+
 fn messages(pass: &mut Pass<'_>) {
     let wanted: Vec<FormKey> = pass.messages.iter().cloned().collect();
     for form in wanted {
@@ -461,7 +481,8 @@ fn messages(pass: &mut Pass<'_>) {
         let mut buttons = Vec::new();
         for (label, conditions) in &message.buttons {
             let mut uses = CondUses::default();
-            let condition = cond::lower(conditions, &id, pass.names, &mut uses);
+            let conditions = button_conditions(conditions);
+            let condition = cond::lower(&conditions, &id, pass.names, &mut uses);
             pass.module.diagnostics.extend(uses.diags);
             buttons.push((
                 pass.texts.intern(&id, TextRole::MessageBox, label),
@@ -545,5 +566,20 @@ mod tests {
         assert_eq!(lockpick_skill(100), Some(100));
         assert_eq!(lockpick_skill(200), Some(100));
         assert_eq!(lockpick_skill(255), None);
+    }
+
+    #[test]
+    fn a_button_term_on_the_subject_runs_on_the_player() {
+        use crate::source::SourceCondition;
+        let player_ref = Some(crate::ir::FormKey::new("t.esm", 0x14));
+        let terms = [
+            SourceCondition::literal(47, ">=", 1.0),
+            SourceCondition::literal(47, ">=", 1.0).on(2, player_ref.clone()),
+            SourceCondition::literal(74, "==", 0.0).on(1, None),
+        ];
+        let read = button_conditions(&terms);
+        assert_eq!(read[0].run_on, 1, "the subject is the player");
+        assert_eq!((read[1].run_on, &read[1].reference), (2, &player_ref));
+        assert_eq!(read[2].run_on, 1);
     }
 }

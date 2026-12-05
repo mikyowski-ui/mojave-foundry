@@ -3153,7 +3153,7 @@
                   "func": {
                     "known": "GetStage"
                   },
-                  "on": "self_ref",
+                  "on": "player",
                   "args": [
                     {
                       "form": "testtown.esm:000870"

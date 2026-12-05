@@ -336,6 +336,7 @@ pub fn compile(
     let mut probe = ProbeSpec::default();
     let mut reads = Reads::default();
     let mut sets: Vec<Vec<SkillSet>> = Vec::new();
+    let mut marks: Vec<Vec<u32>> = Vec::new();
     let mut steps = Vec::new();
     let mut errors = Vec::new();
     let mut previous_assert = false;
@@ -358,12 +359,52 @@ pub fn compile(
             let presses = reads.presses;
             plan.probe = Some(presses);
             plan.check = Some(check_of(step, index, &at, &mut reads));
+            // A map the scenario asserts is where the next steps act: a
+            // transition no step of the plan makes (a script's MoveTo, an
+            // elevator's menu) is known to the plan from here on.
+            if let Action::AssertMap { map } = &step.action
+                && index.map_number(map).is_some()
+                && !at.map.eq_ignore_ascii_case(map)
+            {
+                at.map = map.clone();
+                at.elevation = None;
+            }
             plan.sent = format!("read at probe {presses}");
             previous_assert = true;
             steps.push(plan);
             continue;
         }
         previous_assert = false;
+        if let Action::SetAreaKnown { area } = &step.action {
+            // A press of its own: the probe marks the area known, then
+            // reads its state back (the step's check).
+            match index.area(area) {
+                Ok(a) => {
+                    reads.presses += 1;
+                    let presses = reads.presses;
+                    if marks.len() < presses as usize {
+                        marks.resize(presses as usize, Vec::new());
+                    }
+                    marks[presses as usize - 1].push(a.number);
+                    reads.areas.insert(a.number);
+                    plan.probe = Some(presses);
+                    plan.check = Some(Check::AreaKnown {
+                        area: a.number,
+                        name: a.name.clone(),
+                        known: true,
+                    });
+                    plan.sent = format!(
+                        "area {} `{}` marked known at probe {presses}",
+                        a.number, a.name
+                    );
+                    log.key(PROBE_KEY);
+                    log.ticks(3);
+                }
+                Err(e) => errors.push(format!("step {}: {e}", step.label().trim())),
+            }
+            steps.push(plan);
+            continue;
+        }
         if let Action::TravelArea {
             area,
             entrance,
@@ -416,6 +457,7 @@ pub fn compile(
     probe.globals = reads.globals.into_iter().collect();
     probe.items = reads.items.into_iter().collect();
     probe.sets = sets;
+    probe.marks = marks;
     probe.areas = reads.areas.into_iter().collect();
     probe.current_area = reads.current_area;
     probe.objects = reads.objects;
@@ -798,8 +840,9 @@ fn compile_step(
 }
 
 /// The debug teleport two or three hexes from an exit grid of the current
-/// map that `wanted` takes (the one nearest `prefer`, an elevation and hex,
-/// first), then the agent's walk onto it; the grid.
+/// map that `wanted` takes (the grids of the door at `prefer`, an elevation
+/// and hex, first; a grid of another storey when the player's has none),
+/// then the agent's walk onto it; the grid.
 #[allow(clippy::too_many_arguments)]
 fn take_exit<'a>(
     index: &'a StoryIndex,
@@ -811,46 +854,93 @@ fn take_exit<'a>(
     to: &str,
     wait: u32,
 ) -> Result<&'a IndexExit, String> {
-    let mut exits: Vec<&IndexExit> = index
+    // The grids on the player's elevation (and on the `via` door's); when
+    // there are none, those of the map's other elevations (the teleport is a
+    // debug one: it reaches a storey the built map links by no stair; the
+    // step's detail names the elevation).
+    let on_map: Vec<&IndexExit> = index
         .exits
         .iter()
         .filter(|x| x.map.eq_ignore_ascii_case(&at.map))
-        .filter(|x| at.elevation.is_none_or(|e| e == x.elevation))
         .filter(|x| wanted(x))
         .collect();
-    if let Some((elevation, hex)) = prefer {
-        // Stable: grids at the same distance keep the index's order.
-        exits.sort_by_key(|x| {
-            let d = vault_formats::HexGrid::lattice_distance(hex, x.hex).unwrap_or(i32::MAX);
-            (x.elevation != elevation, d)
-        });
-    }
+    let here: Vec<&IndexExit> = on_map
+        .iter()
+        .copied()
+        .filter(|x| {
+            at.elevation.is_none_or(|e| e == x.elevation)
+                || prefer.is_some_and(|(e, _)| e == x.elevation)
+        })
+        .collect();
+    let other_storey = here.is_empty() && !on_map.is_empty();
+    let exits = if here.is_empty() { on_map } else { here };
+    // With a `via` door, the grids nearest it on its elevation come first
+    // (its own), then the others by their distance from it.
+    let near_via = |x: &IndexExit| -> i32 {
+        match prefer {
+            Some((elevation, hex)) => {
+                let d = vault_formats::HexGrid::lattice_distance(hex, x.hex).unwrap_or(i32::MAX);
+                if x.elevation == elevation {
+                    d
+                } else {
+                    d.saturating_add(1 << 20)
+                }
+            }
+            None => 0,
+        }
+    };
     let grid_hexes: BTreeSet<(u8, i32)> = index
         .exits
         .iter()
         .filter(|x| x.map.eq_ignore_ascii_case(&at.map))
         .map(|x| (x.elevation, x.hex))
         .collect();
-    let chosen = exits.iter().find_map(|x| {
-        let open = index.walkable.get(&(x.map.clone(), x.elevation))?;
-        let mut best: Option<(i32, i32)> = None;
+    // Over every grid that leads there, the best start: two or three
+    // steps away first (a walk of one step right after the teleport was
+    // seen not to register), on no hex a blocking object holds, and at two
+    // steps with a free hex between it and the grid (an object between
+    // them can turn the walk aside, short of the grid).
+    // (nearness to `via`, rank, grid order, hex), the grid, the start hex.
+    type Start<'x> = ((i32, i32, usize, i32), &'x IndexExit, i32);
+    let mut chosen: Option<Start<'_>> = None;
+    for (n, x) in exits.iter().enumerate() {
+        let Some(open) = index.walkable.get(&(x.map.clone(), x.elevation)) else {
+            continue;
+        };
+        let occupied = index.occupied.get(&(x.map.clone(), x.elevation));
+        let free = |h: i32| {
+            open.contains(&h)
+                && !grid_hexes.contains(&(x.elevation, h))
+                && !occupied.is_some_and(|o| o.contains(&h))
+        };
         for &h in open {
-            if grid_hexes.contains(&(x.elevation, h)) {
+            if !free(h) {
                 continue;
             }
-            // Two or three steps away first: a walk of one step
-            // right after the teleport was seen not to register.
-            if let Ok(d) = vault_formats::HexGrid::lattice_distance(h, x.hex)
-                && (1..=3).contains(&d)
-            {
-                let rank = if d == 1 { 4 } else { d };
-                if best.is_none_or(|b| (rank, h) < b) {
-                    best = Some((rank, h));
-                }
+            let Ok(d) = vault_formats::HexGrid::lattice_distance(h, x.hex) else {
+                continue;
+            };
+            if !(1..=3).contains(&d) {
+                continue;
+            }
+            let between = || {
+                (0..6u8)
+                    .filter_map(|o| vault_formats::HexGrid::neighbor(h, o).ok().flatten())
+                    .any(|m| free(m) && vault_formats::HexGrid::lattice_distance(m, x.hex) == Ok(1))
+            };
+            let rank = match d {
+                2 if between() => 2,
+                3 => 3,
+                1 => 4,
+                _ => 5,
+            };
+            let key = (near_via(x), rank, n, h);
+            if chosen.as_ref().is_none_or(|(k, _, _)| key < *k) {
+                chosen = Some((key, *x, h));
             }
         }
-        best.map(|(_, h)| (*x, h))
-    });
+    }
+    let chosen = chosen.map(|(_, x, h)| (x, h));
     let Some((exit, from)) = chosen else {
         return Err(format!(
             "no exit grid of `{}`{} leads to `{to}` with a walkable hex beside it \
@@ -869,9 +959,17 @@ fn take_exit<'a>(
     log.bot(json!({"op": "walk", "hex": exit.hex, "run": false}));
     log.ticks(wait);
     plan.sent = format!(
-        "debug teleport beside the exit grid at hex {} (to hex {from}), then walk onto it \
+        "debug teleport beside the exit grid at hex {} (to hex {from}{}), then walk onto it \
          (to map {}{})",
         exit.hex,
+        if other_storey {
+            format!(
+                " on elevation {}: no such grid on the player's elevation",
+                exit.elevation
+            )
+        } else {
+            String::new()
+        },
         exit.to_map,
         exit.to_stem
             .as_deref()
@@ -1170,6 +1268,87 @@ mod tests {
         assert!(plan.lines.iter().any(|l| l.contains("\"index\":1")));
         // Deterministic.
         assert_eq!(plan, compile(&s, &index(), &[]).unwrap());
+    }
+
+    #[test]
+    fn a_teleport_beside_an_object_never_lands_on_an_exit_grid() {
+        use super::super::index::IndexExit;
+        let mut index = index();
+        let before = index.beside_hex("town", 0, 20100).expect("a hex");
+        let near = index.near_hex("town", 0, 20100).expect("a hex");
+        // A door's grid lies on the walkable hex the teleport chose.
+        for hex in [before, near] {
+            index.exits.push(IndexExit {
+                map: "town".to_owned(),
+                elevation: 0,
+                hex,
+                to_map: 151,
+                to_stem: Some("bar".to_owned()),
+                to_hex: 20100,
+                to_elevation: 0,
+            });
+        }
+        let after = index.beside_hex("town", 0, 20100).expect("a hex");
+        assert!(after != before && after != near, "{after} is an exit grid");
+        assert!(
+            index
+                .near_hex("town", 0, 20100)
+                .is_none_or(|h| h != before && h != near)
+        );
+    }
+
+    #[test]
+    fn set_area_known_marks_it_at_its_own_probe_and_checks_it() {
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [
+              {"do": "set_area_known", "area": "Far"},
+              {"do": "assert_area_known", "area": 0, "known": true}
+            ]}"#,
+        )
+        .unwrap();
+        let plan = compile(&s, &world_index(), &[]).unwrap();
+        assert_eq!(plan.probe.marks, vec![vec![0]]);
+        assert_eq!(plan.steps[0].probe, Some(1));
+        assert!(matches!(
+            plan.steps[0].check,
+            Some(Check::AreaKnown {
+                area: 0,
+                known: true,
+                ..
+            })
+        ));
+        assert_eq!(plan.probe.areas, vec![0]);
+        assert_eq!(plan.steps[1].probe, Some(2));
+    }
+
+    #[test]
+    fn an_exit_on_another_storey_is_taken_and_named() {
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [
+              {"do": "teleport", "hex": 20100, "elevation": 1},
+              {"do": "exit", "to": "town_map"}
+            ]}"#,
+        )
+        .unwrap();
+        let plan = compile(&s, &world_index(), &[]).unwrap();
+        assert!(
+            plan.steps[1].sent.contains("on elevation 0"),
+            "{}",
+            plan.steps[1].sent
+        );
+    }
+
+    #[test]
+    fn an_asserted_map_is_where_the_next_steps_act() {
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [
+              {"do": "assert_map", "map": "bar"},
+              {"do": "teleport", "near": "a.esm:000001"}
+            ]}"#,
+        )
+        .unwrap();
+        let plan = compile(&s, &world_index(), &[]).unwrap();
+        assert!(plan.steps[1].sent.contains("hex"), "{}", plan.steps[1].sent);
     }
 
     /// The index with a world map: area 49 (two entrances, the second

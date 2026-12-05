@@ -1100,6 +1100,13 @@ impl Gen<'_, '_> {
                     });
                     self.set_global(p, g, 1);
                     p.place(&skip);
+                    // Showing an objective starts its quest, as `SetStage`
+                    // does: a quest that only objectives start (no
+                    // `StartQuest`, no stage) is running for
+                    // `GetQuestRunning` from then on.
+                    if let Some(flags) = self.quest_global(&q, quest_sub::FLAGS) {
+                        self.set_bits(p, flags, crate::ir::quest_flags::RUNNING);
+                    }
                 } else {
                     self.set_global(p, g, 2);
                 }

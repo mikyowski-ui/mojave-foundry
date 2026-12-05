@@ -527,8 +527,10 @@ impl Gen<'_, '_> {
         );
     }
 
-    /// A terminal program's readers and procedures (module notes).
-    pub fn terminal_readers(&mut self, root: &SimId) {
+    /// A terminal program's readers and procedures (module notes); the
+    /// base script's `OnActivate` bodies (`activate`) run first on use, and
+    /// the terminal opens only when one calls `Activate`.
+    pub fn terminal_readers(&mut self, root: &SimId, activate: &[Vec<crate::ir::Stmt>]) {
         let program = self.ctx.module.terminal_programs.get(root).cloned();
         let nodes = match &program {
             Some(program) => self.menu_nodes(&program.menus),
@@ -748,7 +750,9 @@ impl Gen<'_, '_> {
 
         for (proc_name, skill) in [("use_p_proc", false), ("use_skill_on_p_proc", true)] {
             let mut p = Proc::new(proc_name);
+            self.scope.temps.clear();
             let skip = p.label();
+            let closed = p.label();
             if skill {
                 p.branch_false(&skip, |p| {
                     p.host(hw::ACTION_BEING_USED);
@@ -756,7 +760,23 @@ impl Gen<'_, '_> {
                     p.binary("eq");
                 });
             }
+            if !skill && !activate.is_empty() {
+                // The script's activation: the terminal opens only when it
+                // calls `Activate`.
+                let flag = p.temp();
+                self.scope.activation = Some(flag);
+                let saved = self.scope.section;
+                self.scope.section = Some(Section::Scripts);
+                for body in activate {
+                    self.block(&mut p, body);
+                    self.count_in(Section::Scripts, Outcome::Compiled, "block");
+                }
+                self.scope.section = saved;
+                self.scope.activation = None;
+                p.branch_false(&closed, |p| p.fetch_local(flag));
+            }
             p.call_stmt("t_run");
+            p.place(&closed);
             p.host(hw::SCRIPT_OVERRIDES);
             p.place(&skip);
             self.asm.add(p);

@@ -21,9 +21,14 @@ pub fn is_supported(event: &Event) -> bool {
 }
 
 impl Resolver<'_> {
-    /// A block; its type and arguments become the [`Event`].
+    /// A block; its type and arguments become the [`Event`]. A message box
+    /// menu's `MenuMode` block ([`message_box_menu`]) runs with the
+    /// `GameMode` blocks.
     pub fn block(&mut self, ast: &BlockAst) -> Block {
-        let event = self.event(ast);
+        let mut event = self.event(ast);
+        if event == Event::MenuMode && message_box_menu(ast) {
+            event = Event::GameMode;
+        }
         if !is_supported(&event) {
             let name = if ast.name.text.is_empty() {
                 "(none)".to_owned()
@@ -154,6 +159,51 @@ impl Resolver<'_> {
 }
 
 /// Whether every statement is an unsupported call.
+/// The source engine's menu code of a message box (`MenuMode 1001`).
+const MESSAGE_BOX_MENU: i64 = 1001;
+
+/// Whether a `MenuMode` block handles a message box's buttons: its
+/// argument is the message box menu (1001), or it has none and its body
+/// reads `GetButtonPressed`. A message box is lowered to a modal reader
+/// whose button `GetButtonPressed` gives once, after the reader closes
+/// (`crate::codegen::readers`), so the block's button handling runs on the
+/// program's next `GameMode` tick; run while the menu is open, as the
+/// source does, it would only ever read -1. A `MenuMode` block of another
+/// menu stays unsupported.
+pub(crate) fn message_box_menu(ast: &BlockAst) -> bool {
+    match ast.args.as_slice() {
+        [ExprAst::Int(MESSAGE_BOX_MENU, _)] => true,
+        [] => ast.body.iter().any(stmt_reads_button),
+        _ => false,
+    }
+}
+
+fn stmt_reads_button(stmt: &StmtAst) -> bool {
+    match &stmt.kind {
+        StmtKind::Set { value, .. } => expr_reads_button(value),
+        StmtKind::If { arms, otherwise } => {
+            arms.iter()
+                .any(|(cond, body)| expr_reads_button(cond) || body.iter().any(stmt_reads_button))
+                || otherwise.iter().any(stmt_reads_button)
+        }
+        StmtKind::Call(call) => call_reads_button(call),
+        StmtKind::Return | StmtKind::Invalid => false,
+    }
+}
+
+fn call_reads_button(call: &super::ast::CallAst) -> bool {
+    call.name.key() == "getbuttonpressed" || call.args.iter().any(expr_reads_button)
+}
+
+fn expr_reads_button(expr: &ExprAst) -> bool {
+    match expr {
+        ExprAst::Call(call) => call_reads_button(call),
+        ExprAst::Unary(_, e, _) => expr_reads_button(e),
+        ExprAst::Binary(_, a, b, _) => expr_reads_button(a) || expr_reads_button(b),
+        ExprAst::Int(..) | ExprAst::Float(..) | ExprAst::Str(..) | ExprAst::Path(_) => false,
+    }
+}
+
 fn only_unsupported(stmts: &[Stmt]) -> bool {
     stmts.iter().all(|s| {
         matches!(

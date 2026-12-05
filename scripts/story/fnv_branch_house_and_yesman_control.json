@@ -1,0 +1,212 @@
+{
+ "name": "fnv_branch_house_and_yesman_control",
+ "description": "Part 4 of 4 of the New Vegas act 3 House and Yes Man branches (whole-world layer, logic-only): the Lucky 38 control-room terminal override, the step of the Yes Man branch (VMQYesMan01 objective 50) that neutralizes Mr. House. A part of its own because the control room (Lucky38ControlRoom, map lucky302) is an isolated map, reached only by the private elevator script's MoveTo: a subset build leaves it out and a scenario cannot name its references there, so this part runs on a full world build only. Act-boundary state (set, not played): VMQTops at stage 80, Benny killed at the Tops (VStoryEventBennySeen 1, VStoryEventBennyKilledCasino 1), the Lucky 38 open (VDialogueLucky38Entrance at stage 10), Yes Man's plan heard (VMQYesMan01 objective 50 shown: played in part _yesman). Player state: Science 75 (the penthouse terminals are difficulty 3: each opens on its Science hack, entry 1, automatic at that skill). The game starts in the penthouse (temporary start: the Strip's Lucky 38 door is not linked, a map-stage fault). Real player actions: Mr. House's penthouse terminal (Lucky38MrHouseTerminal) and its antechamber entry (Lucky38MrHouseTerminal04: the secret door opens, Mr. House turns hostile: VStoryEventMrHousePissed 1, WallTermWarn 1), the antechamber terminal (Lucky38MrHouseTerminal02) and its entry (Lucky38MrHouseTerminal05: the private elevator unlocked), the private elevator's menu (Lucky38MrHouseElevatorMessage, its Control Room button: MoveTo the control room), the control-room terminal (Lucky38ControlTerminal) and its cerebral-interface entry (Lucky38ControlTerminalWarning3, Mr. House unplugged: VStoryEventMrHouseNeutralized 1). Not covered: the penthouse Securitrons that Lucky38MrHouseTerminal04 sends into combat (robots: wave N+4).",
+ "game": "fnv",
+ "start_map": "lucky38",
+ "premade": 1,
+ "steps": [
+  {
+   "do": "assert_map",
+   "name": "the new game starts in the Lucky 38 penthouse (temporary start)",
+   "map": "lucky38"
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "act boundary: VMQTops at stage 80",
+   "quest": "VMQTops",
+   "stage": 80
+  },
+  {
+   "do": "set_global",
+   "name": "act boundary: Benny seen",
+   "global": "MF_GLOB_VSTORYEVENTBENNYSEEN",
+   "value": 1
+  },
+  {
+   "do": "set_global",
+   "name": "act boundary: Benny killed at the Tops",
+   "global": "MF_GLOB_VSTORYEVENTBENNYKILLEDCASINO",
+   "value": 1
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "act boundary: the Lucky 38 open (VDialogueLucky38Entrance 10)",
+   "quest": "VDialogueLucky38Entrance",
+   "stage": 10
+  },
+  {
+   "do": "set_global",
+   "name": "handoff: Yes Man's plan heard (VMQYesMan01 objective 50 shown, part _yesman)",
+   "global": "MF_QUEST_VMQYESMAN01_OBJ50",
+   "value": 1
+  },
+  {
+   "do": "set_skill",
+   "name": "player state: Science 75 (the terminals' difficulty 3)",
+   "skill": "science",
+   "value": 75
+  },
+  {
+   "do": "assert_gvar",
+   "name": "Mr. House not neutralized",
+   "global": "MF_GLOB_VSTORYEVENTMRHOUSENEUTRALIZED",
+   "value": 0
+  },
+  {
+   "do": "teleport",
+   "name": "beside Mr. House's penthouse terminal (setup)",
+   "near": "falloutnv.esm:14b0a7"
+  },
+  {
+   "do": "use",
+   "name": "use the penthouse terminal (Lucky38MrHouseTerminal)",
+   "target": "falloutnv.esm:14b0a7",
+   "wait": 300
+  },
+  {
+   "do": "reader",
+   "name": "lock screen: entry 1, the Science hack (difficulty 3, Science 75)",
+   "entry": 1,
+   "wait": 150
+  },
+  {
+   "do": "reader",
+   "name": "entry 1: open the antechamber (sub-terminal Lucky38MrHouseTerminal04)",
+   "entry": 1,
+   "wait": 150
+  },
+  {
+   "do": "close",
+   "name": "close the entry's page (the sub-terminal opens)",
+   "times": 1
+  },
+  {
+   "do": "reader",
+   "name": "entry 1: its item (the secret door opens, Mr. House turns hostile)",
+   "entry": 1,
+   "wait": 150
+  },
+  {
+   "do": "close",
+   "name": "close the terminal",
+   "times": 3
+  },
+  {
+   "do": "assert_gvar",
+   "name": "Mr. House warned (WallTermWarn 1)",
+   "global": "MF_QVAR_VDIALOGUEMRHOUSE_WALLTERMWARN",
+   "value": 1
+  },
+  {
+   "do": "assert_gvar",
+   "name": "Mr. House hostile (VStoryEventMrHousePissed 1)",
+   "global": "MF_GLOB_VSTORYEVENTMRHOUSEPISSED",
+   "value": 1
+  },
+  {
+   "do": "teleport",
+   "name": "beside the antechamber terminal (setup)",
+   "near": "falloutnv.esm:15d879"
+  },
+  {
+   "do": "use",
+   "name": "use the antechamber terminal (Lucky38MrHouseTerminal02)",
+   "target": "falloutnv.esm:15d879",
+   "wait": 300
+  },
+  {
+   "do": "reader",
+   "name": "lock screen: entry 1, the Science hack (difficulty 3, Science 75)",
+   "entry": 1,
+   "wait": 150
+  },
+  {
+   "do": "reader",
+   "name": "entry 1: the elevator controls (sub-terminal Lucky38MrHouseTerminal05)",
+   "entry": 1,
+   "wait": 150
+  },
+  {
+   "do": "close",
+   "name": "close the entry's page (the sub-terminal opens)",
+   "times": 1
+  },
+  {
+   "do": "reader",
+   "name": "entry 1: its item (the private elevator unlocked)",
+   "entry": 1,
+   "wait": 150
+  },
+  {
+   "do": "close",
+   "name": "close the terminal",
+   "times": 3
+  },
+  {
+   "do": "teleport",
+   "name": "beside Mr. House's private elevator (setup)",
+   "near": "falloutnv.esm:14b266"
+  },
+  {
+   "do": "use",
+   "name": "use the private elevator (Lucky38MrHouseElevatorMessage)",
+   "target": "falloutnv.esm:14b266",
+   "wait": 200
+  },
+  {
+   "do": "reader",
+   "name": "entry 2: the control room (the Penthouse button is hidden in the penthouse)",
+   "entry": 2,
+   "wait": 400
+  },
+  {
+   "do": "assert_map",
+   "name": "in the control room",
+   "map": "lucky302"
+  },
+  {
+   "do": "teleport",
+   "name": "beside the control-room terminal (setup)",
+   "near": "falloutnv.esm:14b271"
+  },
+  {
+   "do": "use",
+   "name": "use the control-room terminal (Lucky38ControlTerminal)",
+   "target": "falloutnv.esm:14b271",
+   "wait": 200
+  },
+  {
+   "do": "reader",
+   "name": "entry 2: disable the cerebral interface (sub-terminal Lucky38ControlTerminalWarning3)",
+   "entry": 2,
+   "wait": 120
+  },
+  {
+   "do": "close",
+   "name": "close the entry's page (the sub-terminal opens)",
+   "times": 1
+  },
+  {
+   "do": "reader",
+   "name": "entry 1: its item (Mr. House unplugged)",
+   "entry": 1,
+   "wait": 240
+  },
+  {
+   "do": "close",
+   "name": "close the terminal",
+   "times": 3
+  },
+  {
+   "do": "assert_gvar",
+   "name": "the override: Mr. House neutralized",
+   "global": "MF_GLOB_VSTORYEVENTMRHOUSENEUTRALIZED",
+   "value": 1,
+   "compare": "ge"
+  },
+  {
+   "do": "assert_zero_refusals",
+   "name": "no refusal through the control room"
+  }
+ ]
+}

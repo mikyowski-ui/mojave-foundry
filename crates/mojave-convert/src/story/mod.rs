@@ -29,7 +29,8 @@
 //! areas' known state and the current map's area, and the objects an
 //! `assert_visible` looks up by id (their flags, elevation and hex, with
 //! sfall's object words). It also sets the skills a `set_skill` step asks
-//! for. Refusals, world diagnostics,
+//! for, and marks known the world map areas a `set_area_known` step names
+//! (`mark_area_known`, act-boundary state). Refusals, world diagnostics,
 //! debug-command outcomes and map loads come from the same stderr.
 
 pub mod engine;
