@@ -481,6 +481,107 @@ fn picking_up_the_note_adds_it() {
 }
 
 #[test]
+fn a_voice_note_runs_its_info_s_result_script_when_it_has_played() {
+    use transpile::ir::{
+        Block, Call, CmpOp, Cond, Event as IrEvent, Expr, Func, FuncId, Info, InfoFlags, NoteBody,
+        SpeakerSet, Stmt, Topic, TopicKind, VarRef,
+    };
+    // The town's note becomes a holotape: its topic's one INFO, said by
+    // the mayor's voice (`GetIsID` on the subject), sets the quest's stage
+    // global to 20 in its end result script.
+    let mut module = testkit::town();
+    let note = SimId::of(SimKind::Note, &testkit::key(forms::NOTE));
+    let topic = SimId::of(SimKind::Topic, &testkit::key(0x8F0));
+    let info = SimId::of(SimKind::Info, &testkit::key(0x8F1));
+    let stage = SimId::quest_state(&quest(), quest_sub::STAGE);
+    module.notes.get_mut(&note).unwrap().body = NoteBody::Voice {
+        topic: Some(topic.clone()),
+    };
+    module.topics.insert(
+        topic.clone(),
+        Topic {
+            id: topic.clone(),
+            editor_id: "TownHolotape".into(),
+            kind: TopicKind::Topic,
+            name: None,
+            priority: 0.0,
+            top_level: false,
+            infos: vec![info.clone()],
+        },
+    );
+    module.infos.insert(
+        info.clone(),
+        Info {
+            id: info.clone(),
+            topic: topic.clone(),
+            quest: SimId::of(SimKind::Quest, &quest()),
+            speakers: SpeakerSet::Bases(vec![testkit::key(forms::MAYOR)]),
+            condition: Cond::Cmp {
+                lhs: Expr::Call(Box::new(Call {
+                    func: Func::Known(FuncId::named("GetIsID").unwrap()),
+                    on: None,
+                    args: vec![Expr::Form(testkit::key(forms::MAYOR))],
+                })),
+                op: CmpOp::Eq,
+                rhs: Expr::Int(1),
+            },
+            flags: InfoFlags::default(),
+            responses: Vec::new(),
+            prompt: None,
+            choices: Vec::new(),
+            link_from: Vec::new(),
+            add_topics: Vec::new(),
+            follow_ups: Vec::new(),
+            begin: None,
+            end: Some(Block {
+                event: IrEvent::Result,
+                body: vec![Stmt::Set(VarRef::Global(stage.clone()), Expr::Int(20))],
+            }),
+            check: None,
+        },
+    );
+    let out = lower_layer(
+        &module,
+        &town_facts(false),
+        &BaseFiles::default(),
+        &SimConfig::default(),
+    )
+    .expect("the town lowers");
+    let plan = out
+        .plan
+        .programs
+        .iter()
+        .find(|p| p.kind == "note" && p.owner == testkit::key(forms::NOTE).to_string())
+        .expect("the note's program");
+    let bytes = &out.lowered.files[&format!("scripts/{}.int", plan.stem)];
+    support::assert_program_ok(&plan.stem, bytes);
+    let index = module
+        .globals_in_allocation_order()
+        .iter()
+        .position(|g| g.id == stage)
+        .unwrap();
+    let play = |result: i32| -> i32 {
+        let mut world = World::new(module.globals.len(), plan.local_vars as usize);
+        for (i, g) in module.globals_in_allocation_order().iter().enumerate() {
+            world.globals[i] = g.initial;
+        }
+        town_objects(&mut world, &town_facts(false));
+        world.self_obj = object_of(forms::R_NOTE);
+        world.reader_results = [result].into();
+        let mut program = Instance::load(&plan.stem, bytes, &mut world);
+        program.call(&mut world, "use_p_proc");
+        assert_eq!(world.readers_opened.len(), 1, "the note opens as a reader");
+        world.globals[index]
+    };
+    // Played to its last page: the result script runs; stopped early or
+    // not opened: it does not.
+    assert_eq!(play(1), 20);
+    assert_eq!(play(2), 20);
+    assert_ne!(play(0), 20);
+    assert_ne!(play(-1), 20);
+}
+
+#[test]
 fn the_raider_attacks_on_sight_and_the_mayor_walks_her_package() {
     let plan = program("critter", Some(forms::RAIDER));
     let mut world = world_for(plan);

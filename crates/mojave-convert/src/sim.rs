@@ -369,6 +369,31 @@ pub struct SimInputs {
     /// A whole-world layer's markers and their areas (`world-areas.json`,
     /// `crate::world::marker_areas`); empty for any other layer.
     pub world_areas: BTreeMap<String, u32>,
+    /// A whole-world layer's maps and the area owning each
+    /// ([`world_map_areas`]); empty for any other layer.
+    pub map_areas: BTreeMap<String, u32>,
+}
+
+/// The area owning each map of a built whole-world layer's
+/// `world-areas.json` in `out`: the lowest area number naming the map
+/// among its maps (a satellite area shares its primary's map, which the
+/// primary owns, contracts 14.4). Empty without the file.
+pub fn world_map_areas(out: &Path) -> BTreeMap<String, u32> {
+    let Ok(text) = std::fs::read_to_string(out.join("world-areas.json")) else {
+        return BTreeMap::new();
+    };
+    let Ok(file) = serde_json::from_str::<crate::world::AreasFile>(&text) else {
+        return BTreeMap::new();
+    };
+    let mut out: BTreeMap<String, u32> = BTreeMap::new();
+    for area in &file.areas {
+        for map in &area.maps {
+            out.entry(map.clone())
+                .and_modify(|a| *a = (*a).min(area.area))
+                .or_insert(area.area);
+        }
+    }
+    out
 }
 
 fn ir_kind(kind: PlacedKind) -> IrKind {
@@ -744,6 +769,11 @@ impl SimInputs {
             hub_area.map_or_else(|| "none".to_owned(), |a| a.to_string()),
         ));
         let world_areas = crate::world::marker_areas(out);
+        let map_areas = world_map_areas(out);
+        if !map_areas.is_empty() {
+            let text: Vec<String> = map_areas.iter().map(|(m, a)| format!("{m}={a}")).collect();
+            key_parts.push(("world map areas".into(), hash(text.join("\n").as_bytes())));
+        }
         if !world_areas.is_empty() {
             let text: Vec<String> = world_areas
                 .iter()
@@ -769,6 +799,7 @@ impl SimInputs {
             key_parts,
             hub_area,
             world_areas,
+            map_areas,
         })
     }
 
@@ -831,6 +862,29 @@ impl SimInputs {
         // area marks its own area.
         for (marker, area) in &self.world_areas {
             facts.marker_areas.insert(IrKey(marker.clone()), *area);
+        }
+        // A whole-world layer: each placed reference's and marker's map's
+        // area, for a displayed objective's targets.
+        if !self.map_areas.is_empty() {
+            let placed = self
+                .index
+                .placed
+                .iter()
+                .filter(|p| p.presence_of.is_none())
+                .filter_map(|p| Some((p.reference.clone()?, p.map.as_str())));
+            let markers = self
+                .index
+                .markers
+                .iter()
+                .map(|m| (m.reference.clone(), m.map.as_str()));
+            for (reference, map) in placed.chain(markers) {
+                if let Some(&area) = self.map_areas.get(map) {
+                    facts
+                        .reference_areas
+                        .entry(IrKey(reference))
+                        .or_insert(area);
+                }
+            }
         }
         if let Some(stage) = &self.facts {
             for (item, pid) in &stage.items {

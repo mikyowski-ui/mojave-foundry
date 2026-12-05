@@ -1,5 +1,5 @@
 //! `data/worldmap.txt` for a whole-world layer: the base game's table with
-//! every random encounter turned off (SPEC-018 §4.4).
+//! every random encounter turned off (SPEC-018 §4.4) and no walk mask.
 //!
 //! A subtile's encounter chance is a frequency name, and every frequency
 //! name is a `[Data]` key with a percentage (the six defaults `Forced`,
@@ -7,11 +7,16 @@
 //! a key of the same name replaces one). [`without_encounters`] sets every
 //! percentage key of `[Data]` to `0%` and adds a `0%` key for each default
 //! name the file lacks, straight after the `[Data]` header (a `[Data]`
-//! section is added at the top when there is none). Nothing else changes,
-//! byte for byte: the tiles, the terrains, the walk masks and the world's
-//! size stay. The result is read back through the engine's parser: every
-//! frequency is 0, so every subtile's three chances are 0, and the parser
-//! has no diagnostic the base file lacks.
+//! section is added at the top when there is none). Every tile's
+//! `walk_mask_name` is emptied (the key and its line stay): a tile's walk
+//! mask blocks the base game's coastline and ocean, which mean nothing to a
+//! converted world whose areas are projected by their own coordinates; an
+//! area projected onto the base ocean could never be reached (Smith
+//! Casey's Garage and Tranquility Lane on the Fallout 3 world, 2026-12-05).
+//! Nothing else changes, byte for byte: the tiles, the terrains and the
+//! world's size stay. The result is read back through the engine's parser:
+//! every frequency is 0, so every subtile's three chances are 0, no tile
+//! has a walk mask, and the parser has no diagnostic the base file lacks.
 
 use std::collections::BTreeSet;
 
@@ -37,6 +42,8 @@ pub struct Quiet {
     pub bytes: Vec<u8>,
     /// Frequency names set to 0 (the base file's keys and the added ones).
     pub names: Vec<String>,
+    /// The tiles whose walk mask was emptied, by number.
+    pub unmasked: Vec<u32>,
 }
 
 /// The base table with every random encounter off (module notes);
@@ -74,6 +81,22 @@ pub fn without_encounters(base: &[u8], maps_txt: &[u8]) -> Result<Quiet, EmitErr
                 .ok_or_else(|| bad(format!("line {} holds no pair", value.line)))?;
             edits.insert(index, edited);
             names.push(key.to_owned());
+        }
+    }
+    let mut unmasked: Vec<u32> = Vec::new();
+    for (number, tile) in sections.numbered("tile") {
+        for (key, value) in tile.pairs() {
+            if key != "walk_mask_name" || value.text.trim().is_empty() {
+                continue;
+            }
+            let index = value.line - 1;
+            let line = lines
+                .get(index)
+                .ok_or_else(|| bad(format!("line {} is past the file", value.line)))?;
+            let edited = replace_value(line, b"")
+                .ok_or_else(|| bad(format!("line {} holds no pair", value.line)))?;
+            edits.insert(index, edited);
+            unmasked.push(number);
         }
     }
     let added: Vec<String> = DEFAULT_NAMES
@@ -121,6 +144,9 @@ pub fn without_encounters(base: &[u8], maps_txt: &[u8]) -> Result<Quiet, EmitErr
     if before.world_size() != after.world_size() {
         return Err(bad("the world's size changed"));
     }
+    if let Some(tile) = after.tiles.iter().position(|t| t.walk_mask.is_some()) {
+        return Err(bad(format!("tile {tile} still has a walk mask")));
+    }
     if let Some((name, p)) = after.frequencies.iter().find(|(_, p)| **p != 0) {
         return Err(bad(format!("frequency {name} is still {p}%")));
     }
@@ -155,7 +181,11 @@ pub fn without_encounters(base: &[u8], maps_txt: &[u8]) -> Result<Quiet, EmitErr
     {
         return Err(bad(format!("the written file has a new diagnostic: {new}")));
     }
-    Ok(Quiet { bytes: out, names })
+    Ok(Quiet {
+        bytes: out,
+        names,
+        unmasked,
+    })
 }
 
 #[cfg(test)]
@@ -168,7 +198,7 @@ mod tests {
         format!(
             "; synthetic\n{data}\
              [Tile Data]\nnum_horizontal_tiles=1\n\n\
-             [Tile 0]\nart_idx=0\n\
+             [Tile 0]\nart_idx=0\nwalk_mask_name=wrldmp00 ; coast\n\
              0_0=Desert, No_Fill, Frequent, Common, Rare\n\
              1_0=Mountain, Fill_W, Forced, Uncommon, Spooky\n"
         )
@@ -190,11 +220,17 @@ mod tests {
             written.contains("[Data]\nForced=0%\nCommon=0%\nUncommon=0%\nRare=0%\nterrain_types")
         );
         assert!(written.ends_with("1_0=Mountain, Fill_W, Forced, Uncommon, Spooky\n"));
+        assert!(
+            written.contains("walk_mask_name= ; coast\n"),
+            "the walk mask emptied, its line kept"
+        );
+        assert_eq!(out.unmasked, vec![0]);
         let mut notes = Diagnostics::default();
         let maps = MapsTable::parse(MAPS.as_bytes(), &mut notes).unwrap();
         let table = WorldmapTable::parse(&out.bytes, &maps, &mut notes).unwrap();
         assert_eq!(table.subtile([0, 0]).frequency, [0, 0, 0]);
         assert_eq!(table.subtile([1, 0]).frequency, [0, 0, 0]);
+        assert!(table.tiles.iter().all(|t| t.walk_mask.is_none()));
         assert_eq!(
             out,
             without_encounters(text.as_bytes(), MAPS.as_bytes()).unwrap()
@@ -207,6 +243,6 @@ mod tests {
         let out = without_encounters(text.as_bytes(), MAPS.as_bytes()).unwrap();
         let written = String::from_utf8(out.bytes).unwrap();
         assert!(written.starts_with("[Data]\nForced=0%\nFrequent=0%\n"));
-        assert!(written.ends_with(&text));
+        assert!(written.ends_with(&text.replace("wrldmp00 ", " ")));
     }
 }

@@ -708,10 +708,64 @@ fn revert_conditions(pass: &mut Pass<'_>, values: &BTreeSet<(FormKey, u32)>) {
     }
 }
 
+/// The player's seat (the sitting model, `codegen::activation`): the
+/// furniture the player sat on, packed as an arrival is (`map * 262144 +
+/// hex * 4 + elevation`), -1 for none. Allocated only with
+/// `Module::furniture`.
+pub fn sit_global() -> SimId {
+    SimId::new(SimKind::Global, FormKey::converter(), SIT_SUB)
+}
+
+/// The sub-index of [`sit_global`] (after the arrival's, 0x100).
+pub const SIT_SUB: u32 = 0x101;
+
+/// `Module::furniture`: when some code reads `GetSitting`, every placed
+/// furniture reference (base `FURN`) whose script has an `OnActivate`
+/// block; with them, [`sit_global`].
+fn furniture(pass: &mut Pass<'_>, contexts: &[Context]) {
+    let quests = quest_contexts(pass);
+    let reads = contexts.iter().chain(&quests).any(|c| {
+        Found::of(c)
+            .calls
+            .iter()
+            .any(|call| matches!(&call.func, Func::Known(id) if id.name() == "GetSitting"))
+    });
+    if !reads {
+        return;
+    }
+    let seats: Vec<FormKey> = pass
+        .placed
+        .keys()
+        .filter(|r| {
+            let base = pass
+                .placement(r)
+                .and_then(|o| o.base.clone())
+                .or_else(|| pass.source.refs.get(*r).and_then(|x| x.base.clone()));
+            base.and_then(|b| pass.source.bases.get(&b))
+                .is_some_and(|b| b.sig == "FURN")
+                && has_on_activate(pass, r)
+        })
+        .cloned()
+        .collect();
+    if seats.is_empty() {
+        return;
+    }
+    pass.module.furniture.extend(seats);
+    let id = sit_global();
+    pass.module.globals.entry(id.clone()).or_insert(Global {
+        id,
+        purpose: GlobalPurpose::Runtime,
+        name: "PLAYER_SITTING".to_owned(),
+        ty: VarTy::Int,
+        initial: -1,
+    });
+}
+
 /// Records linked references and allocates the state values' globals.
 pub fn compile(pass: &mut Pass<'_>) {
     let contexts = contexts(pass);
     door_exits(pass, &contexts);
+    furniture(pass, &contexts);
     let mut linking: BTreeSet<FormKey> = BTreeSet::new();
     let mut values: BTreeSet<(FormKey, u32)> = BTreeSet::new();
     // References other code activates: named ones, and whether a

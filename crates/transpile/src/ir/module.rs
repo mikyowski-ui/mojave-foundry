@@ -2,7 +2,7 @@
 //! (contracts 11.1, spec 3.9; `SimSlice`, `SimConfig`, `Placement`,
 //! `BaseFiles` and `Lowered` are settled here, task T2).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -114,6 +114,13 @@ pub struct Module {
     /// out when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub door_exits: BTreeMap<FormKey, Vec<HexAt>>,
+    /// The placed furniture references (base `FURN`) whose script has an
+    /// `OnActivate` block, when some code reads `GetSitting`
+    /// ([`crate::actor_state`]): the player sits on one when its default
+    /// action runs (`codegen::activation`, the sitting model). Left out
+    /// when empty.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub furniture: BTreeSet<FormKey>,
 }
 
 impl Module {

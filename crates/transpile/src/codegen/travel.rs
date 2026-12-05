@@ -6,7 +6,11 @@
 //!   critter), when the current map is the target's.
 //! - **The player to another built map**: the arrival global is set to the
 //!   packed target and `load_map(map, 0)` runs; the destination's map
-//!   script calls `override_map_start` on entry ([`Gen::arrival_check`]).
+//!   script calls `override_map_start` in `map_enter_p_proc` and again in
+//!   `map_update_p_proc`, which the engine runs once the load has placed
+//!   the player (a map script's `map_enter_p_proc` did not move the player
+//!   in the pinned engine: the player stayed on the entrance; measured
+//!   2026-12-05) ([`Gen::arrival_check`]).
 //! - **A named actor to another map holding its presence copy**: its
 //!   presence global is set to the packed target; its instance on the
 //!   current map hides (or, on the target's map, moves and shows), and each
@@ -314,9 +318,9 @@ impl Gen<'_, '_> {
         }
     }
 
-    /// A map script's arrival (`map_enter_p_proc`): `override_map_start`
-    /// onto the packed hex when the arrival names this map; the arrival is
-    /// cleared to -1 on any map.
+    /// A map script's arrival (`map_enter_p_proc` and `map_update_p_proc`):
+    /// `override_map_start` onto the packed hex when the arrival names this
+    /// map; the arrival is cleared to -1 on any map.
     pub(crate) fn arrival_check(&mut self, p: &mut Proc, number: u32) {
         let Some(g) = self.ctx.numbers.global(&arrival_global()) else {
             return;

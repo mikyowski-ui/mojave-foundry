@@ -286,6 +286,19 @@ impl Gen<'_, '_> {
     pub(crate) fn runtime_value(&mut self, p: &mut Proc, call: &Call, name: &str) -> Option<Ty> {
         let compiled = |g: &mut Self| g.count(Outcome::Compiled, "");
         match name {
+            "GetSitting" => match self.ctx.numbers.global(&crate::actor_state::sit_global()) {
+                Some(g) if self.on_player(&call.on) => {
+                    self.player_sitting(p, g);
+                    compiled(self);
+                }
+                _ => {
+                    self.fallback(
+                        "GetSitting of an actor, or with no furniture to sit on: read as 0 \
+                             (gap F)",
+                    );
+                    p.push_i(0);
+                }
+            },
             "GetQuestCompleted" => {
                 match form_at(call, 0)
                     .cloned()

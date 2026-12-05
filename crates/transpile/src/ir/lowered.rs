@@ -48,6 +48,12 @@ pub struct LowerFacts {
     /// marks it known, contracts 11.10). Empty: `ShowMap` only records the
     /// marker's visibility.
     pub marker_areas: BTreeMap<FormKey, u32>,
+    /// The world map area (`data/city.txt`) of the map each placed
+    /// reference and marker stands on (its own placement, not a presence
+    /// copy), for a whole-world layer: `SetObjectiveDisplayed` marks the
+    /// areas of the objective's targets known, as the source's world map
+    /// shows a displayed objective's target. Empty: nothing is marked.
+    pub reference_areas: BTreeMap<FormKey, u32>,
 }
 
 /// How a layer gives its programs script rows (the engine's script index,

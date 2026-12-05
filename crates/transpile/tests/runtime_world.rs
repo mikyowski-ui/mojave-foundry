@@ -116,6 +116,167 @@ fn show_map_records_visibility_and_marks_a_built_area() {
     assert!(world.areas.is_empty(), "no built area: visibility only");
 }
 
+#[test]
+fn a_displayed_objective_marks_its_target_s_area_known() {
+    // Objective 10 targets the guard (area 9) and the marker (area 7, its
+    // map's); objective 20 targets nothing. Hiding an objective marks
+    // nothing.
+    let built = build_with(
+        "SetObjectiveDisplayed RtQuest 10 1\n\
+         SetObjectiveDisplayed RtQuest 20 1\n\
+         SetObjectiveDisplayed RtQuest 10 0\n",
+        |source, facts| {
+            if let Some(q) = source.quests.get_mut(&key(f::QUEST))
+                && let Some(o) = q.objectives.iter_mut().find(|o| o.index == 10)
+            {
+                o.targets = vec![
+                    (key(f::R_GUARD), Vec::new()),
+                    (key(f::R_MARKER), Vec::new()),
+                ];
+            }
+            facts.reference_areas.insert(key(f::R_GUARD), 9);
+            facts.reference_areas.insert(key(f::R_MARKER), 7);
+        },
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.areas, vec![(7, 1), (9, 1)]);
+    // Without the table (any layer but a whole world): nothing marked.
+    let plain = build("SetObjectiveDisplayed RtQuest 10 1\n");
+    let (mut world, mut merchant) = plain.run_merchant();
+    plain.tick(&mut world, &mut merchant);
+    assert!(world.areas.is_empty());
+}
+
+#[test]
+fn a_seat_s_default_action_seats_the_player_and_get_sitting_reads_it() {
+    use transpile::ir::{BaseFiles, PlacedKind, PlacedObject, SimConfig};
+    use transpile::source::{SourceBase, SourceBody, SourceName, SourceRef, SourceScript};
+    const CHAIR: u32 = 0x880;
+    const CHAIR_SCRIPT: u32 = 0x881;
+    const R_CHAIR: u32 = 0xC10;
+    const CHAIR_OBJECT: u32 = 110;
+    // The merchant reads the player's sitting state; a chair whose
+    // `OnActivate` block lets its default action run.
+    let (mut source, mut slice) = rt_support::source("set RtResult to player.GetSitting\n");
+    for (form, sig, name) in [
+        (CHAIR, "FURN", "RtChair"),
+        (CHAIR_SCRIPT, "SCPT", "RtChairScript"),
+        (R_CHAIR, "REFR", "RtChairRef"),
+    ] {
+        source.names.push(SourceName {
+            form: key(form),
+            sig: sig.to_owned(),
+            editor_id: name.to_owned(),
+        });
+    }
+    source.names.sort();
+    source.bases.insert(
+        key(CHAIR),
+        SourceBase {
+            sig: "FURN".to_owned(),
+            editor_id: Some("RtChair".to_owned()),
+            script: Some(key(CHAIR_SCRIPT)),
+        },
+    );
+    source.base_scripts.insert(key(CHAIR), key(CHAIR_SCRIPT));
+    source.scripts.insert(
+        key(CHAIR_SCRIPT),
+        SourceScript {
+            editor_id: Some("RtChairScript".to_owned()),
+            script_type: 0,
+            body: SourceBody {
+                source: "scn RtChairScript\nbegin OnActivate\nActivate\nend\n".to_owned(),
+                vars: Vec::new(),
+                references: Vec::new(),
+            },
+        },
+    );
+    source.refs.insert(
+        key(R_CHAIR),
+        SourceRef {
+            sig: "REFR".to_owned(),
+            editor_id: Some("RtChairRef".to_owned()),
+            base: Some(key(CHAIR)),
+            linked_ref: None,
+            enable_parent: None,
+            initially_disabled: false,
+            persistent: false,
+            lock: None,
+            cell: None,
+            grid_cell: None,
+        },
+    );
+    source.ref_bases.insert(key(R_CHAIR), key(CHAIR));
+    slice.placement.objects.push(PlacedObject {
+        map: rt_support::MAP.to_owned(),
+        map_number: 1,
+        elevation: 0,
+        hex: 20_110,
+        kind: PlacedKind::Scenery,
+        object_id: Some(CHAIR_OBJECT),
+        pid: Some(0x0200_0010),
+        reference: Some(key(R_CHAIR)),
+        base: Some(key(CHAIR)),
+        ..PlacedObject::default()
+    });
+    let mut facts = rt_support::facts(&slice);
+    facts.base_scripts.insert(
+        key(CHAIR),
+        transpile::ir::SimId::of(transpile::ir::SimKind::Script, &key(CHAIR_SCRIPT)),
+    );
+    let module =
+        transpile::build_module(&source, &slice, &SimConfig::default()).expect("the world builds");
+    assert!(module.furniture.contains(&key(R_CHAIR)));
+    let out = transpile::lower_layer(
+        &module,
+        &facts,
+        &BaseFiles::default(),
+        &SimConfig::default(),
+    )
+    .expect("the world lowers");
+    let built = rt_support::Built { module, out };
+    let chair = built
+        .out
+        .plan
+        .programs
+        .iter()
+        .find(|p| p.owner.contains("RtChair") || p.owner == key(CHAIR).to_string())
+        .unwrap_or_else(|| panic!("no chair program: {:?}", built.out.plan.programs));
+    let bytes = built.bytes(chair).to_vec();
+    rt_support::assert_program_ok(&chair.stem, &bytes);
+    let seat = built.global(&transpile::actor_state::sit_global());
+    let (mut world, mut merchant) = built.run_merchant();
+    assert_eq!(world.globals[seat], -1, "not seated at the start");
+    world.objects.insert(
+        CHAIR_OBJECT,
+        rt_support::Obj {
+            hex: 20_110,
+            ..rt_support::Obj::default()
+        },
+    );
+    // Not seated: 0.
+    world.objects.get_mut(&DUDE).unwrap().hex = 20_111;
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 0);
+    // The player uses the chair: seated on it (map 1, hex 20110, 0).
+    world.self_obj = CHAIR_OBJECT;
+    world.source_obj = DUDE;
+    let mut program = rt_support::Instance::load(&chair.stem, &bytes, &mut world);
+    program.call(&mut world, "use_p_proc");
+    assert_eq!(world.globals[seat], 262_144 + 20_110 * 4);
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 3, "seated beside the chair");
+    // Walking away is standing up.
+    world.objects.get_mut(&DUDE).unwrap().hex = 20_150;
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 0);
+    // Without a reader of GetSitting the layer has no seat and no global.
+    let plain = build("set RtResult to 1\n");
+    assert!(plain.module.furniture.is_empty());
+    assert!(!plain.has_global(&transpile::actor_state::sit_global()));
+}
+
 /// Gives the merchant a greeting INFO whose result script is `script`.
 fn with_dialogue(
     script: &'static str,

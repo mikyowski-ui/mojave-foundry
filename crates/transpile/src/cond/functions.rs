@@ -137,7 +137,7 @@ pub static TABLE: &[CondFunction] = &[
     fallback(471, "GetDestructionStage", 0.0, false),
     fallback(610, "GetCasinoWinningStage", 0.0, true),
     fallback(288, "GetFriendHit", 0.0, false),
-    fallback(159, "GetSitting", 0.0, true),
+    row(159, "GetSitting", Runtime),
     fallback(438, "GetIsCreatureType", 0.0, true),
     // Checked by the topics that use them: every term of 144 is in the
     // guards' trespass topic, of 430 in intercom and radio lines.

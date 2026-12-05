@@ -57,7 +57,13 @@
 //!
 //! **Notes.** A note item's program opens a document reader of the note
 //! (title, paragraphs; "take a copy" sets the note's holodisk global) when
-//! the item is used.
+//! the item is used. A voice note (a holotape) plays its topic's INFO, and
+//! the source runs that INFO's result scripts when it has played: when the
+//! reader closes on its last page or takes a copy (result 1 or 2), the
+//! program runs the begin and end result scripts of the first INFO of the
+//! topic whose conditions pass, the speaker's terms (`GetIsID`,
+//! `GetIsVoiceType` and the other identity terms on the subject, which only
+//! pick the voice) taken as true ([`Gen::voice_results`]).
 //!
 //! **Writer limits kept** (`emit::reader`): ids `[a-z0-9_-]` of at most 32
 //! bytes; entry lines of 1 to 60 bytes, titles of at most 64 (longer ones
@@ -517,7 +523,33 @@ impl Gen<'_, '_> {
         let id = self.document_reader("1", ReaderWhat::Note, &title, &body, copy, &owner);
         let mut p = Proc::new("use_p_proc");
         self.open_reader(&mut p, &id, true);
-        p.pop();
+        let results = self.voice_results(note);
+        if results.is_empty() {
+            p.pop();
+        } else {
+            let r = p.temp();
+            p.store_local(r);
+            let end = p.label();
+            p.branch_false(&end, |p| {
+                p.fetch_local(r);
+                p.push_i(1);
+                p.binary("ge");
+            });
+            for (cond, body) in results {
+                let next = p.label();
+                self.cond_false(&mut p, &cond, &next);
+                self.block(&mut p, &body);
+                p.at_statement();
+                p.jump(&end);
+                p.place(&next);
+            }
+            p.place(&end);
+            self.count_in(
+                Section::Terminals,
+                Outcome::Compiled,
+                "voice note: its INFO's result scripts run when it has played",
+            );
+        }
         p.host(hw::SCRIPT_OVERRIDES);
         self.asm.add(p);
         self.count_in(
@@ -525,6 +557,36 @@ impl Gen<'_, '_> {
             Outcome::Compiled,
             "note as a document reader",
         );
+    }
+
+    /// A voice note's INFOs with a result script, in topic order: each
+    /// INFO's condition with the speaker's identity terms taken as true,
+    /// and its begin then end result script (module notes). Empty for any
+    /// other note.
+    fn voice_results(&self, note: &SimId) -> Vec<(Cond, Vec<crate::ir::Stmt>)> {
+        let module = self.ctx.module;
+        let Some(crate::ir::NoteBody::Voice { topic: Some(topic) }) =
+            module.notes.get(note).map(|n| &n.body)
+        else {
+            return Vec::new();
+        };
+        let Some(topic) = module.topics.get(topic) else {
+            return Vec::new();
+        };
+        topic
+            .infos
+            .iter()
+            .filter_map(|i| module.infos.get(i))
+            .filter_map(|info| {
+                let body: Vec<crate::ir::Stmt> = info
+                    .begin
+                    .iter()
+                    .chain(info.end.iter())
+                    .flat_map(|b| b.body.iter().cloned())
+                    .collect();
+                (!body.is_empty()).then(|| (without_speaker(&info.condition), body))
+            })
+            .collect()
     }
 
     /// A terminal program's readers and procedures (module notes); the
@@ -1090,6 +1152,38 @@ impl Gen<'_, '_> {
         p.fetch_local(t);
         true
     }
+}
+
+/// A condition with the terms that pick the speaker (identity terms run on
+/// the subject: `GetIsID`, `GetIsVoiceType`, `GetIsSex`, `GetIsRace`,
+/// `GetIsClass`, `GetIsCreature`, `GetIsReference`) taken as true: a voice
+/// note has no speaker, its voice is the one the INFO names.
+fn without_speaker(cond: &Cond) -> Cond {
+    use crate::ir::{Expr, Func, RefExpr};
+    const SPEAKER: &[&str] = &[
+        "GetIsID",
+        "GetIsVoiceType",
+        "GetIsSex",
+        "GetIsRace",
+        "GetIsClass",
+        "GetIsCreature",
+        "GetIsReference",
+    ];
+    let mapped = match cond {
+        Cond::Not(inner) => Cond::Not(Box::new(without_speaker(inner))),
+        Cond::All(items) => Cond::All(items.iter().map(without_speaker).collect()),
+        Cond::Any(items) => Cond::Any(items.iter().map(without_speaker).collect()),
+        Cond::Cmp {
+            lhs: Expr::Call(call),
+            ..
+        } if matches!(call.on, None | Some(RefExpr::SelfRef))
+            && matches!(&call.func, Func::Known(id) if SPEAKER.contains(&id.name())) =>
+        {
+            Cond::True
+        }
+        other => other.clone(),
+    };
+    crate::cond::fold::simplify(&mapped)
 }
 
 #[cfg(test)]

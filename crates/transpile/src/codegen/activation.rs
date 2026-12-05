@@ -27,7 +27,19 @@
 //!   grid (the map transition). Of any other object, or for another actor,
 //!   none is lowered (counted).
 //!
+//! - **Sitting** (the sitting model; Fallout 2 has no seat): the default
+//!   action of a piece of furniture ([`Module::furniture`]) for the player
+//!   is to sit on it: the player's seat global
+//!   ([`crate::actor_state::sit_global`]) takes the furniture's place,
+//!   packed as an arrival is (`map * 262144 + hex * 4 + elevation`), both
+//!   when an `Activate` in its `OnActivate` blocks lets the default action
+//!   run after a use and when a scripted activation does. `GetSitting` of
+//!   the player reads 3 (seated) while the player stands within one hex
+//!   of that seat on its map and elevation, else 0: walking away is
+//!   standing up. Another actor's `GetSitting` stays 0 (gap F).
+//!
 //! [`Module::door_exits`]: crate::ir::Module::door_exits
+//! [`Module::furniture`]: crate::ir::Module::furniture
 
 use super::asm::Proc;
 use super::generator::Gen;
@@ -201,17 +213,114 @@ impl Gen<'_, '_> {
         p.host_stmt(hw::MOVE_TO);
     }
 
+    /// Whether the running object program runs a piece of furniture the
+    /// player can sit on ([`crate::ir::Module::furniture`]).
+    pub fn runs_furniture(&self) -> bool {
+        if self.actor.is_some() || !self.scope.has_self {
+            return false;
+        }
+        let seats = &self.ctx.module.furniture;
+        !seats.is_empty() && self.own_references().iter().any(|r| seats.contains(r))
+    }
+
+    /// The default action of furniture for the actor `actor` pushes: the
+    /// player sits on the running object (the seat global takes its
+    /// place). False (nothing emitted) when the program runs no furniture
+    /// or the layer has no seat global.
+    pub fn sit_default(&mut self, p: &mut Proc, actor: impl FnOnce(&mut Self, &mut Proc)) -> bool {
+        if !self.runs_furniture() {
+            return false;
+        }
+        let Some(g) = self.ctx.numbers.global(&crate::actor_state::sit_global()) else {
+            return false;
+        };
+        let skip = p.label();
+        p.branch_false(&skip, |p| {
+            actor(self, p);
+            p.host(hw::DUDE_OBJ);
+            p.binary("eq");
+        });
+        self.set_global_with(p, g, |_, p| {
+            p.host(hw::CUR_MAP_INDEX);
+            p.push_i(crate::package_bus::at::MAP_UNIT);
+            p.binary("mul");
+            p.host(hw::SELF_OBJ);
+            p.host(hw::TILE_NUM);
+            p.push_i(4);
+            p.binary("mul");
+            p.binary("add");
+            p.host(hw::SELF_OBJ);
+            p.host(hw::ELEVATION);
+            p.binary("add");
+        });
+        p.place(&skip);
+        self.count(
+            crate::lowered::Outcome::Compiled,
+            "furniture's default action: the player sits on it",
+        );
+        true
+    }
+
+    /// Pushes `GetSitting` of the player from the seat global `g`: 3 while
+    /// the player stands within one hex of the seat on its map and
+    /// elevation, else 0.
+    pub fn player_sitting(&mut self, p: &mut Proc, g: u32) {
+        let v = p.temp();
+        self.get_global(p, g);
+        p.store_local(v);
+        let no = p.label();
+        let end = p.label();
+        p.branch_false(&no, |p| {
+            p.fetch_local(v);
+            p.push_i(0);
+            p.binary("ge");
+        });
+        p.branch_false(&no, |p| {
+            p.fetch_local(v);
+            p.push_i(crate::package_bus::at::MAP_UNIT);
+            p.binary("div");
+            p.host(hw::CUR_MAP_INDEX);
+            p.binary("eq");
+        });
+        p.branch_false(&no, |p| {
+            p.fetch_local(v);
+            p.push_i(4);
+            p.binary("mod");
+            p.host(hw::DUDE_OBJ);
+            p.host(hw::ELEVATION);
+            p.binary("eq");
+        });
+        p.branch_false(&no, |p| {
+            p.host(hw::DUDE_OBJ);
+            p.host(hw::TILE_NUM);
+            p.fetch_local(v);
+            p.push_i(4);
+            p.binary("div");
+            p.push_i(crate::package_bus::at::HEX_FIELD);
+            p.binary("mod");
+            p.host(super::words::TILE_DISTANCE);
+            p.push_i(1);
+            p.binary("le");
+        });
+        p.push_i(3);
+        p.jump(&end);
+        p.place(&no);
+        p.push_i(0);
+        p.place(&end);
+    }
+
     /// The running object's default action for the actor `actor` pushes:
-    /// a teleport door takes the player through it. False (nothing
-    /// emitted) when the program runs no teleport door.
+    /// a teleport door takes the player through it; furniture seats the
+    /// player ([`Self::sit_default`]). False (nothing emitted) when the
+    /// program runs neither.
     pub fn default_activation(
         &mut self,
         p: &mut Proc,
-        actor: impl FnOnce(&mut Self, &mut Proc),
+        actor: impl Fn(&mut Self, &mut Proc),
     ) -> bool {
         let doors = self.own_doors();
         if doors.is_empty() {
-            return false;
+            return self.sit_default(p, actor);
         }
         let a = p.temp();
         actor(self, p);

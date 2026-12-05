@@ -687,7 +687,7 @@ fn compile_step(
             log.ticks(wait(300));
             plan.sent = format!("walk to hex {hex}{what}");
         }
-        Action::Use(r) | Action::Talk(r) | Action::Look(r) => {
+        Action::Use(r) | Action::Talk(r) | Action::Look(r) | Action::Pickup(r) => {
             let found = here_ref(index, r, at)?;
             let written = found
                 .object_id
@@ -696,6 +696,7 @@ fn compile_step(
             let verb = match &step.action {
                 Action::Use(_) => "use",
                 Action::Talk(_) => "talk",
+                Action::Pickup(_) => "pickup",
                 _ => "look",
             };
             log.bot(json!({"op": "interact", "target": id, "verb": verb}));
@@ -704,6 +705,17 @@ fn compile_step(
                 "{verb} `{}` (object {id}, hex {} elevation {})",
                 found.reference, found.hex, found.elevation
             );
+        }
+        Action::UseItem(r) => {
+            // A carried item keeps the object id it had on the ground.
+            let found = index.reference(r, Some(&at.map))?;
+            let written = found
+                .object_id
+                .ok_or_else(|| format!("`{r}` has no object id in the index"))?;
+            let id = index.engine_id(&found.map, written, &at.first)?;
+            log.bot(json!({"op": "use_item", "item": id}));
+            log.ticks(wait(150));
+            plan.sent = format!("use the carried `{}` (object {id})", found.reference);
         }
         Action::Dialogue(choice) => {
             let value = match choice {
@@ -1324,6 +1336,40 @@ mod tests {
         assert!(plan.lines.iter().any(|l| l.contains("\"index\":1")));
         // Deterministic.
         assert_eq!(plan, compile(&s, &index(), &[]).unwrap());
+    }
+
+    #[test]
+    fn a_pickup_step_sends_the_pickup_verb() {
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [{"do": "pickup", "target": "a.esm:000001"}]}"#,
+        )
+        .unwrap();
+        let plan = compile(&s, &index(), &[]).unwrap();
+        assert!(
+            plan.lines
+                .iter()
+                .any(|l| l.contains("\"op\":\"interact\"") && l.contains("\"verb\":\"pickup\""))
+        );
+        assert!(plan.steps[0].sent.starts_with("pickup `a.esm:000001`"));
+    }
+
+    #[test]
+    fn a_use_item_step_uses_the_carried_object() {
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [{"do": "use_item", "target": "a.esm:000001"}]}"#,
+        )
+        .unwrap();
+        let plan = compile(&s, &index(), &[]).unwrap();
+        assert!(
+            plan.lines
+                .iter()
+                .any(|l| l.contains("\"op\":\"use_item\"") && l.contains("\"item\":"))
+        );
+        assert!(
+            plan.steps[0]
+                .sent
+                .starts_with("use the carried `a.esm:000001`")
+        );
     }
 
     #[test]

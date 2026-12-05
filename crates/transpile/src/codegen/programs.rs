@@ -699,6 +699,13 @@ impl Gen<'_, '_> {
                 self.scope.activation = Some(flag);
                 self.run_blocks(&mut p, &activate);
                 self.scope.activation = None;
+                if self.runs_furniture() {
+                    // The default action of furniture: the user sits.
+                    let skip = p.label();
+                    p.branch_false(&skip, |p| p.fetch_local(flag));
+                    self.sit_default(&mut p, |_, p| p.host(hw::SOURCE_OBJ));
+                    p.place(&skip);
+                }
                 let skip = p.label();
                 p.branch_false(&skip, |p| {
                     p.fetch_local(flag);
@@ -1178,8 +1185,10 @@ impl Gen<'_, '_> {
         let groups: Vec<SimId> = self.ctx.module.groups.keys().cloned().collect();
         for name in ["start", "map_enter_p_proc", "map_update_p_proc"] {
             let mut p = Proc::new(name);
-            if name == "map_enter_p_proc" {
-                // The player's arrival (`MoveTo` from another map).
+            if name != "start" {
+                // The player's arrival (`MoveTo` from another map), also
+                // on the first map update after the load has placed the
+                // player (`super::travel`).
                 self.arrival_check(&mut p, number);
             }
             if name != "map_update_p_proc" {

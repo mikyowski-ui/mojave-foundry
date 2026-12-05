@@ -29,6 +29,13 @@
 //! per hex of the map it is measured on ([`Ctx::units_by_map`]): a constant
 //! when every map the program runs on has the same spacing, else the
 //! current map's, looked up from `cur_map_index`.
+//!
+//! **A fixed place.** A reference that is no object of the written map (a
+//! marker, or a placement with no PID) has no slot, so `GetDistance` to it
+//! measures from the other object's hex to the place's hex
+//! ([`Gen::fixed_place`]): when the current map is the place's and the
+//! object stands on its elevation, the hex distance times that map's units
+//! per hex; else far away, as for an object of another map.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -235,6 +242,77 @@ impl Gen<'_, '_> {
                 );
             }
         }
+    }
+
+    /// A reference that is no object of the written map (a marker, or a
+    /// placement with no PID; the slice's own placement, not a presence
+    /// copy) at one place: its (map stem, map number, hex, elevation). An
+    /// object, a reference on no map or at two places gives none.
+    pub(crate) fn fixed_place(&self, r: &RefExpr) -> Option<(String, u32, u32, u8)> {
+        let form = match r {
+            RefExpr::Placed(form) => form.clone(),
+            RefExpr::Linked(inner) => match &**inner {
+                RefExpr::Placed(form) => self.linked_target(form)?,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let placed: Vec<_> = self
+            .ctx
+            .facts
+            .placement
+            .of_reference(&form)
+            .filter(|o| !o.presence && o.trigger.is_none())
+            .collect();
+        match placed.as_slice() {
+            [only] if only.marker || only.pid.is_none() => {
+                Some((only.map.clone(), only.map_number, only.hex, only.elevation))
+            }
+            _ => None,
+        }
+    }
+
+    /// `GetDistance` between the object in local `obj` and a fixed place
+    /// (module notes): the hex distance times the place's map's units per
+    /// hex when the object is on that map and elevation, else 1,000,000.
+    pub(crate) fn distance_to_place(
+        &mut self,
+        p: &mut Proc,
+        obj: u32,
+        place: &(String, u32, u32, u8),
+    ) {
+        let (stem, number, hex, elevation) = place;
+        let units = self
+            .ctx
+            .units_by_map
+            .get(stem)
+            .copied()
+            .unwrap_or(self.ctx.units_per_hex);
+        let far = p.label();
+        let end = p.label();
+        p.branch_false(&far, |p| p.fetch_local(obj));
+        p.branch_false(&far, |p| {
+            p.host(hw::CUR_MAP_INDEX);
+            p.push_i(*number as i32);
+            p.binary("eq");
+        });
+        p.branch_false(&far, |p| {
+            p.fetch_local(obj);
+            p.host(hw::ELEVATION);
+            p.push_i(i32::from(*elevation));
+            p.binary("eq");
+        });
+        p.fetch_local(obj);
+        p.host(hw::TILE_NUM);
+        p.push_i(*hex as i32);
+        p.host(hw::TILE_DISTANCE);
+        p.push_i(units);
+        p.binary("mul");
+        p.jump(&end);
+        p.place(&far);
+        p.push_i(1_000_000);
+        p.place(&end);
+        self.count(Outcome::Compiled, "GetDistance to a fixed place (a marker)");
     }
 
     /// Pushes the source units per hex of the map the program runs on:

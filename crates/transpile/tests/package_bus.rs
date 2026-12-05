@@ -758,6 +758,22 @@ fn the_player_moved_to_another_map_arrives_on_the_marker() {
     assert_eq!(run.world.objects[&DUDE].hex, SPOT_B_HEX as i32);
     assert_eq!(run.global(&arrival), -1);
 
+    // The map update after the load applies an arrival too (the engine
+    // runs it once the player is placed).
+    run.world.objects.get_mut(&DUDE).unwrap().hex = 1;
+    run.world.globals[global_index(&arrival)] = at::pack(2, SPOT_B_HEX, 0);
+    run.world.map_index = 2;
+    run.maps
+        .get_mut(MAP_B)
+        .unwrap()
+        .call(&mut run.world, "map_update_p_proc");
+    assert_eq!(run.world.objects[&DUDE].hex, SPOT_B_HEX as i32);
+    assert_eq!(run.global(&arrival), -1);
+    run.world.map_starts.clear();
+    run.world
+        .map_starts
+        .push(((SPOT_B_HEX % 200) as i32, (SPOT_B_HEX / 200) as i32, 0, 0));
+
     // A stale arrival for another map is cleared without a move.
     run.world.globals[global_index(&arrival)] = at::pack(1, SPOT_A_HEX, 0);
     run.enter(MAP_B);

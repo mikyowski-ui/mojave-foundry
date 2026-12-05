@@ -281,7 +281,7 @@ pub static TABLE: &[Signature] = &[
     d("GetDestructionStage", &[], 0).cond(471),
     d("GetCasinoWinningStage", &[Form], 1).cond(610),
     d("GetFriendHit", &[Ref], 0).cond(288),
-    d("GetSitting", &[], 0).cond(159),
+    c("GetSitting", &[]).cond(159),
     d("GetIsCreatureType", &[Int], 1).cond(438),
     d("GetTrespassWarningLevel", &[], 0).cond(144),
     d("IsActorTalkingThroughActivator", &[], 0).cond(430),

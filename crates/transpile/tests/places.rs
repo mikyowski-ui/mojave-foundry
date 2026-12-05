@@ -805,3 +805,122 @@ fn the_source_clock_globals_read_the_engine_clock() {
     assert_eq!(world.globals[index(&result)], 3);
     assert_eq!(world.globals[index(&result_month)], 0);
 }
+
+#[test]
+fn get_distance_to_a_marker_measures_to_its_hex_on_its_map() {
+    // A stage script: `set result to player.GetDistance <marker>`. The
+    // marker stands on the shed (map 2), hex 10100, elevation 1; it has no
+    // object, so no slot.
+    let quest = key(0x100);
+    let marker = key(0x720);
+    let mut m = Module::default();
+    let result = SimId::of(SimKind::Global, &key(0x654));
+    global(&mut m, result.clone(), GlobalPurpose::Glob, -1);
+    let body = vec![Stmt::Set(
+        get(&result),
+        Expr::Call(Box::new(Call {
+            func: Func::Known(FuncId::named("GetDistance").unwrap()),
+            on: Some(RefExpr::Player),
+            args: vec![Expr::Ref(RefExpr::Placed(marker.clone()))],
+        })),
+    )];
+    let script = SimId::stage_script(&quest, 10, 0);
+    m.scripts.insert(
+        script.clone(),
+        IrScript {
+            id: script.clone(),
+            editor_id: "Stage".into(),
+            kind: ScriptKind::Result(ResultOwner::Stage(SimId::stage(&quest, 10))),
+            vars: Vec::new(),
+            blocks: vec![Block {
+                event: Event::Result,
+                body,
+            }],
+            diagnostics: Vec::new(),
+        },
+    );
+    for (sub, initial) in [
+        (quest_sub::STAGE, 10),
+        (quest_sub::FLAGS, 1),
+        (quest_sub::DONE, 0),
+        (quest_sub::PEND, 1),
+    ] {
+        global(
+            &mut m,
+            SimId::quest_state(&quest, sub),
+            GlobalPurpose::QuestState,
+            initial,
+        );
+    }
+    m.quests.insert(
+        SimId::of(SimKind::Quest, &quest),
+        Quest {
+            id: SimId::of(SimKind::Quest, &quest),
+            editor_id: "PLMarkerDistance".into(),
+            name: None,
+            start_enabled: true,
+            priority: 0,
+            delay_seconds: None,
+            script: None,
+            vars: Vec::new(),
+            stages: vec![Stage {
+                id: SimId::stage(&quest, 10),
+                index: 10,
+                entries: vec![LogEntry {
+                    complete: false,
+                    fail: false,
+                    condition: Cond::True,
+                    text: None,
+                    script: Some(script),
+                    next_quest: None,
+                }],
+            }],
+            objectives: Vec::new(),
+            condition: Cond::True,
+        },
+    );
+    let facts = LowerFacts {
+        placement: Placement {
+            objects: vec![PlacedObject {
+                map: "plshed".into(),
+                map_number: 2,
+                elevation: 1,
+                hex: 10100,
+                kind: PlacedKind::Scenery,
+                reference: Some(marker),
+                marker: true,
+                ..PlacedObject::default()
+            }],
+        },
+        ..LowerFacts::default()
+    };
+    let out =
+        transpile::lower_layer(&m, &facts, &BaseFiles::default(), &SimConfig::default()).unwrap();
+    let bytes = &out.lowered.files["scripts/mfquest.int"];
+    assert_program_ok("mfquest.int", bytes);
+    let order: Vec<SimId> = m
+        .globals_in_allocation_order()
+        .iter()
+        .map(|g| g.id.clone())
+        .collect();
+    let index = |id: &SimId| order.iter().position(|g| g == id).unwrap();
+    let run = |map: i32, hex: i32, elevation: i32| -> i32 {
+        let mut world = Host::new(order.len(), 0);
+        for g in m.globals_in_allocation_order() {
+            world.globals[index(&g.id)] = g.initial;
+        }
+        world.map_index = map;
+        let dude = world.objects.get_mut(&DUDE).unwrap();
+        dude.hex = hex;
+        dude.elevation = elevation;
+        let mut dispatcher = Instance::load("mfquest.int", bytes, &mut world);
+        dispatcher.call(&mut world, "start");
+        world.globals[index(&result)]
+    };
+    let units = transpile::packages::UNITS_PER_HEX;
+    // Three hexes along the row on the marker's map and elevation.
+    assert_eq!(run(2, 10103, 1), 3 * units);
+    // Another elevation, another map: far away.
+    assert_eq!(run(2, 10103, 0), 1_000_000);
+    assert_eq!(run(1, 10103, 1), 1_000_000);
+}

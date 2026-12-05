@@ -158,6 +158,13 @@ pub enum Action {
     Use(Ref),
     Talk(Ref),
     Look(Ref),
+    /// Pick a placed item up off the ground (the engine's own pick-up
+    /// action, as a click on it with the pick-up verb).
+    Pickup(Ref),
+    /// Use an item the player carries, as from the inventory (the
+    /// autoplay agent's `use_item`): the placed item the player picked up
+    /// earlier, by its reference.
+    UseItem(Ref),
     /// A dialogue option, numbered from 1 as shown; `None` ends the
     /// dialogue (Esc).
     Dialogue(Option<u32>),
@@ -285,6 +292,8 @@ impl Action {
             Self::Use(_) => "use",
             Self::Talk(_) => "talk",
             Self::Look(_) => "look",
+            Self::Pickup(_) => "pickup",
+            Self::UseItem(_) => "use_item",
             Self::Dialogue(_) => "dialogue",
             Self::Reader { .. } => "reader",
             Self::Close { .. } => "close",
@@ -325,6 +334,8 @@ pub const KINDS: &[&str] = &[
     "use",
     "talk",
     "look",
+    "pickup",
+    "use_item",
     "dialogue",
     "reader",
     "close",
@@ -654,6 +665,8 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
         "use" => Action::Use(f.reference("target")?),
         "talk" => Action::Talk(f.reference("target")?),
         "look" => Action::Look(f.reference("target")?),
+        "pickup" => Action::Pickup(f.reference("target")?),
+        "use_item" => Action::UseItem(f.reference("target")?),
         "dialogue" => {
             let choice = f.int("choice", 1, 9)?;
             let end = f.bool("end")?.unwrap_or(false);

@@ -146,6 +146,41 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// `SetObjectiveDisplayed q n 1`: marks known the world map area of
+    /// each of objective n's targets whose map has one
+    /// ([`crate::lowered::LowerFacts::reference_areas`]), as the source
+    /// shows a displayed objective's target on its world map. Each area
+    /// once, in order; nothing without the table.
+    fn mark_target_areas(&mut self, p: &mut Proc, quest: &FormKey, call: &Call) {
+        let Some(index) = int_arg(call, 1) else {
+            return;
+        };
+        let areas: std::collections::BTreeSet<u32> = self
+            .ctx
+            .module
+            .quests
+            .get(&SimId::of(SimKind::Quest, quest))
+            .and_then(|q| q.objectives.iter().find(|o| o.index == index))
+            .map(|o| {
+                o.targets
+                    .iter()
+                    .filter_map(|(target, _)| self.ctx.facts.reference_areas.get(target).copied())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for area in areas {
+            p.push_i(0);
+            p.push_i(area as i32);
+            p.push_i(1);
+            p.host(super::runtime::words::MARK_AREA_KNOWN);
+            self.count_in(
+                Section::Quests,
+                Outcome::Compiled,
+                "a displayed objective's target marks its area known",
+            );
+        }
+    }
+
     fn objective_global(&mut self, quest: &FormKey, call: &Call) -> Option<u32> {
         let Some(index) = int_arg(call, 1) else {
             self.fallback("objective index is not a literal");
@@ -718,8 +753,23 @@ impl Gen<'_, '_> {
                     Some(Expr::Ref(r)) => Some(r.clone()),
                     _ => None,
                 };
-                match other {
-                    Some(other) => {
+                let subject_place = call.on.as_ref().and_then(|r| self.fixed_place(r));
+                let other_place = other.as_ref().and_then(|r| self.fixed_place(r));
+                match (other, subject_place, other_place) {
+                    // A marker on either side: measured to its hex.
+                    (Some(_), None, Some(place)) => {
+                        let a = p.temp();
+                        self.subject(p, &call.on);
+                        p.store_local(a);
+                        self.distance_to_place(p, a, &place);
+                    }
+                    (Some(other), Some(place), None) => {
+                        let b = p.temp();
+                        self.object(p, &other);
+                        p.store_local(b);
+                        self.distance_to_place(p, b, &place);
+                    }
+                    (Some(other), _, _) => {
                         let a = p.temp();
                         let b = p.temp();
                         self.subject(p, &call.on);
@@ -742,7 +792,7 @@ impl Gen<'_, '_> {
                         p.push_i(1_000_000);
                         p.place(&end);
                     }
-                    None => {
+                    (None, _, _) => {
                         self.fallback("GetDistance to something that is no reference");
                         p.push_i(0);
                     }
@@ -1100,6 +1150,7 @@ impl Gen<'_, '_> {
                     });
                     self.set_global(p, g, 1);
                     p.place(&skip);
+                    self.mark_target_areas(p, &q, call);
                     // Showing an objective starts its quest, as `SetStage`
                     // does: a quest that only objectives start (no
                     // `StartQuest`, no stage) is running for

@@ -855,6 +855,7 @@ impl Source<'_> {
                     (
                         ItemKind::Misc(MiscSpec {
                             stats,
+                            extended: misc_extended(&raw.sig),
                             ..MiscSpec::default()
                         }),
                         format!("{name}{worth}."),
@@ -2604,9 +2605,31 @@ fn stack(key: &str, n: i64, made: &Made) -> Held {
     }
 }
 
+/// The extended flags of a miscellaneous item by its record signature: a
+/// note (a holotape, a paper note) carries the use flag, as the engine
+/// offers Use (in the world and from the inventory) only with it; its
+/// program's `use_p_proc` opens it as a reader. Any other item none.
+fn misc_extended(sig: &str) -> vault_formats::pro::ExtendedFlags {
+    if sig == "NOTE" {
+        vault_formats::pro::ExtendedFlags::USE
+    } else {
+        vault_formats::pro::ExtendedFlags(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_item_permits_use() {
+        assert_eq!(
+            misc_extended("NOTE").0,
+            vault_formats::pro::ExtendedFlags::USE.0
+        );
+        assert_eq!(misc_extended("MISC").0, 0);
+        assert_eq!(misc_extended("BOOK").0, 0);
+    }
 
     #[test]
     fn calibre_keys_come_from_ammunition_names() {

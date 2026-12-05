@@ -518,6 +518,8 @@ pub struct World {
     pub party: std::collections::BTreeSet<u32>,
     /// `critter_stop_attacking`: the critters told to stop.
     pub stopped: Vec<u32>,
+    /// What `source_obj` gives (0: none).
+    pub source_obj: u32,
     next_object: u32,
 }
 
@@ -623,7 +625,11 @@ impl VmHost for World {
                 None
             }
             "self_obj" => Some(self.self_obj as i32),
+            "source_obj" => Some(self.source_obj as i32),
             "dude_obj" => Some(DUDE as i32),
+            "tile_distance" => Some(
+                vault_formats::geometry::HexGrid::lattice_distance(ops[0], ops[1]).unwrap_or(9999),
+            ),
             "game_time" => Some(self.game_time),
             "game_time_hour" => Some(1200),
             "cur_map_index" => Some(1),
