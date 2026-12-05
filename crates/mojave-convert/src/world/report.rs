@@ -307,6 +307,34 @@ pub fn markdown(
             "  - {world}: {r} references, {q} quest, {n} named people, {d} doors"
         );
     }
+    // Quest anchors (references a quest's own data names) still outside:
+    // every one, with its quests, and the count by quest.
+    let mut by_quest: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, _, quests) in &l.quest_anchors {
+        for q in quests {
+            *by_quest.entry(q.as_str()).or_default() += 1;
+        }
+    }
+    let _ = writeln!(
+        out,
+        "- quest anchors outside every window (references a quest's own stages, objectives, script, dialogue or packages name): {}{}",
+        l.quest_anchors.len(),
+        if by_quest.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; by quest: {}",
+                by_quest
+                    .iter()
+                    .map(|(q, n)| format!("{q} {n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    );
+    for (form, world, quests) in &l.quest_anchors {
+        let _ = writeln!(out, "  - {form} ({world}): {}", quests.join(", "));
+    }
     let skipped: Vec<String> = l
         .worlds_skipped
         .iter()

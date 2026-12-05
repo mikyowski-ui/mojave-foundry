@@ -202,13 +202,17 @@ pub(crate) struct Spot {
 ///
 /// Each critter's search radius ([`CRITTER_RADIUS`] on an exterior build),
 /// or the reason it is skipped (checked after its hit points, position and
-/// rotation), is `radius` of its index.
+/// rotation), is `radius` of its index. With `wide`
+/// ([`crate::BuildOptions::place_every_critter`]) a critter with no free
+/// walkable hex within its radius takes the nearest one further out, ring
+/// by ring (the lowest hex of the first ring holding one).
 pub(crate) fn place(
     frame: &Frame,
     critters: &[CritterPlacement],
     walkable: &[bool],
     reserved: &BTreeSet<i32>,
     radius: impl Fn(usize) -> Result<i32, String>,
+    wide: bool,
 ) -> (Vec<Spot>, Vec<SkippedCritter>) {
     let mut taken: BTreeSet<i32> = BTreeSet::new();
     let mut spots = Vec::new();
@@ -264,6 +268,21 @@ pub(crate) fn place(
             if best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, hex));
             }
+        }
+        if best.is_none() && wide {
+            let free = |hex: i32| {
+                walkable.get(hex as usize).copied().unwrap_or(false)
+                    && !reserved.contains(&hex)
+                    && !taken.contains(&hex)
+            };
+            best = (reach + 1..=199).find_map(|r| {
+                let hex = hexes_around(origin, r, true)
+                    .into_iter()
+                    .filter(|h| free(*h))
+                    .min()?;
+                let c = frame.hex_centre_tile(hex)?;
+                Some(((c[0] - target[0]).powi(2) + (c[1] - target[1]).powi(2), hex))
+            });
         }
         let Some((distance, hex)) = best else {
             skipped.push(skip(format!(

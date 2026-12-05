@@ -504,7 +504,16 @@ pub fn classify(
         return Class::Skip(SkipReason::NoMesh);
     };
     let model = model.to_ascii_lowercase().replace('/', "\\");
-    if let Some(pattern) = config.matches(&config.skip_patterns, &model) {
+    // A pinned door (`object_references`) is never dropped by a model path
+    // pattern (a gate door whose model lives under `effects\`).
+    let pinned = !config.object_references.is_empty()
+        && config
+            .object_references
+            .contains(&reference.form.to_string());
+    if let Some(pattern) = config
+        .matches(&config.skip_patterns, &model)
+        .filter(|_| !(pinned && kind_in(&config.door_kinds, kind)))
+    {
         // Named as in the first pass: `*marker` reads `marker`.
         let name = pattern.strip_prefix('*').unwrap_or(&pattern).to_owned();
         return Class::Skip(SkipReason::Pattern(name));
@@ -531,6 +540,10 @@ pub fn classify(
     }
     if kind_in(&config.container_kinds, kind) {
         return Class::Sprite(Role::Container);
+    }
+    // A usable object stays one object of the map.
+    if pinned {
+        return Class::Sprite(Role::Scenery);
     }
     // A deck of an upper exterior level is that level's ground.
     if !config.flat_references.is_empty()

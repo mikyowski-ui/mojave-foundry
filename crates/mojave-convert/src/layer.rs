@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-6";
+const LAYER_VERSION: &str = "layer-7";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -980,6 +980,9 @@ struct Plan {
     /// The town-map hub (`hub = true`): its plan and the facts its town
     /// picture is drawn from.
     hub: Option<hub::HubState>,
+    /// A whole-world layer (`world = ...`): its interiors take the world's
+    /// storey rule ([`world_storeys`]).
+    world: bool,
 }
 
 /// The open hexes of a run from its standable set.
@@ -1769,6 +1772,13 @@ fn plan_exterior_with(
         scene.clip.references.clear();
     }
     let declutter = map::apply_declutter(inputs, mir, &mut scene)?;
+    // A whole-world layer's exterior (its slice has `world_exit`): every
+    // usable reference is an object (`world_objects`).
+    let world_usable = if inputs.slice.world_exit == Some(true) {
+        world_objects(mir, &mut scene)?
+    } else {
+        0
+    };
     let footprints_on = inputs.slice.footprints == Some(true);
     if footprints_on {
         scene.slicer_config.furniture = Some(map_slicer::FurnitureRule::default());
@@ -1778,6 +1788,11 @@ fn plan_exterior_with(
     let frame = map_builder::walk::Frame::new(&scene.window, &scene.projection).map_err(stage)?;
     let mut runs = Vec::new();
     let mut split_lines = Vec::new();
+    if world_usable > 0 {
+        split_lines.push(format!(
+            "usable references (a whole-world layer): {world_usable} objects whatever the declutter table says"
+        ));
+    }
     let mut entrance_elevation = None;
     let stem = inputs.slice.map_stem();
     let levels = inputs.slice.levels.as_deref() == Some("auto");
@@ -2026,6 +2041,7 @@ fn plan_interior(
     mir: &Mir,
     first_map: usize,
     stairs: &mut Vec<map_builder::StairLink>,
+    world: bool,
 ) -> Result<Vec<MapRun>, ConvertError> {
     let slice = &inputs.slice;
     let id = slice.interior.clone().unwrap_or_default();
@@ -2035,6 +2051,11 @@ fn plan_interior(
     let declutter_time = crate::timings::span("declutter");
     let declutter = map::apply_declutter(inputs, mir, &mut scene)?;
     drop(declutter_time);
+    let world_usable = if world {
+        world_objects(mir, &mut scene)?
+    } else {
+        0
+    };
     let footprints_on = slice.footprints == Some(true);
     if footprints_on {
         scene.slicer_config.furniture = Some(map_slicer::FurnitureRule::default());
@@ -2100,10 +2121,29 @@ fn plan_interior(
     // Storeys: the split's floors grouped by height (a floor whose height
     // lies in a larger floor's band is that storey's: a raised dais, an
     // area behind a counter the navmesh leaves unjoined), lowest first.
-    let storeys: Vec<Storey> = split
+    let mut storeys: Vec<Storey> = split
         .as_ref()
         .map(|split| group_floors(split, &split_options))
         .unwrap_or_default();
+    // A whole-world layer: landings join the storey they lead to, and the
+    // storeys holding doors are kept first (`world_storeys`).
+    let world_rule = match (&split, world && slice.storey_floors.is_none()) {
+        (Some(split), true) => {
+            let doors: Vec<(String, f32)> = scene
+                .references
+                .iter()
+                .filter(|r| r.teleport.is_some() && !r.flags.deleted && r.transform.is_finite())
+                .map(|r| (r.form.to_string(), r.transform.position[2]))
+                .collect();
+            Some(world_storeys(
+                split,
+                &mut storeys,
+                &doors,
+                scene.window.size,
+            ))
+        }
+        _ => None,
+    };
     let chosen: Vec<usize> = match &slice.storey_floors {
         Some(chosen) => {
             if let Some(bad) = chosen.iter().find(|f| **f >= storeys.len()) {
@@ -2118,6 +2158,9 @@ fn plan_interior(
             }
             chosen.clone()
         }
+        None if world_rule.is_some() => world_rule
+            .as_ref()
+            .map_or_else(Vec::new, |w| w.chosen.clone()),
         None => {
             // At most three: the largest, in height order.
             let mut by_area: Vec<usize> = (0..storeys.len()).collect();
@@ -2128,6 +2171,14 @@ fn plan_interior(
         }
     };
     let mut lines = Vec::new();
+    if world_usable > 0 {
+        lines.push(format!(
+            "usable references (a whole-world layer): {world_usable} objects whatever the declutter table says"
+        ));
+    }
+    if let Some(rule) = &world_rule {
+        lines.extend(rule.lines.iter().cloned());
+    }
     if let Some(split) = &split {
         lines.push(format!(
             "storeys split: {} navmesh floors in {} storeys, {} connectors ({} of {} triangles), \
@@ -2198,6 +2249,17 @@ fn plan_interior(
             let z = storeys[*n].floor_z;
             let mut one = slice.interior_build(z);
             one.entrance_near = build.entrance_near;
+            // The world rule's storey walks its floors at any height (a
+            // landing joined to it is walked with it).
+            if let (Some(_), Some(split)) = (&world_rule, &split) {
+                one.triangles = Some(std::sync::Arc::new(
+                    storeys[*n]
+                        .floors
+                        .iter()
+                        .flat_map(|f| split.floors[*f].members.iter().cloned())
+                        .collect(),
+                ));
+            }
             build = one;
             config.interior = Some(slice.interior_slice(z));
             lines.push(format!("one storey built: storey {n}, z {z:.1}"));
@@ -2211,6 +2273,23 @@ fn plan_interior(
         );
         run.tile_weight = (scene.open.standable / 2).max(16);
         run.references = scene.references.clone();
+        // The world rule: the one storey's doors on a joined landing are
+        // handed to the slicer on its floor.
+        if let (Some(_), Some(cut)) = (&world_rule, &config.interior) {
+            let doors: BTreeSet<String> = scene
+                .references
+                .iter()
+                .filter(|r| r.teleport.is_some())
+                .map(|r| r.form.to_string())
+                .collect();
+            let moved = doors_onto_floor(&mut run.references, &doors, cut);
+            if moved > 0 {
+                lines.push(format!(
+                    "{moved} doors stand outside the slice's height band (on a joined landing); \
+                     handed to the slicer on its floor"
+                ));
+            }
+        }
         let floor_sampler = GroundSampler::flat(build.floor_z);
         run.terrain = Terrain::Blank(build.floor_z);
         if chosen.len() == 1 {
@@ -2251,13 +2330,26 @@ fn plan_interior(
             })
             .map(|(e, _)| e)
     };
-    let entrance_z = map::first_door(&scene.references).map(|d| d.transform.position[2]);
-    let entrance_elevation = entrance_z.and_then(nearest).unwrap_or(0);
+    // A door's elevation: with the world rule, its own storey's when that
+    // storey is kept; else the kept storey nearest its height.
+    let door_storey = |r: &mir::Reference| -> Option<usize> {
+        let rule = world_rule.as_ref()?;
+        let s = rule.door_storeys.get(&r.form.to_string())?;
+        chosen.iter().position(|c| c == s)
+    };
+    let entrance_door = map::first_door(&scene.references);
+    let entrance_elevation = entrance_door
+        .and_then(|d| door_storey(d).or_else(|| nearest(d.transform.position[2])))
+        .unwrap_or(0);
     let door_elevation: BTreeMap<String, usize> = scene
         .references
         .iter()
         .filter(|r| r.teleport.is_some())
-        .filter_map(|r| nearest(r.transform.position[2]).map(|e| (r.form.to_string(), e)))
+        .filter_map(|r| {
+            door_storey(r)
+                .or_else(|| nearest(r.transform.position[2]))
+                .map(|e| (r.form.to_string(), e))
+        })
         .collect();
     let mut runs = Vec::new();
     for (e, n) in chosen.iter().enumerate() {
@@ -2278,10 +2370,16 @@ fn plan_interior(
                 .collect(),
         ));
         let mut cut = slice.interior_slice(z);
+        // The world rule: the cut clears the storey's highest floor (a
+        // landing joined to it holds its door), and stops under the next
+        // kept storey only (a storey left out between them is cut with
+        // this one, so its doors and objects stand somewhere).
         // Never into the storey above.
         if let Some(above) = storeys
             .iter()
-            .map(|g| g.floor_z)
+            .enumerate()
+            .filter(|(s, _)| world_rule.is_none() || chosen.contains(s))
+            .map(|(_, g)| g.floor_z)
             .filter(|g| *g > z + build.above * 0.5)
             .min_by(f32::total_cmp)
         {
@@ -2316,6 +2414,15 @@ fn plan_interior(
         );
         run.tile_weight = (standable.len() / 2).max(16);
         run.references = scene.references.clone();
+        if world_rule.is_some() {
+            let moved = doors_onto_floor(&mut run.references, &doors, &cut);
+            if moved > 0 {
+                lines.push(format!(
+                    "elevation {e}: {moved} doors of the storey stand outside its slice's height \
+                     band (on a joined landing); handed to the slicer on its floor"
+                ));
+            }
+        }
         run.slicer_sampler = Some(sampler);
         run.slicer_config = config;
         run.terrain = Terrain::Blank(z);
@@ -2447,17 +2554,273 @@ fn storey_of(storeys: &[Storey], floor: usize) -> Option<usize> {
     storeys.iter().position(|s| s.floors.contains(&floor))
 }
 
+/// A whole-world layer's usable references (contracts 14.4, "Usable
+/// objects"): every reference of the scene that a script, quest, terminal
+/// or package names (`Records::referenced_refs_all`), whose base carries a
+/// script, or whose base is an activator, talking activator, terminal,
+/// container, furniture or an item or door kind joins the builder's interactive set (a logic-only build places
+/// exactly that set), and every such reference that is not an item, door or
+/// container is always one scenery sprite of the slicer
+/// (`SlicerConfig::object_references`): never flattened, sliced into wall
+/// strips or cut into landmark pieces, so that it gets its own usable
+/// prototype as a hub build gives it. A teleport door that carries a
+/// script or that a script names keeps a hex to stand on beside its grid
+/// (`BuildOptions::door_stands`). How many references it named.
+fn world_objects(mir: &Mir, scene: &mut map::Scene) -> Result<usize, ConvertError> {
+    let named = crate::cache::records_memo(
+        mir,
+        "referenced_refs_all",
+        mir::Records::referenced_refs_all,
+    )
+    .map_err(stage)?;
+    let records = mir.records().map_err(stage)?;
+    let mut scripted: BTreeMap<String, bool> = BTreeMap::new();
+    let config = &scene.slicer_config;
+    let plain_kinds: BTreeSet<&str> = config
+        .item_kinds
+        .iter()
+        .chain(config.door_kinds.iter())
+        .chain(config.container_kinds.iter())
+        .map(String::as_str)
+        .collect();
+    let usable_kinds = ["ACTI", "TACT", "TERM", "CONT", "FURN"];
+    let mut stands = BTreeSet::new();
+    let mut interactive = BTreeSet::new();
+    let mut objects = BTreeSet::new();
+    for r in &scene.references {
+        let kind = r.base_kind.as_deref().unwrap_or("");
+        let base = r.base.to_string();
+        let has_script = match scripted.get(&base) {
+            Some(v) => *v,
+            None => {
+                let v = records
+                    .base_object(&r.base)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|o| o.script.is_some());
+                scripted.insert(base, v);
+                v
+            }
+        };
+        let usable = named.contains(&r.form)
+            || has_script
+            || usable_kinds.contains(&kind)
+            || plain_kinds.contains(kind);
+        if !usable {
+            continue;
+        }
+        let key = r.form.to_string();
+        // A door whose own script runs when used, or that a script names,
+        // keeps a hex to stand on beside it.
+        if r.teleport.is_some() && (has_script || named.contains(&r.form)) {
+            stands.insert(key.clone());
+        }
+        // Pinned for the slicer: a reference of a usable kind or carrying a
+        // script that is not an item, door or container, and every teleport
+        // door (no model path pattern drops it). One a script only names (a
+        // marker, a static) is not pinned: the slicer's own rules keep a
+        // marker off the map and a static where it was.
+        if (!plain_kinds.contains(kind) && (usable_kinds.contains(&kind) || has_script))
+            || r.teleport.is_some()
+        {
+            objects.insert(key.clone());
+        }
+        interactive.insert(key);
+    }
+    let n = interactive.len();
+    scene.build_options.interactive.extend(interactive);
+    scene.slicer_config.object_references.extend(objects);
+    scene.build_options.door_stands.extend(stands);
+    Ok(n)
+}
+
+/// The world rule: every teleport door of `doors` (this elevation's)
+/// standing outside the slice's height band (on a landing joined to the
+/// storey, above its cut or under its floor) is handed to the slicer on the
+/// storey's floor, at `z`, so that it is placed and linked; the source's
+/// own height stays in every other use. How many were moved.
+fn doors_onto_floor(
+    references: &mut [mir::Reference],
+    doors: &BTreeSet<String>,
+    cut: &map_slicer::InteriorSlice,
+) -> usize {
+    let lo = cut.floor_z + cut.floor_band[0];
+    let hi = cut.floor_z + cut.cut_height;
+    let mut moved = 0;
+    for r in references
+        .iter_mut()
+        .filter(|r| r.teleport.is_some() && doors.contains(&r.form.to_string()))
+    {
+        let z = r.transform.position[2];
+        if z < lo || z >= hi {
+            r.transform.position[2] = cut.floor_z;
+            moved += 1;
+        }
+    }
+    moved
+}
+
+/// A storey smaller than this many hexes (of the map's window: its side
+/// over 200) is a landing: a stair head or a door's step, not a floor of
+/// its own ([`world_storeys`]).
+pub const LANDING_HEXES: f32 = 24.0;
+
+/// What [`world_storeys`] decided.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct WorldStoreys {
+    /// The storeys kept, as elevations 0, 1, 2 (indices into the storeys
+    /// after the landings joined).
+    chosen: Vec<usize>,
+    /// Each teleport door's storey (form key to storey index).
+    door_storeys: BTreeMap<String, usize>,
+    lines: Vec<String>,
+}
+
+/// The whole-world storey rule (contracts 14.4, "Generated maps"), over the
+/// storeys [`group_floors`] made:
+///
+/// - **Landings.** A storey of less than [`LANDING_HEXES`] hexes joins the
+///   storey a connector leads to from it (the largest such), repeatedly: a
+///   stair head or a door's step is walked as part of the floor it serves
+///   (a storey walks its floors' triangles at any height), never an
+///   elevation of its own whose few hexes the door's grids take.
+/// - **Doors first.** Each teleport door (`doors`: form key and height)
+///   belongs to the storey holding the floor nearest its height; at most three storeys are kept, those
+///   holding a door before those without (a door on a storey left out
+///   would leave its link one way), then the largest, in height order.
+fn world_storeys(
+    split: &map_builder::storeys::StoreySplit,
+    storeys: &mut Vec<Storey>,
+    doors: &[(String, f32)],
+    window_side: f32,
+) -> WorldStoreys {
+    let mut lines = Vec::new();
+    let hex = window_side / 200.0;
+    let landing_area = LANDING_HEXES * hex * hex;
+    // Storeys a connector joins, by storey index pair.
+    let joined = |storeys: &[Storey]| -> BTreeSet<(usize, usize)> {
+        let mut out = BTreeSet::new();
+        for c in &split.connectors {
+            let ends: BTreeSet<usize> = c
+                .landings
+                .iter()
+                .filter_map(|l| storey_of(storeys, l.floor))
+                .collect();
+            for a in &ends {
+                for b in &ends {
+                    if a != b {
+                        out.insert((*a, *b));
+                    }
+                }
+            }
+        }
+        out
+    };
+    loop {
+        let pairs = joined(storeys);
+        // The smallest landing with a neighbour, into its largest neighbour.
+        let mut best: Option<(usize, usize)> = None;
+        for (s, storey) in storeys.iter().enumerate() {
+            if storey.area >= landing_area {
+                continue;
+            }
+            let Some(into) = pairs
+                .iter()
+                .filter(|(a, _)| *a == s)
+                .map(|(_, b)| *b)
+                .max_by(|a, b| storeys[*a].area.total_cmp(&storeys[*b].area).then(b.cmp(a)))
+            else {
+                continue;
+            };
+            if best.is_none_or(|(bs, _)| storey.area < storeys[bs].area) {
+                best = Some((s, into));
+            }
+        }
+        let Some((s, into)) = best else { break };
+        let landing = storeys.remove(s);
+        let into = if into > s { into - 1 } else { into };
+        lines.push(format!(
+            "landing joined: the storey at z {:.1} ({:.0} square units, under {LANDING_HEXES} \
+             hexes) is walked with the storey at z {:.1}",
+            landing.floor_z, landing.area, storeys[into].floor_z
+        ));
+        storeys[into].area += landing.area;
+        storeys[into].floors.extend(landing.floors);
+        storeys[into].floors.sort_unstable();
+    }
+    // Each door's storey: the one holding the floor nearest its height.
+    let mut door_storeys = BTreeMap::new();
+    for (form, z) in doors {
+        let z = *z;
+        let best = storeys
+            .iter()
+            .enumerate()
+            .flat_map(|(s, storey)| {
+                storey
+                    .floors
+                    .iter()
+                    .map(move |f| (s, (split.floors[*f].floor_z - z).abs()))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        if let Some((s, _)) = best {
+            door_storeys.insert(form.clone(), s);
+        }
+    }
+    let with_door: BTreeSet<usize> = door_storeys.values().copied().collect();
+    let mut order: Vec<usize> = (0..storeys.len()).collect();
+    order.sort_by(|a, b| {
+        with_door
+            .contains(b)
+            .cmp(&with_door.contains(a))
+            .then(storeys[*b].area.total_cmp(&storeys[*a].area))
+            .then(a.cmp(b))
+    });
+    let mut chosen: Vec<usize> = order.into_iter().take(3).collect();
+    chosen.sort_unstable();
+    let doors_left_out: Vec<&String> = door_storeys
+        .iter()
+        .filter(|(_, s)| !chosen.contains(s))
+        .map(|(d, _)| d)
+        .collect();
+    if !with_door.is_empty() {
+        lines.push(format!(
+            "storeys holding doors kept first: {} of {} storeys hold a teleport door{}",
+            with_door.len(),
+            storeys.len(),
+            if doors_left_out.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; more than three do, so doors {} stand on the nearest kept storey",
+                    doors_left_out
+                        .iter()
+                        .map(|d| d.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        ));
+    }
+    WorldStoreys {
+        chosen,
+        door_storeys,
+        lines,
+    }
+}
+
 /// Plans every map of the layer, in order.
 fn plan(
     inputs: &Inputs,
     mir: &Mir,
     maps: &[LayerMap],
     hub: Option<&hub::HubOptions>,
+    world: bool,
 ) -> Result<Plan, ConvertError> {
     let mut plan = Plan {
         maps: Vec::new(),
         stairs: Vec::new(),
         hub: None,
+        world,
     };
     {
         let _t = crate::timings::span("plan the maps");
@@ -3010,7 +3373,7 @@ fn plan_one(
     let one = inputs.for_map(&map.slice);
     let index = plan.maps.len();
     if map.slice.is_interior() {
-        let runs = plan_interior(&one, mir, index, &mut plan.stairs)?;
+        let runs = plan_interior(&one, mir, index, &mut plan.stairs, plan.world)?;
         plan.maps.extend(runs);
     } else if let Some(districts) = one.districts()? {
         plan_districts(&one, mir, index, &districts, plan)?;
@@ -4013,7 +4376,13 @@ pub fn estimate_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<String, Conv
     let base = map::base_files(inputs);
     let budgets = map::budgets(&base, inputs.standalone)?;
     let maps = layer.resolve(inputs, &mir)?;
-    let mut plan = plan(inputs, &mir, &maps, layer.hub.then_some(&layer.hub_options))?;
+    let mut plan = plan(
+        inputs,
+        &mir,
+        &maps,
+        layer.hub.then_some(&layer.hub_options),
+        layer.world.is_some(),
+    )?;
     let assets = map_slicer::MirAssets::new(&mir, 0);
     estimate_runs(&assets, &mut plan, &budgets)?;
     Ok(budget_text(&plan, &budgets))
@@ -4631,7 +5000,13 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         map_slicer::SlicerConfig::default().texture_cache_bytes,
     );
     let plan_time = crate::timings::span("plan the layer");
-    let mut plan = plan(inputs, &mir, &maps, layer.hub.then_some(&layer.hub_options))?;
+    let mut plan = plan(
+        inputs,
+        &mir,
+        &maps,
+        layer.hub.then_some(&layer.hub_options),
+        layer.world.is_some(),
+    )?;
     // A whole-world layer: an elevation nothing can stand on is not built,
     // nor a map with none (`prune_unwalkable`); other layers as before.
     let world_pruned = if layer.world.is_some() {
@@ -5254,6 +5629,9 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         // A logic-only build's object ids never meet the engine's own
         // (`crate::logic_only::OBJECT_ID_BASE`).
         object_id_base: logic_only.then_some(crate::logic_only::OBJECT_ID_BASE),
+        // A whole-world layer: every arrival inside the engine's view
+        // border when one can be (other layers as before).
+        arrivals_in_view: layer.world.is_some(),
         ..map_builder::LayerOptions::default()
     };
     let build_time = crate::timings::span("build the layer");
@@ -5287,6 +5665,10 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 .collect();
             let mut options = map.build_options.clone();
             options.standalone = inputs.standalone;
+            // A whole-world layer leaves nobody off for want of room.
+            if layer.world.is_some() {
+                options.place_every_critter = true;
+            }
             if let Some(interaction) = options.interaction.as_mut() {
                 interaction.talk = crate::backdrop_stage::talkers(&mir, &map.critters)?;
             }
@@ -5325,6 +5707,42 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     };
     drop(build_time);
     let mut built = built;
+    // A whole-world layer: how many usable references (those the slicer
+    // was told to keep one object: a usable kind or a scripted reference,
+    // `world_objects`) were written with a wall prototype (none should be:
+    // a wall never runs `use`). A static a script only names (to enable or
+    // disable it) may stay a wall.
+    let world_pruned = if layer.world.is_some() {
+        let mut lines = world_pruned;
+        let walls: Vec<String> =
+            plan.maps
+                .iter()
+                .zip(&built.maps)
+                .flat_map(|(map, b)| {
+                    b.objects
+                        .iter()
+                        .filter(|o| {
+                            o.pid >> 24 == 3
+                                && map.runs.iter().any(|r| {
+                                    r.slicer_config.object_references.contains(&o.reference)
+                                })
+                        })
+                        .map(move |o| format!("{} on {}", o.reference, map.stem))
+                })
+                .collect();
+        lines.push(format!(
+            "usable references written with a wall prototype: {}{}",
+            walls.len(),
+            if walls.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", walls.join(", "))
+            }
+        ));
+        lines
+    } else {
+        world_pruned
+    };
 
     // Target B: every painted map's backdrop into the layer, before it is
     // written (`crate::backdrop_stage::compose`).
@@ -5815,6 +6233,11 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 stage.key_pids = crate::placements::key_pids_of(built.loot.as_ref());
                 stage.originals = map.groups.originals.clone();
                 if let Ok(frame) = map_builder::walk::Frame::new(&map.window, &map.projection) {
+                    // A whole-world layer's exterior: its hexes by source
+                    // cell (`GetInCell` on a map of many cells).
+                    if layer.world.is_some() && map.interior.is_none() {
+                        stage.cells = crate::placements::cell_runs(&frame, &map.cells);
+                    }
                     stage.triggers = crate::placements::trigger_spots(references, &frame, |r| {
                         trigger_elevation(map, r)
                     });
@@ -6922,7 +7345,11 @@ fn report_text(
                 link.to_number,
                 link.to_elevation,
                 link.to_hex,
-                if link.returns { "both ways" } else { "ONE WAY" }
+                match (&link.why_one_way, link.returns) {
+                    (_, true) => "both ways".to_owned(),
+                    (Some(why), false) => format!("ONE WAY: {why}"),
+                    (None, false) => "ONE WAY".to_owned(),
+                }
             );
         }
     }
@@ -7196,6 +7623,95 @@ fn report_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A split of `floors` (height, area), joined by connectors between
+    /// the pairs of floor indices `joins`.
+    fn split_of(
+        floors: &[(f32, f32)],
+        joins: &[(usize, usize)],
+    ) -> map_builder::storeys::StoreySplit {
+        let floor = |(z, area): (f32, f32)| map_builder::storeys::Floor {
+            floor_z: z,
+            z_range: [z, z],
+            area,
+            triangles: 1,
+            min: [0.0; 2],
+            max: [1.0; 2],
+            centre: [0.0; 2],
+            members: Vec::new(),
+        };
+        map_builder::storeys::StoreySplit {
+            floors: floors.iter().copied().map(floor).collect(),
+            connectors: joins
+                .iter()
+                .map(|(a, b)| map_builder::storeys::Connector {
+                    triangles: 2,
+                    z_range: [floors[*a].0, floors[*b].0],
+                    landings: vec![
+                        map_builder::storeys::StoreyLanding {
+                            floor: *a,
+                            point: [0.0, 0.0, floors[*a].0],
+                        },
+                        map_builder::storeys::StoreyLanding {
+                            floor: *b,
+                            point: [0.0, 0.0, floors[*b].0],
+                        },
+                    ],
+                })
+                .collect(),
+            triangles: 0,
+            floor_triangles: 0,
+            connector_triangles: 0,
+            neighbours: true,
+        }
+    }
+
+    fn storeys_of(split: &map_builder::storeys::StoreySplit) -> Vec<Storey> {
+        group_floors(split, &map_builder::storeys::SplitOptions::default())
+    }
+
+    #[test]
+    fn a_landing_joins_the_floor_it_leads_to_and_the_door_follows() {
+        // A basement (z 0, 400 hexes of 70 units) and a stair head by the
+        // door (z 250, two hexes): one storey, the door's.
+        let hex = 70.0f32 * 70.0;
+        let split = split_of(&[(0.0, 400.0 * hex), (250.0, 2.0 * hex)], &[(0, 1)]);
+        let mut storeys = storeys_of(&split);
+        assert_eq!(storeys.len(), 2);
+        let rule = world_storeys(&split, &mut storeys, &[("door".into(), 255.0)], 14_000.0);
+        assert_eq!(storeys.len(), 1, "{:?}", rule.lines);
+        assert_eq!(storeys[0].floors, [0, 1]);
+        assert_eq!(rule.chosen, [0]);
+        assert_eq!(rule.door_storeys["door"], 0);
+        assert!(rule.lines.iter().any(|l| l.starts_with("landing joined")));
+    }
+
+    #[test]
+    fn storeys_holding_doors_are_kept_before_larger_ones() {
+        // Five floors 300 units apart, the two with doors the smallest
+        // real floors: they are kept with the largest.
+        let hex = 70.0f32 * 70.0;
+        let split = split_of(
+            &[
+                (0.0, 900.0 * hex),
+                (300.0, 1000.0 * hex),
+                (600.0, 200.0 * hex),
+                (900.0, 800.0 * hex),
+                (1200.0, 100.0 * hex),
+            ],
+            &[(0, 1), (1, 2), (2, 3), (3, 4)],
+        );
+        let mut storeys = storeys_of(&split);
+        let doors = [("a".to_owned(), 610.0), ("b".to_owned(), 1190.0)];
+        let rule = world_storeys(&split, &mut storeys, &doors, 14_000.0);
+        assert_eq!(storeys.len(), 5);
+        assert_eq!(rule.chosen, [1, 2, 4]);
+        assert_eq!((rule.door_storeys["a"], rule.door_storeys["b"]), (2, 4));
+        // Without doors: the three largest, as the rule of other layers.
+        let mut storeys = storeys_of(&split);
+        let plain = world_storeys(&split, &mut storeys, &[], 14_000.0);
+        assert_eq!(plain.chosen, [0, 1, 3]);
+    }
 
     #[test]
     fn shares_follow_the_demand_and_sum_to_the_total() {

@@ -248,6 +248,16 @@ pub struct SlicerConfig {
     /// level runs). Items, doors and containers stay sprites. Empty (the
     /// default), nothing changes.
     pub flat_references: BTreeSet<String>,
+    /// References (form keys) always one scenery sprite, whatever their
+    /// size and height: a usable object (an activator, a scripted or
+    /// script-named reference) that must stay one object of the map with
+    /// its own prototype rather than flattened, sliced into wall strips or
+    /// cut into landmark pieces; a door among them is never skipped by a
+    /// model path pattern (`skip_patterns`). Items, doors and containers
+    /// keep their roles;
+    /// the other skips (disabled, deleted, outside the cut) still apply.
+    /// Empty (the default), nothing changes.
+    pub object_references: BTreeSet<String>,
     /// Leave out every shape whose alpha property blends it onto the scene
     /// instead of over it ([`blends_onto_scene`]): an untextured multiply
     /// (the vertex coloured shade planes under Fallout 3's Megaton houses)
@@ -760,6 +770,7 @@ impl Default for SlicerConfig {
             wire: None,
             landmark_crop_unreachable: true,
             flat_references: BTreeSet::new(),
+            object_references: BTreeSet::new(),
             skip_blend_shapes: false,
             skip_flat_fills: false,
             wall_z_scale: 1.0,

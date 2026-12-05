@@ -352,6 +352,13 @@ fn splits(walkable: &[bool], grid: &[i32]) -> bool {
 /// point here. With `front_only` (hub maps) a door next to the walk takes
 /// only the hexes in front of its leaf ([`front_of_door`]); a door whose
 /// grid still stands on a through path is listed in the third value.
+/// With `exclusive` (a layer of several maps) no hex is two doors' grid: a
+/// door takes only the hexes no door before it (in placement order) took,
+/// and its doorstep further out avoids them too, so that every door's exit
+/// is written (the writer places one grid per hex, and a door whose every
+/// hex another door holds would lead nowhere); and a door with no doorstep
+/// on its outer side within `reach` takes the nearest walkable ground on any
+/// side within four times the reach (at least 16 steps).
 /// Skips come in placement order; the count of door placements whose
 /// reference the cells do not hold is returned too.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -362,6 +369,8 @@ pub(crate) fn door_grids(
     verdicts: &[Verdict],
     reach: i32,
     front_only: bool,
+    exclusive: bool,
+    stands: &BTreeSet<String>,
     classify: impl Fn(&Placement, &mir::CellRef) -> Result<DoorKind, String>,
     back: impl Fn(&mir::TeleportDoc, &mir::CellRef) -> Option<[f32; 3]>,
 ) -> (Vec<DoorGrid>, Vec<SkippedTeleport>, usize, Vec<String>) {
@@ -379,6 +388,8 @@ pub(crate) fn door_grids(
     let mut doors = Vec::new();
     let mut through = Vec::new();
     let primary = front_only.then(|| primary_component(&walkable, &inner_doors(placements, cells)));
+    // The hexes earlier doors' grids hold (`exclusive`).
+    let mut taken: BTreeSet<i32> = BTreeSet::new();
     for (index, placement) in placements.iter().enumerate() {
         if placement.role != Role::Door {
             continue;
@@ -409,7 +420,7 @@ pub(crate) fn door_grids(
         };
         let back = back(teleport, cell);
         let mut grid: Vec<i32> = neighbours(placement.hex)
-            .filter(|hex| walkable[*hex as usize])
+            .filter(|hex| walkable[*hex as usize] && !taken.contains(hex))
             .collect();
         grid.sort_unstable();
         let mut steps = 1;
@@ -438,7 +449,27 @@ pub(crate) fn door_grids(
             }
         }
         if grid.is_empty() {
-            match far_doorstep(frame, placement.hex, outward, &walkable, reach) {
+            let free: std::borrow::Cow<'_, [bool]> = if taken.is_empty() {
+                std::borrow::Cow::Borrowed(&walkable)
+            } else {
+                let mut w = walkable.clone();
+                for hex in &taken {
+                    if let Some(slot) = w.get_mut(*hex as usize) {
+                        *slot = false;
+                    }
+                }
+                std::borrow::Cow::Owned(w)
+            };
+            // A layer of several maps: a door with no doorstep on its outer
+            // side takes the nearest walkable ground on any side, up to
+            // four times the reach (its link would else be lost, and its
+            // partner's left one way).
+            let found = far_doorstep(frame, placement.hex, outward, &free, reach).or_else(|| {
+                exclusive
+                    .then(|| far_doorstep(frame, placement.hex, None, &free, reach.max(4) * 4))
+                    .flatten()
+            });
+            match found {
                 Some((far, at)) => {
                     grid = far;
                     steps = at;
@@ -457,6 +488,37 @@ pub(crate) fn door_grids(
                     continue;
                 }
             }
+        }
+        // A door stand: a usable door keeps one walkable neighbour off its
+        // grid when the grid holds them all.
+        let open: Vec<i32> = neighbours(placement.hex)
+            .filter(|h| walkable[*h as usize])
+            .collect();
+        if stands.contains(&placement.reference)
+            && !open.is_empty()
+            && open.iter().all(|h| grid.contains(h))
+        {
+            if grid.len() >= 2 {
+                grid.pop();
+            } else if let [only] = grid[..] {
+                // One walkable neighbour: it becomes the stand, and the
+                // grid moves to the walkable hexes one step beyond it.
+                let mut beyond: Vec<i32> = neighbours(only)
+                    .filter(|h| {
+                        walkable[*h as usize]
+                            && !taken.contains(h)
+                            && HexGrid::lattice_distance(placement.hex, *h) == Ok(2)
+                    })
+                    .collect();
+                beyond.sort_unstable();
+                if !beyond.is_empty() {
+                    grid = beyond;
+                    steps = 2;
+                }
+            }
+        }
+        if exclusive {
+            taken.extend(grid.iter().copied());
         }
         doors.push(DoorGrid {
             placement: index,
@@ -588,6 +650,8 @@ pub fn plan(
         verdicts,
         reach,
         false,
+        false,
+        &BTreeSet::new(),
         |_, cell| {
             if cell.location == CellLocation::Interior {
                 Ok(DoorKind::Stub)

@@ -119,13 +119,90 @@ struct Arrival<'a> {
     components: &'a Components,
     /// Every grid hex of the elevation.
     grids: &'a BTreeSet<i32>,
+    /// [`crate::LayerOptions::arrivals_in_view`].
+    in_view: bool,
 }
+
+/// The farthest an arrival moves from its partner door (or landing) to
+/// stand inside the engine's view border
+/// ([`crate::LayerOptions::arrivals_in_view`]).
+pub(crate) const VIEW_ARRIVAL_REACH: i32 = 64;
 
 impl Arrival<'_> {
     /// The best hex among `around`'s disc of [`RETURN_RADIUS`] steps that
     /// is at least 2 steps from every hex of `keep_off`, nearest `target`
-    /// (source point), preferring the components of `prefer`.
+    /// (source point), preferring the components of `prefer`; with
+    /// `in_view`, a hex inside the engine's view border before one outside
+    /// it, and when the disc holds none inside, the nearest hex inside it
+    /// within [`VIEW_ARRIVAL_REACH`] steps (the preferred components, then
+    /// the largest), else the disc's best; and when the disc holds no
+    /// arrival at all, the nearest walkable hex within that reach.
     fn find(&self, around: i32, keep_off: &[i32], target: [f32; 3], prefer: &[i32]) -> Option<i32> {
+        let found = self.find_in(around, keep_off, target, prefer);
+        if !self.in_view || found.is_some_and(crate::plan::inside_view_border) {
+            return found;
+        }
+        let preferred: BTreeSet<usize> = prefer
+            .iter()
+            .filter_map(|hex| self.components.of(*hex))
+            .collect();
+        let usable = |hex: i32| {
+            hex > 0
+                && (hex as usize) < HEXES
+                && self.walkable[hex as usize]
+                && !self.grids.contains(&hex)
+                && !on_border(hex)
+                && crate::plan::inside_view_border(hex)
+                && !keep_off
+                    .iter()
+                    .any(|k| HexGrid::lattice_distance(*k, hex).unwrap_or(0) < 2)
+        };
+        // Inside the border (the preferred components, then the largest);
+        // with no arrival in the disc at all, any walkable hex further out
+        // (an arrival off the border beats none: the link is kept).
+        let anywhere = |hex: i32| {
+            hex > 0
+                && (hex as usize) < HEXES
+                && self.walkable[hex as usize]
+                && !self.grids.contains(&hex)
+                && !on_border(hex)
+                && !keep_off
+                    .iter()
+                    .any(|k| HexGrid::lattice_distance(*k, hex).unwrap_or(0) < 2)
+        };
+        for wanted in [true, false] {
+            for radius in 1..=VIEW_ARRIVAL_REACH {
+                let ring = hexes_around(around, radius, true);
+                let hit = ring.into_iter().filter(|h| usable(*h)).find(|h| {
+                    let c = self.components.of(*h);
+                    if wanted {
+                        c.is_some_and(|c| preferred.contains(&c))
+                    } else {
+                        c == Some(0)
+                    }
+                });
+                if hit.is_some() {
+                    return hit;
+                }
+            }
+        }
+        if found.is_none() {
+            return (RETURN_RADIUS + 1..=VIEW_ARRIVAL_REACH).find_map(|radius| {
+                hexes_around(around, radius, true)
+                    .into_iter()
+                    .find(|h| anywhere(*h))
+            });
+        }
+        found
+    }
+
+    fn find_in(
+        &self,
+        around: i32,
+        keep_off: &[i32],
+        target: [f32; 3],
+        prefer: &[i32],
+    ) -> Option<i32> {
         let point = self
             .frame
             .tile_of_source(f64::from(target[0]), f64::from(target[1]));
@@ -133,7 +210,7 @@ impl Arrival<'_> {
             .iter()
             .filter_map(|hex| self.components.of(*hex))
             .collect();
-        let mut best: Option<(u8, f64, i32)> = None;
+        let mut best: Option<(u8, u8, f64, i32)> = None;
         for hex in hexes_around(around, RETURN_RADIUS, false) {
             if hex <= 0
                 || hex as usize >= HEXES
@@ -155,15 +232,18 @@ impl Arrival<'_> {
                 _ => 2,
             };
             let d = (c[0] - point[0]).powi(2) + (c[1] - point[1]).powi(2);
+            // Inside the view border first (only with `in_view`: else every
+            // hex ranks alike and the choice is as before).
+            let outside = u8::from(self.in_view && !crate::plan::inside_view_border(hex));
             let better = match best {
                 None => true,
-                Some((bt, bd, bh)) => (tier, d, hex) < (bt, bd, bh),
+                Some((bo, bt, bd, bh)) => (outside, tier, d, hex) < (bo, bt, bd, bh),
             };
             if better {
-                best = Some((tier, d, hex));
+                best = Some((outside, tier, d, hex));
             }
         }
-        best.map(|(_, _, hex)| hex)
+        best.map(|(_, _, _, hex)| hex)
     }
 }
 
@@ -236,9 +316,12 @@ fn prune_dead_end_stairs(plans: &mut [MapPlan], layer: &LayerInput) {
                     .stair_grids
                     .iter()
                     .any(|(t, g, _)| t != s && g.iter().any(|h| comps.of(*h) == Some(id)));
+                // A door beside the component, or whose grid (its doorstep
+                // further out) stands in it, is a way out.
                 let door = elevation.doors.iter().any(|d| {
                     std::iter::once(d.door_hex)
                         .chain(crate::walk::neighbours(d.door_hex))
+                        .chain(d.grid.iter().copied())
                         .any(|h| comps.of(h) == Some(id))
                 });
                 // A seam into another district is a way out too.
@@ -402,6 +485,7 @@ pub(crate) fn resolve(
         walkable: &plans[m].elevations[e].walkable,
         components: &components[&(m, e)],
         grids: &grids[&(m, e)],
+        in_view: layer.options.arrivals_in_view,
     };
     // Door links.
     let mut results: Vec<(usize, usize, Result<PlannedLink, SkippedTeleport>)> = Vec::new();
@@ -1391,6 +1475,7 @@ fn seam_links(
                     walkable: &target.elevations[e].walkable,
                     components: &components[&(dm, e)],
                     grids: &grids[&(dm, e)],
+                    in_view: false,
                 };
                 for chunk in chunks {
                     let points: Vec<[f64; 2]> = chunk
@@ -1514,4 +1599,58 @@ pub(crate) fn validate_stairs(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame() -> Frame {
+        let projection = foundry_render::Projection::new(&foundry_render::Calibration::default())
+            .expect("projection");
+        let window = mir::MapWindow::from_center([1300.0, 1300.0], projection.tile_units());
+        Frame::new(&window, &projection).expect("frame")
+    }
+
+    #[test]
+    fn with_arrivals_in_view_an_arrival_leaves_the_outer_band_for_the_border() {
+        let frame = frame();
+        // A corridor from row 20 (outside the border) down column 100 to
+        // row 70 (inside it), the partner door at its top.
+        let mut walkable = vec![false; HEXES];
+        for row in 15..70 {
+            for column in 99..102 {
+                walkable[row * 200 + column] = true;
+            }
+        }
+        let door = 20 * 200 + 100;
+        let components = islands::components(|h| walkable[h as usize]);
+        let grids = BTreeSet::new();
+        let target = {
+            let p = frame.source_of_tile(frame.hex_centre_tile(door).expect("centre"));
+            [p[0] as f32, p[1] as f32, 0.0]
+        };
+        let arrival = |in_view: bool| Arrival {
+            frame: &frame,
+            walkable: &walkable,
+            components: &components,
+            grids: &grids,
+            in_view,
+        };
+        let before = arrival(false)
+            .find(door, &[door], target, &[])
+            .expect("an arrival");
+        assert!(!crate::plan::inside_view_border(before));
+        assert!(HexGrid::lattice_distance(before, door).unwrap() <= RETURN_RADIUS);
+        let after = arrival(true)
+            .find(door, &[door], target, &[])
+            .expect("an arrival");
+        assert!(crate::plan::inside_view_border(after), "{after}");
+        assert!(walkable[after as usize]);
+        // Nearest the door among the hexes inside: by the border's first row.
+        assert!(
+            after / 200 <= crate::plan::VIEW_BORDER_ROWS.0 + 2,
+            "{after}"
+        );
+    }
 }

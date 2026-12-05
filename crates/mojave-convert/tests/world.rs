@@ -75,6 +75,7 @@ fn reference(n: u32, world: &str, at: [f32; 2], quest: bool, door: bool) -> Exte
         quest,
         named_person: false,
         door,
+        quests: Vec::new(),
     }
 }
 
@@ -729,4 +730,191 @@ fn a_marker_in_another_markers_window_has_its_own_area() {
     let file = world::areas_file(&p, None, &at);
     assert_eq!(file.areas[g].entrances[0].hex, 12345);
     assert_eq!(file.areas[g].marker.as_deref(), Some(key(0x11).as_str()));
+}
+
+/// Two marker windows close beside each other (the gap between them
+/// narrower than a window) and quest anchors (`ExteriorRef::quests`): one
+/// alone in the wilderness, one just past the first window's edge, in the
+/// gap.
+fn anchor_world(anchors: &[[f32; 2]]) -> WorldFacts {
+    let mut f = WorldFacts {
+        game: "fo3".into(),
+        plugin: "test.esm".into(),
+        ..WorldFacts::default()
+    };
+    f.worlds.insert(
+        MAIN.into(),
+        WorldRow {
+            form: MAIN.into(),
+            editor_id: "Main".into(),
+            name: Some("The Main".into()),
+            map_cells: Some([[-20, 20], [20, -20]]),
+            ..WorldRow::default()
+        },
+    );
+    let marker = |n: u32, name: &str, at: [f32; 2]| MarkerRow {
+        form: key(n),
+        editor_id: Some(format!("{name}Marker")),
+        name: Some(name.into()),
+        world: MAIN.into(),
+        at,
+    };
+    f.markers = vec![
+        marker(0x10, "West", [0.0, 0.0]),
+        marker(0x11, "East", [SIDE * 1.5, 0.0]),
+    ];
+    // A door by each marker (content each window keeps).
+    f.exterior_refs
+        .push(reference(0x20, MAIN, [-300.0, 100.0], false, true));
+    f.exterior_refs.push(reference(
+        0x21,
+        MAIN,
+        [SIDE * 1.5 + 300.0, 100.0],
+        false,
+        true,
+    ));
+    for (k, at) in anchors.iter().enumerate() {
+        let mut r = reference(0x100 + k as u32, MAIN, *at, true, false);
+        r.quests = vec!["MainQuest01".into()];
+        f.exterior_refs.push(r);
+    }
+    f.exterior_refs.sort_by(|a, b| a.form.cmp(&b.form));
+    f
+}
+
+fn anchor_config(extra: &str) -> WorldConfig {
+    WorldConfig::from_toml(&format!(
+        "name = \"anchor-world\"\ngame = \"fo3\"\nplugins = [\"Test.esm\"]\n\
+         main_worldspace = \"Main\"\nstart = \"West\"\nstart_known = [\"West\"]\n{extra}"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_quest_anchor_alone_gets_a_window_and_one_past_an_edge_moves_that_window() {
+    let lone = [0.0, -6.0 * SIDE];
+    let past_edge = [SIDE * 0.5 + 400.0, 0.0];
+    let f = anchor_world(&[lone, past_edge]);
+    // Without the rule both stay out, and the report says which quests.
+    let off = run(
+        &f,
+        &anchor_config("quest_anchor_min_points = 0\n"),
+        &limits(),
+        &BTreeMap::new(),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(off.left_out.quest_anchors.len(), 2);
+    assert_eq!(off.left_out.quest_anchors[0].2, ["MainQuest01"]);
+    let exteriors = |p: &partition::Partition| p.maps.iter().filter(|m| m.is_exterior()).count();
+    assert_eq!(exteriors(&off), 2);
+    // With it (the default): the lone anchor gets its own window, joined
+    // to the nearest area; the first window moves to take the other (no
+    // window fits in the gap), keeping its marker and door.
+    let on = run(&f, &anchor_config(""), &limits(), &BTreeMap::new(), &[]).unwrap();
+    assert!(
+        on.left_out.quest_anchors.is_empty(),
+        "{:?}",
+        on.left_out.quest_anchors
+    );
+    assert_eq!(exteriors(&on), 3);
+    assert_eq!(on.areas.len(), 2, "an anchor window makes no area");
+    assert!(
+        on.notes.iter().any(|n| n.contains("1 anchor windows")),
+        "{:?}",
+        on.notes
+    );
+    assert!(
+        on.notes.iter().any(|n| n.contains("1 windows moved")),
+        "{:?}",
+        on.notes
+    );
+    let half = SIDE * 0.5;
+    let holds =
+        |c: [f32; 2], at: [f32; 2]| (at[0] - c[0]).abs() < half && (at[1] - c[1]).abs() < half;
+    let c = on
+        .maps
+        .iter()
+        .filter_map(|m| m.centre)
+        .find(|c| holds(*c, [0.0, 0.0]))
+        .expect("the west window");
+    for at in [[0.0, 0.0], [-300.0, 100.0], past_edge] {
+        assert!(holds(c, at), "{at:?} outside the moved window at {c:?}");
+    }
+    // Deterministic.
+    let again = run(&f, &anchor_config(""), &limits(), &BTreeMap::new(), &[]).unwrap();
+    assert_eq!(again, on);
+}
+
+#[test]
+fn every_map_a_map_stage_error_lists_is_found_at_once() {
+    let f = facts();
+    let p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let (a, b, c) = (
+        p.maps[1].stem.clone(),
+        p.maps[2].stem.clone(),
+        p.maps[3].stem.clone(),
+    );
+    // The builder's entrance check, the clearance check and the link check
+    // each list every map they refuse, one part each.
+    let entrance = format!(
+        "map: input: map {a}: no walkable hex is left for the entrance (walkable hexes by elevation: 0 / 3); map {b}: no walkable hex is left for the entrance (walkable hexes by elevation: 0)"
+    );
+    assert_eq!(
+        world::failing_maps(&entrance, &p),
+        vec![a.clone(), b.clone()]
+    );
+    let clearance = format!(
+        "map: verify clearance: map {c}: item or container 7 (test.esm:000099) stands on hex 2 of elevation 0, on or beside an exit grid or arrival of a link (the arrival of test.esm:000098 from {a}); map {c}: item or container 8 stands on hex 3 of elevation 0, on or beside an exit grid or arrival of a link (an exit grid of test.esm:000097)"
+    );
+    assert_eq!(world::failing_maps(&clearance, &p), vec![c.clone()]);
+    let links = format!(
+        "map: verify links: one-way links differ from the plan: map {b}: {a}.map elevation 0 -> {b}.map elevation 0 is one way as written, planned with a way back; map {a}: zzzz_001.map elevation 0 -> {a}.map elevation 0 is one way as written, planned with a way back"
+    );
+    assert_eq!(world::failing_maps(&links, &p), vec![b, a]);
+}
+
+#[test]
+fn arriving_on_an_exterior_makes_the_areas_around_it_known() {
+    let f = facts();
+    let mut p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    // Areas on a line, 10,000 units apart; a radius of 15,000 reaches the
+    // next one only.
+    for (k, a) in p.areas.iter_mut().enumerate() {
+        a.world_xy = Some([10_000.0 * k as f32, 0.0]);
+    }
+    p.discovery_radius = 15_000.0;
+    let numbers: Vec<u32> = (0..p.areas.len() as u32).map(|k| 100 + k).collect();
+    let by_stem: BTreeMap<String, (u32, i32, i32)> = p
+        .maps
+        .iter()
+        .enumerate()
+        .map(|(k, m)| (m.stem.clone(), (200 + k as u32, 0, 1)))
+        .collect();
+    let marks = world::discovery(&p, &by_stem, &numbers);
+    assert!(!marks.is_empty());
+    for m in p.maps.iter().filter(|m| m.is_exterior()) {
+        let number = by_stem[&m.stem].0;
+        let area = m.area.expect("an exterior of an area");
+        let known = &marks[&number];
+        assert!(known.contains(&numbers[area]), "{known:?}");
+        let own: Vec<usize> = (0..p.areas.len())
+            .filter(|b| *b == area || p.areas[*b].entrances.contains(&m.stem))
+            .collect();
+        for (b, n) in numbers.iter().enumerate() {
+            let near = own.iter().any(|o| (b as i64 - *o as i64).abs() <= 1);
+            if !near {
+                assert!(!known.contains(n), "map {} marks area {b}", m.stem);
+            }
+        }
+    }
+    // No interior marks anything.
+    for m in p.maps.iter().filter(|m| !m.is_exterior()) {
+        assert!(!marks.contains_key(&by_stem[&m.stem].0));
+    }
+    // The program assembles for the Fallout 2 words.
+    let source = world::discovery_source(&marks);
+    assert!(source.contains("map_enter_p_proc"));
+    assert!(source.contains("mark_area_known"));
+    emit::int::assemble(&source, &emit::int::Words::FALLOUT2.with_mods(true)).unwrap();
 }

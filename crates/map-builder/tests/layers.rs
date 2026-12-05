@@ -389,6 +389,60 @@ fn a_door_outside_the_build_keeps_its_stub_or_is_reported() {
 }
 
 #[test]
+fn two_doors_side_by_side_never_share_a_grid_hex() {
+    // A town door into an interior that is not built, right beside the
+    // door into the saloon: their doorsteps overlap. Every hex is one
+    // door's grid, so both exits are written whole.
+    let (mut town, saloon) = town_and_saloon();
+    let frame = town.frame();
+    let door = hex_at(&frame, 48.0, 48.0);
+    let hex = HexGrid::step(door, 1, 1).unwrap();
+    let [x, y] = hex_point(&frame, hex);
+    let centre = town
+        .cells
+        .iter()
+        .position(|c| matches!(c.location, CellLocation::Exterior { x: 0, y: 0, .. }))
+        .unwrap();
+    town.cells[centre].references.push(teleport_door(
+        0xe02,
+        [x, y, 100.0],
+        0xe03,
+        0xd09,
+        Some("Elsewhere"),
+        None,
+    ));
+    town.cells[centre]
+        .references
+        .sort_by(|a, b| a.form.cmp(&b.form));
+    town.placements.push(placement(
+        4,
+        hex,
+        Role::Door,
+        true,
+        &FormKey::new(PLUGIN, 0xe02).to_string(),
+    ));
+    let base = full_base();
+    let built = build_layer(&layer(
+        vec![map_of(&town), map_of(&saloon)],
+        &base,
+        &saloon.critter_art,
+    ))
+    .unwrap();
+    let outside = &built.maps[0];
+    assert_eq!(outside.links.len(), 1);
+    assert_eq!(outside.report.exits.len(), 1);
+    let link: BTreeSet<i32> = outside.links[0].grid_hexes.iter().copied().collect();
+    let stub: BTreeSet<i32> = outside.report.exits[0].grid_hexes.iter().copied().collect();
+    assert!(!link.is_empty() && !stub.is_empty());
+    assert!(link.is_disjoint(&stub), "{link:?} {stub:?}");
+    // Every planned grid hex is written: the town's two exits, the saloon's
+    // link and the stub's way back.
+    let written = grids(&parsed(&built, &base)[&outside.number], 0);
+    assert_eq!(written.len(), link.len() + stub.len());
+    assert!(built.links.one_way.is_empty(), "{:?}", built.links.one_way);
+}
+
+#[test]
 fn a_partner_without_an_arrival_is_skipped_and_the_other_way_still_links() {
     let (mut town, saloon) = town_and_saloon();
     // Wall the town door in two steps out: its doorstep stays, no hex 2 to

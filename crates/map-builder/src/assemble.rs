@@ -716,14 +716,30 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     let collapsed = crate::routes::apply(&mut plans, input);
     crate::links::resolve(&mut plans, input, &index, &collapsed)?;
     // Phase C: islands and entrances, then the sprite sets, then critters.
+    // Every map's failure at once (`map <stem>: ...; map <other>: ...`), so
+    // that a caller rebuilding the maps that failed finds them in one build.
+    let mut unplaced: Vec<String> = Vec::new();
     for plan in &mut plans {
-        plan::reconnect(plan).map_err(|e| match e {
-            BuildError::NoWalkableHex if !single => BuildError::Input(format!(
-                "map {}: no walkable hex is left for the entrance",
-                plan.input.map_name
-            )),
-            other => other,
-        })?;
+        match plan::reconnect(plan) {
+            Ok(()) => {}
+            Err(BuildError::NoWalkableHex) if !single => {
+                let walkable: Vec<String> = plan
+                    .elevations
+                    .iter()
+                    .map(|e| e.walkable.iter().filter(|w| **w).count().to_string())
+                    .collect();
+                unplaced.push(format!(
+                    "map {}: no walkable hex is left for the entrance (walkable hexes by \
+                     elevation: {})",
+                    plan.input.map_name,
+                    walkable.join(" / ")
+                ));
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    if !unplaced.is_empty() {
+        return Err(BuildError::Input(unplaced.join("; ")));
     }
     crate::links::retarget_to_entrances(&mut plans);
     // Target B: a way through every inner door's frame (crate::exits,
@@ -2288,6 +2304,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     .links
                     .iter()
                     .any(|back| back.to.0 == m && usize::from(back.to.1) == e);
+                let why_one_way = (!returns).then(|| one_way_reason(&plans, &references, e, link));
                 if !returns {
                     expected_one_way.insert(crate::verify::pair_label(
                         &format!("{}.map", plan.stem),
@@ -2296,14 +2313,15 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                         de,
                     ));
                     built_maps[m].report.notes.push(format!(
-                        "{} {} leads to {} elevation {de}, but nothing there leads back",
+                        "{} {} leads to {} elevation {de}, but nothing there leads back: {}",
                         match link.kind {
                             crate::LinkKind::Door => "door",
                             crate::LinkKind::Stairs => "stairs",
                             crate::LinkKind::Seam => "seam",
                         },
                         link.from,
-                        plans[dm].stem
+                        plans[dm].stem,
+                        why_one_way.as_deref().unwrap_or("")
                     ));
                 }
                 built_maps[m].links.push(LinkReport {
@@ -2319,6 +2337,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     to_hex: to,
                     to_orientation: facing,
                     returns,
+                    why_one_way,
                 });
             }
         }
@@ -2387,12 +2406,31 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     }
     let found: BTreeSet<String> = links.one_way.iter().cloned().collect();
     if found != expected_one_way {
+        // Every difference, each naming the map whose exit grids differ
+        // from its plan: the destination of the link (`map <stem>: ...`).
+        let culprit = |pair: &str| -> String {
+            pair.split(" -> ")
+                .nth(1)
+                .and_then(|to| to.split(".map").next())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let mut lines: Vec<String> = Vec::new();
+        for pair in found.difference(&expected_one_way) {
+            lines.push(format!(
+                "map {}: {pair} is one way as written, planned with a way back",
+                culprit(pair)
+            ));
+        }
+        for pair in expected_one_way.difference(&found) {
+            lines.push(format!(
+                "map {}: {pair} was planned one way, written with a way back",
+                culprit(pair)
+            ));
+        }
         return Err(BuildError::verify(
             "links",
-            format!(
-                "one-way links written {:?}, planned {:?}",
-                found, expected_one_way
-            ),
+            format!("one-way links differ from the plan: {}", lines.join("; ")),
         ));
     }
 
@@ -2474,6 +2512,81 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         links,
         loot: loot.map(|l| l.report),
     })
+}
+
+/// Why link `link` of an elevation `e` has no way back (its destination
+/// elevation holds no link to it): what became of the door's partner, read
+/// from the plans and the cells' references.
+fn one_way_reason(
+    plans: &[plan::MapPlan],
+    references: &BTreeMap<String, mir::Reference>,
+    e: usize,
+    link: &plan::PlannedLink,
+) -> String {
+    let (dm, _, _, _) = link.to;
+    let to = &plans[dm].stem;
+    if link.kind != crate::LinkKind::Door {
+        return "a stair or seam end whose other end leads elsewhere".to_owned();
+    }
+    let Some(teleport) = references.get(&link.from).and_then(|r| r.teleport.as_ref()) else {
+        return "the door's teleport is not in the cells".to_owned();
+    };
+    let partner = teleport.door.to_string();
+    let Some(twin) = references.get(&partner) else {
+        return format!("its partner door {partner} is in no cell the layer builds");
+    };
+    let back = twin.teleport.as_ref().map(|t| t.door.to_string());
+    if back.as_deref() != Some(link.from.as_str()) {
+        return format!(
+            "its partner door {partner} leads {} in the source: a one-way door",
+            match &back {
+                Some(other) => format!("to {other}, not back"),
+                None => "nowhere".to_owned(),
+            }
+        );
+    }
+    let placed: Vec<usize> = plans[dm]
+        .elevations
+        .iter()
+        .enumerate()
+        .filter(|(_, el)| el.placements.iter().any(|p| p.reference == partner))
+        .map(|(g, _)| g)
+        .collect();
+    if let Some(g) = plans[dm]
+        .elevations
+        .iter()
+        .position(|el| el.hidden_placements.iter().any(|p| p.reference == partner))
+    {
+        return format!(
+            "its partner door {partner} stands hidden on elevation {g} of {to}: the source \
+             starts it disabled (an enable group or a quest opens the way back later)"
+        );
+    }
+    let Some(&g) = placed.first() else {
+        return format!(
+            "its partner door {partner} stands on no elevation of {to} (its storey or level is \
+             not built, or the slicer left it off)"
+        );
+    };
+    let el = &plans[dm].elevations[g];
+    if let Some(back) = el.links.iter().find(|l| l.from == partner) {
+        let (bm, be, _, _) = back.to;
+        return format!(
+            "its partner door {partner} on elevation {g} leads to {} elevation {be}, not \
+             elevation {e}",
+            plans[bm].stem
+        );
+    }
+    if let Some(skip) = el.skipped.iter().find(|s| s.door == partner) {
+        return format!(
+            "its partner door {partner} on elevation {g} was skipped: {}",
+            skip.reason
+        );
+    }
+    if el.door_exits.iter().any(|x| x.door == partner) {
+        return format!("its partner door {partner} on elevation {g} leads to a stub map");
+    }
+    format!("its partner door {partner} on elevation {g} has no exit grid")
 }
 
 /// What a hub map's build made of its [`crate::hub::HubMapBuild`].

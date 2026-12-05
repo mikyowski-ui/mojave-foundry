@@ -845,11 +845,24 @@ built again on one elevation (an interior's entrance mid-floor), and when
 that fails too left out of the plan, the layer built again each time, at
 most 40 times. Both lists are kept in `<out>/world-excluded.json` with
 the errors (a later run of the same `--out` starts from them; delete the
-file to try again) and listed in the report. Here (four jobs): a cold New Vegas world 267 s
-(extract 21 s, map stage 215 s of which 101 s are the code's items, sim
-30 s), peak 4.2 GB; a Fallout 3 attempt 4 to 5 minutes, peak 5.3 to 5.9 GB
-(seven of its maps needed a second attempt, two a third); nothing changed,
-40 s (the simulation stage runs again when it failed).
+file to try again) and listed in the report. Every check names every map
+it refuses at once, so one retry takes them all. Since wave N+3B
+(2026-12-04: storeys keep their doors, landings join their floor, door
+grids never overlap, entrances and arrivals inside the view border, items
+in a full room share a hex) both worlds build in one attempt with nothing
+flattened or left out; `world-report.md`'s `## Built layer` lists every link
+still written one way with why (a partner door the source starts disabled,
+one with no walkable ground beside it). Times: see the wave's report.
+
+World layers also place every usable reference as an object (activators,
+scripted or script-named references, terminals, containers) whatever the
+declutter table says, leave nobody off for want of room, give a scripted
+door a hex to stand on, write per-hex source cells of each exterior into
+`map-sim.json`, and add `mfworld.int`, a global script that makes the areas
+around an exterior map known when the player arrives there
+(`discovery_radius` in the world file, default 16384 units):
+`scripts/story/fo3_world_discovery.json` leaves Vault 101 and travels to
+Megaton, which no script marks on that path.
 
 `--areas <filter>` (repeatable; an area's name, a marker's editor id or
 form key, a worldspace's editor id; `*` and `?`) builds only the matching

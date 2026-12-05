@@ -121,6 +121,14 @@ pub struct ExteriorRef {
     pub named_person: bool,
     /// A teleport door.
     pub door: bool,
+    /// The quests whose own data names it (editor ids, sorted): a stage's
+    /// result script, an objective's target, the quest's own script, a
+    /// result script of the quest's dialogue, or the place or target of a
+    /// package any of those names ([`quest_anchors`]). Such a reference is
+    /// a **quest anchor**: the partition gives it a window even alone
+    /// (`quest_anchor_min_points`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quests: Vec<String>,
 }
 
 /// Everything the partitioner reads.
@@ -235,6 +243,85 @@ fn quest_forms(loaded: &Loaded) -> BTreeSet<u32> {
     out
 }
 
+/// The forms each quest's own data names (form id to the quests' form
+/// ids): its stages' result scripts, its objectives' targets, its own
+/// attached script, the result scripts of the dialogue that belongs to it
+/// (an INFO's quest, else its topic's quests), and the places and targets
+/// of the packages any of those name. Unlike [`quest_forms`] (any script),
+/// an object's own script does not make a quest anchor.
+pub fn quest_anchors(loaded: &Loaded) -> BTreeMap<u32, BTreeSet<u32>> {
+    let mut out: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let take = |out: &mut BTreeMap<u32, BTreeSet<u32>>, quest: u32, body: &fnv_esm::ScriptBody| {
+        for r in &body.references {
+            if let fnv_esm::ScriptReference::Form(f) = r
+                && f.0 != 0
+            {
+                out.entry(f.0).or_default().insert(quest);
+            }
+        }
+    };
+    for (&q, quest) in &loaded.quests {
+        for stage in &quest.stages {
+            for entry in &stage.entries {
+                take(&mut out, q, &entry.script);
+            }
+        }
+        for objective in &quest.objectives {
+            for target in &objective.targets {
+                if target.target.0 != 0 {
+                    out.entry(target.target.0).or_default().insert(q);
+                }
+            }
+        }
+        if let Some(script) = loaded
+            .scripts_of
+            .get(&q)
+            .and_then(|s| loaded.scripts.get(s))
+        {
+            take(&mut out, q, &script.body);
+        }
+    }
+    for (_, topic, info) in &loaded.infos {
+        let quests: Vec<u32> = match info.quest.filter(|q| !q.is_null()) {
+            Some(q) => vec![q.0],
+            None => topic
+                .and_then(|t| loaded.topics.get(&t))
+                .map(|t| {
+                    t.quests
+                        .iter()
+                        .filter(|q| !q.is_null())
+                        .map(|q| q.0)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        for q in quests {
+            take(&mut out, q, &info.result_begin);
+            take(&mut out, q, &info.result_end);
+        }
+    }
+    // The packages named so far: their places and targets.
+    let mut more: Vec<(u32, BTreeSet<u32>)> = Vec::new();
+    for (form, quests) in &out {
+        let Some(package) = loaded.packages.get(form) else {
+            continue;
+        };
+        let forms = [
+            package.location.as_ref().and_then(|l| l.form()),
+            package.location2.as_ref().and_then(|l| l.form()),
+            package.target.as_ref().and_then(|t| t.form()),
+            package.target2.as_ref().and_then(|t| t.form()),
+        ];
+        for f in forms.into_iter().flatten() {
+            more.push((f.0, quests.clone()));
+        }
+    }
+    for (f, quests) in more {
+        out.entry(f).or_default().extend(quests);
+    }
+    out
+}
+
 /// The facts of a loaded plugin. `bytes` is the plugin again, for the
 /// navmesh pass; `skip` says which worldspaces (by editor id) the pass may
 /// leave out.
@@ -297,6 +384,9 @@ pub fn from_loaded(
         named && placed_count.get(&base).copied().unwrap_or(0) == 1
     };
     let quest = quest_forms(loaded);
+    let anchors = quest_anchors(loaded);
+    let quest_editor =
+        |q: u32| -> String { loaded.editor_ids.get(&q).cloned().unwrap_or_else(|| key(q)) };
     let local = |id: u32| id & 0x00FF_FFFF;
     for (id, row) in &loaded.cells {
         if !row.interior {
@@ -351,6 +441,12 @@ pub fn from_loaded(
                 at: [p.position[0], p.position[1]],
             });
         }
+        let mut quests: Vec<String> = anchors
+            .get(&p.form)
+            .map(|q| q.iter().map(|q| quest_editor(*q)).collect())
+            .unwrap_or_default();
+        quests.sort();
+        quests.dedup();
         facts.exterior_refs.push(ExteriorRef {
             form: key(p.form),
             world: world_key,
@@ -358,6 +454,7 @@ pub fn from_loaded(
             quest: is_quest,
             named_person: person,
             door,
+            quests,
         });
     }
     facts.markers.sort_by(|a, b| a.form.cmp(&b.form));

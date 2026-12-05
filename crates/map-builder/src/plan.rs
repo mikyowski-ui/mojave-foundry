@@ -1406,6 +1406,8 @@ pub(crate) fn plan_map<'a>(
                 &verdicts,
                 options.door_reach,
                 hub.is_some(),
+                !single,
+                &options.door_stands,
                 |placement, cell| match hub {
                     Some(h)
                         if h.town_doors.contains(&placement.reference)
@@ -1825,8 +1827,14 @@ fn place_on(
             plan.critter_radius[index].clone()
         }
     };
-    let (spots, skipped) =
-        critters::place(&plan.frame, plan.input.critters, walkable, reserved, radius);
+    let (spots, skipped) = critters::place(
+        &plan.frame,
+        plan.input.critters,
+        walkable,
+        reserved,
+        radius,
+        plan.input.options.place_every_critter,
+    );
     let skipped = skipped
         .into_iter()
         .filter(|s| {
@@ -1871,6 +1879,7 @@ pub(crate) fn place_hidden_critters(plan: &mut MapPlan) {
             walkable,
             &reserved,
             radius,
+            plan.input.options.place_every_critter,
         );
         let skipped: Vec<SkippedCritter> = skipped
             .into_iter()
@@ -1992,22 +2001,58 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
         .or(target)
         .unwrap_or(plan.window_centre);
     let centre = plan.frame.tile_of_source(target[0], target[1]);
-    let elevation = &plan.elevations[e];
-    let grids = elevation.grid_hexes();
-    let mut avoid = grids.clone();
-    avoid.extend(elevation.arrival_hexes());
-    let entrance = entrance(
-        &plan.frame,
-        &elevation.walkable,
-        centre,
-        &grids,
-        &avoid,
-        &elevation.cover,
-        elevation.options.entrance_box,
-        elevation.options.entrance_sight,
-        plan.exterior_entrance.is_some() && !elevation.options.entrance_in_main,
-    )
-    .ok_or(BuildError::NoWalkableHex)?;
+    let find = |e: usize| {
+        let elevation = &plan.elevations[e];
+        let grids = elevation.grid_hexes();
+        let mut avoid = grids.clone();
+        avoid.extend(elevation.arrival_hexes());
+        entrance(
+            &plan.frame,
+            &elevation.walkable,
+            centre,
+            &grids,
+            &avoid,
+            &elevation.cover,
+            elevation.options.entrance_box,
+            elevation.options.entrance_sight,
+            plan.exterior_entrance.is_some() && !elevation.options.entrance_in_main,
+        )
+    };
+    // The entrance elevation's own entrance when it lies inside the
+    // engine's view border (every map that loaded before keeps it); else
+    // the first other elevation, the most walkable first, whose entrance
+    // does (a stair landing too small to hold anything but its door's
+    // grids, or a floor wholly outside the border, would leave the map
+    // unloadable); else the entrance elevation's, else any elevation's.
+    let mut others: Vec<usize> = (0..plan.elevations.len()).filter(|o| *o != e).collect();
+    others.sort_by_key(|o| {
+        (
+            std::cmp::Reverse(plan.elevations[*o].walkable.iter().filter(|w| **w).count()),
+            *o,
+        )
+    });
+    let own = find(e);
+    let chosen = match own {
+        Some(found) if inside_view_border(found.hex) => Some((e, found)),
+        _ => others
+            .iter()
+            .find_map(|o| {
+                find(*o)
+                    .filter(|f| inside_view_border(f.hex))
+                    .map(|f| (*o, f))
+            })
+            .or_else(|| own.map(|f| (e, f)))
+            .or_else(|| others.iter().find_map(|o| find(*o).map(|f| (*o, f)))),
+    };
+    let (e, entrance) = chosen.ok_or(BuildError::NoWalkableHex)?;
+    if e != plan.entrance_elevation {
+        plan.notes.push(format!(
+            "entrance moved from elevation {} to elevation {e}: the first holds no walkable hex \
+             inside the engine's view border off its exit grids",
+            plan.entrance_elevation
+        ));
+        plan.entrance_elevation = e;
+    }
     plan.elevations[e].entrance = Some(entrance);
     Ok(())
 }
@@ -2101,8 +2146,9 @@ pub fn inside_view_border(hex: i32) -> bool {
 /// The entrance by the crate notes' rule: in the largest component (with
 /// `nearest_component`, the component of the walkable hex nearest
 /// `centre`), off the border and `avoid`, clearest [`Sight`] by `rule`
-/// first, nearest `centre` within a tier; else the walkable hex nearest
-/// `centre` off `grids`.
+/// first, nearest `centre` within a tier; inside the engine's view border
+/// before outside it, in another component (the largest first) before
+/// outside it; else the walkable hex nearest `centre` off `grids`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn entrance(
     frame: &Frame,
@@ -2134,22 +2180,17 @@ pub(crate) fn entrance(
         .collect();
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let steps = |hex: i32| HexGrid::lattice_distance(nearest, hex).unwrap_or(0);
-    // Inside the engine's view border first: an entry hex outside it fails
-    // the map's load. Every entrance that loaded before is inside it, and
-    // is then also the first of its tier among the hexes inside, so such a
-    // map keeps its entrance; only one the border refused moves.
-    for inside in [true, false] {
+    // The sight tiers over one list of candidates: the first clear one,
+    // else the first behind cover, else the first covered.
+    let pick = |list: &mut dyn Iterator<Item = i32>, in_main: bool| -> Option<EntranceReport> {
         let mut fallback: [Option<i32>; 2] = [None, None];
-        for &(_, hex) in candidates
-            .iter()
-            .filter(|(_, hex)| !inside || inside_view_border(*hex))
-        {
+        for hex in list {
             match cover.sight_by(hex, figure, rule) {
                 Sight::Clear => {
                     return Some(EntranceReport {
                         hex,
                         sight: Sight::Clear,
-                        in_main: true,
+                        in_main,
                         steps_from_centre: steps(hex),
                     });
                 }
@@ -2161,16 +2202,54 @@ pub(crate) fn entrance(
                 }
             }
         }
-        for (slot, sight) in [(fallback[0], Sight::Behind), (fallback[1], Sight::Covered)] {
-            if let Some(hex) = slot {
-                return Some(EntranceReport {
+        [(fallback[0], Sight::Behind), (fallback[1], Sight::Covered)]
+            .into_iter()
+            .find_map(|(slot, sight)| {
+                slot.map(|hex| EntranceReport {
                     hex,
                     sight,
-                    in_main: true,
+                    in_main,
                     steps_from_centre: steps(hex),
-                });
-            }
-        }
+                })
+            })
+    };
+    // Inside the engine's view border first: an entry hex outside it fails
+    // the map's load. Every entrance that loaded before is inside it, and
+    // is then also the first of its tier among the hexes inside, so such a
+    // map keeps its entrance; only one the border refused moves.
+    if let Some(found) = pick(
+        &mut candidates
+            .iter()
+            .map(|(_, hex)| *hex)
+            .filter(|hex| inside_view_border(*hex)),
+        true,
+    ) {
+        return Some(found);
+    }
+    // No hex of the sought component lies inside the border: the other
+    // components' hexes inside it, the largest component first, each by
+    // distance (a map that loads, its arrival joined to the rest by the
+    // exits it holds).
+    let sizes = comps.sizes();
+    let mut others: Vec<(std::cmp::Reverse<usize>, f64, i32)> = (0..HEXES as i32)
+        .filter(|hex| {
+            walkable[*hex as usize]
+                && inside_view_border(*hex)
+                && !islands::on_border(*hex)
+                && !avoid.contains(hex)
+                && comps.of(*hex).is_some_and(|c| c != sought)
+        })
+        .map(|hex| {
+            let size = comps.of(hex).map_or(0, |c| sizes[c]);
+            (std::cmp::Reverse(size), distance(hex), hex)
+        })
+        .collect();
+    others.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+    if let Some(found) = pick(&mut others.iter().map(|(_, _, hex)| *hex), false) {
+        return Some(found);
+    }
+    if let Some(found) = pick(&mut candidates.iter().map(|(_, hex)| *hex), true) {
+        return Some(found);
     }
     Some(EntranceReport {
         hex: nearest,
@@ -2603,5 +2682,71 @@ mod approach_tests {
         );
         assert!(out.opened.is_empty());
         assert_eq!(out.unreachable, vec![("far".to_owned(), far)]);
+    }
+}
+
+#[cfg(test)]
+mod entrance_tests {
+    use super::*;
+
+    fn frame() -> Frame {
+        let projection = foundry_render::Projection::new(&foundry_render::Calibration::default())
+            .expect("projection");
+        let window = mir::MapWindow::from_center([1300.0, 1300.0], projection.tile_units());
+        Frame::new(&window, &projection).expect("frame")
+    }
+
+    #[test]
+    fn an_entrance_falls_inside_the_view_border_even_off_the_largest_component() {
+        let frame = frame();
+        // The largest component: rows 2 to 30, all outside the border; a
+        // small one in the middle of the map.
+        let mut walkable = vec![false; HEXES];
+        for row in 2..30 {
+            for column in 2..198 {
+                walkable[row * 200 + column] = true;
+            }
+        }
+        let middle = 100 * 200 + 100;
+        for h in crate::exits::hexes_around(middle, 2, false) {
+            walkable[h as usize] = true;
+        }
+        let cover = Cover::new(&[], &[]);
+        let centre = frame.hex_centre_tile(10 * 200 + 100).expect("centre");
+        let found = entrance(
+            &frame,
+            &walkable,
+            centre,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &cover,
+            [1, 1],
+            crate::cover::SightRule::AnyPixel,
+            false,
+        )
+        .expect("an entrance");
+        assert!(inside_view_border(found.hex), "{found:?}");
+        assert!(!found.in_main, "{found:?}");
+        // With the largest component inside the border, it is chosen there
+        // as before.
+        for row in 50..150 {
+            for column in 50..150 {
+                walkable[row * 200 + column] = true;
+            }
+        }
+        let centre = frame.hex_centre_tile(70 * 200 + 100).expect("centre");
+        let found = entrance(
+            &frame,
+            &walkable,
+            centre,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &cover,
+            [1, 1],
+            crate::cover::SightRule::AnyPixel,
+            false,
+        )
+        .expect("an entrance");
+        assert!(inside_view_border(found.hex) && found.in_main, "{found:?}");
     }
 }

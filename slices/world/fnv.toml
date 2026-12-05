@@ -22,6 +22,11 @@ skip_worldspaces = [
 start = "Goodsprings"
 start_known = ["Goodsprings"]
 
+# Arriving on an exterior map makes its own areas and every area within
+# this many source units of it known (four cells), as walking the source's
+# world reveals the markers near it.
+discovery_radius = 16384.0
+
 [layer]
 presence_copies = true
 sim = true

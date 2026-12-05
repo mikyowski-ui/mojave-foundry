@@ -376,6 +376,16 @@ pub fn verify_layer(
                     .map_err(|e| BuildError::verify(path, e))?;
             }
             Some("bkc") => verify_backdrop_chunk(layer, path, bytes)?,
+            // A whole-world layer's global script (its discovery program):
+            // a program the manifest registers as a global script.
+            Some("int")
+                if path.strip_prefix("scripts/").is_some_and(|file| {
+                    layer
+                        .manifest()
+                        .global_scripts
+                        .iter()
+                        .any(|g| g.file.eq_ignore_ascii_case(file))
+                }) => {}
             _ => return Err(BuildError::verify(path, "is not a file this layer writes")),
         }
     }
@@ -644,38 +654,50 @@ pub struct ClearanceCheck {
 /// or arrival hex of `maps`' links, nor (items and containers that do not
 /// block their hex, and critters) within
 /// [`crate::clearance::STAIRS_KEEP_CLEAR_RADIUS`] steps of a stair's grid.
-/// A failed check is [`BuildError::Verify`] naming the map, elevation, hex
-/// and object.
+/// A failed check is [`BuildError::Verify`] naming every object that breaks
+/// the rule, map by map (`maps/<stem>.map: ...; maps/<other>.map: ...`), with
+/// its reference and the link whose grid or arrival it stands on, so that
+/// one build finds every such map.
 pub fn verify_clearance(
     layer: &emit::ModLayer,
     base_files: &BTreeMap<String, Vec<u8>>,
     maps: &[crate::BuiltMap],
 ) -> Result<ClearanceCheck, BuildError> {
-    // Per (file, elevation): the exact keep-clear set, and the set that
-    // blocking containers are exempt from (the stairs' surroundings).
-    let mut exact: BTreeMap<(String, u8), BTreeSet<i32>> = BTreeMap::new();
+    // Per (file, elevation): the exact keep-clear set (each hex with what
+    // keeps it clear), and the set that blocking containers are exempt from
+    // (the stairs' surroundings).
+    let mut exact: BTreeMap<(String, u8), BTreeMap<i32, String>> = BTreeMap::new();
     let mut around: BTreeMap<(String, u8), BTreeSet<i32>> = BTreeMap::new();
     for map in maps {
         for link in &map.links {
             let key = (map.file.clone(), link.elevation);
-            exact
-                .entry(key.clone())
-                .or_default()
-                .extend(link.grid_hexes.iter().copied());
+            let here = exact.entry(key.clone()).or_default();
+            for hex in &link.grid_hexes {
+                here.entry(*hex)
+                    .or_insert_with(|| format!("an exit grid of {}", link.from));
+            }
             exact
                 .entry((link.to_file.clone(), link.to_elevation))
                 .or_default()
-                .insert(link.to_hex);
+                .entry(link.to_hex)
+                .or_insert_with(|| {
+                    let from = map
+                        .file
+                        .trim_start_matches("maps/")
+                        .trim_end_matches(".map");
+                    format!("the arrival of {} from {from}", link.from)
+                });
             let ring = crate::clearance::keep_clear([(link.kind, link.grid_hexes.as_slice())], []);
             around.entry(key).or_default().extend(ring);
         }
         // Town-map exits of a hub map (crate::hub).
         for town in map.hub.iter().flat_map(|h| h.town_exits.iter()) {
             let key = (map.file.clone(), town.elevation);
-            exact
-                .entry(key.clone())
-                .or_default()
-                .extend(town.grid_hexes.iter().copied());
+            let here = exact.entry(key.clone()).or_default();
+            for hex in &town.grid_hexes {
+                here.entry(*hex)
+                    .or_insert_with(|| "a town-map exit grid".to_owned());
+            }
             let ring = crate::clearance::keep_clear(
                 [(
                     crate::clearance::town_kind(town.kind),
@@ -689,6 +711,16 @@ pub fn verify_clearance(
     if exact.is_empty() {
         return Ok(ClearanceCheck::default());
     }
+    // The source reference of each written object, by (file, elevation, id).
+    let mut source: BTreeMap<(&str, u8, u32), &str> = BTreeMap::new();
+    for map in maps {
+        for object in &map.objects {
+            source.insert(
+                (map.file.as_str(), object.elevation, object.id),
+                object.reference.as_str(),
+            );
+        }
+    }
     let (_, parsed) = parse_maps(layer, base_files)?;
     let mut check = ClearanceCheck {
         hexes: around.values().map(BTreeSet::len).sum(),
@@ -699,6 +731,7 @@ pub fn verify_clearance(
             check.hexes += hexes.len();
         }
     }
+    let mut bad: Vec<String> = Vec::new();
     for (file, map) in &parsed {
         let path = format!("maps/{file}");
         for (e, objects) in map.objects.elevations.iter().enumerate() {
@@ -715,24 +748,31 @@ pub fn verify_clearance(
                 let Some(hex) = object.hex else { continue };
                 check.objects += 1;
                 let blocks = category == 0 && object.flags.0 & BasicFlags::NONBLOCKING.0 == 0;
-                let bad = exact.contains(&hex)
-                    || (!blocks && around.is_some_and(|set| set.contains(&hex)));
-                if bad {
-                    return Err(BuildError::verify(
-                        &path,
-                        format!(
-                            "{} {} stands on hex {hex} of elevation {e}, on or beside an exit grid or arrival of a link",
-                            if category == 0 {
-                                "item or container"
-                            } else {
-                                "critter"
-                            },
-                            object.id
-                        ),
+                let on = exact.get(&hex).cloned().or_else(|| {
+                    (!blocks && around.is_some_and(|set| set.contains(&hex)))
+                        .then(|| "beside a stair's exit grid".to_owned())
+                });
+                if let Some(on) = on {
+                    let reference = source
+                        .get(&(path.as_str(), e as u8, object.id))
+                        .map_or(String::new(), |r| format!(" ({r})"));
+                    let stem = file.trim_end_matches(".map");
+                    bad.push(format!(
+                        "map {stem}: {} {}{reference} stands on hex {hex} of elevation {e}, on or \
+                         beside an exit grid or arrival of a link ({on})",
+                        if category == 0 {
+                            "item or container"
+                        } else {
+                            "critter"
+                        },
+                        object.id
                     ));
                 }
             }
         }
+    }
+    if !bad.is_empty() {
+        return Err(BuildError::verify("clearance", bad.join("; ")));
     }
     Ok(check)
 }

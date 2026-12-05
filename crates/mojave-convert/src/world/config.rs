@@ -134,7 +134,23 @@ pub struct WorldConfig {
     /// none. Default 4.
     #[serde(default = "four")]
     pub quest_window_min_points: usize,
-    /// The most quest windows of the world. Default 96.
+    /// A quest window is also made where its window holds at least this
+    /// many quest anchors no window holds (references a quest's own
+    /// stages, objectives, script, dialogue or packages name,
+    /// `facts::quest_anchors`), after the windows of
+    /// `quest_window_min_points`; 0 makes none. Default 1: no reference a
+    /// quest itself names is left outside every window while windows
+    /// remain.
+    #[serde(default = "one")]
+    pub quest_anchor_min_points: usize,
+    /// Discovery: arriving on an exterior map makes its own areas and every
+    /// area within this many source units of the map's area on the world
+    /// known (the program `world::DISCOVERY_SCRIPT`), as walking the
+    /// source's world reveals the markers near it. 0 makes only the map's
+    /// own areas known. Default 16384 (four cells).
+    #[serde(default = "discovery_default")]
+    pub discovery_radius: f32,
+    /// The most quest windows of the world (both kinds). Default 96.
     #[serde(default = "ninety_six")]
     pub max_quest_windows: usize,
     #[serde(default)]
@@ -153,6 +169,14 @@ pub struct WorldConfig {
 
 fn four() -> usize {
     4
+}
+
+fn discovery_default() -> f32 {
+    16_384.0
+}
+
+fn one() -> usize {
+    1
 }
 
 fn ninety_six() -> usize {

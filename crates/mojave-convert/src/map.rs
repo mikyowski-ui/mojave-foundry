@@ -411,7 +411,11 @@ pub(crate) fn critter_inputs_into(
     mut creatures: Option<CreatureSink<'_>>,
 ) -> Result<(Vec<map_builder::CritterPlacement>, Vec<PersonSkip>), ConvertError> {
     let interior = inputs.slice.is_interior();
-    let place_disabled = interior && inputs.slice.place_disabled;
+    // A whole-world layer's exterior (its slice has `world_exit`) places
+    // the people the data starts disabled too, hidden (a quest script
+    // enables them; an interior's `place_disabled` places them shown).
+    let world_exterior = !interior && inputs.slice.world_exit == Some(true);
+    let place_disabled = (interior && inputs.slice.place_disabled) || world_exterior;
     // With `enable_groups`, an actor of an enable group follows its group:
     // placed hidden when the group starts it disabled, placed as usual
     // when the group starts it enabled whatever its own flag says.
@@ -541,7 +545,8 @@ pub(crate) fn critter_inputs_into(
             yaw: reference.transform.rotation[2],
             hit_points: entry.health.max(1),
             female: entry.female,
-            hidden: member.is_some_and(|m| m.starts_disabled),
+            hidden: member.is_some_and(|m| m.starts_disabled)
+                || (world_exterior && member.is_none() && reference.flags.initially_disabled),
             presence_of: None,
             z: None,
         });
@@ -2940,6 +2945,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
             interior: interior.is_some(),
             walkable: vec![(0, built.walkable.clone())],
             world_yaw_deg: yaw.degrees(),
+            cells: Vec::new(),
             exits: report
                 .exits
                 .iter()

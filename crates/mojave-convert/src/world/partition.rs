@@ -19,6 +19,10 @@ pub const MARKER_MARGIN_SHARE: f32 = 0.08;
 /// towards the mean of the doors and quest references around it.
 pub const CENTRE_PULL: f32 = 0.5;
 
+/// The most a window moves on each axis, as a share of its side, to take
+/// a quest anchor standing past its edge (`nudge`).
+pub const NUDGE_SHARE: f32 = 0.5;
+
 /// The engine's highest map number and area number (SPEC-018 §4.2, §4.3;
 /// `vault_formats::fallout2::maps::MAX_MAP`, `city::MAX_AREA`).
 pub const MAX_MAP: u32 = 999;
@@ -189,6 +193,10 @@ pub struct LeftOut {
     pub exterior_doors: u64,
     /// The same by worldspace editor id: (references, quest, named, doors).
     pub by_world: BTreeMap<String, [u64; 4]>,
+    /// Quest anchors outside every window (`ExteriorRef::quests`): form key,
+    /// worldspace editor id, the quests naming it.
+    #[serde(default)]
+    pub quest_anchors: Vec<(String, String, Vec<String>)>,
     /// Worldspaces skipped (editor id, references).
     pub worlds_skipped: Vec<(String, u64)>,
     /// Interior cells not built: (editor id or form, reason).
@@ -225,6 +233,9 @@ pub struct Partition {
     /// Map markers to the area that holds them (index), every marker of
     /// every kept area.
     pub marker_areas: BTreeMap<String, usize>,
+    /// The world file's `discovery_radius` (source units).
+    #[serde(default)]
+    pub discovery_radius: f32,
 }
 
 /// A partition error: a limit the world does not fit, or a bad input.
@@ -274,6 +285,102 @@ struct Window {
     table: Option<toml::Table>,
     /// A quest window: the marker window whose area it joins.
     attach: Option<usize>,
+}
+
+/// Moves a window of `world` beside `at` so that it holds `at` by the
+/// marker margin (contracts 14.2, "Anchor windows"): the nearest window
+/// that is not an override's, moved by the least on each axis, at most
+/// [`NUDGE_SHARE`] of the side, when the move keeps every marker it held (inside,
+/// and by the margin when it was), every door, quest reference, named
+/// person (`content`) and quest anchor (`anchors`) it held (unless another
+/// window holds it), and meets no other window. The moved window's index.
+#[allow(clippy::too_many_arguments)]
+fn nudge(
+    windows: &mut [Window],
+    world: &str,
+    at: [f32; 2],
+    anchors: &[[f32; 2]],
+    content: &[[f32; 2]],
+    facts: &WorldFacts,
+    side: f32,
+    margin: f32,
+) -> Option<usize> {
+    let reach = side * 0.5 - margin;
+    let within =
+        |c: [f32; 2], p: [f32; 2]| (p[0] - c[0]).abs() <= reach && (p[1] - c[1]).abs() <= reach;
+    let mut order: Vec<usize> = (0..windows.len())
+        .filter(|&k| {
+            windows[k].world == world
+                && windows[k].from_override.is_none()
+                && windows[k].stem.is_none()
+        })
+        .collect();
+    let distance = |c: [f32; 2]| (c[0] - at[0]).hypot(c[1] - at[1]);
+    order.sort_by(|&a, &b| {
+        distance(windows[a].centre)
+            .total_cmp(&distance(windows[b].centre))
+            .then(a.cmp(&b))
+    });
+    let markers_of_world: Vec<[f32; 2]> = facts
+        .markers
+        .iter()
+        .filter(|m| m.world == world)
+        .map(|m| m.at)
+        .collect();
+    for k in order {
+        let c = windows[k].centre;
+        let shift = |p: f32, c: f32| -> f32 {
+            let d = p - c;
+            if d > reach {
+                d - reach
+            } else if d < -reach {
+                d + reach
+            } else {
+                0.0
+            }
+        };
+        let moved = [c[0] + shift(at[0], c[0]), c[1] + shift(at[1], c[1])];
+        if (moved[0] - c[0]).abs() > side * NUDGE_SHARE
+            || (moved[1] - c[1]).abs() > side * NUDGE_SHARE
+        {
+            continue;
+        }
+        let meets = windows.iter().enumerate().any(|(j, w)| {
+            j != k
+                && w.world == world
+                && (w.centre[0] - moved[0]).abs() < side
+                && (w.centre[1] - moved[1]).abs() < side
+        });
+        if meets {
+            continue;
+        }
+        let markers_kept = windows[k].seeds.iter().all(|&i| {
+            let m = facts.markers[i].at;
+            (!contains(c, side, m) || contains(moved, side, m))
+                && (!within(c, m) || within(moved, m))
+        }) && markers_of_world
+            .iter()
+            .all(|m| !contains(c, side, *m) || contains(moved, side, *m));
+        if !markers_kept {
+            continue;
+        }
+        let held_elsewhere = |p: [f32; 2]| {
+            windows
+                .iter()
+                .enumerate()
+                .any(|(j, w)| j != k && w.world == world && contains(w.centre, side, p))
+        };
+        let loses = anchors
+            .iter()
+            .chain(content.iter())
+            .any(|p| contains(c, side, *p) && !contains(moved, side, *p) && !held_elsewhere(*p));
+        if loses {
+            continue;
+        }
+        windows[k].centre = moved;
+        return Some(k);
+    }
+    None
 }
 
 fn contains(centre: [f32; 2], side: f32, at: [f32; 2]) -> bool {
@@ -856,6 +963,232 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
             config.quest_window_min_points
         ));
     }
+    // Anchor windows: where at least `quest_anchor_min_points` quest
+    // anchors (references a quest's own data names, `facts::quest_anchors`)
+    // stand that no window holds, a window joins the nearest marker
+    // window's area, as a quest window does: a step of a quest is never
+    // left in the wilderness while windows remain. Each is centred on the
+    // anchors around its seed, else at the centre (abutting the windows it
+    // meets, or on a lattice of quarter reaches about the seed) that keeps
+    // the seed inside by the marker margin, overlaps no window and holds
+    // the most anchors; a seed no such window takes is spent (and reported
+    // with its quests).
+    let mut anchor_windows = 0usize;
+    let mut anchor_moves = 0usize;
+    if config.quest_anchor_min_points > 0 {
+        for world in &kept {
+            let owners: Vec<usize> = (0..windows.len())
+                .filter(|&k| &windows[k].world == world && !windows[k].seeds.is_empty())
+                .collect();
+            if owners.is_empty() {
+                continue;
+            }
+            let held = |at: [f32; 2], windows: &[Window]| {
+                windows
+                    .iter()
+                    .any(|w| &w.world == world && contains(w.centre, side, at))
+            };
+            let mut anchors: Vec<[f32; 2]> = facts
+                .exterior_refs
+                .iter()
+                .filter(|r| &r.world == world && !r.quests.is_empty())
+                .map(|r| r.at)
+                .filter(|p| !held(*p, &windows))
+                .collect();
+            let others: Vec<[f32; 2]> = content
+                .get(world.as_str())
+                .map(|list| list.iter().map(|r| r.at).collect())
+                .unwrap_or_default();
+            let all_anchors: Vec<[f32; 2]> = facts
+                .exterior_refs
+                .iter()
+                .filter(|r| &r.world == world && !r.quests.is_empty())
+                .map(|r| r.at)
+                .collect();
+            while quest_windows < config.max_quest_windows && !anchors.is_empty() {
+                // The seed: the anchor whose window holds the most anchors,
+                // then the most other content, then the first.
+                let mut best: Option<(usize, usize, usize)> = None;
+                for (i, p) in anchors.iter().enumerate() {
+                    let n = anchors.iter().filter(|q| contains(*p, side, **q)).count();
+                    let c = others
+                        .iter()
+                        .filter(|q| contains(*p, side, **q) && !held(**q, &windows))
+                        .count();
+                    if best.is_none_or(|(_, bn, bc)| (n, c) > (bn, bc)) {
+                        best = Some((i, n, c));
+                    }
+                }
+                let Some((i, n, _)) = best else { break };
+                if n < config.quest_anchor_min_points {
+                    break;
+                }
+                let at = anchors[i];
+                let near: Vec<[f32; 2]> = anchors
+                    .iter()
+                    .copied()
+                    .filter(|q| contains(at, side, *q))
+                    .collect();
+                let k = near.len() as f32;
+                let wanted = [
+                    near.iter().map(|q| q[0]).sum::<f32>() / k,
+                    near.iter().map(|q| q[1]).sum::<f32>() / k,
+                ];
+                let keeps =
+                    |c: [f32; 2]| (at[0] - c[0]).abs() <= reach && (at[1] - c[1]).abs() <= reach;
+                let overlaps = |c: [f32; 2]| {
+                    windows.iter().any(|w| {
+                        &w.world == world
+                            && (w.centre[0] - c[0]).abs() < side
+                            && (w.centre[1] - c[1]).abs() < side
+                    })
+                };
+                let mut xs = vec![wanted[0], at[0]];
+                let mut ys = vec![wanted[1], at[1]];
+                for w in windows.iter().filter(|w| {
+                    &w.world == world
+                        && (w.centre[0] - at[0]).abs() < 2.0 * side
+                        && (w.centre[1] - at[1]).abs() < 2.0 * side
+                }) {
+                    xs.push(w.centre[0] - side - 1.0);
+                    xs.push(w.centre[0] + side + 1.0);
+                    ys.push(w.centre[1] - side - 1.0);
+                    ys.push(w.centre[1] + side + 1.0);
+                }
+                // And a lattice of centres around the seed, every quarter
+                // of the reach, that keep it inside.
+                for step in -4..=4 {
+                    let d = reach * step as f32 / 4.0;
+                    xs.push(at[0] + d);
+                    ys.push(at[1] + d);
+                }
+                // The seed inside by the marker margin first; else inside by
+                // a fiftieth of the side (a window that holds it near its
+                // edge rather than none).
+                let loose = side * 0.5 - side * 0.02;
+                let loosely =
+                    |c: [f32; 2]| (at[0] - c[0]).abs() <= loose && (at[1] - c[1]).abs() <= loose;
+                let mut pick: Option<(usize, f32, [f32; 2])> = None;
+                for &x in &xs {
+                    for &y in &ys {
+                        let c = [x, y];
+                        if !keeps(c) || overlaps(c) {
+                            continue;
+                        }
+                        let holds = anchors.iter().filter(|q| contains(c, side, **q)).count();
+                        let d = (c[0] - wanted[0]).hypot(c[1] - wanted[1]);
+                        let better = match pick {
+                            None => true,
+                            Some((bh, bd, _)) => holds > bh || (holds == bh && d < bd),
+                        };
+                        if better {
+                            pick = Some((holds, d, c));
+                        }
+                    }
+                }
+                let nudged = if pick.is_none() {
+                    nudge(
+                        &mut windows,
+                        world,
+                        at,
+                        &all_anchors,
+                        &others,
+                        facts,
+                        side,
+                        margin,
+                    )
+                } else {
+                    None
+                };
+                if let Some(k) = nudged {
+                    let c = windows[k].centre;
+                    anchors.retain(|q| !contains(c, side, *q));
+                    anchor_moves += 1;
+                    continue;
+                }
+                if pick.is_none() {
+                    // Abutting the windows it meets, the seed near the edge.
+                    let mut lx = vec![at[0]];
+                    let mut ly = vec![at[1]];
+                    for w in windows.iter().filter(|w| {
+                        &w.world == world
+                            && (w.centre[0] - at[0]).abs() < 2.0 * side
+                            && (w.centre[1] - at[1]).abs() < 2.0 * side
+                    }) {
+                        lx.push(w.centre[0] - side - 1.0);
+                        lx.push(w.centre[0] + side + 1.0);
+                        ly.push(w.centre[1] - side - 1.0);
+                        ly.push(w.centre[1] + side + 1.0);
+                    }
+                    let overlaps = |c: [f32; 2]| {
+                        windows.iter().any(|w| {
+                            &w.world == world
+                                && (w.centre[0] - c[0]).abs() < side
+                                && (w.centre[1] - c[1]).abs() < side
+                        })
+                    };
+                    for &x in &lx {
+                        for &y in &ly {
+                            let c = [x, y];
+                            if !loosely(c) || overlaps(c) {
+                                continue;
+                            }
+                            let holds = anchors.iter().filter(|q| contains(c, side, **q)).count();
+                            let d = (c[0] - at[0]).hypot(c[1] - at[1]);
+                            let better = match pick {
+                                None => true,
+                                Some((bh, bd, _)) => holds > bh || (holds == bh && d < bd),
+                            };
+                            if better {
+                                pick = Some((holds, d, c));
+                            }
+                        }
+                    }
+                }
+                let Some((_, _, centre)) = pick else {
+                    // No window takes it (it stands between windows that
+                    // neither move nor leave room): the seed is spent; the
+                    // others stay candidates.
+                    anchors.remove(i);
+                    continue;
+                };
+                anchors.retain(|q| !contains(centre, side, *q));
+                let owner = owners
+                    .iter()
+                    .copied()
+                    .min_by(|&a, &b| {
+                        let d = |k: usize| {
+                            let c = windows[k].centre;
+                            (c[0] - centre[0]).hypot(c[1] - centre[1])
+                        };
+                        d(a).total_cmp(&d(b)).then(a.cmp(&b))
+                    })
+                    .unwrap_or(owners[0]);
+                windows.push(Window {
+                    world: world.clone(),
+                    centre,
+                    seeds: Vec::new(),
+                    from_override: None,
+                    stem: None,
+                    table: None,
+                    attach: Some(owner),
+                });
+                quest_windows += 1;
+                anchor_windows += 1;
+            }
+        }
+    }
+    if anchor_moves > 0 {
+        notes.push(format!(
+            "{anchor_moves} windows moved (by at most half their side, every marker, door, quest reference, named person and quest anchor they held kept) to take a quest anchor standing just past their edge"
+        ));
+    }
+    if anchor_windows > 0 {
+        notes.push(format!(
+            "{anchor_windows} anchor windows (at least {} quest anchors, references a quest's own stages, objectives, script, dialogue or packages name, no window held) joined the nearest area",
+            config.quest_anchor_min_points
+        ));
+    }
 
     // Areas: one per marker window; one per marker-less worldspace.
     let marker_name = |i: usize| -> String {
@@ -1037,6 +1370,30 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
     let mut satellite_window: Vec<(usize, usize)> = Vec::new();
     for (s, primary, k) in satellites {
         let m = &facts.markers[s];
+        // A marker no window holds (it joined the nearest window, which may
+        // stand far off): when a door to another worldspace stands near it
+        // (a town's gate), its area enters on the map holding that door's
+        // far side, at the map's own entrance.
+        let mut k = k;
+        let mut at_marker = true;
+        if !contains(windows[k].centre, side, m.at) {
+            let gate = facts
+                .crossings
+                .iter()
+                .filter(|c| c.from_world == m.world)
+                .map(|c| ((c.from[0] - m.at[0]).hypot(c.from[1] - m.at[1]), c))
+                .filter(|(d, _)| *d <= side * 0.5)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .and_then(|(_, c)| {
+                    windows
+                        .iter()
+                        .position(|w| w.world == c.to_world && contains(w.centre, side, c.to))
+                });
+            if let Some(far) = gate {
+                k = far;
+                at_marker = false;
+            }
+        }
         left.markers_sharing
             .push((m.form.clone(), areas[primary].name.clone()));
         areas.push(Area {
@@ -1059,7 +1416,7 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
             start_known: false,
             override_of: None,
             satellite_of: Some(primary),
-            entrance_marker: Some(m.form.clone()),
+            entrance_marker: at_marker.then(|| m.form.clone()),
         });
         satellite_window.push((areas.len() - 1, k));
     }
@@ -1550,6 +1907,10 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
             left.exterior_doors += 1;
             row[3] += 1;
         }
+        if !r.quests.is_empty() {
+            left.quest_anchors
+                .push((r.form.clone(), editor_of(&r.world), r.quests.clone()));
+        }
     }
     // Stubs: doors of built maps whose far side no map is built from.
     let built_cells: BTreeSet<&str> = maps
@@ -1585,6 +1946,7 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
         notes,
         filter: request.filter.to_vec(),
         marker_areas,
+        discovery_radius: config.discovery_radius.max(0.0),
     };
     check_caps(&partition)?;
     Ok(partition)

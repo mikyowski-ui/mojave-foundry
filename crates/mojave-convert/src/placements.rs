@@ -1328,6 +1328,8 @@ pub struct StageMap<'a> {
     pub walkable: Vec<(u8, Vec<bool>)>,
     /// The map's doors that lead to another map ([`ExitFact`]).
     pub exits: Vec<ExitFact>,
+    /// An exterior map's hexes by source cell ([`cell_runs`]).
+    pub cells: Vec<CellRuns>,
     /// The PID of every item prototype the items catalogue made, by the
     /// item's base form key ([`item_pids_of`]).
     pub items: BTreeMap<String, u32>,
@@ -1559,6 +1561,63 @@ impl WalkRuns {
     }
 }
 
+/// The hexes of an exterior map that one source cell covers (the cell
+/// holding the source point under each hex's centre): what `GetInCell`
+/// asks of a hex on a map made from many cells.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellRuns {
+    /// The cell's form key, its editor id (when it has one) and its grid.
+    pub cell: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_id: Option<String>,
+    pub x: i32,
+    pub y: i32,
+    /// The hexes, as [`WalkRuns::runs`] writes them (every elevation alike).
+    pub count: u32,
+    pub runs: String,
+}
+
+/// The [`CellRuns`] of an exterior map: every hex of its frame whose
+/// centre's source point lies in one of `cells` (exterior cells), in hex
+/// order of each cell's first hex. A hex over a cell not among them is in
+/// none.
+pub fn cell_runs(frame: &map_builder::walk::Frame, cells: &[mir::CellDoc]) -> Vec<CellRuns> {
+    let mut by_grid: BTreeMap<(i32, i32), (&mir::CellDoc, Vec<bool>)> = BTreeMap::new();
+    for cell in cells {
+        if let mir::CellLocation::Exterior { x, y, .. } = &cell.location {
+            by_grid
+                .entry((*x, *y))
+                .or_insert_with(|| (cell, vec![false; 40_000]));
+        }
+    }
+    for hex in 0..40_000i32 {
+        let Some(tile) = frame.hex_centre_tile(hex) else {
+            continue;
+        };
+        let [x, y] = frame.source_of_tile(tile);
+        let grid = mir::cell_of(&[x as f32, y as f32, 0.0]);
+        if let Some((_, mask)) = by_grid.get_mut(&grid) {
+            mask[hex as usize] = true;
+        }
+    }
+    let mut out: Vec<CellRuns> = by_grid
+        .into_iter()
+        .filter_map(|((x, y), (cell, mask))| {
+            let runs = WalkRuns::of_mask(0, &mask);
+            (runs.count > 0).then(|| CellRuns {
+                cell: cell.form.to_string(),
+                editor_id: cell.editor_id.clone(),
+                x,
+                y,
+                count: runs.count,
+                runs: runs.runs,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.cell.cmp(&b.cell));
+    out
+}
+
 /// One map's facts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapFacts {
@@ -1572,6 +1631,10 @@ pub struct MapFacts {
     /// Doors to other maps, sorted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exits: Vec<ExitFact>,
+    /// An exterior map's hexes by source cell ([`cell_runs`]); empty for an
+    /// interior, and on maps built before it was written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<CellRuns>,
 }
 
 /// `map-sim.json`: what the map stage knows that the `sim` stage needs and
@@ -1723,6 +1786,7 @@ fn stage_facts(maps: &[StageMap<'_>]) -> StageFacts {
             interior: map.interior,
             walkable,
             exits,
+            cells: map.cells.clone(),
         });
         facts
             .items
@@ -1867,6 +1931,7 @@ impl<'a> StageMap<'a> {
             interior: false,
             walkable: Vec::new(),
             exits: Vec::new(),
+            cells: Vec::new(),
             items: BTreeMap::new(),
             world_yaw_deg: 0.0,
             district: None,

@@ -24,6 +24,11 @@ skip_worldspaces = [
 start = "Vault101Marker"
 start_known = ["Vault101Marker"]
 
+# Arriving on an exterior map makes its own areas and every area within
+# this many source units of it known (four cells), as walking the source's
+# world reveals the markers near it.
+discovery_radius = 16384.0
+
 [layer]
 presence_copies = true
 sim = true

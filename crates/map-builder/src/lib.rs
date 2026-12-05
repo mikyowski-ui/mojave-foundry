@@ -813,6 +813,20 @@ pub struct BuildOptions {
     /// district closes ground it does not own; what stands there is still
     /// drawn. The count goes to the map's notes. Default `false`.
     pub view_box_only: bool,
+    /// No critter is left off for want of room: one that finds no free
+    /// walkable hex within its search radius takes the nearest free
+    /// walkable hex of its elevation, however far ([`critters::place`]).
+    /// Default `false`: such a critter is skipped, as before (a whole-world
+    /// layer sets it: a person a quest names must stand somewhere).
+    pub place_every_critter: bool,
+    /// Doors (form keys) a player must be able to use, not only walk
+    /// through (their own script runs when used): when such a door's exit
+    /// grid takes every walkable neighbour of the door, its last hex is
+    /// left off the grid (a grid of one hex moves to the walkable hexes one
+    /// step beyond it), a hex to stand on beside the door ([`exits`], "door stands"). Default empty: grids as
+    /// before (a whole-world layer names every scripted or script-named
+    /// door).
+    pub door_stands: BTreeSet<String>,
     /// Only these hexes may walk (a hub's plaza vignette): walkable ground
     /// elsewhere is closed as [`BuildOptions::view_box_only`] closes it
     /// (off the grid, never opened, no blocker; what stands there is still
@@ -1141,6 +1155,8 @@ impl Default for BuildOptions {
             knocked_out: BTreeSet::new(),
             routes: None,
             view_box_only: false,
+            place_every_critter: false,
+            door_stands: BTreeSet::new(),
             walk_only: None,
             entrance_in_main: false,
             hub: None,
@@ -2003,6 +2019,16 @@ pub struct LayerOptions {
     /// itself (the player, items given in play), which would renumber the
     /// map's objects on load.
     pub object_id_base: Option<u32>,
+    /// Every link's arrival hex inside the engine's view border
+    /// ([`inside_view_border`]) when one can be: the arrival rule's hexes
+    /// inside the border come before the others, and when the disc around
+    /// the partner door (or the landing) holds none, the walkable hex
+    /// inside the border nearest it, in the partner's component first, then
+    /// the largest, within 64 steps (the engine
+    /// never centres the view outside the border, so an arrival there puts
+    /// the player off screen). Default `false`: arrivals as before (a whole-
+    /// world layer sets it).
+    pub arrivals_in_view: bool,
 }
 
 /// Object ids each map of [`LayerOptions::object_id_base`] may use.
@@ -2023,6 +2049,7 @@ impl Default for LayerOptions {
             under_floor_tile_cap: UNDER_FLOOR_TILE_CAP,
             under_floor_palette: None,
             object_id_base: None,
+            arrivals_in_view: false,
         }
     }
 }
@@ -2096,6 +2123,11 @@ pub struct LinkReport {
     /// Whether some link of the destination elevation leads back to this
     /// map and elevation.
     pub returns: bool,
+    /// Without a way back, why: what became of the door's partner (placed
+    /// on no elevation of the destination, leading back from another
+    /// elevation, skipped and why, or none in the source: a one-way door
+    /// there), or a stair end's. `None` when the link returns.
+    pub why_one_way: Option<String>,
 }
 
 /// One elevation of a built map.

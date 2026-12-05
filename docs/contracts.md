@@ -1065,7 +1065,56 @@ one-map path of 9.4 to 9.6, byte for byte. The code is
   byte-identical. `verify_clearance` (run by `build_layer` after
   `verify_links`) checks the written maps: no category 0 or 1 object (item,
   container, critter) on a grid or arrival hex, and none but a blocking
-  container within the stairs radius.
+  container within the stairs radius. *(2026-12-04)* When no walkable hex
+  outside the set is free (a small room whose every walkable hex already
+  holds something; a house of 9 walkable hexes with six items at its door
+  failed before), an item moves to the nearest walkable hex outside the
+  set that holds nothing but items: items share a hex
+  (`clearance::destination`; only what failed to move before moves
+  differently). A failed check names every object that breaks the rule,
+  one `map <stem>: ...` part each, with its reference and the link it
+  stands on (`(an exit grid of <door>)`, `(the arrival of <door> from
+  <stem>)`, `(beside a stair's exit grid)`).
+- **Wave N+3B rules (2026-12-04).** Each found on the whole-world builds;
+  each changes only what failed or was lost before.
+  - *Exclusive door grids.* In a layer of several maps (`plan_map`'s
+    `single` false) no hex is two doors' grid: a door takes only the
+    neighbours no door before it (placement order) took, and its doorstep
+    further out avoids them too (`exits::door_grids`, `exclusive`). The
+    writer places one exit grid per hex, so a door whose grid hexes another
+    door held was written with fewer grids, or none: its link vanished from
+    the written map while the plan kept it, and the link check failed
+    ("links nobody planned"). A one-map build (the baselines) is unchanged.
+  - *Entrance inside the view border.* `plan::entrance` keeps its tiers,
+    but when the sought component holds no hex inside the engine's view
+    border it takes a hex inside it from the other components (the largest
+    first, then nearest the target) before one outside; and `reconnect`,
+    when the entrance elevation's entrance is outside the border or the
+    elevation has no walkable hex off its grids (a stair landing whose few
+    hexes the door's grids take), moves the entrance to the first other
+    elevation (the most walkable first) whose entrance lies inside it (a
+    note says so). An entrance that loaded before is kept. A map with no
+    walkable hex on any elevation still fails, every such map named in one
+    error (`map <stem>: no walkable hex is left for the entrance (walkable
+    hexes by elevation: a / b / c)`).
+  - *Arrivals inside the view border* (`LayerOptions::arrivals_in_view`,
+    default `false`; a whole-world layer sets it). The arrival rule ranks a
+    hex inside the border before one outside; when the disc of
+    `RETURN_RADIUS` around the partner door (or the landing) holds none
+    inside, the arrival is the walkable hex inside the border nearest it,
+    in the partner's component first, then the largest, within 64 steps
+    (`links::VIEW_ARRIVAL_REACH`); else the disc's best, as before. (The
+    engine never centres the view outside the border: an arrival there puts
+    the player off screen.)
+  - *Dead-end stairs* (`LayerOptions::prune_dead_end_stairs`): a door
+    whose grid (its doorstep further out) stands in the landing's
+    component is a way out too; such a landing is no dead end (the stair of
+    New Vegas's weather station at The Fort was dropped so).
+  - *The link check.* When the one-way links written differ from those
+    planned, the error lists every difference, each naming the map whose
+    exit grids differ from its plan (the destination of the pair): `one-way
+    links differ from the plan: map <B>: <A>.map elevation e -> <B>.map
+    elevation f is one way as written, planned with a way back; ...`.
 - **Slicer addition.** `SlicerConfig::flat_references` (form keys always
   flattened onto the ground, items, doors and containers excepted; empty
   by default, nothing changes).
@@ -4596,6 +4645,7 @@ ordinary stages. The module notes of `world` (and of `world::partition`,
   world map's worldspace), `skip_worldspaces` and `skip_interiors` (editor
   id globs, `*` and `?`, case folded), `start` and `start_known` (area
   filters), `max_windows_per_worldspace` (4), `quest_window_min_points` (4),
+  `quest_anchor_min_points` (1), `discovery_radius` (16384),
   `max_quest_windows` (96), `[classify]` (`hub_min_covered_share` 0.08,
   `hub_min_interiors` 8, `level_gap` 160 units, `sample_spacing` 64 units),
   `[layer]` (`presence_copies`, `sim`, `close_unreached`), `[all_maps]`,
@@ -4612,8 +4662,15 @@ ordinary stages. The module notes of `world` (and of `world::partition`,
   cells joined by teleport doors, each cluster's doors to a worldspace with
   their locks, the anchor marker), doors between worldspaces, exterior
   references (quest: named by a script's `SCRO` or an objective target;
-  named person: a named NPC or creature base placed once; door), and every
+  named person: a named NPC or creature base placed once; door; `quests`:
+  the editor ids of the quests whose own data names it, below), and every
   kept exterior cell's navmesh triangles.
+- **Quest anchors** (`world::facts::quest_anchors`, 2026-12-04): a
+  reference a quest itself names: a result script of one of its stages, a
+  target of one of its objectives, its own attached script, a result script
+  of its dialogue (an INFO's quest, else its topic's quests), or the place
+  or target of a package any of those names. An object's own script does
+  not make one (it makes a "quest" reference, as before).
 - **The limits** (`world::partition::Limits`, from the Fallout 2 install):
   the first map number a layer may use (the base `maps.txt`'s highest record
   plus one, at least 66: 151 here), the base `city.txt`'s area numbers (49),
@@ -4634,8 +4691,27 @@ ordinary stages. The module notes of `world` (and of `world::partition`,
   content no earlier window holds). **Quest windows**: then, in every kept
   worldspace, while some window would hold at least
   `quest_window_min_points` content points no window holds, a window there
-  joins the area of the nearest marker window. Nothing else: no map is ever
-  made for wilderness.
+  joins the area of the nearest marker window. **Anchor windows**
+  (2026-12-04): then, in every kept worldspace, while quest anchors stand
+  that no window holds and windows remain (`max_quest_windows` counts both
+  kinds): the seed is the anchor whose window holds the most anchors, then
+  the most other content; its window is centred on the anchors around it,
+  else at the centre (abutting the windows it meets, or on a lattice of
+  quarter reaches about the seed) that holds the seed by the marker margin,
+  overlaps no window and holds the most anchors; else the nearest window
+  that is not an override's **moves** to take it (at most half its side on
+  each axis, `partition::NUDGE_SHARE`, keeping every marker it held,
+  inside and by the margin when it was, every door, quest reference, named
+  person and anchor it held unless another window holds it, and meeting no
+  window); else a window holding the seed near its edge (a fiftieth of the
+  side in); else the seed is spent. A window needs
+  `quest_anchor_min_points` anchors (0: none). Each joins the nearest marker
+  window's area. Nothing else: no map is ever made for wilderness. The
+  report lists every anchor still outside, with its quests, and the count
+  by quest (`LeftOut::quest_anchors`). Measured (2026-12-04): Fallout 3
+  26 anchors outside every window before, 8 after (one of a main quest);
+  New Vegas 181 before, 104 after (most stand in gaps narrower than a
+  window between windows that cannot move).
 - **Areas.** One per marker window (named after its named marker with the
   most anchored clusters, then nearest the centre), one per worldspace
   without a marker (its windows its maps). An area with no entrance is no
@@ -4732,6 +4808,101 @@ the layer is built as `all` builds a layer file, with the mode flags given.
   outside it; ten such maps did not load before). An
   override's keys go over these; never its window, cells, stem or
   worldspace.
+- **The world's storey rule** (`layer::world_storeys`, 2026-12-04; a
+  world layer's interiors without `storey_floors`): a storey of less than
+  `layer::LANDING_HEXES` (24) hexes of the window joins the storey a
+  connector leads to from it (the largest such, repeatedly): a stair head or
+  a door's step is walked with the floor it serves (a storey walks its
+  floors' triangles at any height; a map left with one storey walks them
+  too), never an elevation of its own whose few hexes the door's grids take
+  (Big Town's clinic basement and Tranquility Lane's Rockwell basement
+  failed so). Each teleport door belongs to the storey holding the floor
+  nearest its height; at most three storeys are kept, those holding a door
+  first, then the largest, in height order (a door on a storey left out
+  left its link one way: Raven Rock's level 3 had both its doors on storeys
+  left out); a door's elevation is its storey's when kept, else the kept
+  storey nearest its height; the entrance storey is the first door's. A
+  kept storey's ceiling cut stops under the next *kept* storey only (a
+  storey left out between them is sliced with the one below), and a door of
+  the storey standing outside its slice's height band (on a joined landing,
+  above the cut or under the floor) is handed to the slicer on the storey's
+  floor (`layer::doors_onto_floor`; its source height stays in every other
+  use), so that it is placed and linked: a door the slicer left above the
+  cut had no exit, and its partner's link was one way. Other layers keep
+  the three largest, as before.
+- **Arrivals** (`LayerOptions::arrivals_in_view`, set by a world layer):
+  every link's arrival inside the engine's view border when one can be
+  (9.7, "Wave N+3B rules").
+- **Usable objects** (`layer::world_objects`, 2026-12-04; a world layer's
+  interiors, and its exteriors, whose slices carry `world_exit`): whatever
+  the declutter table says (a generated slice has none: the profile is
+  off, and the interactive set was empty), every reference of the scene
+  that a script, quest, terminal or package names
+  (`Records::referenced_refs_all`), whose base carries a script, or whose
+  base is an activator, talking activator, terminal, container or
+  furniture, or an item or door kind, joins `BuildOptions::interactive` (a logic-only build
+  places exactly that set as objects), and every such reference of a
+  usable kind or carrying a script that is not an item, door or container
+  is always one scenery sprite
+  (`map_slicer::SlicerConfig::object_references`, default empty: never
+  flattened, sliced into wall strips or cut into landmark pieces; a
+  reference a script only names, a marker or a static, is not pinned and
+  the slicer's rules keep a marker off the map), so it gets its own usable scenery
+  prototype, as a hub build's backdrop rule gives it (the Megaton bomb and
+  a Securitron vault console were wall prototypes, which never run `use`);
+  every teleport door is pinned too, and a pinned door is never dropped by
+  a model path skip pattern (New Vegas lost 44 doors to the
+  `effects\` pattern, among them the gates of Freeside, the Strip and the
+  Old Mormon Fort). `## World areas` counts the pinned references still
+  written with a wall prototype (none of the usable kinds or scripted
+  references on either world; a static a script only names, to enable or
+  disable it, may stay wall strips: 294 Fallout 3, 269 New Vegas). A world exterior also
+  places the people the data starts disabled, hidden (`map::critter_inputs_into`;
+  an interior's `place_disabled` keeps placing them shown).
+- **A marker no window holds** (it joined the nearest window) standing
+  within half a window of a door to another worldspace (a town's gate,
+  `WorldFacts::crossings`) enters on the map holding that door's far side,
+  at the map's own entrance, not on the far window it joined (New Vegas's
+  Freeside North Gate entered 10,000 units off).
+  A teleport door that carries a script or that a script names is a
+  **door stand** (`BuildOptions::door_stands`, default empty): when its
+  exit grid takes every walkable neighbour, its last hex is left off (a
+  grid of one hex moves to the walkable hexes one step beyond it), a hex
+  to stand on and use the door from.
+- **People** (`BuildOptions::place_every_critter`, default `false`; a world
+  layer sets it): a critter with no free walkable hex within its search
+  radius takes the nearest free walkable hex further out on its elevation,
+  ring by ring; the report lists anyone still skipped (no walkable hex at
+  all, dead, another elevation).
+- **Doorsteps** (a layer of several maps): a door with no doorstep on its
+  outer side within `door_reach` takes the nearest walkable ground on any
+  side within four times the reach, at least 16 steps
+  (`exits::door_grids`); and with `arrivals_in_view`, an arrival whose disc
+  around the partner door holds no walkable hex takes the nearest one
+  within 64 steps (the Museum of Technology's front door had none, and its
+  link was lost).
+- **Cells of a hex** (`map-sim.json`, `MapFacts::cells`,
+  `placements::cell_runs`; a world layer's exteriors): per source cell of
+  the map (form key, editor id, grid x and y), the hexes whose centre's
+  source point lies in it, as walkable runs are written (`"a-b c d-e"`,
+  every elevation alike): what `GetInCell` asks of the player's hex on a
+  map made of many cells. Optional (serde default), schema 1 unchanged.
+- **Discovery** (`world::discovery`, `world::DISCOVERY_SCRIPT`
+  `mfworld.int`, 2026-12-04): the pinned engine makes an area known only
+  by a script's `mark_area_known`, and nothing on a main path need mark the
+  next town. `world::finish` writes a global script (`[[global_scripts]]`,
+  repeat `world::DISCOVERY_REPEAT`, 30: a new game's first map loads before
+  the global scripts) whose `start` and `map_enter_p_proc` compare `cur_map_index` with every
+  built exterior map and calls `mark_area_known(0, area, 1)` for every area
+  having that map among its entrances (or owning it) and every area whose
+  world position lies within the world file's `discovery_radius` (source
+  units, default 16384, four cells; 0: the map's own areas only) of such an
+  area's. `map-report.md`'s `## World areas` says how many maps and pairs.
+  A quest objective's target could mark its area known when the objective
+  is displayed: that is the lowering's (`SetObjectiveDisplayed`), from data
+  the build has (the objective's targets in the MIR, each target reference's
+  map in `map-placements.json`, each map's area in `world-areas.json`, and
+  `LowerFacts::marker_areas` for a marker target); not done here.
 - **Unbuildable maps.** In a world layer `layer::prune_unwalkable` leaves
   out every planned elevation with no walkable hex (`runs[..].open.walkers`,
   the builder's own walk rule) and renumbers the rest (entrance, stair
@@ -4749,7 +4920,13 @@ the layer is built as `all` builds a layer file, with the mode flags given.
   `levels = "one"`) and, when
   that fails too, leave it out (`world::drop_failed`), then build again (at
   most 40 times); both lists are kept in `<out>/world-excluded.json`
-  (`world::Retries`) and reported.
+  (`world::Retries`) and reported. *(2026-12-04)* Every check lists every
+  map it refuses in one error, one `; `-separated part each (the entrance
+  check, `verify_clearance`, the link check, `finish`'s view border), and
+  `world::failing_maps` takes the first map of the partition each part
+  names (`map <stem>:`, `map <stem>,`, `maps/<stem>.map`), so one retry
+  takes every map a check refused: a retry costs one build per failing
+  check, not one per failing map.
 - **Layer file** (`layer::LayerSpec::world`, 9.7): with `world = "<file>"`
   every `[[maps]]` entry is a whole slice table (no `slice` file), maps may be
   of any worldspaces (the one-worldspace check is off), and the plan file's

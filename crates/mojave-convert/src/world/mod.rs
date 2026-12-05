@@ -582,20 +582,21 @@ pub fn failing_map(error: &str, p: &Partition) -> Option<String> {
     None
 }
 
-/// Every map a map stage error names (`map <stem>: ...` several times,
-/// as `finish`'s view border check lists them), else [`failing_map`]'s
-/// one.
+/// Every map a map stage error names: the map stage lists every map a
+/// check refuses in one error, one `; `-separated part each (`map <stem>:
+/// ...`, `maps/<stem>.map: ...`, as `finish`'s view border check, the
+/// builder's entrance check, the clearance check and the link check write
+/// them), so that one build finds them all; each part gives its first map
+/// of the partition. Else [`failing_map`]'s one.
 pub fn failing_maps(error: &str, p: &Partition) -> Vec<String> {
     let stems: BTreeSet<&str> = p.maps.iter().map(|m| m.stem.as_str()).collect();
     let mut out: Vec<String> = Vec::new();
-    if error.contains("outside the engine's view border") {
+    if !error.contains("one-way links written {") {
         for part in error.split("; ") {
-            if let Some(rest) = part.split("map ").nth(1)
-                && let Some((stem, _)) = rest.split_once(':')
-                && stems.contains(stem)
-                && !out.iter().any(|s| s == stem)
+            if let Some(stem) = first_map_named(part, &stems)
+                && !out.contains(&stem)
             {
-                out.push(stem.to_owned());
+                out.push(stem);
             }
         }
     }
@@ -603,6 +604,34 @@ pub fn failing_maps(error: &str, p: &Partition) -> Vec<String> {
         out.extend(failing_map(error, p));
     }
     out
+}
+
+/// The first map of `stems` a part of an error names, as `map <stem>:`,
+/// `map <stem>,` or `maps/<stem>.map`, whichever comes first.
+fn first_map_named(part: &str, stems: &BTreeSet<&str>) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    let mut consider = |at: usize, stem: &str| {
+        if stems.contains(stem) && best.as_ref().is_none_or(|(b, _)| at < *b) {
+            best = Some((at, stem.to_owned()));
+        }
+    };
+    for (at, _) in part.match_indices("maps/") {
+        let tail = &part[at + 5..];
+        if let Some(end) = tail.find(".map") {
+            consider(at, &tail[..end]);
+        }
+    }
+    for (at, _) in part.match_indices("map ") {
+        let tail = &part[at + 4..];
+        let stem: String = tail
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        if matches!(tail[stem.len()..].chars().next(), Some(',' | ':')) {
+            consider(at, &stem);
+        }
+    }
+    best.map(|(_, stem)| stem)
 }
 
 /// Reads `<out>/world-excluded.json` (empty when absent).
@@ -1213,11 +1242,130 @@ pub fn finish(
         "world map table: every random encounter off ({} frequency names set to 0%)",
         quiet.names.len()
     ));
+    // Discovery: arriving on an exterior map makes the areas around it
+    // known (`discovery`).
+    let marks = discovery(&p, &by_stem, &written.areas);
+    if !marks.is_empty() {
+        let program = emit::int::assemble(
+            &discovery_source(&marks),
+            &emit::int::Words::FALLOUT2.with_mods(true),
+        )
+        .map_err(|e| fail(format!("{DISCOVERY_SCRIPT}: {e}")))?;
+        built
+            .layer
+            .insert(&format!("scripts/{DISCOVERY_SCRIPT}"), program)
+            .map_err(fail)?;
+        built
+            .layer
+            .add_global_script(DISCOVERY_SCRIPT, DISCOVERY_REPEAT, 0)
+            .map_err(fail)?;
+        let pairs: usize = marks.values().map(Vec::len).sum();
+        lines.push(format!(
+            "discovery: `{DISCOVERY_SCRIPT}` (a global script: map_enter_p_proc, and start every \
+             {DISCOVERY_REPEAT} steps): arriving on \
+             one of {} exterior maps marks its own areas and those within {:.0} units known \
+             ({pairs} map-area pairs)",
+            marks.len(),
+            p.discovery_radius
+        ));
+    }
     let file = areas_file(&p, Some(&by_stem), &at);
     let path = inputs.out.join(AREAS_FILE);
     std::fs::write(&path, json(&file)?).map_err(io(&path))?;
     Ok(Finished { lines })
 }
+
+/// The discovery program of a world layer (`[[global_scripts]]`).
+pub const DISCOVERY_SCRIPT: &str = "mfworld.int";
+
+/// Discovery (contracts 14.4, "Discovery"): for every built exterior map,
+/// by map number, the area numbers arriving there makes known: every area
+/// that has the map among its entrances, and every area whose world
+/// position lies within `discovery_radius` of the position of an area the
+/// map belongs to (`areas`: the written city table's numbers, in the
+/// partition's area order). Sorted, deterministic.
+pub fn discovery(
+    p: &Partition,
+    by_stem: &BTreeMap<String, (u32, i32, i32)>,
+    areas: &[u32],
+) -> BTreeMap<u32, Vec<u32>> {
+    let mut out: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for m in p.maps.iter().filter(|m| m.is_exterior()) {
+        let Some(&(number, _, _)) = by_stem.get(&m.stem) else {
+            continue;
+        };
+        let own: Vec<usize> = (0..p.areas.len())
+            .filter(|&a| p.areas[a].entrances.contains(&m.stem) || m.area == Some(a))
+            .collect();
+        let mut known: BTreeSet<u32> = own.iter().filter_map(|a| areas.get(*a).copied()).collect();
+        for &a in &own {
+            let Some(at) = p.areas[a].world_xy else {
+                continue;
+            };
+            for (b, other) in p.areas.iter().enumerate() {
+                if let Some(bt) = other.world_xy
+                    && (bt[0] - at[0]).hypot(bt[1] - at[1]) <= p.discovery_radius
+                    && let Some(n) = areas.get(b)
+                {
+                    known.insert(*n);
+                }
+            }
+        }
+        if !known.is_empty() {
+            out.insert(number, known.into_iter().collect());
+        }
+    }
+    out
+}
+
+/// The discovery program's source (`emit::int`): its `start` (run every
+/// [`DISCOVERY_REPEAT`] steps on a map) and its `map_enter_p_proc` both
+/// compare `cur_map_index` with each map of `marks` and call
+/// `mark_area_known(0, area, 1)` for each of its areas (the first map of a
+/// new game is loaded before the global scripts, so arriving there is seen
+/// by the repeat).
+pub fn discovery_source(marks: &BTreeMap<u32, Vec<u32>>) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    let _ = writeln!(s, "; whole-world discovery (mojave-convert world)");
+    let _ = writeln!(s, ".procedure root body=boot");
+    let _ = writeln!(s, ".procedure start body=mark");
+    let _ = writeln!(s, ".procedure map_enter_p_proc body=mark");
+    let _ = writeln!(s, ".entry init");
+    let _ = writeln!(s, "init:");
+    let _ = writeln!(s, "    global_area");
+    // The bootstrap's own return value, which `boot`'s `ret` takes.
+    let _ = writeln!(s, "    push.i 0");
+    let _ = writeln!(s, "    critical_off");
+    let _ = writeln!(s, "    push.a boot");
+    let _ = writeln!(s, "    jmp");
+    let epilogue =
+        "    push.i 0\n    v_to_r\n    drop_frame\n    r_to_v\n    restore_base\n    ret\n";
+    let _ = writeln!(s, "boot:");
+    let _ = writeln!(s, "    frame");
+    s.push_str(epilogue);
+    let _ = writeln!(s, "mark:");
+    let _ = writeln!(s, "    frame");
+    for (map, areas) in marks {
+        let _ = writeln!(s, "    push.a not_{map}");
+        let _ = writeln!(s, "    cur_map_index");
+        let _ = writeln!(s, "    push.i {map}");
+        let _ = writeln!(s, "    eq");
+        let _ = writeln!(s, "    bz");
+        for area in areas {
+            let _ = writeln!(s, "    push.i 0");
+            let _ = writeln!(s, "    push.i {area}");
+            let _ = writeln!(s, "    push.i 1");
+            let _ = writeln!(s, "    mark_area_known");
+        }
+        let _ = writeln!(s, "not_{map}:");
+    }
+    s.push_str(epilogue);
+    s
+}
+
+/// How often (engine steps) the discovery program's `start` runs.
+pub const DISCOVERY_REPEAT: u32 = 30;
 
 /// The partition less the maps the map stage did not build (a map with no
 /// walkable hex, `crate::layer`): their stems leave their areas' maps and
@@ -1404,14 +1552,31 @@ pub fn built_counts(out: &Path, p: &Partition) -> Result<report::BuiltCounts, Co
             file.areas.iter().map(|a| a.entrances.len()).sum::<usize>()
         ));
     }
-    // The map stage's own account of the world (`## World areas`).
-    if let Ok(text) = std::fs::read_to_string(out.join("map-report.md"))
-        && let Some((_, rest)) = text.split_once("\n## World areas\n")
-    {
-        for line in rest.lines().take_while(|l| !l.starts_with("## ")) {
-            if let Some(item) = line.strip_prefix("- ") {
-                lines.push(format!("map stage: {item}"));
+    // The map stage's own account of the world (`## World areas`), and
+    // every link written without a way back, with why (`## Layer`).
+    if let Ok(text) = std::fs::read_to_string(out.join("map-report.md")) {
+        if let Some((_, rest)) = text.split_once("\n## World areas\n") {
+            for line in rest.lines().take_while(|l| !l.starts_with("## ")) {
+                if let Some(item) = line.strip_prefix("- ") {
+                    lines.push(format!("map stage: {item}"));
+                }
             }
+        }
+        let one_way: Vec<&str> = text
+            .lines()
+            .take_while(|l| !l.starts_with("# Map `"))
+            .filter(|l| {
+                (l.starts_with("- door ") || l.starts_with("- stairs ") || l.starts_with("- seam "))
+                    && l.contains("; ONE WAY")
+            })
+            .filter_map(|l| l.strip_prefix("- "))
+            .collect();
+        lines.push(format!(
+            "links written one way (no exit grid of the destination elevation leads back): {}",
+            one_way.len()
+        ));
+        for line in one_way {
+            lines.push(format!("one way: {line}"));
         }
     }
     let retries = read_excluded(out);
