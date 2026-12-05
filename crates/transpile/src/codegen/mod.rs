@@ -20,6 +20,7 @@
 //! procedure a program does not have (SPEC-004 section 3.7), so every
 //! `start` is idempotent.
 
+mod activation;
 pub(crate) mod asm;
 mod calls;
 mod dialogue;

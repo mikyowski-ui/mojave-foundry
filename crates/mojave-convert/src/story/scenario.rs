@@ -209,6 +209,15 @@ pub enum Action {
         item: Ref,
         count: u32,
     },
+    /// The probe has the player put a carried item on (armour worn,
+    /// anything else in the active hand: `wield_obj_critter`), or take it
+    /// off (`unwield_slot`), as a script can.
+    EquipItem {
+        item: Ref,
+    },
+    UnequipItem {
+        item: Ref,
+    },
     SetGlobal {
         global: GlobalRef,
         value: i32,
@@ -258,6 +267,12 @@ pub enum Action {
         area: AreaRef,
         known: bool,
     },
+    /// The player wears or holds the item (`critter_inven_obj`: the worn
+    /// armour or the active hand), or not.
+    AssertEquipped {
+        item: Ref,
+        equipped: bool,
+    },
 }
 
 impl Action {
@@ -280,6 +295,8 @@ impl Action {
             Self::TravelArea { .. } => "travel_area",
             Self::SetSkill { .. } => "set_skill",
             Self::GiveItem { .. } => "give_item",
+            Self::EquipItem { .. } => "equip_item",
+            Self::UnequipItem { .. } => "unequip_item",
             Self::SetGlobal { .. } => "set_global",
             Self::SetQuestStage { .. } => "set_quest_stage",
             Self::SetAreaKnown { .. } => "set_area_known",
@@ -291,6 +308,7 @@ impl Action {
             Self::AssertZeroRefusals => "assert_zero_refusals",
             Self::AssertVisible { .. } => "assert_visible",
             Self::AssertAreaKnown { .. } => "assert_area_known",
+            Self::AssertEquipped { .. } => "assert_equipped",
         }
     }
     /// Whether the step is an assertion (read at a checkpoint).
@@ -317,6 +335,8 @@ pub const KINDS: &[&str] = &[
     "travel_area",
     "set_skill",
     "give_item",
+    "equip_item",
+    "unequip_item",
     "set_global",
     "set_quest_stage",
     "set_area_known",
@@ -328,6 +348,7 @@ pub const KINDS: &[&str] = &[
     "assert_zero_refusals",
     "assert_visible",
     "assert_area_known",
+    "assert_equipped",
 ];
 
 /// Fallout 2 skill names to numbers.
@@ -709,6 +730,12 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
             item: f.reference("item")?,
             count: f.int("count", 1, 100_000)?.unwrap_or(1) as u32,
         },
+        "equip_item" => Action::EquipItem {
+            item: f.reference("item")?,
+        },
+        "unequip_item" => Action::UnequipItem {
+            item: f.reference("item")?,
+        },
         "set_global" => Action::SetGlobal {
             global: f.global()?,
             value: f.need_int("value", i64::from(i32::MIN), i64::from(i32::MAX))? as i32,
@@ -751,6 +778,10 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
             known: f
                 .bool("known")?
                 .ok_or_else(|| f.err("`known` is required (true or false)"))?,
+        },
+        "assert_equipped" => Action::AssertEquipped {
+            item: f.reference("item")?,
+            equipped: f.bool("equipped")?.unwrap_or(true),
         },
         other => {
             return Err(format!(
@@ -854,6 +885,58 @@ mod tests {
             ),
             (
                 r#"{"do": "assert_area_known", "area": 1, "known": 1}"#,
+                "true or false",
+            ),
+        ] {
+            let error = parse(&format!(r#"{{"name": "t", "steps": [{step}]}}"#)).expect_err(step);
+            assert!(error.contains(want), "{step}: {error}");
+        }
+    }
+
+    #[test]
+    fn equip_steps_parse() {
+        let s = parse(
+            r#"{"name": "t", "steps": [
+                {"do": "equip_item", "item": "falloutnv.esm:0a472f", "wait": 120},
+                {"do": "assert_equipped", "item": "falloutnv.esm:0a472f"},
+                {"do": "unequip_item", "name": "off", "item": "editor:Armour"},
+                {"do": "assert_equipped", "item": "falloutnv.esm:0a472f", "equipped": false}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.steps[0].action,
+            Action::EquipItem {
+                item: "falloutnv.esm:0a472f".to_owned()
+            }
+        );
+        assert_eq!(s.steps[0].wait, Some(120));
+        assert!(!s.steps[0].action.is_assertion());
+        assert_eq!(
+            s.steps[1].action,
+            Action::AssertEquipped {
+                item: "falloutnv.esm:0a472f".to_owned(),
+                equipped: true
+            }
+        );
+        assert!(s.steps[1].action.is_assertion());
+        assert_eq!(s.steps[2].action.kind(), "unequip_item");
+        assert!(matches!(
+            s.steps[3].action,
+            Action::AssertEquipped {
+                equipped: false,
+                ..
+            }
+        ));
+        for (step, want) in [
+            (r#"{"do": "equip_item"}"#, "`item` is required"),
+            (r#"{"do": "unequip_item", "item": "x"}"#, "no reference"),
+            (
+                r#"{"do": "equip_item", "item": "a.esm:000001", "count": 2}"#,
+                "unknown key `count`",
+            ),
+            (
+                r#"{"do": "assert_equipped", "item": "a.esm:000001", "equipped": "yes"}"#,
                 "true or false",
             ),
         ] {

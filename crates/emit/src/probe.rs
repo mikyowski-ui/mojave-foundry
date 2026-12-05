@@ -16,6 +16,8 @@
 //! a <n> <area> <known: 0 or 1>
 //! w <n> <area of the current map>
 //! o <n> <object id> <found: 0 or 1> <PID> <flags> <elevation> <hex>
+//! eq <n> <item PID> <on: 0 or 1> <slot before> <slot after>
+//! e <n> <item PID> <slot>
 //! probe <n> end
 //! ```
 //!
@@ -35,6 +37,18 @@
 //! those words, and it needs the engine's sfall mode (`--sfall`), whose
 //! word set holds them ([`ProbeSpec::needs_sfall`]). The world holds the
 //! current map's objects only, so an object found is on the player's map.
+//!
+//! An item's **slot** is where the player has it: 0 worn (armour), 1 or 2
+//! the hand `critter_inven_obj(dude_obj, 1 or 2)` gives (the engine gives
+//! the player's active hand only), -1 neither, by the item's PID
+//! (`obj_pid`). A press that **puts an item on** takes the carried object
+//! of its PID (`obj_carrying_pid_obj`) and has the player wield it
+//! (`wield_obj_critter`: armour is worn, anything else goes to the active
+//! hand), unless it is on already; one that **takes it off** empties the
+//! item's slot with sfall's `unwield_slot` (the item stays carried, art and
+//! stats repaired as `inven_unwield` does), so it needs the engine's sfall
+//! mode too. Both are what a script can do, and both run the engine's
+//! `HOOK_INVENWIELD` as a script's wield does.
 
 use std::fmt::Write as _;
 
@@ -60,6 +74,8 @@ const LIST_NEXT: u16 = 0x820e;
 const LIST_END: u16 = 0x820f;
 /// sfall's `sfall_func2` (a function name and two operands).
 const SFALL_FUNC2: u16 = 0x8278;
+/// The slot an item the player neither wears nor holds reads as.
+pub const NO_SLOT: i32 = -1;
 /// `list_begin`'s type for every placed object.
 const LIST_ALL: i32 = 9;
 /// `get_object_data` offsets.
@@ -81,6 +97,15 @@ pub struct SkillSet {
     pub skill: u32,
     /// The skill value wanted.
     pub value: i32,
+}
+
+/// One item to put on or take off before a probe reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EquipSet {
+    /// The item's PID; the player must carry one.
+    pub pid: u32,
+    /// Put on (`true`) or take off.
+    pub on: bool,
 }
 
 /// What every probe reads, and the skill settings per press.
@@ -106,13 +131,27 @@ pub struct ProbeSpec {
     /// press marks known before it reads (`mark_area_known(0, area, 1)`,
     /// as a `ShowMap` does); presses past the list mark nothing.
     pub marks: Vec<Vec<u32>>,
+    /// Item PIDs whose slot every press reads (`e` lines).
+    pub equipped: Vec<u32>,
+    /// Per press (the first press is index 0), the items that press puts
+    /// on or takes off after its skills and areas and before it reads;
+    /// presses past the list change nothing.
+    pub equips: Vec<Vec<EquipSet>>,
 }
 
 impl ProbeSpec {
-    /// Whether the program uses sfall's words (it looks up objects), so
-    /// that it loads only under the engine's sfall mode.
+    /// Whether the program uses sfall's words (it looks up objects or
+    /// takes an item off), so that it loads only under the engine's sfall
+    /// mode.
     pub fn needs_sfall(&self) -> bool {
         self.objects.iter().any(|group| !group.is_empty())
+            || self.equips.iter().flatten().any(|e| !e.on)
+    }
+    /// Whether the program needs its two scratch variables (1 and 2).
+    fn scratch(&self) -> bool {
+        self.needs_sfall()
+            || !self.equipped.is_empty()
+            || self.equips.iter().any(|group| !group.is_empty())
     }
 }
 
@@ -124,7 +163,9 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
         + spec.areas.len()
         + spec.sets.iter().map(Vec::len).sum::<usize>()
         + spec.objects.iter().map(Vec::len).sum::<usize>()
-        + spec.marks.iter().map(Vec::len).sum::<usize>();
+        + spec.marks.iter().map(Vec::len).sum::<usize>()
+        + spec.equipped.len()
+        + spec.equips.iter().map(Vec::len).sum::<usize>();
     if values > MAX_VALUES {
         return Err(AsmError {
             line: 0,
@@ -168,6 +209,16 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
     if spec.current_area {
         let _ = writeln!(s, ".literal l_w \"w \"");
     }
+    let scratch = spec.scratch();
+    if !spec.equipped.is_empty() {
+        let _ = writeln!(s, ".literal l_e \"e \"");
+    }
+    if spec.equips.iter().any(|group| !group.is_empty()) {
+        let _ = writeln!(s, ".literal l_eq \"eq \"");
+    }
+    if spec.equips.iter().flatten().any(|e| !e.on) {
+        let _ = writeln!(s, ".literal l_unwield \"unwield_slot\"");
+    }
     if sfall {
         let _ = writeln!(s, ".literal l_o \"o \"");
         let _ = writeln!(s, ".literal l_missing \" 0 0 0 -1 -1\"");
@@ -177,10 +228,11 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
     let _ = writeln!(s, ".entry init");
     let _ = writeln!(s, "init:");
     let _ = writeln!(s, "    global_area");
-    // Program variable 0: presses so far; with objects to read, 1: the
-    // object list, 2: the object at hand.
+    // Program variable 0: presses so far; with objects or items to read
+    // or change, 1: the object list or an item's slot, 2: the object at
+    // hand.
     let _ = writeln!(s, "    push.i 0");
-    if sfall {
+    if scratch {
         let _ = writeln!(s, "    push.i 0");
         let _ = writeln!(s, "    push.i 0");
     }
@@ -277,6 +329,22 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
         }
         let _ = writeln!(s, "{skip}:");
     }
+    // The items this press puts on or takes off.
+    for (k, group) in spec.equips.iter().enumerate() {
+        if group.is_empty() {
+            continue;
+        }
+        let skip = format!("skip_eq_{k}");
+        let _ = writeln!(s, "    push.a {skip}");
+        push_n(&mut s);
+        let _ = writeln!(s, "    push.i {}", k + 1);
+        let _ = writeln!(s, "    eq");
+        let _ = writeln!(s, "    bz");
+        for (j, e) in group.iter().enumerate() {
+            equip(&mut s, &format!("{k}_{j}"), *e);
+        }
+        let _ = writeln!(s, "{skip}:");
+    }
     // map <n> <map> <elevation> <hex>
     let _ = writeln!(s, "    push.s l_map");
     push_n(&mut s);
@@ -325,6 +393,16 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
         );
         let _ = writeln!(s, "    mod_log");
     }
+    for (j, pid) in spec.equipped.iter().enumerate() {
+        // e <n> <pid> <slot>
+        let _ = writeln!(s, "    push.s l_e");
+        push_n(&mut s);
+        let _ = writeln!(s, "    add");
+        sep_int(&mut s, &format!("    push.i {pid}"));
+        slot_of(&mut s, &format!("rd_{j}"), *pid);
+        sep_int(&mut s, "    push.i 1\n    fetch_global");
+        let _ = writeln!(s, "    mod_log");
+    }
     for (k, group) in spec.objects.iter().enumerate() {
         if group.is_empty() {
             continue;
@@ -344,6 +422,101 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
     let _ = writeln!(s, "done:");
     epilogue(&mut s);
     Ok(s)
+}
+
+/// Program variable 1 := the slot of the player's item of PID `pid` (0
+/// worn, 1 or 2 the hand `critter_inven_obj` gives, [`NO_SLOT`] neither);
+/// program variable 2 is used on the way. Leaves the stack as it found it.
+fn slot_of(s: &mut String, tag: &str, pid: u32) {
+    let done = format!("slot_{tag}_done");
+    let _ = writeln!(s, "    push.i {NO_SLOT}");
+    let _ = writeln!(s, "    push.i 1");
+    let _ = writeln!(s, "    store_global");
+    for slot in 0..=2 {
+        let next = format!("slot_{tag}_{slot}");
+        // The object in the slot (0: none).
+        let _ = writeln!(s, "    push.a {next}");
+        let _ = writeln!(s, "    dude_obj");
+        let _ = writeln!(s, "    push.i {slot}");
+        let _ = writeln!(s, "    critter_inven_obj");
+        let _ = writeln!(s, "    push.i 2");
+        let _ = writeln!(s, "    store_global");
+        let _ = writeln!(s, "    push.i 2");
+        let _ = writeln!(s, "    fetch_global");
+        let _ = writeln!(s, "    push.i 0");
+        let _ = writeln!(s, "    ne");
+        let _ = writeln!(s, "    bz");
+        // Of the item's PID.
+        let _ = writeln!(s, "    push.a {next}");
+        let _ = writeln!(s, "    push.i 2");
+        let _ = writeln!(s, "    fetch_global");
+        let _ = writeln!(s, "    obj_pid");
+        let _ = writeln!(s, "    push.i {pid}");
+        let _ = writeln!(s, "    eq");
+        let _ = writeln!(s, "    bz");
+        let _ = writeln!(s, "    push.i {slot}");
+        let _ = writeln!(s, "    push.i 1");
+        let _ = writeln!(s, "    store_global");
+        let _ = writeln!(s, "    push.a {done}");
+        let _ = writeln!(s, "    jmp");
+        let _ = writeln!(s, "{next}:");
+    }
+    let _ = writeln!(s, "{done}:");
+}
+
+/// One item put on or taken off, and its line
+/// `eq <n> <pid> <on> <slot before> <slot after>`.
+fn equip(s: &mut String, tag: &str, e: EquipSet) {
+    let skip = format!("eq_skip_{tag}");
+    let _ = writeln!(s, "    push.s l_eq");
+    push_n(s);
+    let _ = writeln!(s, "    add");
+    sep_int(s, &format!("    push.i {}", e.pid));
+    sep_int(s, &format!("    push.i {}", i32::from(e.on)));
+    slot_of(s, &format!("eqb_{tag}"), e.pid);
+    sep_int(s, "    push.i 1\n    fetch_global");
+    if e.on {
+        // Not on yet: the carried object of the PID, wielded.
+        let _ = writeln!(s, "    push.a {skip}");
+        let _ = writeln!(s, "    push.i 1");
+        let _ = writeln!(s, "    fetch_global");
+        let _ = writeln!(s, "    push.i {NO_SLOT}");
+        let _ = writeln!(s, "    eq");
+        let _ = writeln!(s, "    bz");
+        let _ = writeln!(s, "    push.a {skip}");
+        let _ = writeln!(s, "    dude_obj");
+        let _ = writeln!(s, "    push.i {}", e.pid);
+        let _ = writeln!(s, "    obj_carrying_pid_obj");
+        let _ = writeln!(s, "    push.i 2");
+        let _ = writeln!(s, "    store_global");
+        let _ = writeln!(s, "    push.i 2");
+        let _ = writeln!(s, "    fetch_global");
+        let _ = writeln!(s, "    push.i 0");
+        let _ = writeln!(s, "    ne");
+        let _ = writeln!(s, "    bz");
+        let _ = writeln!(s, "    dude_obj");
+        let _ = writeln!(s, "    push.i 2");
+        let _ = writeln!(s, "    fetch_global");
+        let _ = writeln!(s, "    wield_obj_critter");
+    } else {
+        // In a slot: unwield_slot(dude_obj, slot).
+        let _ = writeln!(s, "    push.a {skip}");
+        let _ = writeln!(s, "    push.i 1");
+        let _ = writeln!(s, "    fetch_global");
+        let _ = writeln!(s, "    push.i 0");
+        let _ = writeln!(s, "    ge");
+        let _ = writeln!(s, "    bz");
+        let _ = writeln!(s, "    push.s l_unwield");
+        let _ = writeln!(s, "    dude_obj");
+        let _ = writeln!(s, "    push.i 1");
+        let _ = writeln!(s, "    fetch_global");
+        let _ = writeln!(s, "    op {SFALL_FUNC2:#06x}");
+        let _ = writeln!(s, "    pop");
+    }
+    let _ = writeln!(s, "{skip}:");
+    slot_of(s, &format!("eqa_{tag}"), e.pid);
+    sep_int(s, "    push.i 1\n    fetch_global");
+    let _ = writeln!(s, "    mod_log");
 }
 
 /// `get_object_data(<program variable 2>, offset)`, as lines.
@@ -471,7 +644,8 @@ fn epilogue(s: &mut String) {
 }
 
 /// The program's bytes, for the Fallout 2 words with manifest scripting
-/// (and, for a program that reads objects, the range `0x8200..=0x82FF`
+/// (and, for a program that reads objects or takes an item off, the range
+/// `0x8200..=0x82FF`
 /// where sfall's words stand: [`ProbeSpec::needs_sfall`]).
 pub fn probe_program(spec: &ProbeSpec) -> Result<Vec<u8>, AsmError> {
     assemble(
@@ -525,6 +699,21 @@ pub enum ProbeLine {
         press: u32,
         area: i32,
     },
+    /// An item put on or taken off: its slot before and after
+    /// ([`NO_SLOT`]: neither worn nor held).
+    Equip {
+        press: u32,
+        pid: u32,
+        on: bool,
+        before: i32,
+        after: i32,
+    },
+    /// The slot of an item ([`NO_SLOT`]: neither worn nor held).
+    Equipped {
+        press: u32,
+        pid: u32,
+        slot: i32,
+    },
     /// A placed object looked up by its map object id.
     Object {
         press: u32,
@@ -549,6 +738,8 @@ impl ProbeLine {
             | Self::Skill { press, .. }
             | Self::Area { press, .. }
             | Self::CurrentArea { press, .. }
+            | Self::Equip { press, .. }
+            | Self::Equipped { press, .. }
             | Self::Object { press, .. } => Some(*press),
         }
     }
@@ -598,6 +789,22 @@ pub fn parse_line(text: &str) -> Option<ProbeLine> {
         (Some("w"), 3) => Some(ProbeLine::CurrentArea {
             press: u32_at(1)?,
             area: i32_at(2)?,
+        }),
+        (Some("eq"), 6) => Some(ProbeLine::Equip {
+            press: u32_at(1)?,
+            pid: u32_at(2)?,
+            on: match int(3)? {
+                0 => false,
+                1 => true,
+                _ => return None,
+            },
+            before: i32_at(4)?,
+            after: i32_at(5)?,
+        }),
+        (Some("e"), 4) => Some(ProbeLine::Equipped {
+            press: u32_at(1)?,
+            pid: u32_at(2)?,
+            slot: i32_at(3)?,
         }),
         (Some("o"), 8) => Some(ProbeLine::Object {
             press: u32_at(1)?,
@@ -709,6 +916,60 @@ mod tests {
             "only on the second press"
         );
         assert!(probe_program(&spec).is_ok());
+    }
+
+    #[test]
+    fn a_press_puts_items_on_and_takes_them_off_before_it_reads() {
+        let on = ProbeSpec {
+            equipped: vec![890],
+            equips: vec![vec![EquipSet { pid: 890, on: true }]],
+            ..ProbeSpec::default()
+        };
+        assert!(!on.needs_sfall(), "wield_obj_critter is a Fallout 2 word");
+        let source = probe_source(&on).unwrap();
+        assert!(source.contains("wield_obj_critter") && source.contains("obj_carrying_pid_obj"));
+        assert!(!source.contains("unwield_slot"));
+        let wield = source.find("wield_obj_critter").unwrap();
+        assert!(
+            wield < source.find("push.s l_map").unwrap(),
+            "before the reads"
+        );
+        assert!(probe_program(&on).is_ok());
+        // Taking off uses sfall's unwield_slot.
+        let off = ProbeSpec {
+            equips: vec![
+                Vec::new(),
+                vec![EquipSet {
+                    pid: 890,
+                    on: false,
+                }],
+            ],
+            ..ProbeSpec::default()
+        };
+        assert!(off.needs_sfall());
+        let source = probe_source(&off).unwrap();
+        assert!(source.contains("\"unwield_slot\"") && source.contains("op 0x8278"));
+        assert!(probe_program(&off).is_ok());
+        assert!(assemble(&source, &Words::FALLOUT2.with_mods(true)).is_err());
+        assert_eq!(
+            parse_line("eq 3 890 1 -1 0"),
+            Some(ProbeLine::Equip {
+                press: 3,
+                pid: 890,
+                on: true,
+                before: NO_SLOT,
+                after: 0
+            })
+        );
+        assert_eq!(
+            parse_line("e 2 890 -1"),
+            Some(ProbeLine::Equipped {
+                press: 2,
+                pid: 890,
+                slot: NO_SLOT
+            })
+        );
+        assert_eq!(parse_line("eq 3 890 2 -1 0"), None);
     }
 
     #[test]

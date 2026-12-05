@@ -17,6 +17,7 @@
 //!
 //! The form ids are in [`forms`]; [`key`] makes their form keys.
 
+pub mod doors;
 pub mod robot;
 
 use std::path::Path;

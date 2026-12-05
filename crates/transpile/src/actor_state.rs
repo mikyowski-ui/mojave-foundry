@@ -31,8 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::build::Pass;
 use crate::ir::{
-    ActorValue, Call, Cond, Expr, FormKey, Func, Global, GlobalPurpose, PlacedKind, RefEntry,
-    RefExpr, RefUses, SimId, SimKind, Stmt, VarTy, actor_sub, global_name,
+    ActorValue, Call, Cond, Event, Expr, FormKey, Func, Global, GlobalPurpose, HexAt, PlacedKind,
+    RefEntry, RefExpr, RefUses, SimId, SimKind, Stmt, VarTy, actor_sub, global_name,
 };
 
 /// The functions whose first argument is an actor value.
@@ -262,6 +262,113 @@ fn contexts(pass: &Pass<'_>) -> Vec<Context> {
         });
     }
     out
+}
+
+/// The quest scripts' and stage result scripts' code, one context per
+/// quest (no running object).
+fn quest_contexts(pass: &Pass<'_>) -> Vec<Context> {
+    let mut out = Vec::new();
+    for quest in pass.module.quests.values() {
+        let mut context = Context::default();
+        if let Some(script) = &quest.script {
+            context.bodies.extend(script_bodies(pass, script));
+        }
+        for stage in &quest.stages {
+            for entry in &stage.entries {
+                if let Some(script) = &entry.script {
+                    context.bodies.extend(script_bodies(pass, script));
+                }
+            }
+        }
+        out.push(context);
+    }
+    out
+}
+
+/// The object script of a placed non-critter reference's base.
+fn object_script<'p>(pass: &'p Pass<'_>, reference: &FormKey) -> Option<&'p crate::ir::Script> {
+    let object = pass.placement(reference)?;
+    let base = object.base.as_ref().or_else(|| {
+        pass.source
+            .refs
+            .get(reference)
+            .and_then(|r| r.base.as_ref())
+    })?;
+    let script = pass.source.bases.get(base)?.script.as_ref()?;
+    pass.module.scripts.get(&SimId::of(SimKind::Script, script))
+}
+
+/// Whether a placed object (no critter, no marker) runs `OnActivate`
+/// blocks: another script's activation of it gets a mailbox its own
+/// program reads.
+fn has_on_activate(pass: &Pass<'_>, reference: &FormKey) -> bool {
+    pass.placement(reference)
+        .is_some_and(|o| o.kind != PlacedKind::Critter && !o.marker)
+        && object_script(pass, reference)
+            .is_some_and(|s| s.blocks.iter().any(|b| b.event == Event::OnActivate))
+}
+
+/// Whether a script body activates its own object (`Activate` with no
+/// reference or on `GetSelf`).
+fn activates_self(body: &[Stmt]) -> bool {
+    crate::ir::visit::calls_in_stmts(body).iter().any(|c| {
+        matches!(&c.func, Func::Known(id) if id.name() == "Activate")
+            && matches!(c.on, None | Some(RefExpr::SelfRef))
+    })
+}
+
+/// `Module::door_exits`: the exit grid hexes of each teleport door that
+/// a script activates, on the door's own map (the slice's exits). A door
+/// is activated by another script naming it (`X.Activate`, by a
+/// reference or a linked reference) or by its own script outside an
+/// `OnActivate` block.
+fn door_exits(pass: &mut Pass<'_>, contexts: &[Context]) {
+    let mut doors: BTreeSet<FormKey> = BTreeSet::new();
+    let quests = quest_contexts(pass);
+    for context in contexts.iter().chain(&quests) {
+        for call in &Found::of(context).calls {
+            if let Func::Known(id) = &call.func
+                && id.name() == "Activate"
+                && let Some(on @ (RefExpr::Placed(_) | RefExpr::Linked(_))) = &call.on
+            {
+                doors.extend(named(pass, context, on));
+            }
+        }
+    }
+    for (reference, objects) in pass.placed {
+        if objects.first().is_none_or(|o| o.kind != PlacedKind::Door) {
+            continue;
+        }
+        if object_script(pass, reference).is_some_and(|s| {
+            s.blocks
+                .iter()
+                .any(|b| b.event != Event::OnActivate && activates_self(&b.body))
+        }) {
+            doors.insert(reference.clone());
+        }
+    }
+    for door in doors {
+        let Some(object) = pass
+            .placed
+            .get(&door)
+            .and_then(|list| list.iter().find(|o| !o.presence))
+            .filter(|o| o.kind == PlacedKind::Door)
+        else {
+            continue;
+        };
+        let grids: Vec<HexAt> = pass
+            .slice
+            .exits
+            .get(&object.map)
+            .into_iter()
+            .flatten()
+            .filter(|(d, _, _)| *d == door)
+            .map(|(_, at, _)| *at)
+            .collect();
+        if !grids.is_empty() {
+            pass.module.door_exits.insert(door, grids);
+        }
+    }
 }
 
 /// A reference's linked reference: the placement index's, else the MIR's.
@@ -604,34 +711,47 @@ fn revert_conditions(pass: &mut Pass<'_>, values: &BTreeSet<(FormKey, u32)>) {
 /// Records linked references and allocates the state values' globals.
 pub fn compile(pass: &mut Pass<'_>) {
     let contexts = contexts(pass);
+    door_exits(pass, &contexts);
     let mut linking: BTreeSet<FormKey> = BTreeSet::new();
     let mut values: BTreeSet<(FormKey, u32)> = BTreeSet::new();
-    // Critters other code activates: named ones, and whether a reference
-    // known only at run time (a `ref` variable, the linked reference of
-    // one) is activated.
+    // References other code activates: named ones, and whether a
+    // reference known only at run time (a `ref` variable, the linked
+    // reference of one) is activated. Objects get a mailbox only when named.
     let mut activated: BTreeSet<FormKey> = BTreeSet::new();
+    let mut named_objects: BTreeSet<FormKey> = BTreeSet::new();
     let mut activated_unknown = false;
+    let mut note_activate = |context: &Context, call: &Call, unknown: &mut bool| {
+        if let Func::Known(id) = &call.func
+            && id.name() == "Activate"
+        {
+            match &call.on {
+                None | Some(RefExpr::SelfRef | RefExpr::Player | RefExpr::Action) => {}
+                Some(RefExpr::Var(_)) => *unknown = true,
+                Some(on) => {
+                    let targets = named(pass, context, on);
+                    if targets.is_empty() {
+                        *unknown = true;
+                    }
+                    named_objects.extend(targets.iter().cloned());
+                    activated.extend(targets);
+                }
+            }
+        }
+    };
+    // Quest scripts and stage result scripts activate too (only their
+    // activations are read here).
+    for context in quest_contexts(pass) {
+        for call in &Found::of(&context).calls {
+            note_activate(&context, call, &mut activated_unknown);
+        }
+    }
     for context in &contexts {
         let found = Found::of(context);
         for r in &found.refs {
             linkers(pass, context, r, &mut linking);
         }
         for call in &found.calls {
-            if let Func::Known(id) = &call.func
-                && id.name() == "Activate"
-            {
-                match &call.on {
-                    None | Some(RefExpr::SelfRef | RefExpr::Player | RefExpr::Action) => {}
-                    Some(RefExpr::Var(_)) => activated_unknown = true,
-                    Some(on) => {
-                        let targets = named(pass, context, on);
-                        if targets.is_empty() {
-                            activated_unknown = true;
-                        }
-                        activated.extend(targets);
-                    }
-                }
-            }
+            note_activate(context, call, &mut activated_unknown);
             let Some(av) = state_av(call) else {
                 continue;
             };
@@ -658,7 +778,10 @@ pub fn compile(pass: &mut Pass<'_>) {
     }
     revert_conditions(pass, &values);
     for reference in activated {
-        if is_critter(pass, &reference) {
+        // A critter, or a named object that runs `OnActivate` blocks.
+        if is_critter(pass, &reference)
+            || (named_objects.contains(&reference) && has_on_activate(pass, &reference))
+        {
             values.insert((reference, ACTIVATION_AV));
         }
     }

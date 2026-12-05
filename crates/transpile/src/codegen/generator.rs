@@ -320,6 +320,10 @@ pub(crate) struct Scope {
     /// Inside a floated line's scripts (`fl_<t>`): a `Say` there is not
     /// lowered, so that a line cannot say itself.
     pub in_float: bool,
+    /// Inside an object's scripted activation (`act_p`): the instance
+    /// local holding the action reference (the actor another script, or
+    /// the object's own, named).
+    pub action_local: Option<u32>,
 }
 
 /// One program being generated.
@@ -363,6 +367,9 @@ pub(crate) struct Gen<'c, 'a> {
     /// again this way ([`super::program`]), so every other program's bytes
     /// stay as they were.
     pub compact: bool,
+    /// An object program's scripted activation (`act_p`): the instance
+    /// local its caller stores the actor in.
+    pub act_local: Option<u32>,
 }
 
 impl<'c, 'a> Gen<'c, 'a> {
@@ -388,6 +395,7 @@ impl<'c, 'a> Gen<'c, 'a> {
             say_done_live: false,
             compact: false,
             book: None,
+            act_local: None,
         }
     }
 
@@ -952,7 +960,10 @@ impl<'c, 'a> Gen<'c, 'a> {
             RefExpr::Player => p.host(hw::DUDE_OBJ),
             RefExpr::SelfRef => self.self_obj(p),
             RefExpr::Action => {
-                if self.scope.has_self {
+                if let Some(slot) = self.scope.action_local {
+                    p.push_i(slot as i32);
+                    p.host(hw::LOCAL_VAR);
+                } else if self.scope.has_self {
                     p.host(hw::SOURCE_OBJ);
                 } else {
                     p.push_i(0);

@@ -1451,22 +1451,57 @@ impl Gen<'_, '_> {
                             p.store_local(t);
                             compiled(self);
                         }
+                        // An object activating itself outside its
+                        // `OnActivate` blocks (`super::activation`): with
+                        // flag 1 its blocks run for the actor; else its
+                        // default action (a teleport door takes the player
+                        // through).
+                        None if self.actor.is_none() && self.scope.has_self => {
+                            let actor = super::activation::actor_of(call);
+                            let by = actor.clone().unwrap_or(RefExpr::SelfRef);
+                            if super::activation::run_blocks_flag(call) {
+                                match self.act_local {
+                                    Some(slot) => {
+                                        self.set_local_with(p, slot, |g, p| g.object(p, &by));
+                                        p.call_stmt(super::activation::ACT_PROC);
+                                        compiled(self);
+                                    }
+                                    None => self.count(
+                                        Outcome::Folded,
+                                        "Activate on self with flag 1 of an object with no \
+                                         OnActivate block: nothing runs",
+                                    ),
+                                }
+                            } else if self.default_activation(p, |g, p| g.object(p, &by)) {
+                                compiled(self);
+                            } else {
+                                self.count(
+                                    Outcome::Folded,
+                                    "Activate on self outside an activation: the default action \
+                                     of an object that is no teleport door is not lowered",
+                                );
+                            }
+                        }
                         None => self.count(
                             Outcome::Folded,
                             "Activate on self outside an activation: the default action runs",
                         ),
                     }
                 } else if self.state_known(&call.on, crate::actor_state::ACTIVATION_AV) {
-                    // A critter with an activation mailbox: set it, its own
-                    // program runs its `OnActivate` on its next tick (the
-                    // engine's `use_obj` on a critter loots it). Any other
-                    // object is used as before.
+                    // A critter or an object with `OnActivate` blocks that
+                    // has an activation mailbox: set it (1 the player, 2
+                    // another actor); its own program runs its `OnActivate`
+                    // blocks on its next tick (the engine's `use_obj` on a
+                    // critter loots it, and runs an object's use procedure
+                    // with the calling object, not the actor, as the
+                    // user). Any other object is used as before.
                     let on = call.on.clone();
+                    let code = Self::activation_code(&super::activation::actor_of(call));
                     self.with_state(
                         p,
                         &on,
                         crate::actor_state::ACTIVATION_AV,
-                        |g, p, index| g.set_global(p, index, 1),
+                        |g, p, index| g.set_global(p, index, code),
                         |g, p| {
                             g.with_object(p, &on, |_, p, t| {
                                 p.fetch_local(t);
@@ -1474,6 +1509,14 @@ impl Gen<'_, '_> {
                             });
                         },
                     );
+                    compiled(self);
+                } else if self.activate_door_from_outside(
+                    p,
+                    &call.on,
+                    &super::activation::actor_of(call),
+                ) {
+                    // A teleport door with no script blocks, activated by
+                    // the player: through it.
                     compiled(self);
                 } else {
                     self.with_object(p, &call.on, |_, p, t| {

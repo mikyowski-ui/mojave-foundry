@@ -106,6 +106,14 @@ pub struct Module {
     /// empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub item_scripts: BTreeMap<FormKey, SimId>,
+    /// The exit grid hexes on its own map of each teleport door a script
+    /// activates (another script's `X.Activate`, or the door's own script
+    /// outside an `OnActivate` block), by door reference
+    /// ([`crate::actor_state`]): a scripted activation by the player puts
+    /// the player onto one, which takes the player through the door. Left
+    /// out when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub door_exits: BTreeMap<FormKey, Vec<HexAt>>,
 }
 
 impl Module {

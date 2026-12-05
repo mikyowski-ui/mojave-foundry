@@ -3071,6 +3071,64 @@ passes (`i_<m>` or `ch_<m>`), else INFO n's own options (none after a
 goodbye). A line's end script that only assigns variables still runs
 before its options (`codegen::dialogue::plain_assignments`).
 
+**A follow-up that is also a greeting** (no change). 106 New Vegas INFOs
+of the `GREETING` topic are some other INFO's follow-up (of 589 follow-up
+targets; Fallout 3 has no `TCFU`). The source marks the relation only on
+the line that names it: the follow-up's own record (its `DATA` flags,
+its subrecords, its conditions) is that of any greeting, and the MIR
+keeps no `PNAM` order that would show it never comes first. So the data
+cannot tell a line that is only ever a follow-up from one also meant as a
+greeting, and the greeting selection still takes both.
+
+### 11.15 Scripted activations of objects (2026-12-05)
+
+The source's rule: `X.Activate actor flag` runs X's `OnActivate` blocks
+with `actor` as the action reference; an object's `Activate actor flag`
+on itself outside its `OnActivate` blocks does its default action, unless
+`flag` is 1, when its `OnActivate` blocks run. The default action of a
+teleport door activated by the player takes the player through it.
+`codegen::activation` holds the rules:
+
+- **Mailboxes** (`actor_state`): a placed object (no critter, no marker)
+  whose base's script has `OnActivate` blocks and that another script names
+  as the subject of `Activate` (by reference or linked reference; quest
+  scripts and stage result scripts count) gets an activation mailbox, as
+  a critter does (`SimId(Ref, reference, actor_sub::AV + ACTIVATION_AV)`,
+  purpose `ActorState`, `<REF>_ACTIVATION`). The activating code sets it
+  to 1 (the player, or no actor named) or 2 (another actor). The object's
+  program then has a timer (as for `GameMode`, every second while its map
+  is loaded); on a tick, the own reference the running object stands for
+  (by map, hex and elevation: objects do not move) with its mailbox set
+  clears it and runs `act_p` with the player (1) or no actor (2).
+- **`act_p`**: the `OnActivate` blocks again, the action reference read
+  from an instance local after the script's variables (`Gen::act_local`,
+  only in a program with `OnActivate` blocks and a mailbox or a flag-1
+  self activation); an `Activate` there does the default action after the
+  blocks.
+- **On itself**: flag 1 stores the actor and calls `act_p`; flag 0 does
+  the default action at once.
+- **Door exits** (`Module::door_exits`, left out when empty): per teleport
+  door some script activates (another script naming it, or its own script
+  outside `OnActivate`), its exit grid hexes on its own map (the slice's
+  exits). The default action for the player is `move_to(dude_obj, grid,
+  elevation)` onto the first: the engine checks exit grids on every
+  placement of the player, so the map transition follows. A teleport door
+  with no mailbox activated by the player from another script takes the
+  player through at once when the current map is the door's. Any other
+  default action (another actor, an object that is no teleport door) is
+  not lowered (counted folded); any other activation of an object is
+  `use_obj` as before.
+- **Counts.** Source calls: Fallout 3 has 3 `Activate` calls on itself
+  outside `OnActivate` in door scripts (1 with flag 1) and 18 in other
+  object scripts (1 with flag 1), New Vegas 1 (flag 0) and 19 (1 with
+  flag 1); New Vegas has 27 `X.Activate` calls naming a door. Before,
+  each self call emitted nothing. Whole-world logic-only builds: New
+  Vegas 2 object mailboxes and 2 programs with `act_p` (layer globals
+  11,778 to 11,780); Fallout 3 8 programs with `act_p`, the Vault 101 cave
+  door's among them. `audit-story` does not see the change (457 and 559
+  `Activate` calls, classes unchanged): its probe puts each call in an
+  actor's or a quest's script.
+
 ## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
 
 Engine pin: `c35b55c` (Engine Wave 2B-2b, 2026-12-02: the data-driven
@@ -4324,6 +4382,8 @@ keys, wrong types and values out of range are errors naming the step.
 | `travel_area` | `area` (AREA), `entrance` (a slot) or `entrance_label` (the entrance's label; not both, both optional), `wait` | world map travel to the area and entry into it (below); a check, not only an action. A label names the same entrance on a hub build and a whole-world build, whose slots differ; an area entered on another area's map passes when the player stands on its entrance map |
 | `set_skill` | `skill` (name or 0 to 17), `value` | the probe raises the skill to at least the value |
 | `give_item` | `item` (form key) | debug item into the inventory (`count`) |
+| `equip_item` | `item` (form key), `wait` | a probe press of its own that has the player put the carried item on as a script can: the carried object of its PID (`obj_carrying_pid_obj`) wielded with `wield_obj_critter` (armour is worn, anything else goes to the active hand), unless it is on already; then the press reads its slot and count. The step passes when the item is worn or held after the press; the step's `wait` follows the press |
+| `unequip_item` | `item` (form key), `wait` | the same, taking the item off: sfall's `unwield_slot` empties the slot holding it (the item stays carried, art and stats repaired as `inven_unwield` does); passes when the item is neither worn nor held after the press |
 | `set_global` | `global` (name or index), `value` | debug global |
 | `set_quest_stage` | `quest`, `stage` | debug: the quest's stage global, and its done bits of every stage up to it (no stage script runs) |
 | `set_area_known` | `area` (AREA) | a probe press of its own that marks the area known (`mark_area_known(0, area, 1)`, as a `ShowMap` of its marker does), then reads its state back: the step passes when it reads known (act-boundary state) |
@@ -4335,6 +4395,7 @@ keys, wrong types and values out of range are errors naming the step.
 | `assert_zero_refusals` | | no engine line that says something was refused so far (debug commands' refusals fail their own step; a world diagnostic of a layer script `refused at load`, which then never runs, counts) |
 | `assert_visible` | `target` (REF) | a placed entry of the target on the player's current map is in the world, on the player's elevation, its hidden flag clear (below) |
 | `assert_area_known` | `area` (AREA), `known` | whether the area is known on the world map (what `mark_area_known` sets), as `metarule(17, area)` reads it |
+| `assert_equipped` | `item` (form key), `equipped` (default true) | whether the player wears or holds the item: its slot, the first of `critter_inven_obj(dude_obj, 0..=2)` (the worn armour and the active hand: the engine gives no other hand of the player) holding an object of its PID |
 
 A REF is a form key (`fallout3.esm:003f91`; it also matches a presence
 copy `<form>@<map>`), `editor:<EditorId>` or `base:<EditorId>`, resolved in
@@ -4465,7 +4526,12 @@ global an assertion names, `p <n> <pid> <count>`
 <area> <0|1>` (`metarule(17, area)`) per area an assertion or travel
 names, `w <n> <area>` (`metarule3(111)`, the current map's area) once a
 travel is in the scenario, `o <n> <id> <found> <pid> <flags> <elevation>
-<hex>` per object id the press looks up, `probe <n> end`. An object is
+<hex>` per object id the press looks up, `e <n> <pid> <slot>` per item
+an `assert_equipped` or equip step names (0 worn, 1 or 2 held, -1
+neither), `probe <n> end`; before its reads, a press that puts an item on
+or takes it off writes `eq <n> <pid> <on> <slot before> <slot after>` (a
+probe that takes an item off uses sfall's `unwield_slot` and, like one
+that looks up objects, loads only in the engine's sfall mode). An object is
 looked up with sfall's words (`list_begin(9)`, `list_next`, `list_end`,
 and `get_object_data` at 0x00, 0x64, 0x24, 0x28, 0x04: the engine's own
 object record, so the flags are what `set_obj_visibility` left); the world
@@ -4509,7 +4575,10 @@ failure).
   agent action's refusal (an area not known, a screen not open) leaves no
   line, so the travel's probes judge it;
 - the autoplay agent's `interact` does not refuse a hidden object (a
-  player's click cannot reach one), hence `assert_visible`.
+  player's click cannot reach one), hence `assert_visible`;
+- no agent action equips an item (the inventory screen is the player's
+  way, and it runs no item procedure): `equip_item` and `unequip_item` do
+  it as a script does, through the probe.
 
 
 ## 14. Whole-world layers (`mojave-convert world`, 2026-12-04)

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use emit::probe::{FLAG_HIDDEN, ProbeLine, parse_line};
+use emit::probe::{FLAG_HIDDEN, NO_SLOT, ProbeLine, parse_line};
 use serde::Serialize;
 
 use super::plan::{Check, RunPlan};
@@ -30,6 +30,10 @@ pub struct ProbeRead {
     pub area: Option<i32>,
     /// Map object id to what the press found.
     pub objects: BTreeMap<u32, ObjectRead>,
+    /// Item PID to its slot (`NO_SLOT`: neither worn nor held).
+    pub equipped: BTreeMap<u32, i32>,
+    /// Items put on (`on`) or taken off: PID, on, slot before, slot after.
+    pub equips: Vec<(u32, bool, i32, i32)>,
     /// Its `end` line was read.
     pub complete: bool,
     /// The stderr line its `begin` stood on (from 0).
@@ -177,6 +181,16 @@ pub fn read(stderr: &str, exit_code: Option<i32>, timed_out: bool) -> Evidence {
                             p.areas.insert(area, known);
                         }
                         ProbeLine::CurrentArea { area, .. } => p.area = Some(area),
+                        ProbeLine::Equip {
+                            pid,
+                            on,
+                            before,
+                            after,
+                            ..
+                        } => p.equips.push((pid, on, before, after)),
+                        ProbeLine::Equipped { pid, slot, .. } => {
+                            p.equipped.insert(pid, slot);
+                        }
                         ProbeLine::Object {
                             id,
                             found,
@@ -301,6 +315,8 @@ pub fn evaluate(plan: &RunPlan, index: &super::index::StoryIndex, evidence: &Evi
                         Verdict::Fail,
                         format!("{}; {}", step.sent, refused.join("; ")),
                     )
+                } else if let Some((pid, on)) = step.equip {
+                    equip_row(pid, on, step, evidence)
                 } else if let Some((skill, value)) = step.set {
                     match step
                         .probe
@@ -372,6 +388,60 @@ pub fn evaluate(plan: &RunPlan, index: &super::index::StoryIndex, evidence: &Evi
         ),
     });
     rows
+}
+
+/// Where an item is, in words.
+fn slot_words(slot: i32) -> String {
+    match slot {
+        0 => "worn (slot 0)".to_owned(),
+        1 | 2 => format!("held (slot {slot})"),
+        NO_SLOT => "neither worn nor held".to_owned(),
+        other => format!("in slot {other}"),
+    }
+}
+
+/// An item put on or taken off: its slot after the press says.
+fn equip_row(
+    pid: u32,
+    on: bool,
+    step: &super::plan::StepPlan,
+    evidence: &Evidence,
+) -> (Verdict, String) {
+    let press = step.probe.unwrap_or(0);
+    let read = evidence.probes.get(&press);
+    let Some(&(_, _, before, after)) =
+        read.and_then(|p| p.equips.iter().find(|e| e.0 == pid && e.1 == on))
+    else {
+        return (
+            Verdict::Fail,
+            format!(
+                "{}; no probe output for probe {press} (the key never reached the probe)",
+                step.sent
+            ),
+        );
+    };
+    let carried = read.and_then(|p| p.items.get(&pid).copied()).unwrap_or(0);
+    let ok = if on {
+        after != NO_SLOT
+    } else {
+        after == NO_SLOT
+    };
+    let mut detail = format!(
+        "{}: {} -> {}, carries {carried}",
+        step.sent,
+        slot_words(before),
+        slot_words(after)
+    );
+    if !ok {
+        detail.push_str(if on && carried == 0 {
+            "; the player carries none (give_item first)"
+        } else if on {
+            "; the engine did not put it on"
+        } else {
+            "; the engine did not take it off"
+        });
+    }
+    (if ok { Verdict::Pass } else { Verdict::Fail }, detail)
 }
 
 fn check_row(
@@ -530,6 +600,34 @@ fn check_row(
                 return missing();
             };
             visible_row(target, candidates, (map, elevation, hex), read, index)
+        }
+        Check::Equipped {
+            item,
+            pid,
+            equipped,
+        } => {
+            let Some(read) = read else { return missing() };
+            let Some(&slot) = read.equipped.get(pid) else {
+                return missing();
+            };
+            let carried = read.items.get(pid).copied().unwrap_or(0);
+            let is = slot != NO_SLOT;
+            (
+                if is == *equipped {
+                    Verdict::Pass
+                } else {
+                    Verdict::Fail
+                },
+                format!(
+                    "`{item}` (PID {pid}) {}, carries {carried}; wanted {}",
+                    slot_words(slot),
+                    if *equipped {
+                        "worn or held"
+                    } else {
+                        "neither worn nor held"
+                    }
+                ),
+            )
         }
         Check::Inventory { item, pid, count } => {
             let Some(read) = read else { return missing() };
@@ -819,6 +917,7 @@ mod tests {
             probe: Some(1),
             check,
             set: None,
+            equip: None,
         }
     }
 
@@ -857,6 +956,8 @@ mod tests {
                 sets: vec![(12, 20, 60)],
                 areas: [(0, 0), (48, 1), (49, 1)].into_iter().collect(),
                 area: Some(49),
+                equipped: [(890, 0), (41, NO_SLOT)].into_iter().collect(),
+                equips: vec![(890, true, NO_SLOT, 0), (41, true, NO_SLOT, NO_SLOT)],
                 objects: [
                     (7, object(true, 0x0100_0001, 0, 0)),
                     (8, object(true, 0x0100_0001, FLAG_HIDDEN | 0x10, 0)),
@@ -1111,6 +1212,79 @@ mod tests {
         let rows = evaluate(&plan(vec![s]), &index(), &refused);
         assert_eq!(rows[0].verdict, Verdict::Fail);
         assert!(rows[0].detail.contains("refused"));
+    }
+
+    #[test]
+    fn equip_steps_and_assertions_read_the_slots() {
+        let e = evidence();
+        let equipped = |pid, equipped| Check::Equipped {
+            item: "a.esm:000009".to_owned(),
+            pid,
+            equipped,
+        };
+        let got = verdicts(
+            vec![
+                equipped(890, true),
+                equipped(41, false),
+                equipped(890, false),
+                equipped(41, true),
+                // Not read at that probe.
+                equipped(7, true),
+            ],
+            &e,
+        );
+        assert_eq!(
+            got,
+            vec![
+                Verdict::Pass,
+                Verdict::Pass,
+                Verdict::Fail,
+                Verdict::Fail,
+                Verdict::Fail,
+                Verdict::Pass
+            ]
+        );
+        // Put on: 890 went on; 41 is carried twice (PID 41's count) but
+        // stayed off; taking 890 off read nothing at that probe.
+        let mut on = step(1, None);
+        on.equip = Some((890, true));
+        let mut stuck = step(2, None);
+        stuck.equip = Some((41, true));
+        let mut off = step(3, None);
+        off.equip = Some((890, false));
+        let rows = evaluate(&plan(vec![on, stuck, off]), &index(), &e);
+        let got: Vec<Verdict> = rows.iter().map(|r| r.verdict).collect();
+        assert_eq!(
+            got,
+            vec![Verdict::Pass, Verdict::Fail, Verdict::Fail, Verdict::Pass]
+        );
+        assert!(
+            rows[0].detail.contains("worn (slot 0)"),
+            "{}",
+            rows[0].detail
+        );
+        assert!(
+            rows[1].detail.contains("did not put it on"),
+            "{}",
+            rows[1].detail
+        );
+        assert!(
+            rows[2].detail.contains("no probe output"),
+            "{}",
+            rows[2].detail
+        );
+        // Taken off: after reads no slot.
+        let mut later = evidence();
+        later
+            .probes
+            .get_mut(&1)
+            .unwrap()
+            .equips
+            .push((890, false, 0, NO_SLOT));
+        let mut off = step(1, None);
+        off.equip = Some((890, false));
+        let rows = evaluate(&plan(vec![off]), &index(), &later);
+        assert_eq!(rows[0].verdict, Verdict::Pass, "{}", rows[0].detail);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use emit::probe::{PROBE_KEY, ProbeSpec, SkillSet};
+use emit::probe::{EquipSet, PROBE_KEY, ProbeSpec, SkillSet};
 use serde_json::{Value, json};
 
 use super::index::{IndexExit, StoryIndex};
@@ -88,6 +88,12 @@ pub enum Check {
         name: String,
         known: bool,
     },
+    /// Whether the player wears or holds an item (its slot, read by PID).
+    Equipped {
+        item: String,
+        pid: u32,
+        equipped: bool,
+    },
     /// A travel's two probes: the area's known state before, the map and
     /// its area after.
     Travel {
@@ -141,6 +147,8 @@ pub struct StepPlan {
     pub check: Option<Check>,
     /// For a skill setting: the skill and the value wanted.
     pub set: Option<(u32, i32)>,
+    /// For an item put on (`true`) or taken off: its PID.
+    pub equip: Option<(u32, bool)>,
 }
 
 /// The compiled run.
@@ -219,6 +227,8 @@ struct Where {
 struct Reads {
     globals: BTreeSet<u32>,
     items: BTreeSet<u32>,
+    /// Item PIDs whose slot every press reads.
+    equipped: BTreeSet<u32>,
     areas: BTreeSet<u32>,
     current_area: bool,
     /// Per press (index 0 the first), object ids.
@@ -337,6 +347,7 @@ pub fn compile(
     let mut reads = Reads::default();
     let mut sets: Vec<Vec<SkillSet>> = Vec::new();
     let mut marks: Vec<Vec<u32>> = Vec::new();
+    let mut equips: Vec<Vec<EquipSet>> = Vec::new();
     let mut steps = Vec::new();
     let mut errors = Vec::new();
     let mut previous_assert = false;
@@ -350,6 +361,7 @@ pub fn compile(
             probe: None,
             check: None,
             set: None,
+            equip: None,
         };
         if step.action.is_assertion() {
             // One probe for a run of assertions.
@@ -399,6 +411,38 @@ pub fn compile(
                     );
                     log.key(PROBE_KEY);
                     log.ticks(3);
+                }
+                Err(e) => errors.push(format!("step {}: {e}", step.label().trim())),
+            }
+            steps.push(plan);
+            continue;
+        }
+        if let Action::EquipItem { item } | Action::UnequipItem { item } = &step.action {
+            // A press of its own: the probe puts the item on or takes it
+            // off, then reads its slot (the step's check) and the count.
+            let on = matches!(step.action, Action::EquipItem { .. });
+            match index.item_pid(item) {
+                Ok(pid) => {
+                    reads.presses += 1;
+                    let presses = reads.presses;
+                    if equips.len() < presses as usize {
+                        equips.resize(presses as usize, Vec::new());
+                    }
+                    equips[presses as usize - 1].push(EquipSet { pid, on });
+                    reads.items.insert(pid);
+                    reads.equipped.insert(pid);
+                    plan.probe = Some(presses);
+                    plan.equip = Some((pid, on));
+                    plan.sent = format!(
+                        "`{item}` (PID {pid}) {} at probe {presses}",
+                        if on {
+                            "put on (wield_obj_critter)"
+                        } else {
+                            "taken off (unwield_slot)"
+                        }
+                    );
+                    log.key(PROBE_KEY);
+                    log.ticks(3 + step.wait.unwrap_or(0));
                 }
                 Err(e) => errors.push(format!("step {}: {e}", step.label().trim())),
             }
@@ -458,6 +502,8 @@ pub fn compile(
     probe.items = reads.items.into_iter().collect();
     probe.sets = sets;
     probe.marks = marks;
+    probe.equipped = reads.equipped.into_iter().collect();
+    probe.equips = equips;
     probe.areas = reads.areas.into_iter().collect();
     probe.current_area = reads.current_area;
     probe.objects = reads.objects;
@@ -586,6 +632,16 @@ fn check_of(step: &Step, index: &StoryIndex, at: &Where, reads: &mut Reads) -> C
                     area: a.number,
                     name: a.name.clone(),
                     known: *known,
+                }
+            }
+            Action::AssertEquipped { item, equipped } => {
+                let pid = index.item_pid(item)?;
+                reads.items.insert(pid);
+                reads.equipped.insert(pid);
+                Check::Equipped {
+                    item: item.clone(),
+                    pid,
+                    equipped: *equipped,
                 }
             }
             _ => return Err("not an assertion".to_owned()),
@@ -1626,6 +1682,76 @@ mod tests {
             "{}",
             plan.steps[0].sent
         );
+    }
+
+    #[test]
+    fn equip_steps_take_a_press_each_and_the_slots_are_read() {
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [
+              {"do": "give_item", "item": "a.esm:000009"},
+              {"do": "assert_equipped", "item": "a.esm:000009", "equipped": false},
+              {"do": "equip_item", "item": "a.esm:000009", "wait": 120},
+              {"do": "assert_equipped", "item": "a.esm:000009"},
+              {"do": "unequip_item", "item": "a.esm:000009"}
+            ]}"#,
+        )
+        .unwrap();
+        let plan = compile(&s, &index(), &[]).unwrap();
+        // Probe 1 the first assertion, 2 the equip, 3 the second
+        // assertion, 4 the unequip, 5 at the end.
+        assert_eq!(plan.probes, 5);
+        assert_eq!(plan.steps[2].probe, Some(2));
+        assert_eq!(plan.steps[2].equip, Some((41, true)));
+        assert_eq!(plan.steps[4].equip, Some((41, false)));
+        assert_eq!(
+            plan.probe.equips,
+            vec![
+                Vec::new(),
+                vec![EquipSet { pid: 41, on: true }],
+                Vec::new(),
+                vec![EquipSet { pid: 41, on: false }]
+            ]
+        );
+        assert_eq!(plan.probe.equipped, vec![41]);
+        assert_eq!(plan.probe.items, vec![41]);
+        assert!(plan.probe.needs_sfall(), "taking off uses unwield_slot");
+        assert!(matches!(
+            plan.steps[1].check,
+            Some(Check::Equipped {
+                pid: 41,
+                equipped: false,
+                ..
+            })
+        ));
+        assert_eq!(plan.steps[3].probe, Some(3));
+        // The equip's wait follows its press.
+        let s2 = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [{"do": "equip_item", "item": "a.esm:000009"}]}"#,
+        )
+        .unwrap();
+        let short = compile(&s2, &index(), &[]).unwrap();
+        let s3 = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [{"do": "equip_item", "item": "a.esm:000009", "wait": 120}]}"#,
+        )
+        .unwrap();
+        let long = compile(&s3, &index(), &[]).unwrap();
+        assert_eq!(long.elapsed_ms - short.elapsed_ms, 120 * 16);
+        // An item with no prototype stops the plan; in an assertion, the step.
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [{"do": "equip_item", "item": "a.esm:000002"}]}"#,
+        )
+        .unwrap();
+        assert!(
+            compile(&s, &index(), &[])
+                .unwrap_err()
+                .contains("no item prototype")
+        );
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [{"do": "assert_equipped", "item": "a.esm:000002"}]}"#,
+        )
+        .unwrap();
+        let plan = compile(&s, &index(), &[]).unwrap();
+        assert!(matches!(plan.steps[0].check, Some(Check::Unresolved(_))));
     }
 
     #[test]

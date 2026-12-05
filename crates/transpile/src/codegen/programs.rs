@@ -630,17 +630,36 @@ impl Gen<'_, '_> {
         }
         let blocks = self.script_blocks(script.as_ref());
         let game_mode = Self::blocks_of(&blocks, |e| *e == Event::GameMode);
+        let activate = Self::blocks_of(&blocks, |e| *e == Event::OnActivate);
+        // Scripted activations (`super::activation`): the own references'
+        // mailboxes, and whether code outside the `OnActivate` blocks runs
+        // them (`Activate` on self with flag 1).
+        let mailboxes = self.own_mailboxes();
+        let runs_own = blocks.iter().any(|b| {
+            b.event != Event::OnActivate
+                && crate::ir::visit::calls_in_stmts(&b.body).iter().any(|c| {
+                    matches!(&c.func, crate::ir::Func::Known(id) if id.name() == "Activate")
+                        && matches!(c.on, None | Some(crate::ir::RefExpr::SelfRef))
+                        && super::activation::run_blocks_flag(c)
+                })
+        });
+        self.act_local = None;
+        if !activate.is_empty() && (runs_own || !mailboxes.is_empty()) {
+            self.act_local = Some(self.local_count);
+            self.local_count += 1;
+        }
+        let ticks = !game_mode.is_empty() || !mailboxes.is_empty();
 
         let mut p = Proc::new("start");
         self.init_guard(&mut p, |_, _| {});
         self.asm.add(p);
 
         let on_load = Self::blocks_of(&blocks, |e| *e == Event::OnLoad);
-        if !on_load.is_empty() || !game_mode.is_empty() {
+        if !on_load.is_empty() || ticks {
             let mut p = Proc::new("map_enter_p_proc");
             self.scope.temps.clear();
             self.run_blocks(&mut p, &on_load);
-            if !game_mode.is_empty() {
+            if ticks {
                 p.host(hw::SELF_OBJ);
                 p.push_i(10);
                 p.push_i(1);
@@ -648,7 +667,7 @@ impl Gen<'_, '_> {
             }
             self.asm.add(p);
         }
-        if !game_mode.is_empty() {
+        if ticks {
             let mut p = Proc::new("timed_event_p_proc");
             self.scope.temps.clear();
             let skip = p.label();
@@ -657,6 +676,7 @@ impl Gen<'_, '_> {
                 p.push_i(1);
                 p.binary("eq");
             });
+            self.read_mailboxes(&mut p, &mailboxes);
             self.scope.seconds = None;
             self.scope.seconds_const = 1.0;
             self.run_blocks(&mut p, &game_mode);
@@ -668,7 +688,6 @@ impl Gen<'_, '_> {
             self.asm.add(p);
         }
 
-        let activate = Self::blocks_of(&blocks, |e| *e == Event::OnActivate);
         if lock.is_some() || !activate.is_empty() {
             let mut p = Proc::new("use_p_proc");
             self.scope.temps.clear();
@@ -688,6 +707,24 @@ impl Gen<'_, '_> {
                 p.host(hw::SCRIPT_OVERRIDES);
                 p.place(&skip);
             }
+            self.asm.add(p);
+        }
+        if let Some(slot) = self.act_local {
+            // A scripted activation: the blocks with the stored actor as
+            // the action reference, then, after an `Activate` there, the
+            // default action.
+            let mut p = Proc::new(super::activation::ACT_PROC);
+            self.scope.temps.clear();
+            let flag = p.temp();
+            self.scope.activation = Some(flag);
+            self.scope.action_local = Some(slot);
+            self.run_blocks(&mut p, &activate);
+            self.scope.activation = None;
+            self.scope.action_local = None;
+            let skip = p.label();
+            p.branch_false(&skip, |p| p.fetch_local(flag));
+            self.default_activation(&mut p, |g, p| g.get_local(p, slot));
+            p.place(&skip);
             self.asm.add(p);
         }
         if let Some((level, _)) = lock {

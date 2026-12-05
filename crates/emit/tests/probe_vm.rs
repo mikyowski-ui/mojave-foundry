@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use emit::probe::{
-    FLAG_HIDDEN, PROBE_SCAN, ProbeLine, ProbeSpec, SkillSet, parse_line, probe_program,
+    EquipSet, FLAG_HIDDEN, NO_SLOT, PROBE_SCAN, ProbeLine, ProbeSpec, SkillSet, parse_line,
+    probe_program,
 };
 use vault_vm::extensions::{self, PushKind};
 use vault_vm::stack_check::{self, Table};
@@ -102,6 +103,11 @@ struct Host {
     objects: BTreeMap<u32, Placed>,
     lists: BTreeMap<i32, VecDeque<u32>>,
     next_list: i32,
+    /// The player's inventory by object reference: PID, armour, slot
+    /// (`NO_SLOT`, 0 worn, 1 right hand, 2 left hand).
+    carried: BTreeMap<u32, (i32, bool, i32)>,
+    /// What `wield_obj_critter` and `unwield_slot` were asked, in order.
+    calls: Vec<String>,
 }
 
 impl Host {
@@ -149,6 +155,8 @@ impl Host {
             objects,
             lists: BTreeMap::new(),
             next_list: 0,
+            carried: BTreeMap::new(),
+            calls: Vec::new(),
         }
     }
 }
@@ -171,7 +179,45 @@ impl VmHost for Host {
             "elevation" => Some(0),
             "tile_num" => Some(19_501),
             "global_var" => Some(0),
-            "obj_is_carrying_obj_pid" => Some(0),
+            "obj_is_carrying_obj_pid" => Some(
+                self.carried
+                    .values()
+                    .filter(|(pid, _, _)| *pid == ops[1])
+                    .count() as i32,
+            ),
+            "critter_inven_obj" => {
+                assert_eq!(ops[0], 1, "the player");
+                // The engine gives the player's worn armour and active hand
+                // (the left one here) only.
+                Some(if ops[1] == 1 {
+                    0
+                } else {
+                    self.carried
+                        .iter()
+                        .find(|(_, (_, _, slot))| *slot == ops[1])
+                        .map_or(0, |(h, _)| *h as i32)
+                })
+            }
+            "obj_pid" => Some(self.carried.get(&(ops[0] as u32)).expect("an item").0),
+            "obj_carrying_pid_obj" => Some(
+                self.carried
+                    .iter()
+                    .find(|(_, (pid, _, _))| *pid == ops[1])
+                    .map_or(0, |(h, _)| *h as i32),
+            ),
+            "wield_obj_critter" => {
+                assert_eq!(ops[0], 1, "the player");
+                self.calls.push(format!("wield {:#x}", ops[1]));
+                let armour = self.carried.get(&(ops[1] as u32)).expect("carried").1;
+                let slot = if armour { 0 } else { 2 };
+                for item in self.carried.values_mut() {
+                    if item.2 == slot {
+                        item.2 = NO_SLOT;
+                    }
+                }
+                self.carried.get_mut(&(ops[1] as u32)).expect("carried").2 = slot;
+                None
+            }
             "has_skill" => Some(10),
             "metarule" if ops[0] == 17 => Some(self.areas.get(&ops[1]).copied().unwrap_or(0)),
             "metarule3" if ops[0] == 111 => Some(self.current_area),
@@ -191,6 +237,19 @@ impl VmHost for Host {
             "list_end" => {
                 self.lists.remove(&ops[0]);
                 None
+            }
+            "sfall_func2"
+                if vm.host_string(call.args[2].value)?.map(<[u8]>::to_vec)
+                    == Some(b"unwield_slot".to_vec()) =>
+            {
+                assert_eq!(ops[1], 1, "the player");
+                self.calls.push(format!("unwield_slot {}", ops[2]));
+                for item in self.carried.values_mut() {
+                    if item.2 == ops[2] {
+                        item.2 = NO_SLOT;
+                    }
+                }
+                Some(0)
             }
             "sfall_func2" => {
                 // The name, read as the engine reads an sfall function's.
@@ -344,4 +403,76 @@ fn objects_areas_and_the_current_area_are_read_on_their_presses() {
     let mut other = Host::new();
     other.hook = [1, 30, 0];
     assert!(presses(&spec, &mut other, 1).is_empty());
+}
+
+#[test]
+fn items_are_put_on_and_taken_off_and_their_slots_read() {
+    // Armour of PID 890 and a weapon of PID 41 carried; PID 77 not.
+    let spec = ProbeSpec {
+        equipped: vec![41, 890],
+        equips: vec![
+            vec![
+                EquipSet { pid: 890, on: true },
+                EquipSet { pid: 41, on: true },
+                EquipSet { pid: 77, on: true },
+            ],
+            // Already on: nothing asked.
+            vec![EquipSet { pid: 890, on: true }],
+            vec![
+                EquipSet {
+                    pid: 890,
+                    on: false,
+                },
+                EquipSet { pid: 77, on: false },
+            ],
+        ],
+        ..ProbeSpec::default()
+    };
+    assert!(spec.needs_sfall());
+    let mut host = Host::new();
+    host.carried.insert(0x200, (890, true, NO_SLOT));
+    host.carried.insert(0x201, (41, false, NO_SLOT));
+    let lines = presses(&spec, &mut host, 4);
+    let equips: Vec<&ProbeLine> = lines
+        .iter()
+        .filter(|l| matches!(l, ProbeLine::Equip { .. }))
+        .collect();
+    let eq = |press, pid, on, before, after| ProbeLine::Equip {
+        press,
+        pid,
+        on,
+        before,
+        after,
+    };
+    assert_eq!(
+        equips,
+        [
+            &eq(1, 890, true, NO_SLOT, 0),
+            &eq(1, 41, true, NO_SLOT, 2),
+            &eq(1, 77, true, NO_SLOT, NO_SLOT),
+            &eq(2, 890, true, 0, 0),
+            &eq(3, 890, false, 0, NO_SLOT),
+            &eq(3, 77, false, NO_SLOT, NO_SLOT),
+        ]
+    );
+    assert_eq!(
+        host.calls,
+        ["wield 0x200", "wield 0x201", "unwield_slot 0"],
+        "only what is carried and not on yet is wielded; only what is on is taken off"
+    );
+    let slot = |press, pid, slot| ProbeLine::Equipped { press, pid, slot };
+    for (press, armour) in [(1, 0), (2, 0), (3, NO_SLOT), (4, NO_SLOT)] {
+        assert!(lines.contains(&slot(press, 890, armour)), "{lines:?}");
+        assert!(lines.contains(&slot(press, 41, 2)));
+    }
+    // The reads come after the press's changes.
+    let first_read = lines
+        .iter()
+        .position(|l| matches!(l, ProbeLine::Equipped { press: 1, .. }))
+        .unwrap();
+    let last_change = lines
+        .iter()
+        .rposition(|l| matches!(l, ProbeLine::Equip { press: 1, .. }))
+        .unwrap();
+    assert!(last_change < first_read);
 }

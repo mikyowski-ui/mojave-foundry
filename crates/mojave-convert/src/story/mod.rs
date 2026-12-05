@@ -29,8 +29,12 @@
 //! areas' known state and the current map's area, and the objects an
 //! `assert_visible` looks up by id (their flags, elevation and hex, with
 //! sfall's object words). It also sets the skills a `set_skill` step asks
-//! for, and marks known the world map areas a `set_area_known` step names
-//! (`mark_area_known`, act-boundary state). Refusals, world diagnostics,
+//! for, marks known the world map areas a `set_area_known` step names
+//! (`mark_area_known`, act-boundary state), puts on or takes off the items
+//! an `equip_item` or `unequip_item` step names (`wield_obj_critter`,
+//! sfall's `unwield_slot`: what a script can do, since no agent action
+//! equips), and reads the slot of each item an `assert_equipped` names
+//! (`critter_inven_obj`). Refusals, world diagnostics,
 //! debug-command outcomes and map loads come from the same stderr.
 
 pub mod engine;
