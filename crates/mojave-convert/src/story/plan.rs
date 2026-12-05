@@ -364,10 +364,21 @@ pub fn compile(
             continue;
         }
         previous_assert = false;
-        if let Action::TravelArea { area, entrance } = &step.action {
-            if let Err(e) = travel(
-                step, area, *entrance, index, &mut at, &mut log, &mut plan, &mut reads,
-            ) {
+        if let Action::TravelArea {
+            area,
+            entrance,
+            entrance_label,
+        } = &step.action
+        {
+            let slot = match entrance_label {
+                Some(label) => entrance_by_label(index, area, label).map(Some),
+                None => Ok(*entrance),
+            };
+            if let Err(e) = slot.and_then(|slot| {
+                travel(
+                    step, area, slot, index, &mut at, &mut log, &mut plan, &mut reads,
+                )
+            }) {
                 errors.push(format!("step {}: {e}", step.label().trim()));
             }
             steps.push(plan);
@@ -675,7 +686,14 @@ fn compile_step(
             at.front = Front::Map;
             plan.sent = format!("debug map transition to `{map}` (map {number}){what}");
         }
-        Action::Exit { to } => {
+        Action::Exit { to, via } => {
+            let prefer = match via {
+                Some(r) => {
+                    let found = here_ref(index, r, at)?;
+                    Some((found.elevation, found.hex))
+                }
+                None => None,
+            };
             let wanted = |x: &IndexExit| match to.as_str() {
                 // The engine: -1 opens the town map, 0 and -2 the world map.
                 "town_map" => x.to_map == -1,
@@ -685,7 +703,7 @@ fn compile_step(
                     .as_deref()
                     .is_some_and(|s| s.eq_ignore_ascii_case(stem)),
             };
-            let exit = take_exit(index, at, log, plan, &wanted, to, wait(240))?;
+            let exit = take_exit(index, at, log, plan, &wanted, prefer, to, wait(240))?;
             if let Some(stem) = &exit.to_stem {
                 at.map = stem.clone();
                 at.elevation = u8::try_from(exit.to_elevation).ok();
@@ -780,23 +798,33 @@ fn compile_step(
 }
 
 /// The debug teleport two or three hexes from an exit grid of the current
-/// map that `wanted` takes, then the agent's walk onto it; the grid.
+/// map that `wanted` takes (the one nearest `prefer`, an elevation and hex,
+/// first), then the agent's walk onto it; the grid.
+#[allow(clippy::too_many_arguments)]
 fn take_exit<'a>(
     index: &'a StoryIndex,
     at: &Where,
     log: &mut Log,
     plan: &mut StepPlan,
     wanted: &dyn Fn(&IndexExit) -> bool,
+    prefer: Option<(u8, i32)>,
     to: &str,
     wait: u32,
 ) -> Result<&'a IndexExit, String> {
-    let exits: Vec<&IndexExit> = index
+    let mut exits: Vec<&IndexExit> = index
         .exits
         .iter()
         .filter(|x| x.map.eq_ignore_ascii_case(&at.map))
         .filter(|x| at.elevation.is_none_or(|e| e == x.elevation))
         .filter(|x| wanted(x))
         .collect();
+    if let Some((elevation, hex)) = prefer {
+        // Stable: grids at the same distance keep the index's order.
+        exits.sort_by_key(|x| {
+            let d = vault_formats::HexGrid::lattice_distance(hex, x.hex).unwrap_or(i32::MAX);
+            (x.elevation != elevation, d)
+        });
+    }
     let grid_hexes: BTreeSet<(u8, i32)> = index
         .exits
         .iter()
@@ -852,6 +880,28 @@ fn take_exit<'a>(
     Ok(exit)
 }
 
+/// The slot of the entrance of `area` labelled `label` (case folded): a
+/// label names the same entrance in builds that number them differently.
+fn entrance_by_label(index: &StoryIndex, area: &AreaRef, label: &str) -> Result<u32, String> {
+    let a = index.area(area)?;
+    a.entrances
+        .iter()
+        .find(|e| e.label.eq_ignore_ascii_case(label))
+        .map(|e| e.index as u32)
+        .ok_or_else(|| {
+            format!(
+                "area {} \"{}\" has no entrance labelled \"{label}\" (city.txt has: {})",
+                a.number,
+                a.name,
+                a.entrances
+                    .iter()
+                    .map(|e| format!("\"{}\"", e.label))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+}
+
 /// `travel_area`: a probe of the area's known state; the way to the world
 /// map a player takes from where the player is (an exit grid to the world
 /// map, else to the town map, whose Town/World button is clicked); the
@@ -897,9 +947,18 @@ fn travel(
         // else one to the town map.
         let world = |x: &IndexExit| x.to_map == -2 || x.to_map == 0;
         let town = |x: &IndexExit| x.to_map == -1;
-        let exit = match take_exit(index, at, log, plan, &world, "world_map", 240) {
+        let exit = match take_exit(index, at, log, plan, &world, None, "world_map", 240) {
             Ok(exit) => exit,
-            Err(_) => take_exit(index, at, log, plan, &town, "town_map or world_map", 240)?,
+            Err(_) => take_exit(
+                index,
+                at,
+                log,
+                plan,
+                &town,
+                None,
+                "town_map or world_map",
+                240,
+            )?,
         };
         words.push(plan.sent.clone());
         at.front = if exit.to_map == -1 {
@@ -1284,6 +1343,110 @@ mod tests {
         let plan = compile(&s, &world_index(), &[]).unwrap();
         assert!(matches!(plan.steps[0].check, Some(Check::Unresolved(_))));
         assert!(matches!(plan.steps[1].check, Some(Check::Unresolved(_))));
+    }
+
+    #[test]
+    fn a_travel_names_its_entrance_by_label() {
+        let by = |entrance: &str| {
+            let s = super::super::scenario::parse(&format!(
+                r#"{{"name": "t", "steps": [{{"do": "travel_area", "area": 49, {entrance}}}]}}"#
+            ))
+            .unwrap();
+            compile(&s, &world_index(), &[])
+        };
+        let label = by(r#""entrance_label": "bar""#).unwrap();
+        let slot = by(r#""entrance": 1"#).unwrap();
+        assert_eq!(label.lines, slot.lines, "the label is entrance 1");
+        let e = by(r#""entrance_label": "Cellar""#).unwrap_err();
+        assert!(e.contains("no entrance labelled \"Cellar\""), "{e}");
+    }
+
+    #[test]
+    fn an_exit_via_a_door_takes_the_grid_nearest_it() {
+        use super::super::index::IndexExit;
+        // Two grids of `town` lead to `bar`: the first in the index's
+        // order (20300) and one beside the door (20500).
+        let mut index = index();
+        for hex in [20300, 20500] {
+            index.exits.push(IndexExit {
+                map: "town".to_owned(),
+                elevation: 0,
+                hex,
+                to_map: 151,
+                to_stem: Some("bar".to_owned()),
+                to_hex: 18000,
+                to_elevation: 0,
+            });
+        }
+        index.walkable.insert(
+            ("town".to_owned(), 0),
+            [20100, 20101, 20302, 20502].into_iter().collect(),
+        );
+        index.references.push(IndexRef {
+            reference: "a.esm:000002".to_owned(),
+            editor_id: Some("BarDoor".to_owned()),
+            hex: 20700,
+            kind: "door".to_owned(),
+            ..index.references[0].clone()
+        });
+        let plan_of = |step: &str| {
+            let s =
+                super::super::scenario::parse(&format!(r#"{{"name": "t", "steps": [{step}]}}"#))
+                    .unwrap();
+            compile(&s, &index, &[]).unwrap()
+        };
+        let plain = plan_of(r#"{"do": "exit", "to": "bar"}"#);
+        assert!(plain.steps[0].sent.contains("exit grid at hex 20300"));
+        let via = plan_of(r#"{"do": "exit", "to": "bar", "via": "editor:BarDoor"}"#);
+        assert!(
+            via.steps[0].sent.contains("exit grid at hex 20500"),
+            "{}",
+            via.steps[0].sent
+        );
+    }
+
+    #[test]
+    fn a_teleport_beside_a_door_never_lands_on_its_exit_grid() {
+        use super::super::index::IndexExit;
+        // Every neighbour of the door is walkable; the lowest is its exit
+        // grid, so the teleport takes the next.
+        let door = 20300;
+        let mut around: Vec<i32> = (0..6u8)
+            .filter_map(|o| vault_formats::HexGrid::neighbor(door, o).ok().flatten())
+            .collect();
+        around.sort_unstable();
+        let mut index = index();
+        index
+            .walkable
+            .insert(("town".to_owned(), 0), around.iter().copied().collect());
+        index.exits.push(IndexExit {
+            map: "town".to_owned(),
+            elevation: 0,
+            hex: around[0],
+            to_map: 151,
+            to_stem: Some("bar".to_owned()),
+            to_hex: 18000,
+            to_elevation: 0,
+        });
+        index.references.push(IndexRef {
+            reference: "a.esm:000002".to_owned(),
+            editor_id: Some("BarDoor".to_owned()),
+            hex: door,
+            kind: "door".to_owned(),
+            ..index.references[0].clone()
+        });
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [{"do": "teleport", "near": "editor:BarDoor"}]}"#,
+        )
+        .unwrap();
+        let plan = compile(&s, &index, &[]).unwrap();
+        assert!(
+            plan.steps[0]
+                .sent
+                .contains(&format!("to hex {} ", around[1])),
+            "{}",
+            plan.steps[0].sent
+        );
     }
 
     #[test]

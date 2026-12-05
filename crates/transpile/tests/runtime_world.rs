@@ -227,6 +227,28 @@ fn open_state_and_level_read_engine_state() {
 }
 
 #[test]
+fn open_state_of_a_reference_with_no_object_is_kept_in_a_global() {
+    // The marker reference has no object in the build (as a desk painted
+    // into the floor): its open state starts closed and `SetOpenState`
+    // changes what `GetOpenState` reads. The merchant, placed, keeps its
+    // object's state and gets no global.
+    let built = build(
+        "set RtResult to RtMarkerRef.GetOpenState\n\
+         RtMarkerRef.SetOpenState 1\n\
+         set RtResult2 to RtMarkerRef.GetOpenState\n\
+         RtMerchantRef.SetOpenState 1\n",
+    );
+    let g = built.global(&rt::open_state_global(&key(f::R_MARKER)));
+    assert_eq!(built.module.globals_in_allocation_order()[g].initial, 3);
+    assert!(!built.has_global(&rt::open_state_global(&key(f::R_MERCHANT))));
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 3, "closed at the start");
+    assert_eq!(world.globals[built.result(2)], 1, "open once set");
+    assert_eq!(world.globals[g], 1);
+}
+
+#[test]
 fn the_runtime_words_are_the_engines() {
     use vault_vm::WordSet;
     use vault_vm::extensions::{self, PushKind};

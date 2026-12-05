@@ -700,10 +700,20 @@ fn travel_row(
     }) = entrance
     {
         let there = i64::from(map) == i64::from(*number);
-        ok &= there;
+        // A satellite area's one entrance is a map of the area it shares a
+        // window with (contracts 14.4), whose area the map reports: being
+        // on the entrance's map is being in the area.
+        let shared = there && i64::from(now) != i64::from(area);
+        ok = there && (ok || shared);
+        let note = if !there {
+            ": not there".to_owned()
+        } else if shared {
+            format!(", a map of area {now} (an entrance it shares): there")
+        } else {
+            String::new()
+        };
         detail.push_str(&format!(
-            "; entrance {slot} \"{label}\" leads to `{stem}` (map {number}){}",
-            if there { "" } else { ": not there" }
+            "; entrance {slot} \"{label}\" leads to `{stem}` (map {number}){note}"
         ));
     }
     if !ok && i64::from(now) != i64::from(area) {
@@ -1038,6 +1048,9 @@ mod tests {
             known(0, false),
             travel(49, Some(151), 1, 2),
             travel(49, None, 1, 2),
+            // A satellite area (48) entered at its entrance, a map of the
+            // area (49) it shares a window with.
+            travel(48, Some(151), 1, 2),
         ];
         let got = verdicts(pass, &e);
         assert!(

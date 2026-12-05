@@ -921,20 +921,22 @@ impl StoryIndex {
     }
 
     /// Where a teleport puts the player to act on the object at `hex`: a
-    /// walkable neighbour; else a neighbour no placed object and no exit
+    /// walkable neighbour that is no exit grid (standing on one leaves the
+    /// map, as beside a teleport door); else a neighbour no placed object and no exit
     /// grid stands on (an object in a closed or blocked spot is reached
     /// from beside it, as a click from there would); else [`near_hex`].
     ///
     /// [`near_hex`]: StoryIndex::near_hex
     pub fn beside_hex(&self, map: &str, elevation: u8, hex: i32) -> Option<i32> {
         let open = self.walkable.get(&(map.to_owned(), elevation));
+        let grids = self.grid_hexes(map, elevation);
         let neighbours: Vec<i32> = (0..6u8)
             .filter_map(|o| HexGrid::neighbor(hex, o).ok().flatten())
             .collect();
         if let Some(h) = neighbours
             .iter()
             .copied()
-            .filter(|h| open.is_some_and(|o| o.contains(h)))
+            .filter(|h| open.is_some_and(|o| o.contains(h)) && !grids.contains(h))
             .min()
         {
             return Some(h);
@@ -959,13 +961,24 @@ impl StoryIndex {
             .or_else(|| self.near_hex(map, elevation, hex))
     }
 
+    /// The exit grid hexes of `map` on `elevation`: a player standing on
+    /// one leaves the map.
+    fn grid_hexes(&self, map: &str, elevation: u8) -> BTreeSet<i32> {
+        self.exits
+            .iter()
+            .filter(|x| x.map.eq_ignore_ascii_case(map) && x.elevation == elevation)
+            .map(|x| x.hex)
+            .collect()
+    }
+
     /// A walkable hex of `map` on `elevation` near `hex` (1 to 4 steps,
-    /// nearest first, then lowest), not `hex` itself.
+    /// nearest first, then lowest), not `hex` itself and no exit grid.
     pub fn near_hex(&self, map: &str, elevation: u8, hex: i32) -> Option<i32> {
         let open = self.walkable.get(&(map.to_owned(), elevation))?;
+        let grids = self.grid_hexes(map, elevation);
         let mut best: Option<(i32, i32)> = None;
         for &h in open {
-            if h == hex {
+            if h == hex || grids.contains(&h) {
                 continue;
             }
             let Ok(d) = HexGrid::lattice_distance(h, hex) else {

@@ -179,20 +179,25 @@ pub enum Action {
         place: Option<Place>,
     },
     /// Walk onto an exit grid of the current map that leads to `to` (a
-    /// map stem, or `town_map` / `world_map`).
+    /// map stem, or `town_map` / `world_map`); with `via` (a door or other
+    /// reference of the current map), the grid nearest it first, when
+    /// several lead there.
     Exit {
         to: String,
+        via: Option<Ref>,
     },
     /// On the town map: take the entrance labelled `label`.
     TownEntrance {
         label: String,
     },
     /// World map travel to an area and entry into it (through its town
-    /// map's entrance `entrance`, or straight onto its map, as the engine
-    /// enters it), from the map, the town map or the world map.
+    /// map's entrance `entrance`, or the one labelled `entrance_label`, or
+    /// straight onto its map, as the engine enters it), from the map, the
+    /// town map or the world map.
     TravelArea {
         area: AreaRef,
         entrance: Option<u32>,
+        entrance_label: Option<String>,
     },
     /// Preconditions. A skill below `value` is raised to it (the engine
     /// lowers none); one at or above is left.
@@ -656,14 +661,30 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
         },
         "exit" => Action::Exit {
             to: f.need_string("to")?,
+            via: match f.string("via")? {
+                Some(r) => {
+                    check_ref(&r).map_err(|e| f.err(format!("`via`: {e}")))?;
+                    Some(r)
+                }
+                None => None,
+            },
         },
         "town_entrance" => Action::TownEntrance {
             label: f.need_string("label")?,
         },
-        "travel_area" => Action::TravelArea {
-            area: f.area()?,
-            entrance: f.int("entrance", 0, 99)?.map(|e| e as u32),
-        },
+        "travel_area" => {
+            let area = f.area()?;
+            let entrance = f.int("entrance", 0, 99)?.map(|e| e as u32);
+            let entrance_label = f.string("entrance_label")?;
+            if entrance.is_some() && entrance_label.is_some() {
+                return Err(f.err("give `entrance` or `entrance_label`, not both"));
+            }
+            Action::TravelArea {
+                area,
+                entrance,
+                entrance_label,
+            }
+        }
         "set_skill" => {
             let skill = f.need_string("skill")?;
             if skill_number(&skill).is_none() {
@@ -783,7 +804,8 @@ mod tests {
             s.steps[1].action,
             Action::TravelArea {
                 area: AreaRef::Number(49),
-                entrance: Some(2)
+                entrance: Some(2),
+                entrance_label: None
             }
         );
         assert_eq!(s.steps[1].wait, Some(600));
@@ -792,7 +814,8 @@ mod tests {
             s.steps[2].action,
             Action::TravelArea {
                 area: AreaRef::Name("editor:IgnoredHereButAName".to_owned()),
-                entrance: None
+                entrance: None,
+                entrance_label: None
             }
         );
         assert_eq!(
@@ -812,6 +835,10 @@ mod tests {
             (
                 r#"{"do": "travel_area", "area": 1, "entrance": 100}"#,
                 "`entrance`",
+            ),
+            (
+                r#"{"do": "travel_area", "area": 1, "entrance": 1, "entrance_label": "Bar"}"#,
+                "not both",
             ),
             (
                 r#"{"do": "assert_area_known", "area": 1}"#,

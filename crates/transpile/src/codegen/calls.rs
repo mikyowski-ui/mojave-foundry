@@ -77,6 +77,18 @@ impl Gen<'_, '_> {
         self.global(&SimId::quest_state(quest, sub))
     }
 
+    /// The open state global of the reference `on` names, when the build
+    /// placed no object of it (`crate::runtime_state`, `OPEN_<ref>`).
+    pub fn open_state_global(&self, on: &Option<RefExpr>) -> Option<u32> {
+        match on {
+            Some(RefExpr::Placed(r)) => self
+                .ctx
+                .numbers
+                .global(&crate::runtime_state::open_state_global(r)),
+            _ => None,
+        }
+    }
+
     /// `SetStage q s` (spec 6.2): the stage global to the maximum, the
     /// done and pending bits, and the running flag, at once.
     pub fn set_stage(&mut self, p: &mut Proc, quest: &FormKey, stage: &Expr) {
@@ -1380,6 +1392,22 @@ impl Gen<'_, '_> {
                     p.host(word);
                 });
                 self.count_in(Section::Terminals, Outcome::Compiled, "");
+                compiled(self);
+            }
+            "SetOpenState" if self.open_state_global(&call.on).is_some() => {
+                // No object of the reference: its open state global.
+                let state = call.args.first().cloned().unwrap_or(Expr::Int(1));
+                if let Some(g) = self.open_state_global(&call.on) {
+                    use crate::runtime_state::open_state;
+                    let close = p.label();
+                    let end = p.label();
+                    self.expr_false(p, &state, &close);
+                    self.set_global(p, g, open_state::OPEN);
+                    p.jump(&end);
+                    p.place(&close);
+                    self.set_global(p, g, open_state::CLOSED);
+                    p.place(&end);
+                }
                 compiled(self);
             }
             "SetOpenState" => {

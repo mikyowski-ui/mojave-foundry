@@ -415,6 +415,14 @@ impl Gen<'_, '_> {
                     p.push_i(1);
                 }
             }
+            "GetOpenState" if self.open_state_global(&call.on).is_some() => {
+                // A reference the build placed no object of: the state its
+                // `SetOpenState` calls keep (runtime_state, `OPEN_<ref>`).
+                if let Some(g) = self.open_state_global(&call.on) {
+                    self.get_global(p, g);
+                }
+                compiled(self);
+            }
             "GetOpenState" => {
                 // 1 open, 3 closed (the source's 2 and 4 are the moving
                 // states, which a Fallout 2 door does not report); 0 for

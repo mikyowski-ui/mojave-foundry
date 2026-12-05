@@ -21,6 +21,7 @@
 //! | `<actor>_BARTER` | `SimId(Actor, base, sub::BARTER)` | 1 while a barter opened outside dialogue waits for the next talk |
 //! | `<actor>_SAY` | `SimId(Actor, base, sub::SAY)` | a line another program asked the actor to say (request ordinal + 1), 0 none |
 //! | `<actor>_AGGRESSION` | `SimId(Actor, base, sub::AGGRESSION)` | the aggression a script sets, initially the record's (`AIDT`) |
+//! | `OPEN_<ref>` | `SimId(Global, ref, sub::OPEN_STATE)` | 1 open, 3 closed (initially): the open state `SetOpenState` and `GetOpenState` keep for a reference the build placed no object of (an activator painted into the floor, such as a desk a terminal opens) |
 //!
 //! The ordinal of a faction is its rank among the factions whose
 //! membership some script changes, in form order.
@@ -59,6 +60,18 @@ pub mod sub {
     /// Under an actor base's id: a line another program asked it to say
     /// (the request's ordinal + 1), 0 for none.
     pub const SAY: u32 = 0x0001_0700;
+    /// Under a placed reference's id: its open state, when the build placed
+    /// no object of it.
+    pub const OPEN_STATE: u32 = 0x0001_0800;
+}
+
+/// The open state's values ([`sub::OPEN_STATE`]), the source's
+/// `GetOpenState` values at rest.
+pub mod open_state {
+    /// Open.
+    pub const OPEN: i32 = 1;
+    /// Closed (a reference's state at the start).
+    pub const CLOSED: i32 = 3;
 }
 
 /// Hostility values ([`sub::HOSTILITY`]).
@@ -85,6 +98,11 @@ pub fn reputation_global(rep: &FormKey, fame: bool) -> SimId {
 /// A map marker's global.
 pub fn marker_global(marker: &FormKey) -> SimId {
     SimId::new(SimKind::Global, marker.clone(), sub::MARKER)
+}
+
+/// The open state of a reference the build placed no object of.
+pub fn open_state_global(reference: &FormKey) -> SimId {
+    SimId::new(SimKind::Global, reference.clone(), sub::OPEN_STATE)
 }
 
 /// The player's membership of a faction.
@@ -284,7 +302,15 @@ struct Named {
     lists: BTreeSet<FormKey>,
     aggression: BTreeSet<FormKey>,
     says: BTreeSet<(FormKey, FormKey)>,
+    open_states: BTreeSet<FormKey>,
     player_factions: bool,
+}
+
+/// Whether the build placed an object of `reference` on some map.
+fn has_object(pass: &Pass<'_>, reference: &FormKey) -> bool {
+    pass.placed
+        .get(reference)
+        .is_some_and(|all| all.iter().any(|o| !o.marker && o.object_id.is_some()))
 }
 
 impl Named {
@@ -314,6 +340,14 @@ impl Named {
             "GetMapMarkerVisible" => {
                 if let Some(RefExpr::Placed(marker)) = &call.on {
                     self.markers.insert(marker.clone());
+                }
+            }
+            "GetOpenState" | "SetOpenState" => {
+                if let Some(RefExpr::Placed(r)) = &call.on
+                    && !pass.names.is_player(r)
+                    && !has_object(pass, r)
+                {
+                    self.open_states.insert(r.clone());
                 }
             }
             "GetInFaction" | "GetFactionRank" if matches!(call.on, Some(RefExpr::Player)) => {
@@ -519,6 +553,15 @@ pub fn compile(pass: &mut Pass<'_>) {
             marker_global(marker),
             format!("MARKER_{edid}"),
             initial,
+        );
+    }
+    for reference in &named.open_states {
+        let edid = editor_id(pass, reference);
+        add(
+            pass,
+            open_state_global(reference),
+            format!("OPEN_{edid}"),
+            open_state::CLOSED,
         );
     }
     let factions: BTreeSet<FormKey> = named.members.iter().map(|(f, _)| f.clone()).collect();

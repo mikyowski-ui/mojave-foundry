@@ -526,3 +526,60 @@ fn a_stage_of_fifteen_conditional_entries_passes_the_stack_model() {
         vec![1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
     );
 }
+
+// ---- a quest body's GetSecondsPassed is the game time since its last poll
+
+#[test]
+fn a_quest_bodys_seconds_passed_is_the_game_time_since_its_last_poll() {
+    // A quest of a 0.01 s delay counts a timer down by GetSecondsPassed.
+    // The dispatcher polls far less often than that (each of its runs),
+    // so the seconds are measured, not the delay: 0.1 s at the first poll
+    // (one step), then the 2.5 s of game time that passed.
+    let mut m = Module::default();
+    let g = flag_globals(&mut m, 1);
+    let quest = key(0x100);
+    let seconds = Expr::Call(Box::new(Call {
+        func: Func::Known(FuncId::named("GetSecondsPassed").unwrap()),
+        on: None,
+        args: Vec::new(),
+    }));
+    let body = vec![Stmt::Set(
+        VarRef::Global(g[0].clone()),
+        Expr::Binary(
+            transpile::ir::BinOp::Mul,
+            Box::new(seconds),
+            Box::new(Expr::Int(100)),
+        ),
+    )];
+    add_quest(&mut m, quest.clone(), 1, 0, Some(body), |_| Vec::new());
+    m.quests
+        .get_mut(&SimId::of(SimKind::Quest, &quest))
+        .unwrap()
+        .delay_seconds = Some(0.01);
+    let bytes = dispatcher_bytes(&m, &LowerFacts::default());
+    assert_program_ok("mfquest.int", &bytes);
+    let order: Vec<SimId> = m
+        .globals_in_allocation_order()
+        .iter()
+        .map(|g| g.id.clone())
+        .collect();
+    let index = |id: &SimId| order.iter().position(|g| g == id).unwrap();
+    let mut world = World::new(order.len(), 0);
+    for (i, g) in m.globals_in_allocation_order().iter().enumerate() {
+        world.globals[i] = g.initial;
+    }
+    let mut dispatcher = Instance::load("mfquest.int", &bytes, &mut world);
+    dispatcher.call(&mut world, "start");
+    assert_eq!(
+        world.globals[index(&g[0])],
+        10,
+        "one step at the first poll"
+    );
+    world.game_time += 25;
+    dispatcher.call(&mut world, "start");
+    assert_eq!(
+        world.globals[index(&g[0])],
+        250,
+        "the 2.5 s since the last poll, not the 0.01 s delay"
+    );
+}

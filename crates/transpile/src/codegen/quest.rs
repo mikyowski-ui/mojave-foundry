@@ -98,14 +98,28 @@ impl Gen<'_, '_> {
                 p.fetch_global(*due);
                 p.binary("ge");
             });
+            let step = (delay * 10.0).round().max(1.0) as i32;
+            // `GetSecondsPassed` is the game time since the bucket's last
+            // poll (`due` less one step), as an object script measures it:
+            // the dispatcher runs less often than a short delay asks
+            // (0.01 s), so the delay itself would run every timer slow.
+            let seconds = poll.temp();
             poll.host(hw::GAME_TIME);
-            poll.push_i((delay * 10.0).round().max(1.0) as i32);
+            poll.fetch_global(*due);
+            poll.binary("sub");
+            poll.push_i(step);
+            poll.binary("add");
+            poll.push_f(10.0);
+            poll.binary("div");
+            poll.store_local(seconds);
+            poll.host(hw::GAME_TIME);
+            poll.push_i(step);
             poll.binary("add");
             poll.store_global(*due);
             for (quest, bodies) in members {
                 let mark = poll.mark();
                 self.scope.owner = quest.editor_id.clone();
-                self.scope.seconds = None;
+                self.scope.seconds = Some(seconds);
                 self.scope.seconds_const = delay_of(quest);
                 let Some(flags) = self
                     .ctx
@@ -130,6 +144,7 @@ impl Gen<'_, '_> {
                 poll.release(mark);
                 self.count_in(Section::Quests, Outcome::Compiled, "");
             }
+            self.scope.seconds = None;
             poll.place(&skip);
             self.polls.push(poll);
             p.call_stmt(&name);

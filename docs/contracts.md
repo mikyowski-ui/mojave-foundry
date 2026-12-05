@@ -4254,7 +4254,7 @@ keys, wrong types and values out of range are errors naming the step.
 | `do` | Fields | What it sends |
 |---|---|---|
 | `wait` | `wait` | ticks |
-| `teleport` | `near` (REF) or `hex` [+ `elevation`] | debug teleport of the player: beside REF (a walkable neighbour, else a free neighbour, else a walkable hex within 4), then Home |
+| `teleport` | `near` (REF) or `hex` [+ `elevation`] | debug teleport of the player: beside REF (a walkable neighbour, else a free neighbour, else a walkable hex within 4; never an exit grid), then Home |
 | `walk` | `near` or `hex` | the agent's walk (the engine's route) |
 | `use`, `talk`, `look` | `target` (REF) | the agent's interact with that verb, as a click on it |
 | `dialogue` | `choice` (1 to 9) or `"end": true` | the agent's dialogue option, or Esc |
@@ -4262,9 +4262,9 @@ keys, wrong types and values out of range are errors naming the step.
 | `close` | `times` (default 1) | the agent's Esc |
 | `key` | `key` (winit name) | a key press |
 | `goto_map` | `map` [+ `near`/`hex`] | debug map transition (the pinned engine refuses map numbers of 65 and above, 13.7) |
-| `exit` | `to` (a stem, `town_map`, `world_map`) | debug teleport two or three hexes from an exit grid of the current map that leads there, then the agent's walk onto it |
+| `exit` | `to` (a stem, `town_map`, `world_map`), `via` (REF of a door, optional) | debug teleport two or three hexes from an exit grid of the current map that leads there (with `via`, a grid of that door's link when several lead to the same map), then the agent's walk onto it |
 | `town_entrance` | `label` | the agent's town map entrance (its slot in `data/city.txt`) |
-| `travel_area` | `area` (AREA), `entrance` (a slot, optional), `wait` | world map travel to the area and entry into it (below); a check, not only an action |
+| `travel_area` | `area` (AREA), `entrance` (a slot) or `entrance_label` (the entrance's label; not both, both optional), `wait` | world map travel to the area and entry into it (below); a check, not only an action. A label names the same entrance on a hub build and a whole-world build, whose slots differ; an area entered on another area's map passes when the player stands on its entrance map |
 | `set_skill` | `skill` (name or 0 to 17), `value` | the probe raises the skill to at least the value |
 | `give_item` | `item` (form key) | debug item into the inventory (`count`) |
 | `set_global` | `global` (name or index), `value` | debug global |
