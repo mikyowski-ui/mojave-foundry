@@ -341,24 +341,26 @@ impl Gen<'_, '_> {
     /// and, for the one chosen, sets its say-once flags and given topics,
     /// floats its first reply part over the speaker, runs its begin and
     /// end blocks, and marks the speaker's `SayToDone` blocks due at its
-    /// next turn. Nothing passes: nothing is said and nothing runs.
+    /// next turn. Nothing passes: nothing is said and nothing runs. Each is
+    /// emitted once per program, whichever kind asked for it (a critter's,
+    /// a talking activator's object program, ...): [`Self::generate`]
+    /// calls this again after every kind.
     pub fn float_procs(&mut self) {
         let Some(plan) = self.dialogue.clone() else {
             return;
         };
-        let mut done = std::collections::BTreeSet::new();
         loop {
             let todo: Vec<usize> = self
                 .pending_floats
                 .iter()
-                .filter(|t| !done.contains(*t))
+                .filter(|t| !self.floats_emitted.contains(*t))
                 .copied()
                 .collect();
             if todo.is_empty() {
                 break;
             }
             for t in todo {
-                done.insert(t);
+                self.floats_emitted.insert(t);
                 self.float_topic(&plan, t);
             }
         }
@@ -412,10 +414,13 @@ impl Gen<'_, '_> {
                 self.block(&mut p, &block.body);
             }
             if self.say_done_live {
+                // SAY_DONE, and this topic (t + 1) in the high half.
                 self.set_local_with(&mut p, locals::FLAGS, |_, p| {
                     p.push_i(locals::FLAGS as i32);
                     p.host(hw::LOCAL_VAR);
-                    p.push_i(locals::SAY_DONE);
+                    p.push_i(locals::SAID_TOPIC_UNIT - 1);
+                    p.binary("band");
+                    p.push_i(locals::SAY_DONE + (t as i32 + 1) * locals::SAID_TOPIC_UNIT);
                     p.binary("bor");
                 });
             }
@@ -1253,6 +1258,11 @@ impl Gen<'_, '_> {
         p.push_i(0);
         p.store_global(pending);
         let done = p.label();
+        // A talk the player started satisfies a waiting force-greet (and
+        // opens on its topic), then a force-greet's topic is said
+        // (`super::conversation`).
+        self.talk_completes_force_greet(p);
+        self.talk_force_greet(p, &done);
         if let Some(g) = plan.greeting {
             let k = p.temp();
             p.call(&format!("p_{}", g + 1));

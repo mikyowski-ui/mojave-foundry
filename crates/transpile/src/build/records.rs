@@ -181,6 +181,11 @@ impl Builder<'_> {
                     condition,
                     events,
                     runner: kind.runner(),
+                    topic: package
+                        .topic
+                        .as_ref()
+                        .filter(|t| self.source.topics.contains_key(*t))
+                        .map(|t| SimId::of(SimKind::Topic, t)),
                 },
             );
         }

@@ -928,12 +928,13 @@ impl StoryIndex {
     }
 
     /// Where a teleport puts the player to act on the object at `hex`: a
-    /// walkable neighbour no exit grid stands on (one no placed object
-    /// stands on first); else a neighbour no placed
-    /// object and no exit grid stands on (an object in a closed or blocked
-    /// spot is reached from beside it, as a click from there would); else
-    /// [`near_hex`]. Never an exit grid: the engine takes the player off the
-    /// map the moment it stands on one (a door's own grids lie beside it).
+    /// walkable neighbour no exit grid and no placed object stands on; else
+    /// [`near_hex`] (a free walkable hex within four steps); else a walkable
+    /// neighbour an object stands on; else a neighbour no placed object and
+    /// no exit grid stands on (an object in a closed or blocked spot is
+    /// reached from beside it, as a click from there would). Never an exit
+    /// grid: the engine takes the player off the map the moment it stands on
+    /// one (a door's own grids lie beside it).
     ///
     /// [`near_hex`]: StoryIndex::near_hex
     pub fn beside_hex(&self, map: &str, elevation: u8, hex: i32) -> Option<i32> {
@@ -957,10 +958,13 @@ impl StoryIndex {
             .collect();
         let walkable = |h: &i32| open.is_some_and(|o| o.contains(h)) && !grids.contains(h);
         // A walkable neighbour no object stands on first (an object there
-        // may block it), then any walkable one.
+        // may block it), then a free walkable hex a few steps away, and only
+        // then a walkable neighbour something stands on (the engine refuses
+        // a teleport onto a blocking object's hex).
         if let Some(h) = (neighbours.iter().copied())
             .filter(|h| walkable(h) && !placed.contains(h))
             .min()
+            .or_else(|| self.near_hex(map, elevation, hex))
             .or_else(|| neighbours.iter().copied().filter(walkable).min())
         {
             return Some(h);

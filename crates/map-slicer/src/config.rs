@@ -258,6 +258,16 @@ pub struct SlicerConfig {
     /// the other skips (disabled, deleted, outside the cut) still apply.
     /// Empty (the default), nothing changes.
     pub object_references: BTreeSet<String>,
+    /// Trigger volumes or meshless references (form keys) that hold a script
+    /// but are no trigger: a primitive or meshless usable record whose script
+    /// runs no trigger block, only code of its own (`GameMode`, `OnLoad`: a
+    /// code box). Each one not deleted and not initially disabled is placed as
+    /// one scenery object on the hex of its origin, drawn as one transparent
+    /// pixel and non-blocking ([`crate::HOLDER_SOURCE`]), so that its script
+    /// runs as an object's; it stays listed among the skipped references
+    /// (`trigger volume` or `no mesh`) too (no mesh is drawn). Empty (the
+    /// default), nothing changes.
+    pub holder_references: BTreeSet<String>,
     /// Leave out every shape whose alpha property blends it onto the scene
     /// instead of over it ([`blends_onto_scene`]): an untextured multiply
     /// (the vertex coloured shade planes under Fallout 3's Megaton houses)
@@ -771,6 +781,7 @@ impl Default for SlicerConfig {
             landmark_crop_unreachable: true,
             flat_references: BTreeSet::new(),
             object_references: BTreeSet::new(),
+            holder_references: BTreeSet::new(),
             skip_blend_shapes: false,
             skip_flat_fills: false,
             wall_z_scale: 1.0,

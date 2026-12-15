@@ -724,3 +724,51 @@ fn trigger_volumes_are_skipped_in_a_run_and_listed_by_their_base() {
         [Some("meshes\\test\\triggerbox.nif"), Some("base TrigTest")]
     );
 }
+
+#[test]
+fn a_script_holder_is_one_transparent_non_blocking_object() {
+    let assets = TestAssets::standard();
+    let ground = flat();
+    let mut holder = reference(1, "ACTI", "x", "slab", &ground, [0.0, 0.0], 0.0, 0.0);
+    holder.trigger_volume = true;
+    holder.model = None;
+    holder.mesh = None;
+    let mut other = holder.clone();
+    other.form = mir::FormKey::new("test.esm", 2);
+    let config = SlicerConfig {
+        holder_references: [holder.form.to_string()].into(),
+        ..SlicerConfig::default()
+    };
+    let sliced = run(&assets, &[holder, other], &ground, &big_budget(), &config).unwrap();
+    assert_eq!(sliced.placements.len(), 1, "only the listed holder");
+    let p = &sliced.placements[0];
+    assert!(!p.blocking && p.role == Role::Scenery && p.reference.ends_with("000001"));
+    let art = &sliced.art[p.art];
+    assert_eq!(
+        (art.width, art.height, art.pixels.as_slice()),
+        (1, 1, &[0u8][..])
+    );
+    assert_eq!(art.source, crate::HOLDER_SOURCE);
+    // Still listed as a trigger volume (no mesh drawn), both of them.
+    assert_eq!(sliced.report.skips["trigger volume"], 2);
+}
+
+#[test]
+fn a_meshless_non_trigger_script_holder_is_also_placed_as_one_object() {
+    let assets = TestAssets::standard();
+    let ground = flat();
+    let mut holder = reference(1, "ACTI", "x", "slab", &ground, [0.0, 0.0], 0.0, 0.0);
+    holder.trigger_volume = false;
+    holder.model = None;
+    holder.mesh = None;
+    let config = SlicerConfig {
+        holder_references: [holder.form.to_string()].into(),
+        ..SlicerConfig::default()
+    };
+    let sliced = run(&assets, &[holder], &ground, &big_budget(), &config).unwrap();
+    assert_eq!(sliced.placements.len(), 1);
+    let p = &sliced.placements[0];
+    assert!(!p.blocking && p.role == Role::Scenery && p.reference.ends_with("000001"));
+    assert_eq!(sliced.art[p.art].source, crate::HOLDER_SOURCE);
+    assert_eq!(sliced.report.skips["no mesh"], 1);
+}

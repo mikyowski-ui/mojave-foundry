@@ -1236,6 +1236,47 @@ impl Gen<'_, '_> {
         self.count(Outcome::Compiled, "");
     }
 
+    /// `SetActorValue`, `ModActorValue`, `RestoreActorValue` of the
+    /// player's karma (actor value 23): kept in the karma shadow global,
+    /// as `RewardKarma` is (gap K: no Fallout 2 script word writes the
+    /// player sheet's karma). Every karma read adds the shadow to
+    /// `get_pc_stat(4)`, so a set stores the wanted value minus the sheet's
+    /// and a modification adds to the shadow; a restore changes nothing.
+    fn karma_write(&mut self, p: &mut Proc, call: &Call, name: &str) -> bool {
+        if name == "RestoreActorValue" {
+            self.count(
+                Outcome::Folded,
+                "RestoreActorValue of karma: karma keeps no damage to restore",
+            );
+            return true;
+        }
+        let Some(g) = self.ctx.numbers.global(&crate::numbering::derived::karma()) else {
+            self.fallback(&format!(
+                "{name} of karma without the karma global; dropped"
+            ));
+            return true;
+        };
+        let amount = call.args.get(1).cloned().unwrap_or(Expr::Int(0));
+        let set = name == "SetActorValue";
+        self.set_global_with(p, g, |gw, p| {
+            gw.expr_int(p, &amount);
+            if set {
+                p.push_i(4);
+                p.host(hw::GET_PC_STAT);
+                p.binary("sub");
+            } else {
+                gw.get_global(p, g);
+                p.binary("add");
+            }
+        });
+        self.count(
+            Outcome::Compiled,
+            "karma kept in the karma shadow global; read back by every karma condition, not \
+             shown on the character screen (gap K)",
+        );
+        true
+    }
+
     /// `SetActorValue`, `ModActorValue`, `RestoreActorValue` of a SPECIAL
     /// stat or a skill (`set_critter_stat`, `critter_mod_skill`, which
     /// change the player only). `false` for Health and the state values,
@@ -1261,6 +1302,9 @@ impl Gen<'_, '_> {
         }
         if av.0 == 0 {
             return self.aggression_write(p, call, name);
+        }
+        if av.0 == 23 && self.on_player(&call.on) {
+            return self.karma_write(p, call, name);
         }
         let Some(stat) = av.stat() else {
             return false;
@@ -1530,19 +1574,18 @@ impl Gen<'_, '_> {
         self.count(Outcome::Compiled, "");
     }
 
-    /// `X.RemoveAllTypedItems target retain unequip type`: dropped, with
-    /// the reason counted. Moving one type of X's inventory needs a walk of
-    /// its entries, and the only plain Fallout 2 word that reads an entry
-    /// by index, `inven_cmds`, stands at `0x8156`, in the overlap
-    /// `0x8156..=0x8183` that the engine's sfall mode gives to SPEC-024b's
-    /// words (SPEC-017 section 4.1, Revision 4: it cannot be reached there).
-    /// Every engine run of a converted layer is in sfall mode (the play
-    /// script and `test-story` pass `--sfall`), where a program holding the
-    /// word fails the stack model and is refused at load whole. So no word
-    /// of the overlap is emitted (`tests/codegen_words.rs`), and this call,
-    /// which cannot be written without one, is dropped like the type codes
-    /// no Fallout 2 subtype holds ([`ITEM_TYPES`]).
-    fn remove_typed(&mut self, _p: &mut Proc, call: &Call) {
+    /// `X.RemoveAllTypedItems target retain unequip type`: every item of
+    /// the form type X carries moves, stacks whole, to the target, or is
+    /// destroyed without one. An inventory walk by index would need
+    /// `inven_cmds` (`0x8156`, in the overlap `0x8156..=0x8183` the
+    /// engine's sfall mode gives to SPEC-024b's words, so never emitted:
+    /// `tests/codegen_words.rs`). Instead the call checks, by prototype,
+    /// every item base of that record type the layer has a prototype for
+    /// (`RuntimeState::typed_items`, filtered by the PID table): a base the
+    /// layer has no prototype for cannot be in any inventory. Retain and
+    /// unequip are not kept. A type code no Fallout 2 subtype holds
+    /// ([`ITEM_TYPES`]), or one given at run time, is a counted fallback.
+    fn remove_typed(&mut self, p: &mut Proc, call: &Call) {
         let Some(code) = int_at(call, 3) else {
             self.fallback("RemoveAllTypedItems of a type that is not a literal; dropped");
             return;
@@ -1554,10 +1597,76 @@ impl Gen<'_, '_> {
             ));
             return;
         }
-        self.fallback(
-            "RemoveAllTypedItems needs an inventory walk (inven_cmds), which the \
-             engine's sfall mode cannot reach; dropped",
-        );
+        let pids: std::collections::BTreeSet<u32> = self
+            .ctx
+            .module
+            .runtime
+            .typed_items
+            .get(&code)
+            .into_iter()
+            .flatten()
+            .filter_map(|form| self.ctx.numbers.pids.get(form).copied())
+            .collect();
+        if pids.is_empty() {
+            self.count(
+                Outcome::Folded,
+                "RemoveAllTypedItems of a type the layer has no item prototype of: nothing \
+                 to move",
+            );
+            return;
+        }
+        let target = match call.args.first() {
+            Some(Expr::Ref(r)) => Some(r.clone()),
+            _ => None,
+        };
+        let d = target.as_ref().map(|r| {
+            let d = p.temp();
+            self.object(p, r);
+            p.store_local(d);
+            d
+        });
+        self.with_object(p, &call.on, |_, p, t| {
+            let n = p.temp();
+            let item = p.temp();
+            for pid in &pids {
+                let skip = p.label();
+                p.fetch_local(t);
+                p.push_i(*pid as i32);
+                p.host(hw::OBJ_IS_CARRYING_OBJ_PID);
+                p.store_local(n);
+                p.branch_false(&skip, |p| p.fetch_local(n));
+                p.fetch_local(t);
+                p.push_i(*pid as i32);
+                p.host(hw::OBJ_CARRYING_PID_OBJ);
+                p.store_local(item);
+                p.fetch_local(t);
+                p.fetch_local(item);
+                p.fetch_local(n);
+                p.host_stmt(hw::RM_MULT_OBJS_FROM_INVEN);
+                match d {
+                    Some(d) => {
+                        let destroy = p.label();
+                        let done = p.label();
+                        p.branch_false(&destroy, |p| p.fetch_local(d));
+                        p.fetch_local(d);
+                        p.fetch_local(item);
+                        p.fetch_local(n);
+                        p.host(hw::ADD_MULT_OBJS_TO_INVEN);
+                        p.jump(&done);
+                        p.place(&destroy);
+                        p.fetch_local(item);
+                        p.host(hw::DESTROY_OBJECT);
+                        p.place(&done);
+                    }
+                    None => {
+                        p.fetch_local(item);
+                        p.host(hw::DESTROY_OBJECT);
+                    }
+                }
+                p.place(&skip);
+            }
+        });
+        self.count(Outcome::Compiled, "");
     }
 
     /// `X.Say topic` / `X.SayTo target topic` on another actor than the

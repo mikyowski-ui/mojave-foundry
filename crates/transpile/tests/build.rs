@@ -448,7 +448,7 @@ fn slice(reversed: bool) -> SimSlice {
     }
     SimSlice {
         name: "testtown".into(),
-        placement: Placement { objects },
+        placement: Placement::new(objects),
         ..SimSlice::default()
     }
 }

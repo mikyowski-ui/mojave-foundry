@@ -61,8 +61,11 @@ pub mod sub {
     /// (the request's ordinal + 1), 0 for none.
     pub const SAY: u32 = 0x0001_0700;
     /// Under a placed reference's id: its open state, when the build placed
-    /// no object of it.
+    /// no object of it that opens (a door or a container).
     pub const OPEN_STATE: u32 = 0x0001_0800;
+    /// Under a placed reference's id: the lock state a script last gave
+    /// it (`Lock` 1, `Unlock` 0; -1 none yet), applied when its map loads.
+    pub const LOCK_STATE: u32 = 0x0001_0900;
 }
 
 /// The open state's values ([`sub::OPEN_STATE`]), the source's
@@ -100,9 +103,15 @@ pub fn marker_global(marker: &FormKey) -> SimId {
     SimId::new(SimKind::Global, marker.clone(), sub::MARKER)
 }
 
-/// The open state of a reference the build placed no object of.
+/// The open state of a reference the build placed no openable object of
+/// (no object, or one that is neither a door nor a container).
 pub fn open_state_global(reference: &FormKey) -> SimId {
     SimId::new(SimKind::Global, reference.clone(), sub::OPEN_STATE)
+}
+
+/// The lock state a script gave a placed object ([`sub::LOCK_STATE`]).
+pub fn lock_state_global(reference: &FormKey) -> SimId {
+    SimId::new(SimKind::Global, reference.clone(), sub::LOCK_STATE)
 }
 
 /// The player's membership of a faction.
@@ -164,7 +173,26 @@ pub struct RuntimeState {
     /// the base's say mailbox ([`say_global`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub says: BTreeMap<FormKey, Vec<FormKey>>,
+    /// Each form type code a `RemoveAllTypedItems` names (a literal of
+    /// [`TYPED_ITEM_SIGS`]): every item base of that record type, sorted;
+    /// the lowering keeps those the layer has a prototype for.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub typed_items: BTreeMap<i32, Vec<FormKey>>,
 }
+
+/// `RemoveAllTypedItems`' form type codes (the source's record type
+/// numbers) and the record signature each names: armour 24, book 25,
+/// clothing 26, misc 31, weapon 40, ammo 41, key 46, aid 47.
+pub const TYPED_ITEM_SIGS: &[(i32, &str)] = &[
+    (24, "ARMO"),
+    (25, "BOOK"),
+    (26, "CLOT"),
+    (31, "MISC"),
+    (40, "WEAP"),
+    (41, "AMMO"),
+    (46, "KEYM"),
+    (47, "ALCH"),
+];
 
 impl RuntimeState {
     /// Whether nothing is kept.
@@ -303,6 +331,8 @@ struct Named {
     aggression: BTreeSet<FormKey>,
     says: BTreeSet<(FormKey, FormKey)>,
     open_states: BTreeSet<FormKey>,
+    locks: BTreeSet<FormKey>,
+    typed_items: BTreeSet<i32>,
     player_factions: bool,
 }
 
@@ -313,9 +343,36 @@ fn has_object(pass: &Pass<'_>, reference: &FormKey) -> bool {
         .is_some_and(|all| all.iter().any(|o| !o.marker && o.object_id.is_some()))
 }
 
+/// Whether the build placed an object of `reference` that keeps its own
+/// open state: a door or a container, which the engine opens and closes
+/// (`obj_open`, `obj_is_open`), or a critter (as before). An
+/// activator, a terminal or other scenery (a desk that slides aside, a
+/// switch) has no open state in Fallout 2, so its source state is kept in
+/// its open state global as for a reference with no object.
+fn has_openable_object(pass: &Pass<'_>, reference: &FormKey) -> bool {
+    pass.placed.get(reference).is_some_and(|all| {
+        all.iter().any(|o| {
+            !o.marker
+                && o.object_id.is_some()
+                && matches!(
+                    o.kind,
+                    crate::ir::PlacedKind::Door
+                        | crate::ir::PlacedKind::Container
+                        | crate::ir::PlacedKind::Critter
+                )
+        })
+    })
+}
+
 impl Named {
     fn call(&mut self, pass: &Pass<'_>, call: &Call, selves: &[FormKey], dialogue: bool) {
         let Some(name) = name_of(call) else { return };
+        if name == "RemoveAllTypedItems"
+            && let Some(Expr::Int(code)) = call.args.get(3)
+            && TYPED_ITEM_SIGS.iter().any(|(c, _)| c == code)
+        {
+            self.typed_items.insert(*code);
+        }
         if REPUTATION_FUNCTIONS.contains(&name) {
             if let Some(rep) = first_form(call)
                 && pass.source.reputations.contains_key(rep)
@@ -345,9 +402,16 @@ impl Named {
             "GetOpenState" | "SetOpenState" => {
                 if let Some(RefExpr::Placed(r)) = &call.on
                     && !pass.names.is_player(r)
-                    && !has_object(pass, r)
+                    && !has_openable_object(pass, r)
                 {
                     self.open_states.insert(r.clone());
+                }
+            }
+            "Lock" | "Unlock" => {
+                if let Some(RefExpr::Placed(r)) = &call.on
+                    && has_object(pass, r)
+                {
+                    self.locks.insert(r.clone());
                 }
             }
             "GetInFaction" | "GetFactionRank" if matches!(call.on, Some(RefExpr::Player)) => {
@@ -564,6 +628,15 @@ pub fn compile(pass: &mut Pass<'_>) {
             open_state::CLOSED,
         );
     }
+    for reference in &named.locks {
+        let edid = editor_id(pass, reference);
+        add(
+            pass,
+            lock_state_global(reference),
+            format!("LOCK_{edid}"),
+            -1,
+        );
+    }
     let factions: BTreeSet<FormKey> = named.members.iter().map(|(f, _)| f.clone()).collect();
     state.factions = factions.into_iter().collect();
     for (faction, who) in &named.members {
@@ -649,6 +722,13 @@ pub fn compile(pass: &mut Pass<'_>) {
     }
     for list in &named.lists {
         state.lists.insert(list.clone(), flatten(pass, list));
+    }
+    for code in &named.typed_items {
+        if let Some((_, sig)) = TYPED_ITEM_SIGS.iter().find(|(c, _)| c == code) {
+            state
+                .typed_items
+                .insert(*code, pass.names.forms_with_sig(sig));
+        }
     }
     pass.module.runtime = state;
 }

@@ -12,7 +12,7 @@ use super::asm::Proc;
 use super::generator::{Gen, Section, locals};
 use super::words::{self as hw};
 use crate::diag::{Category, Diag};
-use crate::ir::{Block, Event, FormKey, PlacedKind, SimId};
+use crate::ir::{Block, Event, FormKey, PlacedKind, SimId, SimKind};
 use crate::lowered::Outcome;
 use crate::numbering::{ProgramKey, RefSlot};
 
@@ -32,6 +32,7 @@ struct TriggerVolume {
     reference: FormKey,
     map: String,
     hex: i32,
+    elevation: i32,
     radius: i32,
     first_flag: u32,
 }
@@ -122,7 +123,7 @@ impl Gen<'_, '_> {
 
     /// `r<k> = self_obj` for this instance's slot (spec 5.8, mobile).
     fn store_self(&mut self, p: &mut Proc) {
-        for (_, slot) in self.own_slots() {
+        for (form, slot) in self.own_slots() {
             let Some(placed) = &slot.placed else {
                 continue;
             };
@@ -130,6 +131,25 @@ impl Gen<'_, '_> {
             self.asm.name(&name);
             let next = p.label();
             let map = placed.map_number;
+            let copies: Vec<u32> = self
+                .copy_places(&form)
+                .into_iter()
+                .map(|(m, _, _)| m)
+                .filter(|m| *m != map)
+                .collect();
+            // On a map holding a presence copy of it (a copied actor has
+            // one placement: the copy is its only instance there).
+            let here = p.label();
+            for m in &copies {
+                let other = p.label();
+                p.branch_false(&other, |p| {
+                    p.host(hw::CUR_MAP_INDEX);
+                    p.push_i(*m as i32);
+                    p.binary("eq");
+                });
+                p.jump(&here);
+                p.place(&other);
+            }
             p.branch_false(&next, |p| {
                 p.push_i(locals::SLOT as i32);
                 p.host(hw::LOCAL_VAR);
@@ -141,6 +161,7 @@ impl Gen<'_, '_> {
                 p.push_i(map as i32);
                 p.binary("eq");
             });
+            p.place(&here);
             p.host(hw::SELF_OBJ);
             p.push_n(&name);
             p.core("store_external", 2, 0);
@@ -203,6 +224,8 @@ impl Gen<'_, '_> {
         if let Some(script) = &script {
             self.local_count = self.declare_script_locals(script, locals::CRITTER);
         }
+        // Scripted conversations (`super::conversation`).
+        self.declare_conversation_locals();
         let plan = self.plan_dialogue(base);
         self.dialogue = (!plan.is_empty()).then(|| plan.clone());
         let blocks = self.script_blocks(script.as_ref());
@@ -235,6 +258,10 @@ impl Gen<'_, '_> {
         self.pick_procedure();
 
         // map_enter_p_proc
+        // A critter whose visibility its entry decides: its group state or
+        // its presence rule. The first tick after the entry decides again
+        // (`locals::ENTERED`).
+        let reapply = self.has_self_groups() || presence || self.copied_run().is_some();
         let mut p = Proc::new("map_enter_p_proc");
         self.scope.temps.clear();
         self.store_self(&mut p);
@@ -245,6 +272,9 @@ impl Gen<'_, '_> {
         }
         self.apply_self_groups(&mut p);
         self.presence_rule(&mut p, true);
+        if reapply {
+            self.flag_bit(&mut p, locals::ENTERED, true);
+        }
         let on_load = Self::blocks_of(&blocks, |e| *e == Event::OnLoad);
         self.run_blocks(&mut p, &on_load);
         self.asm.add(p);
@@ -258,9 +288,19 @@ impl Gen<'_, '_> {
         );
         // `SayToDone` runs at the critter's next turn after a line its
         // `Say` floats (the line takes that long to say).
-        let say_done = Self::blocks_of(&blocks, |e| *e == Event::SayToDone);
+        let say_done: Vec<(Option<FormKey>, Vec<crate::ir::Stmt>)> = blocks
+            .iter()
+            .filter_map(|b| match &b.event {
+                Event::SayToDone(topic) => Some((topic.clone(), b.body.clone())),
+                _ => None,
+            })
+            .collect();
+        // Its lines are floated by its own `Say` or by another program's
+        // request in its say mailbox (`X.SayTo`): a scene of two actors
+        // answering each other is the second.
         self.say_done_live = !say_done.is_empty()
-            && self.actor_calls(base, script.as_ref(), |g, c| g.floats_topic(c));
+            && (self.actor_calls(base, script.as_ref(), |g, c| g.floats_topic(c))
+                || self.say_requests_live());
 
         // talk_p_proc
         let activate = Self::blocks_of(&blocks, |e| *e == Event::OnActivate);
@@ -271,7 +311,9 @@ impl Gen<'_, '_> {
             if !activate.is_empty() {
                 let flag = p.temp();
                 self.scope.activation = Some(flag);
+                self.scope.action_player = true;
                 self.run_blocks(&mut p, &activate);
+                self.scope.action_player = false;
                 self.scope.activation = None;
                 p.branch_false(&skip, |p| p.fetch_local(flag));
             }
@@ -327,12 +369,29 @@ impl Gen<'_, '_> {
             || mailbox
             || said
             || presence
+            || self.conversations_live()
+            || reapply
         {
             let mut p = Proc::new("critter_p_proc");
             self.scope.temps.clear();
             self.presence_check(&mut p, false);
             if bus {
                 p.call_stmt("pk_bus");
+            }
+            if reapply {
+                // The entry's visibility again, once the load has ended.
+                let skip = p.label();
+                p.branch_false(&skip, |p| {
+                    p.push_i(locals::FLAGS as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(locals::ENTERED);
+                    p.binary("band");
+                });
+                self.clear_local_bit(&mut p, locals::FLAGS, locals::ENTERED);
+                self.apply_self_groups(&mut p);
+                // By the slot the entry selected (no fresh selection).
+                self.presence_rule(&mut p, false);
+                p.place(&skip);
             }
             if mailbox {
                 // An activation another object left: cleared, then the
@@ -366,8 +425,44 @@ impl Gen<'_, '_> {
                     p.push_i(locals::SAY_DONE);
                     p.binary("band");
                 });
-                self.clear_local_bit(&mut p, locals::FLAGS, locals::SAY_DONE);
-                self.run_blocks(&mut p, &say_done);
+                // The floated line's topic (`fl_<t>` keeps t + 1 in the
+                // flags' high half): a block naming a topic runs only after
+                // a line of it.
+                let said = p.temp();
+                p.push_i(locals::FLAGS as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(locals::SAID_TOPIC_UNIT);
+                p.binary("div");
+                p.store_local(said);
+                self.set_local_with(&mut p, locals::FLAGS, |_, p| {
+                    p.push_i(locals::FLAGS as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i((locals::SAID_TOPIC_UNIT - 1) & !locals::SAY_DONE);
+                    p.binary("band");
+                });
+                for (topic, body) in &say_done {
+                    match topic {
+                        None => self.run_blocks(&mut p, std::slice::from_ref(body)),
+                        Some(form) => {
+                            let id = SimId::of(SimKind::Topic, form);
+                            let Some(t) = self.float_topic_index(&id) else {
+                                self.count(
+                                    Outcome::Dropped,
+                                    "SayToDone of a topic the actor never floats",
+                                );
+                                continue;
+                            };
+                            let next = p.label();
+                            p.branch_false(&next, |p| {
+                                p.fetch_local(said);
+                                p.push_i(t as i32 + 1);
+                                p.binary("eq");
+                            });
+                            self.run_blocks(&mut p, std::slice::from_ref(body));
+                            p.place(&next);
+                        }
+                    }
+                }
                 p.place(&skip);
             }
             let awake = inactive_aware.then(|| p.label());
@@ -383,12 +478,31 @@ impl Gen<'_, '_> {
                     p.unary("not");
                 });
             }
+            // A disabled actor (its enable groups) neither fights nor runs
+            // its packages and conversations.
+            let enabled = p.label();
+            self.when_disabled(&mut p, &enabled);
             if hostile {
+                // A presence copy the presence rule keeps hidden attacks no
+                // one (an instance its enable groups switch off was skipped
+                // above by `when_disabled`).
+                let quiet = p.label();
+                if self.copied() {
+                    p.branch_false(&quiet, |p| {
+                        p.push_i(locals::FLAGS as i32);
+                        p.host(hw::LOCAL_VAR);
+                        p.push_i(locals::HERE);
+                        p.binary("band");
+                    });
+                }
                 self.faction_hostile_tick(&mut p);
+                p.place(&quiet);
             }
             if has_runner {
                 p.call_stmt("pk_tick");
             }
+            self.conversation_tick(&mut p);
+            p.place(&enabled);
             if let Some(awake) = &awake {
                 p.place(awake);
             }
@@ -431,6 +545,8 @@ impl Gen<'_, '_> {
             }
             self.asm.add(p);
         }
+
+        self.conversation_procs();
 
         // combat_p_proc
         let start_combat = Self::blocks_of(&blocks, |e| *e == Event::OnStartCombat);
@@ -553,7 +669,7 @@ impl Gen<'_, '_> {
                         | Event::OnPackageStart(_)
                         | Event::OnPackageEnd(_)
                         | Event::OnPackageChange(_)
-                ) || (floats && *e == Event::SayToDone)
+                ) || (floats && matches!(e, Event::SayToDone(_)))
             },
             "not run by a critter program in Pass 2",
         );
@@ -649,6 +765,27 @@ impl Gen<'_, '_> {
             self.local_count += 1;
         }
         let ticks = !game_mode.is_empty() || !mailboxes.is_empty();
+        // A talking activator's dialogue (`ActorKind::Talking`): using it
+        // talks, as activating one does in the source.
+        let talking = self
+            .ctx
+            .module
+            .actors
+            .get(base)
+            .is_some_and(|a| a.kind == crate::ir::ActorKind::Talking);
+        if talking {
+            let plan = self.plan_dialogue(base);
+            self.dialogue = (!plan.is_empty()).then_some(plan);
+            if let Some(script) = &script {
+                // The dialogue's report scope moved the owner.
+                self.scope.owner = self
+                    .ctx
+                    .module
+                    .scripts
+                    .get(script)
+                    .map_or_else(|| base.to_string(), |s| s.editor_id.clone());
+            }
+        }
 
         let mut p = Proc::new("start");
         self.init_guard(&mut p, |_, _| {});
@@ -688,7 +825,8 @@ impl Gen<'_, '_> {
             self.asm.add(p);
         }
 
-        if lock.is_some() || !activate.is_empty() {
+        let talks = self.dialogue.clone();
+        if lock.is_some() || !activate.is_empty() || talks.is_some() {
             let mut p = Proc::new("use_p_proc");
             self.scope.temps.clear();
             if let Some((_, key)) = lock {
@@ -712,8 +850,30 @@ impl Gen<'_, '_> {
                     p.unary("not");
                 });
                 p.host(hw::SCRIPT_OVERRIDES);
-                p.place(&skip);
+                if let Some(plan) = &talks {
+                    // The default activation of a talking activator is
+                    // its conversation.
+                    let done = p.label();
+                    p.jump(&done);
+                    p.place(&skip);
+                    p.host(hw::SCRIPT_OVERRIDES);
+                    self.talk(&mut p, plan);
+                    p.place(&done);
+                } else {
+                    p.place(&skip);
+                }
+            } else if let Some(plan) = &talks {
+                p.host(hw::SCRIPT_OVERRIDES);
+                self.talk(&mut p, plan);
             }
+            self.asm.add(p);
+        }
+        if let Some(plan) = &talks {
+            // The engine dispatches `talk_p_proc` to a critter only; kept
+            // for a script's `dialogue_system_enter`.
+            let mut p = Proc::new("talk_p_proc");
+            self.scope.temps.clear();
+            self.talk(&mut p, plan);
             self.asm.add(p);
         }
         if let Some(slot) = self.act_local {
@@ -753,6 +913,11 @@ impl Gen<'_, '_> {
             self.scope.temps.clear();
             self.run_blocks(&mut p, &hit);
             self.asm.add(p);
+        }
+        if let Some(plan) = talks {
+            let owner = self.scope.owner.clone();
+            self.dialogue_procs(&plan);
+            self.scope.owner = owner;
         }
         // A watched item's `OnAdd`, `OnEquip` and `OnUnequip` blocks are the
         // item watcher's (`crate::item_events`).
@@ -836,9 +1001,11 @@ impl Gen<'_, '_> {
                 reference: reference.clone(),
                 map: object.map.clone(),
                 hex: object.hex as i32,
+                elevation: i32::from(object.elevation),
                 radius: object.trigger.unwrap_or(0) as i32,
                 first_flag,
             };
+            let game_mode = Self::blocks_of(&blocks, |e| *e == Event::GameMode);
             for (name, look) in [
                 ("spatial_p_proc", false),
                 ("map_enter_p_proc", true),
@@ -847,12 +1014,51 @@ impl Gen<'_, '_> {
                 let mut p = Proc::new(name);
                 self.scope.temps.clear();
                 self.trigger_body(&mut p, &volume, &filters, &blocks, look);
+                // A code box's `GameMode` blocks: run while the volume's map
+                // is loaded and the volume enabled, at map entry and at
+                // each map update (a spatial script has no object to time).
+                // `GetSecondsPassed` is the game time since the last run
+                // (`L_LAST_GM`, in seconds: ten ticks each); at map entry,
+                // one second (the source does not run an unloaded cell's
+                // scripts).
+                if look && !game_mode.is_empty() {
+                    let end = p.label();
+                    let list = self.memberships(&volume.reference);
+                    let hidden = p.temp();
+                    p.keep(hidden);
+                    if self.push_hidden(&mut p, &list) {
+                        p.store_local(hidden);
+                        p.branch_false(&end, |p| {
+                            p.fetch_local(hidden);
+                            p.unary("not");
+                        });
+                    }
+                    if name == "map_update_p_proc" {
+                        let seconds = p.temp();
+                        p.keep(seconds);
+                        p.host(hw::GAME_TIME);
+                        p.push_i(locals::LAST_GM as i32);
+                        p.host(hw::LOCAL_VAR);
+                        p.binary("sub");
+                        p.push_f(10.0);
+                        p.binary("div");
+                        p.store_local(seconds);
+                        self.scope.seconds = Some(seconds);
+                    } else {
+                        self.scope.seconds = None;
+                        self.scope.seconds_const = 1.0;
+                    }
+                    self.set_local_with(&mut p, locals::LAST_GM, |_, p| p.host(hw::GAME_TIME));
+                    self.run_blocks(&mut p, &game_mode);
+                    self.scope.seconds = None;
+                    p.place(&end);
+                }
                 self.asm.add(p);
             }
         }
         self.drop_blocks(
             &blocks,
-            crate::numbering::is_trigger_event,
+            |e| crate::numbering::is_trigger_event(e) || *e == Event::GameMode,
             "not run by a trigger volume's spatial script (it has no object)",
         );
     }
@@ -909,6 +1115,13 @@ impl Gen<'_, '_> {
             p.host(hw::TILE_DISTANCE);
             p.push_i(volume.radius);
             p.binary("le");
+            // On the volume's elevation only: a mover above or below it
+            // stands outside, however near its hex.
+            p.fetch_local(mover);
+            p.host(hw::ELEVATION);
+            p.push_i(volume.elevation);
+            p.binary("eq");
+            p.binary("band");
             p.store_local(inside);
             p.place(&far);
             let entered = p.temp();
@@ -1148,6 +1361,26 @@ impl Gen<'_, '_> {
         for slot in &slots {
             self.asm.export(&slot.name());
         }
+        // The slots of the actors a presence copy on this map stands for
+        // (their copies store themselves there).
+        let copied: Vec<String> = self
+            .ctx
+            .numbers
+            .slots
+            .iter()
+            .filter(|(_, s)| s.placed.as_ref().is_some_and(|o| o.map != map))
+            .filter(|(form, _)| {
+                self.ctx
+                    .facts
+                    .placement
+                    .of_reference(form)
+                    .any(|o| o.presence && o.map == map)
+            })
+            .map(|(_, s)| s.name())
+            .collect();
+        for name in &copied {
+            self.asm.export(name);
+        }
         let mut seen: BTreeMap<(u32, u8, u32), u32> = BTreeMap::new();
         let mut statics = Vec::new();
         for slot in &slots {
@@ -1204,7 +1437,56 @@ impl Gen<'_, '_> {
             for group in &groups {
                 self.apply_group(&mut p, group, Some(number));
             }
+            if name == "map_enter_p_proc" {
+                self.apply_locks(&mut p, &slots);
+            }
             self.asm.add(p);
+        }
+    }
+
+    /// The lock states scripts gave this map's objects
+    /// (`runtime_state::lock_state_global`): each object a script locked
+    /// or unlocked, while its map was not loaded too, is locked or unlocked
+    /// at map entry (a state of -1 changes nothing).
+    fn apply_locks(&mut self, p: &mut Proc, slots: &[RefSlot]) {
+        for slot in slots {
+            let Some(reference) = slot.placed.as_ref().and_then(|o| o.reference.clone()) else {
+                continue;
+            };
+            let Some(g) = self
+                .ctx
+                .numbers
+                .global(&crate::runtime_state::lock_state_global(&reference))
+            else {
+                continue;
+            };
+            let obj = p.temp();
+            p.push_n(&slot.name());
+            p.core("fetch_external", 1, 1);
+            p.store_local(obj);
+            let end = p.label();
+            p.branch_false(&end, |p| p.fetch_local(obj));
+            let unlock = p.label();
+            p.branch_false(&unlock, |p| {
+                p.push_i(g as i32);
+                p.host(hw::GLOBAL_VAR);
+                p.push_i(1);
+                p.binary("eq");
+            });
+            p.fetch_local(obj);
+            p.host(hw::OBJ_LOCK);
+            p.jump(&end);
+            p.place(&unlock);
+            p.branch_false(&end, |p| {
+                p.push_i(g as i32);
+                p.host(hw::GLOBAL_VAR);
+                p.push_i(0);
+                p.binary("eq");
+            });
+            p.fetch_local(obj);
+            p.host(hw::OBJ_UNLOCK);
+            p.place(&end);
+            self.count_in(Section::State, Outcome::Compiled, "");
         }
     }
 
@@ -1227,8 +1509,12 @@ impl Gen<'_, '_> {
             ProgramKey::ItemWatch => self.item_watch_program(),
             ProgramKey::Trigger(reference) => self.trigger_program(&reference),
         }
-        // Every kind: the group appliers its statements asked for
-        // (`Enable`/`Disable` of a group parent calls `grp_<n>`).
+        // Every kind: the floated lines its `Say` calls asked for (a
+        // critter program emits them itself; an object program of a
+        // talking activator asks too), then the group appliers its
+        // statements asked for (`Enable`/`Disable` of a group parent calls
+        // `grp_<n>`).
+        self.float_procs();
         self.pending_group_procs();
     }
 }

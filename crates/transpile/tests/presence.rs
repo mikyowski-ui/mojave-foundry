@@ -140,6 +140,7 @@ fn travel(editor_id: &str, near: u32, hour: Option<i8>) -> SourcePackage {
         target: None,
         conditions: Vec::new(),
         events: Vec::new(),
+        topic: None,
     }
 }
 
@@ -344,7 +345,7 @@ fn town_source(copies: bool) -> (SimSource, SimSlice) {
         objects.push(copy(MAP_B, R_NOMAD, NOMAD, NOMAD_COPY_HEX, 2));
         objects.push(copy(MAP_C, R_FARMER, FARMER, FARMER_COPY_HEX, 1));
     }
-    let mut placement = Placement { objects };
+    let mut placement = Placement::new(objects);
     placement.sort();
     let exits = [
         (MAP_A.to_owned(), vec![door(MAP_A, 1, DOOR_AB, MAP_B)]),
@@ -585,6 +586,51 @@ fn every_program_passes_the_engines_loader_and_stack_model() {
 }
 
 #[test]
+fn a_dialogue_package_puts_the_actor_at_its_location_or_its_target() {
+    // The doctor's day package becomes a dialogue package aimed at the
+    // farmer. With its location (the lab, on B) she is on B while it runs,
+    // as for a travel; without one she is where the farmer stands (A, his
+    // home, and C, his copy), not at her own home only.
+    let build_with = |with_location: bool| {
+        let (mut source, slice) = town_source(true);
+        let lab = source
+            .packages
+            .get_mut(&key(P_LAB))
+            .expect("the lab package");
+        lab.package_type = 15;
+        lab.target = Some(transpile::source::SourceTarget {
+            target_type: 0,
+            form: Some(key(R_FARMER)),
+            value: 0,
+            count: 0,
+        });
+        if !with_location {
+            lab.location = None;
+        }
+        transpile::build_module(&source, &slice, &SimConfig::default()).expect("builds")
+    };
+    let m = build_with(true);
+    let doc = &m.runs[&key(DOC)];
+    let [a, b] = doc.slots[0].presence.as_slice() else {
+        panic!("{:?}", doc.slots[0].presence)
+    };
+    assert!(
+        !a.here,
+        "not at home while the conversation's place is on B"
+    );
+    assert!(b.here, "on B, the dialogue package's location");
+    let m = build_with(false);
+    let doc = &m.runs[&key(DOC)];
+    let here: Vec<&str> = doc.slots[0]
+        .presence
+        .iter()
+        .filter(|r| r.here)
+        .map(|r| r.map.as_str())
+        .collect();
+    assert_eq!(here, vec![MAP_A], "where the farmer stands among her maps");
+}
+
+#[test]
 fn the_rows_follow_the_door_paths() {
     let m = &town().module;
     let hex = |h: u32| {
@@ -640,6 +686,14 @@ fn by_day_the_copy_shows_at_map_entry_and_the_original_hides() {
     run.enter(MAP_B);
     assert!(!run.hidden(MAP_B, 1), "the copy shows at map entry");
     assert_eq!(run.obj(MAP_B, 1).hex, LAB_HEX as i32, "on its place");
+    // The copy stores its object in the actor's slot, so that other
+    // programs on this map reach the actor (its reference) there.
+    let copy = object(MAP_B, 1) as i32;
+    assert!(
+        run.world.exports.values().any(|v| *v == copy),
+        "{:?}",
+        run.world.exports
+    );
     // Its ticks keep it there.
     run.tick(DOC, MAP_B);
     run.tick(DOC, MAP_B);

@@ -22,6 +22,7 @@ pub mod audit;
 pub mod build;
 pub mod codegen;
 pub mod cond;
+pub mod conversation;
 pub mod diag;
 pub mod dialogue;
 mod error;

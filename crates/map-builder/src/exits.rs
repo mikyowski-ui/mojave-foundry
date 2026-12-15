@@ -72,6 +72,24 @@ pub struct DoorExit {
 /// measured on the dense maps lay 2 to 7 steps from their doors.
 pub const DOOR_REACH: i32 = 8;
 
+/// The fewest hexes of walkable ground a doorstep found beyond the door's
+/// reach must belong to (one component): room for its grid and a hex to
+/// stand on beside it.
+pub const FAR_DOORSTEP_GROUND: usize = 8;
+
+/// The walkable hexes of components of at least [`FAR_DOORSTEP_GROUND`]
+/// hexes: where a doorstep beyond the door's reach may stand.
+pub(crate) fn doorstep_ground(walkable: &[bool]) -> Vec<bool> {
+    let comps = crate::islands::components(|h| walkable.get(h as usize).copied().unwrap_or(false));
+    (0..walkable.len() as i32)
+        .map(|h| {
+            comps
+                .of(h)
+                .is_some_and(|c| comps.sizes()[c] >= FAR_DOORSTEP_GROUND)
+        })
+        .collect()
+}
+
 /// The doorstep of a door on `door_hex` with no walkable neighbour (module
 /// notes): its hexes, sorted, and their distance from the door.
 fn far_doorstep(
@@ -464,9 +482,15 @@ pub(crate) fn door_grids(
             // side takes the nearest walkable ground on any side, up to
             // four times the reach (its link would else be lost, and its
             // partner's left one way).
+            // That far out, only ground a walker can stand on beside the
+            // grid counts: a component of at least `FAR_DOORSTEP_GROUND`
+            // hexes (a one-hex island took the Lucky 38's front door).
             let found = far_doorstep(frame, placement.hex, outward, &free, reach).or_else(|| {
                 exclusive
-                    .then(|| far_doorstep(frame, placement.hex, None, &free, reach.max(4) * 4))
+                    .then(|| {
+                        let ground = doorstep_ground(&free);
+                        far_doorstep(frame, placement.hex, None, &ground, reach.max(4) * 4)
+                    })
                     .flatten()
             });
             match found {
@@ -1019,6 +1043,19 @@ pub(crate) fn door_passages(plan: &mut crate::plan::MapPlan) -> Vec<DoorAudit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_far_doorstep_never_stands_on_an_island_too_small_to_stand_beside_its_grid() {
+        let mut walkable = vec![false; crate::walk::HEXES];
+        // A one-hex island and a row of ten hexes.
+        walkable[100 * 200 + 50] = true;
+        for c in 60..70 {
+            walkable[100 * 200 + c] = true;
+        }
+        let ground = doorstep_ground(&walkable);
+        assert!(!ground[100 * 200 + 50]);
+        assert!((60..70).all(|c| ground[100 * 200 + c]));
+    }
 
     #[test]
     fn rings_and_discs() {

@@ -1,83 +1,462 @@
 {
-  "name": "fo3_act2_rivet_to_purity_2_mq04",
-  "description": "Act 2, part 2 of 3 (whole-world Fallout 3 layer, logic-only): MQ04, from the pod in Vault 112 to Dad freed. ACT-BOUNDARY STATE: CG03 at 100, CG04 at 200 (completed), MQ01 at 200 (stopped), MQ02 at 200 (completed). PART-BOUNDARY STATE (what part 1 ends with): MQ03 at stage 70 and running, MQ03.SuitOn 1, MQ03.HoloRead 1, Rivet City, the Jefferson Memorial and Smith Casey's Garage known, the Vault 112 suit carried and worn; a new game started in Vault 112 (start_map vault112, its entrance storey). Player actions: the player's pod used (MQ04PlayerPodScript: Activate, the furniture's default action: the player sits); the pod's GameMode sees the player seated (GetSitting 3) and closes over 14 seconds; MQ04's quest script then moves the player into Tranquility Lane (cross-map MoveTo MQ04StartBench) and, three seconds later, sets MQ03 200 and MQ04 5; into the abandoned house; the failsafe terminal used: its invasion sub-menu, the program documentation (ProgramInfo 1), then the failsafe itself (MQ04.Invasion 1); MQ04's quest script runs the invasion (stage 70, MQ05 1); out to the lane and the exit door used (TLExitDoorScript: cross-map MoveTo MQ04PlayerPod back into Vault 112); MQ04's quest script sets stage 75 and MQ04PlayerContainerScript gives the gear back; Dad's MQ04 greeting and topics to MQ04DadLetsGo (MQ04 200, MQ05 10, MQ05.DadEscort 1). PRECONDITIONS: none. TEMPORARY STEPS (map-stage faults, reported): vault112's entrance storey (elevation 2) has no stair to the pods' floor (elevation 0): a teleport beside the pod; the five failsafe activators (MQ04FailsafeObject1 to 5), whose sequence 5-3-4-3-2-4-1 enables the terminal in MQ04FailsafeObject1Script, are extracted but not placed on tlabando: the terminal's enable group set on before entering the house; the exit's activator MQ04ExitDoorActRef (enabled by MQ04 stage 70) is skipped by the slicer as initially disabled: its hidden twin door MQ04ExitDoorRef, which carries the same OnActivate (TLExitDoorScript: Player.MoveTo MQ04PlayerPod), is used instead. Dialogue options are chosen by number in the order the build lists an INFO's choices.",
-  "game": "fo3",
-  "start_map": "vault112",
-  "premade": 1,
-  "steps": [
-    {"do": "assert_map", "name": "the new game starts in Vault 112 (where part 1 ends)", "map": "vault112"},
-    {"do": "set_quest_stage", "name": "ACT BOUNDARY: CG03 at stage 100", "quest": "CG03", "stage": 100},
-    {"do": "set_quest_stage", "name": "ACT BOUNDARY: CG04 at stage 200", "quest": "CG04", "stage": 200},
-    {"do": "set_global", "name": "ACT BOUNDARY: CG04 completed, not running", "global": "MF_QUEST_CG04_FLAGS", "value": 2},
-    {"do": "set_quest_stage", "name": "ACT BOUNDARY: MQ01 at stage 200", "quest": "MQ01", "stage": 200},
-    {"do": "set_global", "name": "ACT BOUNDARY: MQ01 stopped", "global": "MF_QUEST_MQ01_FLAGS", "value": 0},
-    {"do": "set_quest_stage", "name": "ACT BOUNDARY: MQ02 at stage 200", "quest": "MQ02", "stage": 200},
-    {"do": "set_global", "name": "ACT BOUNDARY: MQ02 completed, not running", "global": "MF_QUEST_MQ02_FLAGS", "value": 2},
-    {"do": "set_quest_stage", "name": "PART BOUNDARY (part 1's end): MQ03 at stage 70", "quest": "MQ03", "stage": 70},
-    {"do": "set_global", "name": "PART BOUNDARY: MQ03 running", "global": "MF_QUEST_MQ03_FLAGS", "value": 1},
-    {"do": "set_global", "name": "PART BOUNDARY: MQ03.SuitOn 1", "global": "MF_QVAR_MQ03_SUITON", "value": 1},
-    {"do": "set_global", "name": "PART BOUNDARY: MQ03.HoloRead 1", "global": "MF_QVAR_MQ03_HOLOREAD", "value": 1},
-    {"do": "set_area_known", "name": "PART BOUNDARY: Rivet City known", "area": "RivetCityMapMarker"},
-    {"do": "set_area_known", "name": "PART BOUNDARY: the Jefferson Memorial known", "area": "PPMapMarker"},
-    {"do": "set_area_known", "name": "PART BOUNDARY: Smith Casey's Garage known", "area": "Smith Casey's Garage"},
-    {"do": "give_item", "name": "PART BOUNDARY: the Vault 112 suit (the robobrain's)", "item": "fallout3.esm:0340ef"},
-    {"do": "equip_item", "name": "PART BOUNDARY: the suit worn", "item": "fallout3.esm:0340ef", "wait": 300},
-    {"do": "assert_equipped", "name": "the suit is worn", "item": "fallout3.esm:0340ef"},
-    {"do": "assert_quest_stage", "name": "MQ03 reads stage 70", "quest": "MQ03", "stage": 70},
-    {"do": "assert_quest_stage", "name": "MQ04 at stage 0 (a quest running from the start)", "quest": "MQ04", "stage": 0},
-    {"do": "assert_zero_refusals", "name": "no refusal at the start"},
-    {"do": "teleport", "name": "TEMPORARY (map-stage fault: vault112's entrance storey, elevation 2, has no stair to the pods' floor, elevation 0): beside the player's pod", "near": "fallout3.esm:0b3636"},
-    {"do": "assert_visible", "name": "the player's pod is shown", "target": "fallout3.esm:0b3636"},
-    {"do": "use", "name": "sit in the player's pod (MQ04PlayerPodScript: Activate, the default action)", "target": "fallout3.esm:0b3636", "wait": 240},
-    {"do": "assert_gvar", "name": "the player is seated (the seat global holds the pod's place)", "global": "MF_RT_PLAYER_SITTING", "value": 0, "compare": "ge"},
-    {"do": "wait", "name": "the pod closes (the pod's GameMode: 14 seconds), then MQ04's quest script moves the player into Tranquility Lane", "wait": 1500},
-    {"do": "assert_map", "name": "in Tranquility Lane (MQ04Script: Player.MoveTo MQ04StartBench)", "map": "tranquil"},
-    {"do": "assert_gvar", "name": "the arrival is spent", "global": "MF_ACTOR_ARRIVAL", "value": -1},
-    {"do": "wait", "name": "MQ04's arrival timer (3 seconds)", "wait": 400},
-    {"do": "assert_quest_stage", "name": "MQ04 at stage 5", "quest": "MQ04", "stage": 5, "done": true},
-    {"do": "assert_quest_stage", "name": "MQ03 at stage 200 (MQ04Script: SetStage MQ03 200)", "quest": "MQ03", "stage": 200, "done": true},
-    {"do": "assert_gvar", "name": "MQ03 completed and stopped", "global": "MF_QUEST_MQ03_FLAGS", "value": 2, "mask": 3},
-    {"do": "assert_gvar", "name": "MQ04.PlayerInTL is 1", "global": "MF_QVAR_MQ04_PLAYERINTL", "value": 1},
-    {"do": "assert_zero_refusals", "name": "no refusal into Tranquility Lane"},
-    {"do": "set_global", "name": "TEMPORARY (map-stage fault: the five failsafe activators MQ04FailsafeObject1 to 5, whose sequence 5-3-4-3-2-4-1 enables the failsafe terminal in MQ04FailsafeObject1Script, are extracted but not placed on tlabando): the terminal's enable group on", "global": "MF_GRP_MQ04FAILSAFETERMINALREF", "value": 1, "wait": 60},
-    {"do": "exit", "name": "into the abandoned house", "to": "tlabando", "wait": 300},
-    {"do": "assert_map", "name": "in the abandoned house (TLAbandonedHouse)", "map": "tlabando"},
-    {"do": "teleport", "name": "beside the failsafe terminal (setup)", "near": "fallout3.esm:02b80c"},
-    {"do": "assert_visible", "name": "the failsafe terminal is shown", "target": "fallout3.esm:02b80c"},
-    {"do": "use", "name": "use the failsafe terminal", "target": "fallout3.esm:02b80c", "wait": 150},
-    {"do": "reader", "name": "entry 1: the Chinese invasion sub-menu", "entry": 1, "wait": 90},
-    {"do": "reader", "name": "entry 2 (of those shown): the program documentation (ProgramInfo 1, its note)", "entry": 2, "wait": 120},
-    {"do": "close", "name": "close the documentation (the sub-menu opens again)", "wait": 90},
-    {"do": "reader", "name": "entry 1 (now shown): initiate the failsafe (MQ04.Invasion 1)", "entry": 1, "wait": 120},
-    {"do": "close", "name": "close the result, the sub-menu and the terminal", "times": 3, "wait": 120},
-    {"do": "assert_gvar", "name": "MQ04.Invasion is 1", "global": "MF_QVAR_MQ04_INVASION", "value": 1},
-    {"do": "wait", "name": "MQ04's quest script runs the invasion", "wait": 300},
-    {"do": "assert_quest_stage", "name": "MQ04 at stage 70 (MQ04Script: the invasion)", "quest": "MQ04", "stage": 70, "done": true},
-    {"do": "assert_quest_stage", "name": "MQ05 at stage 1 (MQ04 stage 70: SetStage MQ05 1)", "quest": "MQ05", "stage": 1},
-    {"do": "assert_zero_refusals", "name": "no refusal through the failsafe"},
-    {"do": "exit", "name": "out of the abandoned house", "to": "tranquil", "wait": 300},
-    {"do": "assert_map", "name": "on Tranquility Lane", "map": "tranquil"},
-    {"do": "teleport", "name": "beside the exit door (setup)", "near": "fallout3.esm:0252d8"},
-    {"do": "use", "name": "TEMPORARY (map-stage fault: the exit's activator MQ04ExitDoorActRef, which MQ04 stage 70 enables, is skipped as initially disabled; its hidden twin door MQ04ExitDoorRef carries the same OnActivate, TLExitDoorScript: Player.MoveTo MQ04PlayerPod): use the hidden exit door", "target": "fallout3.esm:0252d8", "wait": 600},
-    {"do": "assert_map", "name": "back in Vault 112 (cross-map MoveTo onto the pod)", "map": "vault112"},
-    {"do": "wait", "name": "MQ04's quest script and the player container's script poll", "wait": 300},
-    {"do": "assert_quest_stage", "name": "MQ04 at stage 75 (MQ04Script: stage 70 and the player in Vault112a)", "quest": "MQ04", "stage": 75, "done": true},
-    {"do": "assert_gvar", "name": "MQ04.PlayerInTL is 0 (MQ04PlayerContainerScript)", "global": "MF_QVAR_MQ04_PLAYERINTL", "value": 0},
-    {"do": "assert_gvar", "name": "MQ04.DadGreet is 1", "global": "MF_QVAR_MQ04_DADGREET", "value": 1},
-    {"do": "teleport", "name": "beside Dad (setup)", "near": "fallout3.esm:019d09"},
-    {"do": "assert_visible", "name": "Dad is shown in Vault 112", "target": "fallout3.esm:019d09"},
-    {"do": "talk", "name": "talk to Dad (his MQ04 greeting)", "target": "fallout3.esm:019d09", "wait": 600},
-    {"do": "dialogue", "name": "option 2 (MQ04DadChoice2)", "choice": 2, "wait": 150},
-    {"do": "dialogue", "name": "option 2 (MQ04DadCanWeGo)", "choice": 2, "wait": 150},
-    {"do": "dialogue", "name": "option 1 (MQ04DadRivetCity)", "choice": 1, "wait": 150},
-    {"do": "dialogue", "name": "option 1 (MQ04DadWhatAboutMe)", "choice": 1, "wait": 150},
-    {"do": "dialogue", "name": "option 1 (MQ04DadYouLeftMe)", "choice": 1, "wait": 150},
-    {"do": "dialogue", "name": "option 1 (MQ04DadLetsGo: SetStage MQ04 200, MQ05.DadEscort 1)", "choice": 1, "wait": 180},
-    {"do": "dialogue", "name": "leave the dialogue", "end": true, "wait": 120},
-    {"do": "assert_quest_stage", "name": "MQ04 at stage 200", "quest": "MQ04", "stage": 200, "done": true},
-    {"do": "assert_gvar", "name": "MQ04 completed and stopped", "global": "MF_QUEST_MQ04_FLAGS", "value": 2, "mask": 3},
-    {"do": "assert_quest_stage", "name": "MQ05 at stage 10 (MQ04 stage 200: SetStage MQ05 10)", "quest": "MQ05", "stage": 10, "done": true},
-    {"do": "assert_gvar", "name": "MQ05.DadEscort is 1", "global": "MF_QVAR_MQ05_DADESCORT", "value": 1},
-    {"do": "assert_zero_refusals", "name": "no refusal through MQ04"}
-  ]
+ "name": "fo3_act2_rivet_to_purity_2_mq04",
+ "description": "Act 2, part 2 of 3 (whole-world Fallout 3 layer, logic-only): MQ04, from the pod in Vault 112 to Dad freed. ACT-BOUNDARY STATE: CG03 at 100, CG04 at 200 (completed), MQ01 at 200 (stopped), MQ02 at 200 (completed). PART-BOUNDARY STATE (what part 1 ends with): MQ03 at stage 70 and running, MQ03.SuitOn 1, MQ03.HoloRead 1, Rivet City, the Jefferson Memorial and Smith Casey's Garage known, the Vault 112 suit carried and worn; a new game started in Vault 112 (start_map vault112, its entrance storey). Player actions: the player's pod used (MQ04PlayerPodScript: Activate, the furniture's default action: the player sits); the pod's GameMode sees the player seated (GetSitting 3) and closes over 14 seconds; MQ04's quest script then moves the player into Tranquility Lane (cross-map MoveTo MQ04StartBench) and, three seconds later, sets MQ03 200 and MQ04 5; into the abandoned house; the failsafe terminal used: its invasion sub-menu, the program documentation (ProgramInfo 1), then the failsafe itself (MQ04.Invasion 1); MQ04's quest script runs the invasion (stage 70, MQ05 1); out to the lane and the exit door used (TLExitDoorScript: cross-map MoveTo MQ04PlayerPod back into Vault 112); MQ04's quest script sets stage 75 and MQ04PlayerContainerScript gives the gear back; Dad's MQ04 greeting and topics to MQ04DadLetsGo (MQ04 200, MQ05 10, MQ05.DadEscort 1). PRECONDITIONS: none. TEMPORARY STEPS (map-stage faults, reported): vault112's entrance storey (elevation 2) has no stair to the pods' floor (elevation 0): a teleport beside the pod; the five failsafe activators (MQ04FailsafeObject1 to 5), whose sequence 5-3-4-3-2-4-1 enables the terminal in MQ04FailsafeObject1Script, are extracted but not placed on tlabando: the terminal's enable group set on before entering the house; the exit's activator MQ04ExitDoorActRef (enabled by MQ04 stage 70) is skipped by the slicer as initially disabled: its hidden twin door MQ04ExitDoorRef, which carries the same OnActivate (TLExitDoorScript: Player.MoveTo MQ04PlayerPod), is used instead. Dialogue options are chosen by number in the order the build lists an INFO's choices.",
+ "game": "fo3",
+ "start_map": "vault105",
+ "premade": 1,
+ "steps": [
+  {
+   "do": "assert_map",
+   "name": "the new game starts in the garage beside Vault 112 (part 1 ends inside; a new game started inside meets the robobrain's arrival greeting again)",
+   "map": "vault105"
+  },
+  {
+   "do": "set_global",
+   "name": "PART BOUNDARY: MQ03Robobrain01.GreetOnce 1 (its greeting in part 1)",
+   "global": "MF_ACTOR_MQ03ROBOBRAIN01_GREETONCE",
+   "value": 1
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "ACT BOUNDARY: CG03 at stage 100",
+   "quest": "CG03",
+   "stage": 100
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "ACT BOUNDARY: CG04 at stage 200",
+   "quest": "CG04",
+   "stage": 200
+  },
+  {
+   "do": "set_global",
+   "name": "ACT BOUNDARY: CG04 completed, not running",
+   "global": "MF_QUEST_CG04_FLAGS",
+   "value": 2
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "ACT BOUNDARY: MQ01 at stage 200",
+   "quest": "MQ01",
+   "stage": 200
+  },
+  {
+   "do": "set_global",
+   "name": "ACT BOUNDARY: MQ01 stopped",
+   "global": "MF_QUEST_MQ01_FLAGS",
+   "value": 0
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "ACT BOUNDARY: MQ02 at stage 200",
+   "quest": "MQ02",
+   "stage": 200
+  },
+  {
+   "do": "set_global",
+   "name": "ACT BOUNDARY: MQ02 completed, not running",
+   "global": "MF_QUEST_MQ02_FLAGS",
+   "value": 2
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "PART BOUNDARY (part 1's end): MQ03 at stage 70",
+   "quest": "MQ03",
+   "stage": 70
+  },
+  {
+   "do": "set_global",
+   "name": "PART BOUNDARY: MQ03 running",
+   "global": "MF_QUEST_MQ03_FLAGS",
+   "value": 1
+  },
+  {
+   "do": "set_global",
+   "name": "PART BOUNDARY: MQ03.SuitOn 1",
+   "global": "MF_QVAR_MQ03_SUITON",
+   "value": 1
+  },
+  {
+   "do": "set_global",
+   "name": "PART BOUNDARY: MQ03.HoloRead 1",
+   "global": "MF_QVAR_MQ03_HOLOREAD",
+   "value": 1
+  },
+  {
+   "do": "set_area_known",
+   "name": "PART BOUNDARY: Rivet City known",
+   "area": "RivetCityMapMarker"
+  },
+  {
+   "do": "set_area_known",
+   "name": "PART BOUNDARY: the Jefferson Memorial known",
+   "area": "PPMapMarker"
+  },
+  {
+   "do": "set_area_known",
+   "name": "PART BOUNDARY: Smith Casey's Garage known",
+   "area": "Smith Casey's Garage"
+  },
+  {
+   "do": "give_item",
+   "name": "PART BOUNDARY: the Vault 112 suit (the robobrain's)",
+   "item": "fallout3.esm:0340ef"
+  },
+  {
+   "do": "equip_item",
+   "name": "PART BOUNDARY: the suit worn",
+   "item": "fallout3.esm:0340ef",
+   "wait": 300
+  },
+  {
+   "do": "assert_equipped",
+   "name": "the suit is worn",
+   "item": "fallout3.esm:0340ef"
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ03 reads stage 70",
+   "quest": "MQ03",
+   "stage": 70
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ04 at stage 0 (a quest running from the start)",
+   "quest": "MQ04",
+   "stage": 0
+  },
+  {
+   "do": "assert_zero_refusals",
+   "name": "no refusal at the start"
+  },
+  {
+   "do": "exit",
+   "name": "down the garage's stairs",
+   "to": "vault105",
+   "wait": 300
+  },
+  {
+   "do": "exit",
+   "name": "down to the vault door",
+   "to": "vault105",
+   "wait": 300
+  },
+  {
+   "do": "exit",
+   "name": "through the vault door into Vault 112",
+   "to": "vault112",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "in Vault 112",
+   "map": "vault112"
+  },
+  {
+   "do": "teleport",
+   "name": "TEMPORARY (map-stage fault: vault112's entrance storey, elevation 2, has no stair to the pods' floor, elevation 0): beside the player's pod",
+   "near": "fallout3.esm:0b3636"
+  },
+  {
+   "do": "assert_visible",
+   "name": "the player's pod is shown",
+   "target": "fallout3.esm:0b3636"
+  },
+  {
+   "do": "use",
+   "name": "sit in the player's pod (MQ04PlayerPodScript: Activate, the default action)",
+   "target": "fallout3.esm:0b3636",
+   "wait": 240
+  },
+  {
+   "do": "assert_gvar",
+   "name": "the player is seated (the seat global holds the pod's place)",
+   "global": "MF_RT_PLAYER_SITTING",
+   "value": 0,
+   "compare": "ge"
+  },
+  {
+   "do": "wait",
+   "name": "the pod closes (the pod's GameMode: 14 seconds), then MQ04's quest script moves the player into Tranquility Lane",
+   "wait": 1500
+  },
+  {
+   "do": "assert_map",
+   "name": "in Tranquility Lane (MQ04Script: Player.MoveTo MQ04StartBench)",
+   "map": "tranquil"
+  },
+  {
+   "do": "assert_gvar",
+   "name": "the arrival is spent",
+   "global": "MF_ACTOR_ARRIVAL",
+   "value": -1
+  },
+  {
+   "do": "wait",
+   "name": "MQ04's arrival timer (3 seconds)",
+   "wait": 400
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ04 at stage 5",
+   "quest": "MQ04",
+   "stage": 5,
+   "done": true
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ03 at stage 200 (MQ04Script: SetStage MQ03 200)",
+   "quest": "MQ03",
+   "stage": 200,
+   "done": true
+  },
+  {
+   "do": "assert_gvar",
+   "name": "MQ03 completed and stopped",
+   "global": "MF_QUEST_MQ03_FLAGS",
+   "value": 2,
+   "mask": 3
+  },
+  {
+   "do": "assert_gvar",
+   "name": "MQ04.PlayerInTL is 1",
+   "global": "MF_QVAR_MQ04_PLAYERINTL",
+   "value": 1
+  },
+  {
+   "do": "assert_zero_refusals",
+   "name": "no refusal into Tranquility Lane"
+  },
+  {
+   "do": "set_global",
+   "name": "TEMPORARY (map-stage fault: the five failsafe activators MQ04FailsafeObject1 to 5, whose sequence 5-3-4-3-2-4-1 enables the failsafe terminal in MQ04FailsafeObject1Script, are extracted but not placed on tlabando): the terminal's enable group on",
+   "global": "MF_GRP_MQ04FAILSAFETERMINALREF",
+   "value": 1,
+   "wait": 60
+  },
+  {
+   "do": "exit",
+   "name": "into the abandoned house",
+   "to": "tlabando",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "in the abandoned house (TLAbandonedHouse)",
+   "map": "tlabando"
+  },
+  {
+   "do": "teleport",
+   "name": "beside the failsafe terminal (setup)",
+   "near": "fallout3.esm:02b80c"
+  },
+  {
+   "do": "assert_visible",
+   "name": "the failsafe terminal is shown",
+   "target": "fallout3.esm:02b80c"
+  },
+  {
+   "do": "use",
+   "name": "use the failsafe terminal",
+   "target": "fallout3.esm:02b80c",
+   "wait": 150
+  },
+  {
+   "do": "reader",
+   "name": "entry 1: the Chinese invasion sub-menu",
+   "entry": 1,
+   "wait": 90
+  },
+  {
+   "do": "reader",
+   "name": "entry 2 (of those shown): the program documentation (ProgramInfo 1, its note)",
+   "entry": 2,
+   "wait": 120
+  },
+  {
+   "do": "close",
+   "name": "close the documentation (the sub-menu opens again)",
+   "wait": 90
+  },
+  {
+   "do": "reader",
+   "name": "entry 1 (now shown): initiate the failsafe (MQ04.Invasion 1)",
+   "entry": 1,
+   "wait": 120
+  },
+  {
+   "do": "close",
+   "name": "close the result, the sub-menu and the terminal",
+   "times": 3,
+   "wait": 120
+  },
+  {
+   "do": "assert_gvar",
+   "name": "MQ04.Invasion is 1",
+   "global": "MF_QVAR_MQ04_INVASION",
+   "value": 1
+  },
+  {
+   "do": "wait",
+   "name": "MQ04's quest script runs the invasion",
+   "wait": 300
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ04 at stage 70 (MQ04Script: the invasion)",
+   "quest": "MQ04",
+   "stage": 70,
+   "done": true
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ05 at stage 1 (MQ04 stage 70: SetStage MQ05 1)",
+   "quest": "MQ05",
+   "stage": 1
+  },
+  {
+   "do": "assert_zero_refusals",
+   "name": "no refusal through the failsafe"
+  },
+  {
+   "do": "exit",
+   "name": "out of the abandoned house",
+   "to": "tranquil",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "on Tranquility Lane",
+   "map": "tranquil"
+  },
+  {
+   "do": "teleport",
+   "name": "beside the exit door (setup)",
+   "near": "fallout3.esm:0252d8"
+  },
+  {
+   "do": "use",
+   "name": "TEMPORARY (map-stage fault: the exit's activator MQ04ExitDoorActRef, which MQ04 stage 70 enables, is skipped as initially disabled; its hidden twin door MQ04ExitDoorRef carries the same OnActivate, TLExitDoorScript: Player.MoveTo MQ04PlayerPod): use the hidden exit door",
+   "target": "fallout3.esm:0252d8",
+   "wait": 600
+  },
+  {
+   "do": "assert_map",
+   "name": "back in Vault 112 (cross-map MoveTo onto the pod)",
+   "map": "vault112"
+  },
+  {
+   "do": "wait",
+   "name": "MQ04's quest script and the player container's script poll",
+   "wait": 300
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ04 at stage 75 (MQ04Script: stage 70 and the player in Vault112a)",
+   "quest": "MQ04",
+   "stage": 75,
+   "done": true
+  },
+  {
+   "do": "assert_gvar",
+   "name": "MQ04.PlayerInTL is 0 (MQ04PlayerContainerScript)",
+   "global": "MF_QVAR_MQ04_PLAYERINTL",
+   "value": 0
+  },
+  {
+   "do": "assert_gvar",
+   "name": "MQ04.DadGreet is 1",
+   "global": "MF_QVAR_MQ04_DADGREET",
+   "value": 1
+  },
+  {
+   "do": "teleport",
+   "name": "beside Dad (setup)",
+   "near": "fallout3.esm:019d09"
+  },
+  {
+   "do": "assert_visible",
+   "name": "Dad is shown in Vault 112",
+   "target": "fallout3.esm:019d09"
+  },
+  {
+   "do": "talk",
+   "name": "talk to Dad (his MQ04 greeting)",
+   "target": "fallout3.esm:019d09",
+   "wait": 600
+  },
+  {
+   "do": "dialogue",
+   "name": "option 2 (MQ04DadChoice2)",
+   "choice": 2,
+   "wait": 150
+  },
+  {
+   "do": "dialogue",
+   "name": "option 2 (MQ04DadCanWeGo)",
+   "choice": 2,
+   "wait": 150
+  },
+  {
+   "do": "dialogue",
+   "name": "option 1 (MQ04DadRivetCity)",
+   "choice": 1,
+   "wait": 150
+  },
+  {
+   "do": "dialogue",
+   "name": "option 1 (MQ04DadWhatAboutMe)",
+   "choice": 1,
+   "wait": 150
+  },
+  {
+   "do": "dialogue",
+   "name": "option 1 (MQ04DadYouLeftMe)",
+   "choice": 1,
+   "wait": 150
+  },
+  {
+   "do": "dialogue",
+   "name": "option 1 (MQ04DadLetsGo: SetStage MQ04 200, MQ05.DadEscort 1)",
+   "choice": 1,
+   "wait": 180
+  },
+  {
+   "do": "dialogue",
+   "name": "leave the dialogue",
+   "end": true,
+   "wait": 120
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ04 at stage 200",
+   "quest": "MQ04",
+   "stage": 200,
+   "done": true
+  },
+  {
+   "do": "assert_gvar",
+   "name": "MQ04 completed and stopped",
+   "global": "MF_QUEST_MQ04_FLAGS",
+   "value": 2,
+   "mask": 3
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ05 at stage 10 (MQ04 stage 200: SetStage MQ05 10)",
+   "quest": "MQ05",
+   "stage": 10,
+   "done": true
+  },
+  {
+   "do": "assert_gvar",
+   "name": "MQ05.DadEscort is 1",
+   "global": "MF_QVAR_MQ05_DADESCORT",
+   "value": 1
+  },
+  {
+   "do": "assert_zero_refusals",
+   "name": "no refusal through MQ04"
+  }
+ ]
 }

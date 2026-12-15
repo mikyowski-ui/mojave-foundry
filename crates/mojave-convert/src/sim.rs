@@ -72,7 +72,7 @@ pub const SIM_VERSION: &str = "sim-1";
 
 /// The transpiler revision the key names. `transpile` exposes no version
 /// of its own; this constant moves with every change of its output.
-pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix12 (2026-12-05): no word of the sfall overlap (RemoveAllTypedItems dropped); package bus, cross-map MoveTo, groups of one, presence rows across doors, sandbox holds near the player; runtime state (reputations, factions, perks, markers, spawns, actor values); item events (OnEquip, OnUnequip, OnAdd watcher); the value stack bound (compact code, programs falling back alone)";
+pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix13 (2026-12-15): dialogue packages and StartConversation, dialogue packages completing (force-greets also when the player talks first, on the package topic; conversations with another actor at their last line, kept to it across a change of package), dialogue packages keeping their actor present, karma in its shadow global, RemoveAllTypedItems by item prototype, floated lines in every program kind, Fallout 3 act 3 and New Vegas NCR and Legion fixes, door grids, cells per hex; no word of the sfall overlap; package bus, cross-map MoveTo, groups of one, presence rows across doors, sandbox holds near the player; runtime state (reputations, factions, perks, markers, spawns, actor values); item events (OnEquip, OnUnequip, OnAdd watcher); the value stack bound (compact code, programs falling back alone); objective targets mark only areas with a source map marker; force-greets go to their package's location first; trigger volumes test the mover's elevation and time their GameMode by game time";
 
 /// The report's name, beside `map-report.md`.
 pub const REPORT_FILE: &str = "sim-report.md";
@@ -377,7 +377,10 @@ pub struct SimInputs {
 /// The area owning each map of a built whole-world layer's
 /// `world-areas.json` in `out`: the lowest area number naming the map
 /// among its maps (a satellite area shares its primary's map, which the
-/// primary owns, contracts 14.4). Empty without the file.
+/// primary owns, contracts 14.4). Only areas with a source map marker
+/// count: an area built for a child worldspace with none is reached
+/// through a door, never found on the world map, so a displayed
+/// objective's target there marks nothing known. Empty without the file.
 pub fn world_map_areas(out: &Path) -> BTreeMap<String, u32> {
     let Ok(text) = std::fs::read_to_string(out.join("world-areas.json")) else {
         return BTreeMap::new();
@@ -386,7 +389,7 @@ pub fn world_map_areas(out: &Path) -> BTreeMap<String, u32> {
         return BTreeMap::new();
     };
     let mut out: BTreeMap<String, u32> = BTreeMap::new();
-    for area in &file.areas {
+    for area in file.areas.iter().filter(|a| !a.markers.is_empty()) {
         for map in &area.maps {
             out.entry(map.clone())
                 .and_modify(|a| *a = (*a).min(area.area))
@@ -485,10 +488,11 @@ pub fn sim_slice(index: &PlacementIndex, facts: Option<&StageFacts>) -> Result<S
             ..PlacedObject::default()
         });
     }
-    let mut placement = Placement { objects };
+    let mut placement = Placement::new(objects);
     placement.sort();
     let mut walkable: BTreeMap<String, Vec<WalkMask>> = BTreeMap::new();
     let mut exits: BTreeMap<String, Vec<(IrKey, HexAt, String)>> = BTreeMap::new();
+    let mut door_grids: BTreeMap<String, Vec<(IrKey, HexAt)>> = BTreeMap::new();
     for map in facts.map(|f| f.maps.as_slice()).unwrap_or_default() {
         let mut masks = Vec::new();
         for runs in &map.walkable {
@@ -515,12 +519,31 @@ pub fn sim_slice(index: &PlacementIndex, facts: Option<&StageFacts>) -> Result<S
         if !list.is_empty() {
             exits.insert(map.stem.clone(), list);
         }
+        let grids: Vec<(IrKey, HexAt)> = map
+            .exits
+            .iter()
+            .flat_map(|e| {
+                e.grids.iter().map(|hex| {
+                    (
+                        IrKey(e.door.clone()),
+                        HexAt {
+                            elevation: e.elevation,
+                            hex: (*hex).max(0) as u32,
+                        },
+                    )
+                })
+            })
+            .collect();
+        if !grids.is_empty() {
+            door_grids.insert(map.stem.clone(), grids);
+        }
     }
     Ok(SimSlice {
         name: index.layer.clone(),
         placement,
         walkable,
         exits,
+        door_grids,
     })
 }
 
@@ -896,6 +919,24 @@ impl SimInputs {
                 .filter(|m| m.interior)
                 .map(|m| m.stem.clone())
                 .collect();
+            // A whole-world exterior's hexes by source cell: `GetInCell`
+            // on a map of several cells asks the subject's hex.
+            for m in stage.maps.iter().filter(|m| m.cells.len() > 1) {
+                let cells = m
+                    .cells
+                    .iter()
+                    .map(|c| (IrKey(c.cell.clone()), placements::parse_runs(&c.runs)))
+                    .collect();
+                facts.cell_hexes.insert(m.stem.clone(), cells);
+                // Each cell's editor id (the prefix rule), when the cells
+                // the references stand in did not give it.
+                for c in &m.cells {
+                    let fact = facts.cells.entry(IrKey(c.cell.clone())).or_default();
+                    if fact.editor_id.is_none() {
+                        fact.editor_id = c.editor_id.clone();
+                    }
+                }
+            }
         }
         for entry in &self.index.placed {
             if let Some(lock) = &entry.lock
@@ -1261,6 +1302,8 @@ pub struct SimReport {
     pub reader_notes: Vec<String>,
     /// Engine gaps the build ran into: letter, count, an example.
     pub gaps: Vec<(char, usize, String)>,
+    /// The scripted conversations (`transpile::conversation::summary`).
+    pub conversations: Vec<String>,
     /// Inputs: placed entries, markers, triggers; maps with walk data.
     pub placed: usize,
     pub markers: usize,
@@ -1511,6 +1554,21 @@ impl SimReport {
                 })
                 .unwrap_or_default(),
             gaps: gaps_of(built.module.as_ref(), built.lowered.as_ref()),
+            conversations: built
+                .module
+                .as_ref()
+                .map(|m| {
+                    if m.packages
+                        .values()
+                        .any(|p| p.kind == transpile::ir::PackageKind::Dialogue)
+                        || !m.conversations.is_empty()
+                    {
+                        transpile::conversation::summary(m)
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .unwrap_or_default(),
             placed: inputs.index.placed.len(),
             markers: inputs.index.markers.len(),
             triggers: inputs.index.triggers.len(),
@@ -1789,6 +1847,17 @@ impl SimReport {
                  gives nothing):\n"
             );
             for line in &self.leveled {
+                let _ = writeln!(t, "- {line}");
+            }
+        }
+
+        if !self.conversations.is_empty() {
+            let _ = writeln!(
+                t,
+                "\n## Conversations\n\nDialogue packages and `StartConversation` \
+                 (`transpile::conversation`):\n"
+            );
+            for line in &self.conversations {
                 let _ = writeln!(t, "- {line}");
             }
         }

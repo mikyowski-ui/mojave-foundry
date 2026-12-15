@@ -285,5 +285,44 @@ impl Builder<'_> {
                 },
             );
         }
+        // Talking activators a dialogue line names as its speaker
+        // (`GetIsID`, condition function 72): speakers of their own, placed
+        // as objects (`ActorKind::Talking`).
+        let named: BTreeSet<FormKey> = source
+            .infos
+            .values()
+            .flat_map(|i| i.conditions.iter())
+            .filter(|c| c.function == 72)
+            .filter_map(|c| c.param1_form.clone())
+            .collect();
+        for (form, base) in &source.bases {
+            if base.sig != "TACT" || !named.contains(form) || self.module.actors.contains_key(form)
+            {
+                continue;
+            }
+            let mut placed = placements.remove(form).unwrap_or_default();
+            if placed.is_empty() {
+                continue;
+            }
+            placed.sort();
+            self.module.actors.insert(
+                form.clone(),
+                Actor {
+                    base: form.clone(),
+                    editor_id: base.editor_id.clone(),
+                    kind: ActorKind::Talking,
+                    script: None,
+                    packages: Vec::new(),
+                    factions: Vec::new(),
+                    voice: None,
+                    race: None,
+                    class: None,
+                    female: false,
+                    essential: false,
+                    ai: None,
+                    placements: placed,
+                },
+            );
+        }
     }
 }

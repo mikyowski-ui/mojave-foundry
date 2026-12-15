@@ -18,6 +18,7 @@
 //! o <n> <object id> <found: 0 or 1> <PID> <flags> <elevation> <hex>
 //! eq <n> <item PID> <on: 0 or 1> <slot before> <slot after>
 //! e <n> <item PID> <slot>
+//! k <n> <object id> <found: 0 or 1>
 //! probe <n> end
 //! ```
 //!
@@ -49,6 +50,13 @@
 //! stats repaired as `inven_unwield` does), so it needs the engine's sfall
 //! mode too. Both are what a script can do, and both run the engine's
 //! `HOOK_INVENWIELD` as a script's wield does.
+//!
+//! A press that **kills** looks each object id it is given up among the
+//! world's placed objects as a read does and has it die at once
+//! (`kill_critter(obj, 0)`, what a script's kill does), before it reads,
+//! then writes `k <n> <id> <found>`: a test's stand-in for a fight the
+//! converted layer cannot yet stage (creatures with no rigged art). It needs
+//! the engine's sfall mode, as every object lookup does.
 
 use std::fmt::Write as _;
 
@@ -137,6 +145,10 @@ pub struct ProbeSpec {
     /// on or takes off after its skills and areas and before it reads;
     /// presses past the list change nothing.
     pub equips: Vec<Vec<EquipSet>>,
+    /// Per press (the first press is index 0), the map object ids that
+    /// press kills after its items and before it reads (`k` lines);
+    /// presses past the list kill nothing.
+    pub kills: Vec<Vec<u32>>,
 }
 
 impl ProbeSpec {
@@ -145,6 +157,7 @@ impl ProbeSpec {
     /// mode.
     pub fn needs_sfall(&self) -> bool {
         self.objects.iter().any(|group| !group.is_empty())
+            || self.kills.iter().any(|group| !group.is_empty())
             || self.equips.iter().flatten().any(|e| !e.on)
     }
     /// Whether the program needs its two scratch variables (1 and 2).
@@ -165,7 +178,8 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
         + spec.objects.iter().map(Vec::len).sum::<usize>()
         + spec.marks.iter().map(Vec::len).sum::<usize>()
         + spec.equipped.len()
-        + spec.equips.iter().map(Vec::len).sum::<usize>();
+        + spec.equips.iter().map(Vec::len).sum::<usize>()
+        + spec.kills.iter().map(Vec::len).sum::<usize>();
     if values > MAX_VALUES {
         return Err(AsmError {
             line: 0,
@@ -224,6 +238,10 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
         let _ = writeln!(s, ".literal l_missing \" 0 0 0 -1 -1\"");
         let _ = writeln!(s, ".literal l_found \" 1\"");
         let _ = writeln!(s, ".literal l_data \"get_object_data\"");
+    }
+    if spec.kills.iter().any(|group| !group.is_empty()) {
+        let _ = writeln!(s, ".literal l_k \"k \"");
+        let _ = writeln!(s, ".literal l_k0 \" 0\"");
     }
     let _ = writeln!(s, ".entry init");
     let _ = writeln!(s, "init:");
@@ -342,6 +360,22 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
         let _ = writeln!(s, "    bz");
         for (j, e) in group.iter().enumerate() {
             equip(&mut s, &format!("{k}_{j}"), *e);
+        }
+        let _ = writeln!(s, "{skip}:");
+    }
+    // The objects this press kills.
+    for (k, group) in spec.kills.iter().enumerate() {
+        if group.is_empty() {
+            continue;
+        }
+        let skip = format!("skip_kill_{k}");
+        let _ = writeln!(s, "    push.a {skip}");
+        push_n(&mut s);
+        let _ = writeln!(s, "    push.i {}", k + 1);
+        let _ = writeln!(s, "    eq");
+        let _ = writeln!(s, "    bz");
+        for (j, id) in group.iter().enumerate() {
+            kill(&mut s, &format!("{k}_{j}"), *id);
         }
         let _ = writeln!(s, "{skip}:");
     }
@@ -583,6 +617,61 @@ fn object_lookup(s: &mut String, tag: &str, id: u32) {
     let _ = writeln!(s, "    op {LIST_END:#06x}");
 }
 
+/// One object killed: the world's placed objects scanned for map object
+/// id `id` as [`object_lookup`] does, `kill_critter(obj, 0)` on it, then
+/// `k <n> <id> 1`, or `k <n> <id> 0` when no placed object holds the id.
+fn kill(s: &mut String, tag: &str, id: u32) {
+    let scan = format!("kscan_{tag}");
+    let missing = format!("kmissing_{tag}");
+    let after = format!("kafter_{tag}");
+    let _ = writeln!(s, "    push.i {LIST_ALL}");
+    let _ = writeln!(s, "    op {LIST_BEGIN:#06x}");
+    let _ = writeln!(s, "    push.i 1");
+    let _ = writeln!(s, "    store_global");
+    let _ = writeln!(s, "{scan}:");
+    let _ = writeln!(s, "    push.i 1");
+    let _ = writeln!(s, "    fetch_global");
+    let _ = writeln!(s, "    op {LIST_NEXT:#06x}");
+    let _ = writeln!(s, "    push.i 2");
+    let _ = writeln!(s, "    store_global");
+    let _ = writeln!(s, "    push.a {missing}");
+    let _ = writeln!(s, "    push.i 2");
+    let _ = writeln!(s, "    fetch_global");
+    let _ = writeln!(s, "    push.i 0");
+    let _ = writeln!(s, "    ne");
+    let _ = writeln!(s, "    bz");
+    let _ = writeln!(s, "    push.a {scan}");
+    let _ = writeln!(s, "{}", object_data(DATA_ID));
+    let _ = writeln!(s, "    push.i {id}");
+    let _ = writeln!(s, "    eq");
+    let _ = writeln!(s, "    bz");
+    let _ = writeln!(s, "    push.i 2");
+    let _ = writeln!(s, "    fetch_global");
+    let _ = writeln!(s, "    push.i 0");
+    let _ = writeln!(s, "    kill_critter");
+    let _ = writeln!(s, "    push.s l_k");
+    push_n(s);
+    let _ = writeln!(s, "    add");
+    sep_int(s, &format!("    push.i {id}"));
+    let _ = writeln!(s, "    push.s l_found");
+    let _ = writeln!(s, "    add");
+    let _ = writeln!(s, "    mod_log");
+    let _ = writeln!(s, "    push.a {after}");
+    let _ = writeln!(s, "    jmp");
+    let _ = writeln!(s, "{missing}:");
+    let _ = writeln!(s, "    push.s l_k");
+    push_n(s);
+    let _ = writeln!(s, "    add");
+    sep_int(s, &format!("    push.i {id}"));
+    let _ = writeln!(s, "    push.s l_k0");
+    let _ = writeln!(s, "    add");
+    let _ = writeln!(s, "    mod_log");
+    let _ = writeln!(s, "{after}:");
+    let _ = writeln!(s, "    push.i 1");
+    let _ = writeln!(s, "    fetch_global");
+    let _ = writeln!(s, "    op {LIST_END:#06x}");
+}
+
 /// `has_skill(dude_obj, skill)`, as lines.
 fn skill_of(skill: u32) -> String {
     format!("    dude_obj\n    push.i {skill}\n    has_skill")
@@ -714,6 +803,13 @@ pub enum ProbeLine {
         pid: u32,
         slot: i32,
     },
+    /// A placed object killed by its map object id (`found` false: no
+    /// placed object holds it).
+    Kill {
+        press: u32,
+        id: u32,
+        found: bool,
+    },
     /// A placed object looked up by its map object id.
     Object {
         press: u32,
@@ -740,6 +836,7 @@ impl ProbeLine {
             | Self::CurrentArea { press, .. }
             | Self::Equip { press, .. }
             | Self::Equipped { press, .. }
+            | Self::Kill { press, .. }
             | Self::Object { press, .. } => Some(*press),
         }
     }
@@ -806,6 +903,15 @@ pub fn parse_line(text: &str) -> Option<ProbeLine> {
             pid: u32_at(2)?,
             slot: i32_at(3)?,
         }),
+        (Some("k"), 4) => Some(ProbeLine::Kill {
+            press: u32_at(1)?,
+            id: u32_at(2)?,
+            found: match int(3)? {
+                0 => false,
+                1 => true,
+                _ => return None,
+            },
+        }),
         (Some("o"), 8) => Some(ProbeLine::Object {
             press: u32_at(1)?,
             id: u32_at(2)?,
@@ -826,6 +932,32 @@ pub fn parse_line(text: &str) -> Option<ProbeLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kill_press_assembles_with_sfall_and_its_line_parses() {
+        let spec = ProbeSpec {
+            kills: vec![Vec::new(), vec![1_048_577, 1_048_580]],
+            ..ProbeSpec::default()
+        };
+        assert!(spec.needs_sfall(), "it looks objects up");
+        let source = probe_source(&spec).unwrap();
+        assert_eq!(source.matches("kill_critter").count(), 2);
+        assert!(
+            source.contains("push.i 2\n    eq\n    bz"),
+            "on press 2 only"
+        );
+        let bytes = probe_program(&spec).unwrap();
+        assert_eq!(bytes, probe_program(&spec).unwrap());
+        assert_eq!(
+            parse_line("k 2 1048577 1"),
+            Some(ProbeLine::Kill {
+                press: 2,
+                id: 1_048_577,
+                found: true
+            })
+        );
+        assert_eq!(parse_line("k 2 7 3"), None);
+    }
 
     #[test]
     fn the_probe_assembles_and_its_lines_parse() {

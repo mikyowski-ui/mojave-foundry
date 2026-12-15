@@ -341,7 +341,7 @@ pub static TABLE: &[Signature] = &[
     d("SetAngle", &[Keyword, Float], 2),
     d("GetStartingPos", &[Keyword], 1),
     d("GetStartingAngle", &[Keyword], 1),
-    d("StartConversation", &[Ref, Form, Ref, Ref, Int, Int], 1),
+    co("StartConversation", &[Ref, Form, Ref, Ref, Int, Int], 1),
     d("MessageBox", MESSAGE_BOX, 1),
     d("SetRestrained", &[Int], 1),
     d("SetGhost", &[Int], 1),

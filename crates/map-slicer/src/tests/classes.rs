@@ -53,6 +53,23 @@ fn no_mesh_and_patterns_skip() {
 }
 
 #[test]
+fn a_pinned_usable_object_is_never_dropped_by_a_model_path_pattern() {
+    let effect = make("ACTI", "meshes\\effects\\exitdoorfx.nif", "house");
+    let pinned = SlicerConfig {
+        object_references: [effect.form.to_string()].into(),
+        ..SlicerConfig::default()
+    };
+    assert_eq!(
+        classify(&effect, Some(&facts("house")), 140.0, &pinned),
+        Class::Sprite(Role::Scenery)
+    );
+    assert_eq!(
+        class_of(&effect, "house"),
+        Class::Skip(SkipReason::Pattern("effects\\".to_owned()))
+    );
+}
+
+#[test]
 fn flat_meshes_go_to_the_ground() {
     let road = make("STAT", "meshes\\test\\strip.nif", "road");
     assert_eq!(class_of(&road, "road"), Class::GroundFlat);

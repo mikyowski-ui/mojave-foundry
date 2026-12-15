@@ -661,7 +661,7 @@ pub fn slice(reversed: bool) -> SimSlice {
         .collect();
     SimSlice {
         name: "testtown".into(),
-        placement: Placement { objects },
+        placement: Placement::new(objects),
         walkable: [(
             MAP.to_owned(),
             vec![WalkMask {
@@ -672,6 +672,7 @@ pub fn slice(reversed: bool) -> SimSlice {
         .into_iter()
         .collect(),
         exits: Default::default(),
+        door_grids: Default::default(),
     }
 }
 

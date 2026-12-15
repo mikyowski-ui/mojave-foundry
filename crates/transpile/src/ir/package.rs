@@ -32,6 +32,10 @@ pub struct Package {
     pub events: Vec<(PackageEvent, Option<SimId>)>,
     /// The behaviour that runs it (spec 7.3).
     pub runner: Runner,
+    /// A dialogue package's topic ([`super::SimKind::Topic`]), when the
+    /// slice has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<SimId>,
 }
 
 /// A package type; the stored numbers are in [`PackageKind::from_code`].
@@ -226,6 +230,12 @@ pub enum Runner {
     Wait,
     /// Not run.
     None,
+    /// A dialogue package with another actor (`crate::conversation`): walk
+    /// to the target, then say the conversation's lines in turn.
+    Converse,
+    /// A dialogue package with the player (`crate::conversation`): walk to
+    /// the player, then open the dialogue once.
+    Greet,
 }
 
 /// How one actor base runs its packages (spec 7): the runner's input in
@@ -415,4 +425,52 @@ pub struct Combat {
     pub confidence: u8,
     /// Assistance after templates.
     pub assistance: u8,
+}
+
+/// A scripted conversation of an actor (`crate::conversation`): a
+/// dialogue package's, or one a script starts with `StartConversation`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Conversation {
+    /// The dialogue package ([`super::SimKind::Package`]), or for a
+    /// script's request the speaker base under [`super::SimKind::Package`]
+    /// with sub `crate::conversation::REQUEST_SUB + n`.
+    pub id: SimId,
+    /// The speaker's base.
+    pub speaker: FormKey,
+    /// Whom it talks to: the player (a force-greet) or a placed actor.
+    pub target: RunTarget,
+    /// The topic the conversation opens on, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<SimId>,
+    /// With another actor: the beats, the first opening it. Empty with the
+    /// player.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beats: Vec<Beat>,
+    /// A script's request (`StartConversation`), not a package.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub by_script: bool,
+}
+
+/// One turn of a conversation: the lines one party may say, in order; the
+/// first whose condition passes is said.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Beat {
+    /// Who says it: 0 the speaker, 1 the target.
+    pub side: u8,
+    /// The candidate lines.
+    pub lines: Vec<BeatLine>,
+}
+
+/// A candidate line of a [`Beat`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BeatLine {
+    /// The INFO ([`super::SimKind::Info`]).
+    pub info: SimId,
+    /// Its condition, for the side that says it, as the speaker's program
+    /// reads it (the target is its placed reference).
+    pub cond: Cond,
+    /// The beat said next (by the other party), `None` when the
+    /// conversation ends with this line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<u32>,
 }

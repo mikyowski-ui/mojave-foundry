@@ -128,6 +128,10 @@ const STAGES: &[(i16, &str)] = &[
     (130, "BusBeamRef.Disable"),
     (140, "set BusGlobal to BusShelfRef.GetDisabled"),
     (145, "set BusGlobal to BusSignRef.GetDisabled"),
+    (150, "BusGuardRef.Disable"),
+    (155, "BusGuardRef.Enable"),
+    (160, "BusCrateRef.Lock 50"),
+    (165, "BusCrateRef.Unlock"),
 ];
 
 fn body(source: &str) -> SourceBody {
@@ -171,6 +175,7 @@ fn package(editor_id: &str, package_type: u8, near: Option<u32>) -> SourcePackag
         target: None,
         conditions: Vec::new(),
         events: Vec::new(),
+        topic: None,
     }
 }
 
@@ -443,7 +448,7 @@ fn town_source() -> (SimSource, SimSlice) {
     copy.presence = true;
     copy.hidden = true;
     objects.push(copy);
-    let mut placement = Placement { objects };
+    let mut placement = Placement::new(objects);
     placement.sort();
     let slice = SimSlice {
         name: "bustown".to_owned(),
@@ -1135,4 +1140,55 @@ fn the_audit_classes_the_lowered_calls_as_supported() {
             verdict
         );
     }
+}
+
+#[test]
+fn a_critter_enabled_while_away_shows_after_a_restored_entry() {
+    let mut run = Run::new();
+    let guard_group = SimId::of(SimKind::Group, &key(R_GUARD));
+    // Disabled on its own map: hidden at once.
+    run.stage(150);
+    assert_eq!(run.global(&guard_group), 0);
+    assert!(run.hidden(MAP_A, 1));
+    // Enabled while the player is on the other map.
+    run.enter(MAP_B);
+    run.stage(155);
+    assert_eq!(run.global(&guard_group), 1);
+    // Back on map A, loaded from its saved state: the entry's
+    // `set_obj_visibility` is ignored, so the guard is still hidden ...
+    run.world.restoring = true;
+    run.enter(MAP_A);
+    run.world.restoring = false;
+    assert!(run.hidden(MAP_A, 1));
+    // ... until its first tick, which applies its group again.
+    run.critter(GUARD, MAP_A, "critter_p_proc");
+    assert!(!run.hidden(MAP_A, 1), "shown at its first tick");
+    // Later ticks keep it so.
+    run.critter(GUARD, MAP_A, "critter_p_proc");
+    assert!(!run.hidden(MAP_A, 1));
+}
+
+#[test]
+fn a_lock_given_from_another_map_holds_when_its_map_loads() {
+    let mut run = Run::new();
+    let lock = transpile::runtime_state::lock_state_global(&key(R_CRATE));
+    assert_eq!(run.global(&lock), -1, "no script has locked it yet");
+    // Locked while the player is on map A: at once, and kept.
+    run.stage(160);
+    assert_eq!(run.global(&lock), 1);
+    assert!(run.world.objects[&object(MAP_A, 3)].locked);
+    // Unlocked from map B: the object is not loaded; map A's entry applies
+    // the state.
+    run.enter(MAP_B);
+    run.stage(165);
+    assert_eq!(run.global(&lock), 0);
+    assert!(
+        run.world.objects[&object(MAP_A, 3)].locked,
+        "not loaded yet"
+    );
+    run.enter(MAP_A);
+    assert!(
+        !run.world.objects[&object(MAP_A, 3)].locked,
+        "unlocked at entry"
+    );
 }

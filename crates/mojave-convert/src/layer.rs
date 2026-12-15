@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-7";
+const LAYER_VERSION: &str = "layer-9";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -1766,9 +1766,10 @@ fn plan_exterior_with(
     window: Option<MapWindow>,
 ) -> Result<(MapRun, Option<map_builder::levels::LevelSplit>), ConvertError> {
     let mut scene = map::scene_in(inputs, mir, district.map(|d| d.window).or(window))?;
-    if district.is_some() {
-        // A district's window is fitted to its own ground: a door of
-        // another district outside it is that district's to place.
+    if clear_exterior_clip(district.is_some(), inputs.slice.world_exit) {
+        // A district's window is fitted to its own ground, and a whole-world
+        // exterior's window may be fitted narrower into a gap between windows:
+        // a door of another window outside it is that window's to place.
         scene.clip.references.clear();
     }
     let declutter = map::apply_declutter(inputs, mir, &mut scene)?;
@@ -1894,12 +1895,28 @@ fn plan_exterior_with(
                 .map(|r| r.form.to_string())
                 .collect();
             let (open, counts) = open_of(policy, &standable, &walkers, &references, &frame);
-            let config = map_slicer::SlicerConfig {
+            let mut config = map_slicer::SlicerConfig {
                 open_hexes: open,
                 landmark_walkers: Some(walkers),
                 flat_references: decks.clone(),
                 ..scene.slicer_config.clone()
             };
+            // Each script holder is placed on one level only (the level its
+            // origin belongs to, else level 0), never duplicated on every
+            // elevation of a multi-level exterior.
+            if !config.holder_references.is_empty() {
+                let on_level: BTreeSet<String> = scene
+                    .references
+                    .iter()
+                    .filter(|r| {
+                        let [x, y, z] = r.transform.position;
+                        let target = split.reference_level([x, y, z]).unwrap_or(0);
+                        target == k
+                    })
+                    .map(|r| r.form.to_string())
+                    .collect();
+                config.holder_references.retain(|h| on_level.contains(h));
+            }
             let summary = split.levels.iter().find(|l| l.level == k);
             let mean_z = summary.map_or(0.0, |s| (s.z_range[0] + s.z_range[1]) * 0.5);
             let mut run = empty_run(
@@ -2115,6 +2132,7 @@ fn plan_interior(
     let split_options = map_builder::storeys::SplitOptions {
         below: base_build.below,
         above: base_build.above,
+        floor_edge_connectors: world,
         ..map_builder::storeys::SplitOptions::default()
     };
     let split = auto.then(|| map_builder::storeys::split_storeys(&scene.cells, &split_options));
@@ -2129,11 +2147,11 @@ fn plan_interior(
     // storeys holding doors are kept first (`world_storeys`).
     let world_rule = match (&split, world && slice.storey_floors.is_none()) {
         (Some(split), true) => {
-            let doors: Vec<(String, f32)> = scene
+            let doors: Vec<(String, [f32; 3])> = scene
                 .references
                 .iter()
                 .filter(|r| r.teleport.is_some() && !r.flags.deleted && r.transform.is_finite())
-                .map(|r| (r.form.to_string(), r.transform.position[2]))
+                .map(|r| (r.form.to_string(), r.transform.position))
                 .collect();
             Some(world_storeys(
                 split,
@@ -2266,6 +2284,9 @@ fn plan_interior(
         } else if split.is_some() {
             lines.push("one storey: built as before".to_owned());
         }
+        if world {
+            build.clamp_levels = true;
+        }
         let mut run = empty_run(
             format!("{stem} elevation 0"),
             format!("floor z {:.1}", build.floor_z),
@@ -2351,11 +2372,31 @@ fn plan_interior(
                 .map(|e| (r.form.to_string(), e))
         })
         .collect();
+    let holder_elevation: BTreeMap<String, usize> =
+        if scene.slicer_config.holder_references.is_empty() {
+            BTreeMap::new()
+        } else {
+            scene
+                .references
+                .iter()
+                .filter_map(|r| {
+                    let key = r.form.to_string();
+                    if !scene.slicer_config.holder_references.contains(&key) {
+                        return None;
+                    }
+                    let e = nearest(r.transform.position[2])?;
+                    Some((key, e))
+                })
+                .collect()
+        };
     let mut runs = Vec::new();
     for (e, n) in chosen.iter().enumerate() {
         let storey = &storeys[*n];
         let z = storey.floor_z;
         let mut build = slice.interior_build(z);
+        if world {
+            build.clamp_levels = true;
+        }
         if e == entrance_elevation {
             build.entrance_near = base_build.entrance_near;
         }
@@ -2401,6 +2442,11 @@ fn plan_interior(
             .map(|(k, _)| k.clone())
             .collect();
         let mut config = scene.slicer_config.clone();
+        if !config.holder_references.is_empty() {
+            config
+                .holder_references
+                .retain(|k| holder_elevation.get(k) == Some(&e));
+        }
         config.interior = Some(cut.clone());
         config.open_hexes = standable.iter().copied().collect();
         config.landmark_walkers = Some(walkers.clone());
@@ -2488,6 +2534,41 @@ fn plan_interior(
             count += 1;
         }
     }
+    // A whole-world layer: kept storeys no stair joins (the storeys between
+    // them on the connectors' way were left out) get a stair across them
+    // (`bridge_storeys`).
+    if world {
+        let mut doors_on: Vec<Vec<[f32; 3]>> = vec![Vec::new(); chosen.len()];
+        for r in &scene.references {
+            if let Some(&e) = door_elevation.get(&r.form.to_string())
+                && e < doors_on.len()
+            {
+                doors_on[e].push(r.transform.position);
+            }
+        }
+        for (a, b, label) in bridge_storeys(&split, &storeys, &chosen, &seen, &doors_on) {
+            lines.push(format!(
+                "stair across left-out storeys: elevation {} to {} ({label})",
+                a.0, b.0
+            ));
+            stairs.push(map_builder::StairLink {
+                label: format!("{stem} stairs {}-{} across", a.0, b.0),
+                ends: [
+                    map_builder::Landing {
+                        map: first_map,
+                        elevation: a.0 as u8,
+                        point: a.1,
+                    },
+                    map_builder::Landing {
+                        map: first_map,
+                        elevation: b.0 as u8,
+                        point: b.1,
+                    },
+                ],
+            });
+            count += 1;
+        }
+    }
     lines.push(format!(
         "{} storeys as elevations 0 to {} (entrance on {entrance_elevation}); {count} stairs between them",
         chosen.len(),
@@ -2500,6 +2581,148 @@ fn plan_interior(
         Some(entrance_elevation as u8),
         None,
     )])
+}
+
+/// One end of a stair: the elevation and the landing's source point.
+type StairEnd = (usize, [f32; 3]);
+
+/// Stairs across left-out storeys (a whole-world layer's storey rule):
+/// kept storeys (`chosen`, by elevation) that no stair joins, directly
+/// (`direct`: the elevation pairs a connector's landings join) or through
+/// other kept storeys, while the connectors join them through storeys
+/// left out (a stair hall of several flights, of which at most three
+/// storeys are kept). Each one joins two groups of kept storeys by the
+/// fewest connectors through left-out storeys only: from the first
+/// connector's landing on the kept storey it leaves to the last one's on
+/// the kept storey it reaches. Repeated until no such way is left; lower
+/// elevations first. Each with a label naming the storeys crossed.
+fn bridge_storeys(
+    split: &map_builder::storeys::StoreySplit,
+    storeys: &[Storey],
+    chosen: &[usize],
+    direct: &BTreeMap<(usize, usize), usize>,
+    doors_on: &[Vec<[f32; 3]>],
+) -> Vec<(StairEnd, StairEnd, String)> {
+    // Directed edges between storeys, keeping every connector's landing pair
+    // so an elevation with teleport doors picks the landing nearest a door.
+    type LandingPair = ([f32; 3], [f32; 3]);
+    let mut edges: BTreeMap<(usize, usize), Vec<LandingPair>> = BTreeMap::new();
+    for c in &split.connectors {
+        let ends: Vec<(usize, [f32; 3])> = c
+            .landings
+            .iter()
+            .filter_map(|l| Some((storey_of(storeys, l.floor)?, l.point)))
+            .collect();
+        for a in &ends {
+            for b in &ends {
+                if a.0 != b.0 {
+                    edges.entry((a.0, b.0)).or_default().push((a.1, b.1));
+                }
+            }
+        }
+    }
+    let pick_near_door = |points: &[LandingPair], elev: usize, take_second: bool| {
+        let pick = |pair: &LandingPair| if take_second { pair.1 } else { pair.0 };
+        let doors = doors_on.get(elev).map(Vec::as_slice).unwrap_or(&[]);
+        if doors.is_empty() {
+            return pick(&points[0]);
+        }
+        points
+            .iter()
+            .map(pick)
+            .min_by(|a, b| {
+                let d = |p: [f32; 3]| {
+                    doors
+                        .iter()
+                        .map(|door| (p[0] - door[0]).hypot(p[1] - door[1]))
+                        .fold(f32::INFINITY, f32::min)
+                };
+                d(*a).total_cmp(&d(*b))
+            })
+            .unwrap_or_else(|| pick(&points[0]))
+    };
+    let elevation_of = |s: usize| chosen.iter().position(|c| *c == s);
+    // Groups of kept elevations joined by stairs already.
+    let mut group: Vec<usize> = (0..chosen.len()).collect();
+    fn root(group: &mut [usize], e: usize) -> usize {
+        let mut r = e;
+        while group[r] != r {
+            r = group[r];
+        }
+        group[e] = r;
+        r
+    }
+    for (a, b) in direct.keys() {
+        let (ra, rb) = (root(&mut group, *a), root(&mut group, *b));
+        group[ra.max(rb)] = ra.min(rb);
+    }
+    let mut out = Vec::new();
+    loop {
+        let mut best: Option<(usize, StairEnd, StairEnd, Vec<usize>)> = None;
+        for (start, &from) in chosen.iter().enumerate() {
+            let home = root(&mut group, start);
+            // Breadth first from the kept storey through left-out storeys.
+            let mut prev: BTreeMap<usize, usize> = BTreeMap::new();
+            let mut queue = std::collections::VecDeque::from([from]);
+            prev.insert(from, usize::MAX);
+            let mut found = None;
+            while let Some(s) = queue.pop_front() {
+                for (&(from, to), _) in edges.range((s, 0)..(s + 1, 0)) {
+                    debug_assert_eq!(from, s);
+                    if prev.contains_key(&to) {
+                        continue;
+                    }
+                    prev.insert(to, s);
+                    match elevation_of(to) {
+                        Some(e) if root(&mut group, e) != home => {
+                            found = Some(to);
+                            break;
+                        }
+                        Some(_) => {}
+                        None => queue.push_back(to),
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            let Some(target) = found else { continue };
+            let mut path = vec![target];
+            while let Some(&p) = prev.get(path.last().unwrap_or(&target)) {
+                if p == usize::MAX {
+                    break;
+                }
+                path.push(p);
+            }
+            path.reverse();
+            let (Some(first), Some(last)) = (
+                edges.get(&(path[0], path[1])),
+                edges.get(&(path[path.len() - 2], path[path.len() - 1])),
+            ) else {
+                continue;
+            };
+            let end_e = elevation_of(target).unwrap_or(start);
+            let a = (start, pick_near_door(first, start, false));
+            let b = (end_e, pick_near_door(last, end_e, true));
+            if best.as_ref().is_none_or(|(n, ..)| path.len() < *n) {
+                best = Some((path.len(), a, b, path));
+            }
+        }
+        let Some((_, a, b, path)) = best else { break };
+        let (ra, rb) = (root(&mut group, a.0), root(&mut group, b.0));
+        group[ra.max(rb)] = ra.min(rb);
+        let crossed: Vec<String> = path[1..path.len() - 1]
+            .iter()
+            .map(|s| format!("z {:.1}", storeys[*s].floor_z))
+            .collect();
+        let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+        out.push((
+            a,
+            b,
+            format!("across the storeys left out at {}", crossed.join(", ")),
+        ));
+    }
+    out
 }
 
 /// Floors of one height: a storey.
@@ -2587,9 +2810,36 @@ fn world_objects(mir: &Mir, scene: &mut map::Scene) -> Result<usize, ConvertErro
     let mut stands = BTreeSet::new();
     let mut interactive = BTreeSet::new();
     let mut objects = BTreeSet::new();
+    let mut holders = BTreeSet::new();
+    let mut holds_code: BTreeMap<String, bool> = BTreeMap::new();
     for r in &scene.references {
         let kind = r.base_kind.as_deref().unwrap_or("");
         let base = r.base.to_string();
+        // A trigger volume or meshless usable record whose script runs no
+        // trigger block (a code box) is placed as an object of its own, so
+        // that its script runs.
+        if r.trigger_volume || (r.model.is_none() && usable_kinds.contains(&kind)) {
+            let holder = match holds_code.get(&base) {
+                Some(v) => *v,
+                None => {
+                    let source = records
+                        .base_object(&r.base)
+                        .ok()
+                        .flatten()
+                        .and_then(|o| o.script)
+                        .and_then(|s| records.script_source(&s).ok().flatten());
+                    let v = source.as_deref().is_some_and(script_holder);
+                    holds_code.insert(base.clone(), v);
+                    v
+                }
+            };
+            if holder {
+                let key = r.form.to_string();
+                holders.insert(key.clone());
+                interactive.insert(key);
+                continue;
+            }
+        }
         let has_script = match scripted.get(&base) {
             Some(v) => *v,
             None => {
@@ -2630,8 +2880,32 @@ fn world_objects(mir: &Mir, scene: &mut map::Scene) -> Result<usize, ConvertErro
     let n = interactive.len();
     scene.build_options.interactive.extend(interactive);
     scene.slicer_config.object_references.extend(objects);
+    scene.slicer_config.holder_references.extend(holders);
     scene.build_options.door_stands.extend(stands);
     Ok(n)
+}
+
+/// Whether a script's source only holds code (`world_objects`): it has a
+/// block, and none of them is a trigger block (`OnTrigger`,
+/// `OnTriggerEnter`, `OnTriggerLeave`).
+fn script_holder(source: &str) -> bool {
+    let mut blocks = 0;
+    for line in source.lines() {
+        let line = line.split(';').next().unwrap_or("").trim();
+        let mut words = line.split_whitespace();
+        if !words
+            .next()
+            .is_some_and(|w| w.eq_ignore_ascii_case("begin"))
+        {
+            continue;
+        }
+        let event = words.next().unwrap_or("").to_ascii_lowercase();
+        if event.starts_with("ontrigger") {
+            return false;
+        }
+        blocks += 1;
+    }
+    blocks > 0
 }
 
 /// The world rule: every teleport door of `doors` (this elevation's)
@@ -2660,6 +2934,14 @@ fn doors_onto_floor(
     moved
 }
 
+/// How far above a floor a door's origin may stand and still be that
+/// floor's door (`world_storeys`): a door's origin may be the middle of
+/// its frame.
+const DOOR_ABOVE: f32 = 256.0;
+/// How far below a floor a door's origin may stand and still be that
+/// floor's door (`world_storeys`).
+const DOOR_BELOW: f32 = 64.0;
+
 /// A storey smaller than this many hexes (of the map's window: its side
 /// over 200) is a landing: a stair head or a door's step, not a floor of
 /// its own ([`world_storeys`]).
@@ -2684,14 +2966,18 @@ struct WorldStoreys {
 ///   stair head or a door's step is walked as part of the floor it serves
 ///   (a storey walks its floors' triangles at any height), never an
 ///   elevation of its own whose few hexes the door's grids take.
-/// - **Doors first.** Each teleport door (`doors`: form key and height)
-///   belongs to the storey holding the floor nearest its height; at most three storeys are kept, those
+/// - **Doors first.** Each teleport door (`doors`: form key and position)
+///   belongs to the storey holding its floor: among the floors from
+///   [`DOOR_BELOW`] above its origin to [`DOOR_ABOVE`] below it (a door's
+///   origin may stand at the middle of its frame), the one whose plan box
+///   lies nearest the door, then the nearest in height; with none in that
+///   band, the floor nearest its height. At most three storeys are kept, those
 ///   holding a door before those without (a door on a storey left out
 ///   would leave its link one way), then the largest, in height order.
 fn world_storeys(
     split: &map_builder::storeys::StoreySplit,
     storeys: &mut Vec<Storey>,
-    doors: &[(String, f32)],
+    doors: &[(String, [f32; 3])],
     window_side: f32,
 ) -> WorldStoreys {
     let mut lines = Vec::new();
@@ -2748,21 +3034,30 @@ fn world_storeys(
         storeys[into].floors.extend(landing.floors);
         storeys[into].floors.sort_unstable();
     }
-    // Each door's storey: the one holding the floor nearest its height.
+    // Each door's storey: the one holding its floor (doc above).
     let mut door_storeys = BTreeMap::new();
-    for (form, z) in doors {
-        let z = *z;
+    for (form, [x, y, z]) in doors {
         let best = storeys
             .iter()
             .enumerate()
             .flat_map(|(s, storey)| {
-                storey
-                    .floors
-                    .iter()
-                    .map(move |f| (s, (split.floors[*f].floor_z - z).abs()))
+                storey.floors.iter().map(move |f| {
+                    let floor = &split.floors[*f];
+                    let dz = z - floor.floor_z;
+                    let banded = (-DOOR_BELOW..=DOOR_ABOVE).contains(&dz);
+                    let dx = (floor.min[0] - x).max(x - floor.max[0]).max(0.0);
+                    let dy = (floor.min[1] - y).max(y - floor.max[1]).max(0.0);
+                    let plan = if banded { dx.hypot(dy) } else { 0.0 };
+                    (s, u8::from(!banded), plan, dz.abs())
+                })
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        if let Some((s, _)) = best {
+            .min_by(|a, b| {
+                a.1.cmp(&b.1)
+                    .then(a.2.total_cmp(&b.2))
+                    .then(a.3.total_cmp(&b.3))
+                    .then(a.0.cmp(&b.0))
+            });
+        if let Some((s, ..)) = best {
             door_storeys.insert(form.clone(), s);
         }
     }
@@ -4738,6 +5033,14 @@ fn turn_teleports(plan: &mut Plan) {
     }
 }
 
+/// Whether an exterior map's `scene.clip` list should be cleared: districts
+/// and whole-world exteriors (`world_exit = true`) can have windows narrower
+/// than the default `14,000`-unit square without clipping links owned by a
+/// neighbouring exterior window.
+fn clear_exterior_clip(district: bool, world_exit: Option<bool>) -> bool {
+    district || world_exit == Some(true)
+}
+
 /// Refuses a layer whose readability dials leave a link off a map: a
 /// teleport door that today's window holds, that the turned or spread-out
 /// window does not, and that leads to a cell another map of the layer is
@@ -4754,6 +5057,9 @@ fn check_clips(plan: &Plan) -> Result<(), ConvertError> {
         }
     }
     for (m, map) in plan.maps.iter().enumerate() {
+        if map.build_options.world_exit {
+            continue;
+        }
         for door in map.clip.doors() {
             let Some(teleport) = door.teleport.as_ref() else {
                 continue;
@@ -5535,7 +5841,14 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     }
     // Hidden copies of named actors on the maps their packages lead to.
     let presence_notes = if layer.presence_copies {
-        add_presence_copies(inputs, &mir, &mut plan, &mut sets, &mut critter_art)?
+        add_presence_copies(
+            inputs,
+            &mir,
+            &mut plan,
+            &mut sets,
+            &mut critter_art,
+            layer.world.is_some(),
+        )?
     } else {
         Vec::new()
     };
@@ -5650,7 +5963,12 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     art: &run.art,
                     placements: &run.placements,
                     blocked_hexes: &run.sliced.as_ref().expect("sliced above").blocked_hexes,
-                    interior: run.interior.clone(),
+                    interior: run.interior.clone().map(|mut b| {
+                        if layer.world.is_some() {
+                            b.clamp_levels = true;
+                        }
+                        b
+                    }),
                     level: run.level.clone(),
                     // Target B: one wall blocker per painted wall hex.
                     backdrop: run
@@ -5665,9 +5983,14 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 .collect();
             let mut options = map.build_options.clone();
             options.standalone = inputs.standalone;
-            // A whole-world layer leaves nobody off for want of room.
+            // A whole-world layer leaves nobody off for want of room, and
+            // no usable object closes a way.
             if layer.world.is_some() {
                 options.place_every_critter = true;
+                options.open_pinch_objects = true;
+                options.keep_used_pockets = true;
+                options.open_object_approaches = true;
+                options.bridge_link_islands = true;
             }
             if let Some(interaction) = options.interaction.as_mut() {
                 interaction.talk = crate::backdrop_stage::talkers(&mir, &map.critters)?;
@@ -6152,9 +6475,25 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     // The placement index beside the report, never inside the layer.
     {
         let _t = crate::timings::span("placement index");
-        let (referenced, why) = crate::placements::referenced_of(&mir);
+        let (mut referenced, why) = crate::placements::referenced_of(&mir);
         if let Some(why) = why {
             crate::timings::note(format!("no referenced set: {why}"));
+        }
+        // A whole-world layer lists every usable reference it placed (or
+        // left out) whatever its kind (`world_objects`: scripted or
+        // script-named references, activators, furniture, containers,
+        // terminals, script holders), so that a scripted activator's
+        // program is attached and nothing usable goes missing from the
+        // index without a trace.
+        if layer.world.is_some() {
+            for map in &plan.maps {
+                referenced.extend(
+                    map.build_options
+                        .interactive
+                        .iter()
+                        .filter_map(|r| r.parse::<mir::FormKey>().ok()),
+                );
+            }
         }
         let records = mir.records().ok();
         let known: BTreeSet<String> = plan
@@ -6238,14 +6577,18 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     if layer.world.is_some() && map.interior.is_none() {
                         stage.cells = crate::placements::cell_runs(&frame, &map.cells);
                     }
-                    stage.triggers = crate::placements::trigger_spots(references, &frame, |r| {
-                        trigger_elevation(map, r)
-                    });
                     let placed: BTreeSet<&str> = built_map
                         .objects
                         .iter()
                         .map(|o| o.reference.as_str())
                         .collect();
+                    // A script holder placed as an object is no trigger.
+                    stage.triggers = crate::placements::trigger_spots(references, &frame, |r| {
+                        trigger_elevation(map, &built_map.walkable, &frame, r)
+                    })
+                    .into_iter()
+                    .filter(|t| !placed.contains(t.reference.as_str()))
+                    .collect();
                     stage.positions =
                         crate::placements::marker_spots(references, &placed, &frame, |r| {
                             marker_elevation(map, r)
@@ -6287,6 +6630,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                                 elevation: *elevation,
                                 hex: *hex,
                                 to: to.clone(),
+                                grids: Vec::new(),
                             }
                         }));
                 }
@@ -6900,7 +7244,7 @@ fn marker_elevation(map: &MapRun, reference: &mir::Reference) -> u8 {
         .filter(|run| run.references.iter().any(|r| r.form == reference.form))
         .map(|run| run.elevation)
         .max()
-        .unwrap_or_else(|| trigger_elevation(map, reference))
+        .unwrap_or_else(|| reference_elevation(map, reference))
 }
 
 /// The worldspace record of an exterior map's cells.
@@ -6931,6 +7275,7 @@ fn exits_of(built: &map_builder::BuiltMap) -> Vec<crate::placements::ExitFact> {
                 elevation: l.elevation,
                 hex: l.door_hex?,
                 to: stem_of(&l.to_file),
+                grids: l.grid_hexes.clone(),
             })
         })
         .collect();
@@ -6945,19 +7290,165 @@ fn exits_of(built: &map_builder::BuiltMap) -> Vec<crate::placements::ExitFact> {
             elevation,
             hex: exit.door_hex,
             to: stem_of(&exit.stub_file),
+            grids: exit.grid_hexes.clone(),
         });
     }
     out
 }
 
-/// The elevation of the run of `map` whose interior band holds the
-/// trigger volume `reference` (an interior with storeys); 0 elsewhere.
-fn trigger_elevation(map: &MapRun, reference: &mir::Reference) -> u8 {
-    let z = reference.transform.position[2];
-    map.runs
+/// One candidate elevation for [`pick_trigger_elevation`].
+struct TriggerBand {
+    elevation: u8,
+    /// Vertical span `[lo, hi]` that belongs to this elevation (for an
+    /// interior: the slice cut `[floor_z + floor_band[0], floor_z + cut_height]`;
+    /// for a multi-level exterior: `None` unless the level has a known height).
+    span: Option<[f32; 2]>,
+    floor_z: Option<f32>,
+    /// Whether this elevation is already known to hold the reference (a
+    /// multi-level exterior level run).
+    holds_ref: bool,
+    walkable_in_radius: bool,
+    walkable_at_center: bool,
+}
+
+/// Chooses the elevation a trigger volume fires on: among elevations where at
+/// least one hex inside the trigger's footprint is walkable (so a trigger
+/// never lands on an elevation where nothing can walk into it), the one whose
+/// vertical span overlaps or lies nearest the trigger's vertical bounds
+/// `[z - half_z, z + half_z]`, preferring walkable center, then nearest floor
+/// height, then lowest elevation.
+fn pick_trigger_elevation(bands: &[TriggerBand], z: f32, half_z: f32) -> u8 {
+    let trig_lo = z - half_z;
+    let trig_hi = z + half_z;
+    bands
         .iter()
-        .find(|run| run.interior.as_ref().is_some_and(|band| band.in_band(z)))
-        .map_or(0, |run| run.elevation)
+        .min_by(|a, b| {
+            let span_dist = |b: &TriggerBand| -> f32 {
+                match b.span {
+                    Some([lo, hi]) => {
+                        if trig_hi < lo {
+                            lo - trig_hi
+                        } else if trig_lo > hi {
+                            trig_lo - hi
+                        } else {
+                            0.0
+                        }
+                    }
+                    None => {
+                        if b.holds_ref {
+                            0.0
+                        } else {
+                            1.0
+                        }
+                    }
+                }
+            };
+            let floor_dist =
+                |b: &TriggerBand| -> f32 { b.floor_z.map_or(f32::INFINITY, |fz| (z - fz).abs()) };
+            (!a.walkable_in_radius)
+                .cmp(&(!b.walkable_in_radius))
+                .then_with(|| span_dist(a).total_cmp(&span_dist(b)))
+                .then_with(|| (!a.walkable_at_center).cmp(&(!b.walkable_at_center)))
+                .then_with(|| floor_dist(a).total_cmp(&floor_dist(b)))
+                .then_with(|| a.elevation.cmp(&b.elevation))
+        })
+        .map_or(0, |b| b.elevation)
+}
+
+/// The elevation of `map` a trigger volume fires on: checks the built
+/// walkability under the trigger's footprint and each elevation's vertical
+/// slice span (expanding by the trigger box's vertical half-extent), never
+/// falling back blindly to elevation 0 when a tall volume's centre lies above
+/// `InteriorBuild::above`.
+fn trigger_elevation(
+    map: &MapRun,
+    walkable: &[Vec<bool>],
+    frame: &map_builder::walk::Frame,
+    reference: &mir::Reference,
+) -> u8 {
+    if map.runs.len() <= 1 {
+        return map.runs.first().map_or(0, |r| r.elevation);
+    }
+    let [x, y, z] = reference.transform.position;
+    let center = frame.hex_of_source(f64::from(x), f64::from(y));
+    let bounds = crate::placements::trigger_bounds(reference);
+    let half_z = bounds.map_or(0.0, |b| {
+        let hz = if b.shape == "sphere" {
+            b.half[0]
+        } else {
+            b.half[2]
+        };
+        (hz * reference.transform.scale).abs()
+    });
+    let radius = bounds
+        .and_then(|b| {
+            crate::placements::project_trigger(
+                frame,
+                [x, y],
+                reference.transform.rotation[2],
+                reference.transform.scale,
+                b,
+            )
+        })
+        .map(|r| r.min(32) as i32)
+        .unwrap_or(0);
+    let footprint: Vec<i32> = match center {
+        Some(c) => {
+            let mut visited = BTreeSet::from([c]);
+            let mut frontier = vec![c];
+            for _ in 0..radius {
+                let mut next = Vec::new();
+                for h in frontier {
+                    for n in map_builder::walk::neighbours(h) {
+                        if visited.insert(n) {
+                            next.push(n);
+                        }
+                    }
+                }
+                frontier = next;
+            }
+            visited.into_iter().collect()
+        }
+        None => Vec::new(),
+    };
+    let bands: Vec<TriggerBand> = map
+        .runs
+        .iter()
+        .map(|run| {
+            let mask = walkable.get(run.elevation as usize);
+            let walkable_at_center = center
+                .and_then(|c| mask.and_then(|m| m.get(c as usize).copied()))
+                .unwrap_or(false);
+            let walkable_in_radius = walkable_at_center
+                || mask.is_some_and(|m| {
+                    footprint
+                        .iter()
+                        .any(|&h| m.get(h as usize).copied().unwrap_or(false))
+                });
+            let (span, floor_z) = if let Some(cut) = &run.slicer_config.interior {
+                let lo = cut.floor_z + cut.floor_band[0];
+                let hi = cut.floor_z + cut.cut_height;
+                (Some([lo, hi]), Some(cut.floor_z))
+            } else if let Some(band) = &run.interior {
+                (Some(band.band()), Some(band.floor_z))
+            } else if let Terrain::Blank(mz) = run.terrain {
+                (None, Some(mz))
+            } else {
+                (None, None)
+            };
+            let holds_ref =
+                run.elevation > 0 && run.references.iter().any(|r| r.form == reference.form);
+            TriggerBand {
+                elevation: run.elevation,
+                span,
+                floor_z,
+                holds_ref,
+                walkable_in_radius,
+                walkable_at_center,
+            }
+        })
+        .collect();
+    pick_trigger_elevation(&bands, z, half_z)
 }
 
 /// Spec 7.6: a hidden copy of every named actor on each other map of the
@@ -6983,12 +7474,68 @@ fn trigger_elevation(map: &MapRun, reference: &mir::Reference) -> u8 {
 /// it shows only while a package puts it on a copy's map (spec 7.6). Its
 /// figure is placed as the map's own people are (`map::critter_inputs_into`,
 /// into the layer's shared sprite sets). Returns the notes for the report.
+/// A scripted cross-map move found in script source (`add_presence_copies`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ScriptMove {
+    MoveTo(String),
+    AddPackage(String),
+}
+
+/// Scans ObScript source text for `<actor>.MoveTo <target>` and
+/// `<actor>.AddScriptPackage <pkg>` statements (case-insensitive, skipping
+/// `;` comments). Returns `(actor_token_lowercase, ScriptMove)` pairs.
+fn script_actor_moves(source: &str) -> Vec<(String, ScriptMove)> {
+    let mut out = Vec::new();
+    for raw in source.lines() {
+        let line = raw.split(';').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = line
+            .split(|c: char| c.is_ascii_whitespace() || c == '(' || c == ')' || c == ',')
+            .filter(|t| !t.is_empty())
+            .collect();
+        for i in 0..tokens.len() {
+            let tok = tokens[i];
+            let Some((actor, method)) = tok.split_once('.') else {
+                continue;
+            };
+            if actor.is_empty()
+                || !actor
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                continue;
+            }
+            let Some(&arg) = tokens.get(i + 1) else {
+                continue;
+            };
+            if arg.is_empty() || !arg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                continue;
+            }
+            if method.eq_ignore_ascii_case("moveto") {
+                out.push((
+                    actor.to_ascii_lowercase(),
+                    ScriptMove::MoveTo(arg.to_ascii_lowercase()),
+                ));
+            } else if method.eq_ignore_ascii_case("addscriptpackage") {
+                out.push((
+                    actor.to_ascii_lowercase(),
+                    ScriptMove::AddPackage(arg.to_ascii_lowercase()),
+                ));
+            }
+        }
+    }
+    out
+}
+
 fn add_presence_copies(
     inputs: &Inputs,
     mir: &Mir,
     plan: &mut Plan,
     sets: &mut BTreeMap<String, usize>,
     critter_art: &mut Vec<map_builder::CritterArt>,
+    world: bool,
 ) -> Result<Vec<String>, ConvertError> {
     let mut notes = Vec::new();
     let records = match mir.records() {
@@ -7219,6 +7766,138 @@ fn add_presence_copies(
             homeless_actors += usize::from(copied);
         }
     }
+    // Whole-world layers: scripts also relocate named actors across maps via
+    // `<ActorRef>.MoveTo <MarkerRef>` or `<ActorRef>.AddScriptPackage <Pkg>`.
+    let mut script_copies = 0usize;
+    if world {
+        let mut ref_by_edid: BTreeMap<String, (usize, [f32; 3])> = BTreeMap::new();
+        for (m, map) in plan.maps.iter().enumerate() {
+            for cell in &map.cells {
+                for r in &cell.references {
+                    if let (Some(h), Some(lowest)) = (&map.hub, lowest)
+                        && !h.owns(&r.form.to_string(), lowest)
+                    {
+                        continue;
+                    }
+                    if let Some(edid) = r.editor_id.as_deref() {
+                        ref_by_edid
+                            .entry(edid.to_ascii_lowercase())
+                            .or_insert((m, r.transform.position));
+                    }
+                }
+            }
+        }
+        // Named placed critters indexed by placed reference editor id (and
+        // base editor id when unique).
+        let mut actor_by_edid: BTreeMap<String, (usize, String, map_builder::CritterPlacement)> =
+            BTreeMap::new();
+        let mut base_edid_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut base_edid_entry: BTreeMap<String, (usize, String, map_builder::CritterPlacement)> =
+            BTreeMap::new();
+        for (m, map) in plan.maps.iter().enumerate() {
+            for critter in map.critters.iter().filter(|c| !c.hidden) {
+                let Some(source) = map
+                    .references
+                    .iter()
+                    .find(|r| r.form.to_string() == critter.reference)
+                else {
+                    continue;
+                };
+                let base = source.base.to_string();
+                if !named.contains(base.as_str()) {
+                    continue;
+                }
+                if let Some(edid) = source.editor_id.as_deref() {
+                    actor_by_edid
+                        .entry(edid.to_ascii_lowercase())
+                        .or_insert_with(|| (m, base.clone(), critter.clone()));
+                }
+                if let Some(bedid) = source.base_editor_id.as_deref() {
+                    let key = bedid.to_ascii_lowercase();
+                    *base_edid_counts.entry(key.clone()).or_default() += 1;
+                    base_edid_entry
+                        .entry(key)
+                        .or_insert_with(|| (m, base, critter.clone()));
+                }
+            }
+        }
+        for (key, entry) in base_edid_entry {
+            if base_edid_counts.get(&key) == Some(&1) {
+                actor_by_edid.entry(key).or_insert(entry);
+            }
+        }
+        let mut pkg_by_edid: BTreeMap<String, mir::PackageRow> = BTreeMap::new();
+        if let Ok(all_pkgs) = records.packages() {
+            for row in all_pkgs {
+                if let Some(edid) = row.editor_id.as_deref() {
+                    pkg_by_edid.entry(edid.to_ascii_lowercase()).or_insert(row);
+                }
+            }
+        }
+        let mut all_sources: Vec<String> = Vec::new();
+        if let Ok(scripts) = records.scripts() {
+            for s in scripts {
+                if let Some(src) = s.source {
+                    all_sources.push(src);
+                }
+            }
+        }
+        if let Ok(embedded) = records.embedded_scripts() {
+            for (_, _, src) in embedded {
+                all_sources.push(src);
+            }
+        }
+        for src in &all_sources {
+            for (actor_key, mv) in script_actor_moves(src) {
+                let Some((m, base, critter)) = actor_by_edid.get(&actor_key) else {
+                    continue;
+                };
+                let targets: Vec<(usize, [f32; 2], Option<f32>)> = match mv {
+                    ScriptMove::MoveTo(tkey) => ref_by_edid
+                        .get(&tkey)
+                        .map(|(dest, at)| vec![(*dest, [at[0], at[1]], Some(at[2]))])
+                        .unwrap_or_default(),
+                    ScriptMove::AddPackage(pkey) => pkg_by_edid
+                        .get(&pkey)
+                        .map(|row| {
+                            [&row.location, &row.location2]
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|loc| {
+                                    let form = loc.form.as_ref()?.to_string();
+                                    match loc.location_type {
+                                        0 => ref_at
+                                            .get(&form)
+                                            .map(|(dest, at)| (*dest, [at[0], at[1]], Some(at[2]))),
+                                        1 => cell_at
+                                            .get(&form)
+                                            .map(|dest| (*dest, centre(*dest), None)),
+                                        _ => None,
+                                    }
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                };
+                for (dest, at, z) in targets {
+                    if dest == *m
+                        || present[dest].contains(base)
+                        || !wanted.insert((base.clone(), dest))
+                    {
+                        continue;
+                    }
+                    let mut copy = critter.clone();
+                    copy.reference = format!("{}@{}", critter.reference, plan.maps[dest].stem);
+                    copy.position = at;
+                    copy.z = z;
+                    copy.hidden = true;
+                    copy.presence_of = Some(critter.reference.clone());
+                    additions.push((dest, copy));
+                    script_copies += 1;
+                }
+            }
+        }
+    }
     let count = additions.len();
     for (dest, copy) in additions {
         notes.push(format!(
@@ -7232,7 +7911,7 @@ fn add_presence_copies(
         .map(|(kind, n)| format!("type {kind} x{n}"))
         .collect();
     notes.push(format!(
-        "{count} copies; {actors} named actors placed, {} packages read; locations with a form: \
+        "{count} copies ({script_copies} from script MoveTo/AddScriptPackage); {actors} named actors placed, {} packages read; locations with a form: \
          {} ({} on a map of the layer, {here} of them on the actor's own map, {elsewhere} on \
          another; {unknown} not on any map of the layer)",
         packages.len(),
@@ -7624,6 +8303,103 @@ fn report_text(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_script_without_a_trigger_block_holds_code() {
+        assert!(script_holder(
+            "scn A\nshort x\nbegin GameMode\n set x to 1\nend\n"
+        ));
+        assert!(script_holder(
+            "scn A\n  BEGIN onLoad ; a comment\nend\nbegin OnActivate\nend"
+        ));
+        assert!(!script_holder("scn A\nbegin OnTriggerEnter player\nend\n"));
+        assert!(!script_holder(
+            "scn A\nbegin GameMode\nend\nbegin onTrigger\nend\n"
+        ));
+        assert!(!script_holder("scn A\n; begin GameMode\nshort x\n"));
+    }
+
+    #[test]
+    fn a_trigger_picks_the_walkable_storey_holding_its_height_not_elevation_zero() {
+        // Three storeys (7744, 8000, 8256, cut 210 above each). A tall trigger
+        // centered at z=8134.5 (above InteriorBuild's +100 band, inside e1's
+        // slice cut) where only e1 is walkable under it must land on e1.
+        let bands = [
+            TriggerBand {
+                elevation: 0,
+                span: Some([7704.0, 7954.0]),
+                floor_z: Some(7744.0),
+                holds_ref: false,
+                walkable_in_radius: false,
+                walkable_at_center: false,
+            },
+            TriggerBand {
+                elevation: 1,
+                span: Some([7960.0, 8210.0]),
+                floor_z: Some(8000.0),
+                holds_ref: false,
+                walkable_in_radius: true,
+                walkable_at_center: true,
+            },
+            TriggerBand {
+                elevation: 2,
+                span: Some([8216.0, 8466.0]),
+                floor_z: Some(8256.0),
+                holds_ref: false,
+                walkable_in_radius: false,
+                walkable_at_center: false,
+            },
+        ];
+        assert_eq!(pick_trigger_elevation(&bands, 8134.5, 64.0), 1);
+
+        // When two stacked storeys are both walkable, the vertical span picks
+        // the matching storey.
+        let stacked = [
+            TriggerBand {
+                elevation: 0,
+                span: Some([-40.0, 210.0]),
+                floor_z: Some(0.0),
+                holds_ref: false,
+                walkable_in_radius: true,
+                walkable_at_center: true,
+            },
+            TriggerBand {
+                elevation: 1,
+                span: Some([216.0, 466.0]),
+                floor_z: Some(256.0),
+                holds_ref: false,
+                walkable_in_radius: true,
+                walkable_at_center: true,
+            },
+        ];
+        assert_eq!(pick_trigger_elevation(&stacked, 60.0, 40.0), 0);
+        assert_eq!(pick_trigger_elevation(&stacked, 320.0, 40.0), 1);
+    }
+
+    #[test]
+    fn script_actor_moves_extracts_moveto_and_addscriptpackage() {
+        let src = "scn Test\n\
+            begin GameMode\n\
+                ; GuardRef.MoveTo CommentMarker\n\
+                OfficerRef.MoveTo CellHallMarker\n\
+                OfficerRef.AddScriptPackage PatrolHallPkg\n\
+                if OfficerRef.GetDead == 0\n\
+                endif\n\
+            end\n";
+        assert_eq!(
+            script_actor_moves(src),
+            vec![
+                (
+                    "officerref".to_owned(),
+                    ScriptMove::MoveTo("cellhallmarker".to_owned())
+                ),
+                (
+                    "officerref".to_owned(),
+                    ScriptMove::AddPackage("patrolhallpkg".to_owned())
+                ),
+            ]
+        );
+    }
+
     /// A split of `floors` (height, area), joined by connectors between
     /// the pairs of floor indices `joins`.
     fn split_of(
@@ -7678,12 +8454,78 @@ mod tests {
         let split = split_of(&[(0.0, 400.0 * hex), (250.0, 2.0 * hex)], &[(0, 1)]);
         let mut storeys = storeys_of(&split);
         assert_eq!(storeys.len(), 2);
-        let rule = world_storeys(&split, &mut storeys, &[("door".into(), 255.0)], 14_000.0);
+        let rule = world_storeys(
+            &split,
+            &mut storeys,
+            &[("door".into(), [0.5, 0.5, 255.0])],
+            14_000.0,
+        );
         assert_eq!(storeys.len(), 1, "{:?}", rule.lines);
         assert_eq!(storeys[0].floors, [0, 1]);
         assert_eq!(rule.chosen, [0]);
         assert_eq!(rule.door_storeys["door"], 0);
         assert!(rule.lines.iter().any(|l| l.starts_with("landing joined")));
+    }
+
+    #[test]
+    fn kept_storeys_joined_only_through_left_out_ones_get_a_stair_across() {
+        // Six floors 256 apart in one stair hall (0-1-2-3-4-5); kept: 0, 2
+        // and 5 (as elevations 0, 1, 2), no connector joins two of them.
+        let hex = 70.0f32 * 70.0;
+        let split = split_of(
+            &[
+                (0.0, 300.0 * hex),
+                (256.0, 300.0 * hex),
+                (512.0, 900.0 * hex),
+                (768.0, 600.0 * hex),
+                (1024.0, 300.0 * hex),
+                (1280.0, 300.0 * hex),
+            ],
+            &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)],
+        );
+        let storeys = storeys_of(&split);
+        assert_eq!(storeys.len(), 6);
+        let chosen = [0, 2, 5];
+        let bridges = bridge_storeys(&split, &storeys, &chosen, &BTreeMap::new(), &[]);
+        let pairs: Vec<(usize, usize)> = bridges.iter().map(|(a, b, _)| (a.0, b.0)).collect();
+        assert_eq!(pairs, [(0, 1), (1, 2)], "{bridges:?}");
+        // Each stair leaves from the kept storey's own landing.
+        assert_eq!(bridges[0].0.1[2], 0.0);
+        assert_eq!(bridges[0].1.1[2], 512.0);
+        assert_eq!(bridges[1].1.1[2], 1280.0);
+        assert!(
+            bridges[1].2.contains("z 768.0, z 1024.0"),
+            "{}",
+            bridges[1].2
+        );
+        // Joined directly already: nothing to add.
+        let direct: BTreeMap<(usize, usize), usize> = [((0, 1), 1), ((1, 2), 1)].into();
+        assert!(bridge_storeys(&split, &storeys, &chosen, &direct, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_door_belongs_to_the_floor_under_it_not_only_the_nearest_in_height() {
+        // A hall (z 0) under the door and a gallery (z 160) far off in
+        // plan; the door's origin stands 96 above the hall, nearer the
+        // gallery's height.
+        let hex = 70.0f32 * 70.0;
+        let mut split = split_of(&[(0.0, 900.0 * hex), (160.0, 300.0 * hex)], &[]);
+        split.floors[0].min = [0.0, 0.0];
+        split.floors[0].max = [1000.0, 1000.0];
+        split.floors[1].min = [5000.0, 5000.0];
+        split.floors[1].max = [6000.0, 6000.0];
+        let mut storeys = storeys_of(&split);
+        assert_eq!(storeys.len(), 2);
+        let doors = [
+            ("front".to_owned(), [500.0, 500.0, 96.0]),
+            ("high".to_owned(), [500.0, 500.0, 900.0]),
+        ];
+        let rule = world_storeys(&split, &mut storeys, &doors, 14_000.0);
+        let hall = storeys.iter().position(|s| s.floor_z == 0.0).unwrap();
+        let gallery = storeys.iter().position(|s| s.floor_z == 160.0).unwrap();
+        assert_eq!(rule.door_storeys["front"], hall, "{:?}", rule.lines);
+        // A door far above every floor: the nearest in height.
+        assert_eq!(rule.door_storeys["high"], gallery);
     }
 
     #[test]
@@ -7702,7 +8544,10 @@ mod tests {
             &[(0, 1), (1, 2), (2, 3), (3, 4)],
         );
         let mut storeys = storeys_of(&split);
-        let doors = [("a".to_owned(), 610.0), ("b".to_owned(), 1190.0)];
+        let doors = [
+            ("a".to_owned(), [0.5, 0.5, 610.0]),
+            ("b".to_owned(), [0.5, 0.5, 1190.0]),
+        ];
         let rule = world_storeys(&split, &mut storeys, &doors, 14_000.0);
         assert_eq!(storeys.len(), 5);
         assert_eq!(rule.chosen, [1, 2, 4]);
@@ -7945,5 +8790,13 @@ mod tests {
             let error = LayerSpec::from_toml(text, dir.path()).unwrap_err();
             assert!(error.contains(expect), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn whole_world_exteriors_and_districts_clear_readability_clip_checks() {
+        assert!(!clear_exterior_clip(false, None));
+        assert!(!clear_exterior_clip(false, Some(false)));
+        assert!(clear_exterior_clip(true, None));
+        assert!(clear_exterior_clip(false, Some(true)));
     }
 }

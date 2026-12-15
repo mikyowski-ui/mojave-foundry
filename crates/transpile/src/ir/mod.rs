@@ -28,8 +28,8 @@ pub use module::{
     SimConfig, SimSlice, WalkMask,
 };
 pub use package::{
-    ActorRun, Anchor, Combat, HexAt, Location, Package, PackageEvent, PackageKind, Place, RunSlot,
-    RunTarget, Runner, Schedule, SlotPresence, Target,
+    ActorRun, Anchor, Beat, BeatLine, Combat, Conversation, HexAt, Location, Package, PackageEvent,
+    PackageKind, Place, RunSlot, RunTarget, Runner, Schedule, SlotPresence, Target,
 };
 pub use quest::{
     Journal, JournalRow, LogEntry, Objective, Quest, Stage, objective_state, quest_flags,

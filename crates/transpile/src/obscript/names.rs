@@ -134,6 +134,18 @@ impl NameTable {
         self.sigs.get(form).map(String::as_str)
     }
 
+    /// Every form with an editor id whose signature is `sig`, sorted.
+    pub fn forms_with_sig(&self, sig: &str) -> Vec<FormKey> {
+        let mut out: Vec<FormKey> = self
+            .sigs
+            .iter()
+            .filter(|(_, s)| s.as_str() == sig)
+            .map(|(form, _)| form.clone())
+            .collect();
+        out.sort();
+        out
+    }
+
     /// A script's variables.
     pub fn script_vars(&self, script: &FormKey) -> Option<&[VarDecl]> {
         self.script_vars.get(script).map(Vec::as_slice)

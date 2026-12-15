@@ -1737,7 +1737,9 @@ pub struct PlacedObject { pub map: String, pub map_number: u32, pub elevation: u
                           pub reference: Option<FormKey>, pub base: Option<FormKey>, pub hidden: bool,
                           /* ..., */ pub trigger: Option<u32> }   // a trigger volume's covering radius (11.14)
 pub struct Placement { pub objects: Vec<PlacedObject> }   // sorted (map, elevation, object id (none last), hex,
-                                                          //   reference); sort(), of_reference(&FormKey)
+                                                          //   reference); Placement::new, sort(), of_reference(&FormKey)
+                                                          //   (a cached index by reference, not serialised, rebuilt
+                                                          //   when the list's length or address changes)
 pub struct SimSlice { pub name: String, pub placement: Placement }
 pub struct SimConfig { pub sfall: bool,          // owner decision 6: false
                        pub hello_barks: bool,    // owner decision 14: false
@@ -2099,7 +2101,7 @@ The owner accepted all 15 defaults as written. They are decisions for Pass 2.
 | 3 | Hacking and lock picking: no minigame, automatic success at the required skill, XP from the plugin's settings |
 | 4 | Notes are Pip-Boy holodisks with a message-line notice; voice notes as text |
 | 5 | NPCs whose packages leave their map get presence copies; named actors only |
-| 6 | sfall mode stays off (no `message_box`, plain Fallout 2 words; none of `0x8156..=0x8183`, which the engine's sfall mode, on in every run, gives to sfall's words: `inven_cmds` is never emitted, so `RemoveAllTypedItems` is a counted fallback, 2026-12-04) |
+| 6 | sfall mode stays off (no `message_box`, plain Fallout 2 words; none of `0x8156..=0x8183`, which the engine's sfall mode, on in every run, gives to sfall's words: `inven_cmds` is never emitted; `RemoveAllTypedItems` checks the layer's item prototypes of its type one by one instead, 2026-12-15) |
 | 7 | Ship a whole `scripts.lst` now (needed for dialogue files), with a brief for gap S filed. **Superseded 2026-12-02**: gap S is closed in the engine; the programs register `[[scripts]]` rows (11.3, 11.4) and no `scripts.lst` ships |
 | 8 | Quest journal: objectives only |
 | 9 | No `sim-ids.toml` allocation file in Pass 2 (on before long playtests) |
@@ -2129,7 +2131,7 @@ provides locally until the engine brief lands.
 | `Objective::targets` | O (map or compass markers) | kept, not lowered |
 | `SkillCheck::Threshold { shown_when_failed, partner }` | G (greyed options) | shown with a "25/50" label, selectable (decision 15) |
 | `Response`, `NoteBody::Voice` | V (speech audio and lip sync) | text only; the response's sound field stays empty |
-| `VarRef::Hoisted` | R (reading another instance's local) | hoisting to globals, allowed only for a persistent reference with one placement |
+| `VarRef::Hoisted` | R (reading another instance's local) | hoisting to globals, allowed only for a persistent reference with one placement; the owner's global is read only by the program of the owner's base (`Gen::runs_owner`, 2026-12-05): another base's program with the same script (Yes Man's mainframe shares the Securitron's script) keeps the variable as its own instance local |
 
 ### 11.7 The `emit` interfaces the transpiler calls (2026-11-24)
 
@@ -2555,7 +2557,12 @@ result when it closes:
 - **The GetButtonPressed model:**
   - `ShowMessage` opens the reader and stores the pressed button in the
     converter global `button` (`SimId::button()`): result r > 0 gives
-    r - 1, and Esc counts as the last button.
+    r - 1, and Esc counts as the last button shown when the reader
+    opened (`MessageReader::esc`, 2026-12-05): from the last button back,
+    the first that is always shown or whose visibility global is set, else
+    the last button. Esc never presses a hidden button (the Lucky 38
+    elevator's Basement button, hidden before VMQHouse1 stage 25, was the
+    last one, and Esc took the player to the basement).
   - `ShowMessage` also stores the caller in `button_owner`
     (`SimId::button_owner()`): `(program + 1) * 40001`, plus
     `tile_num(self_obj) + 1` in an object program. This tells the placed
@@ -2802,7 +2809,7 @@ the parameter record types and compared values of its conditions:
 | 573, 574, 575 | `GetReputation`, `GetReputationPct`, `GetReputationThreshold` | scripts, `REPU` parameter | reputation globals |
 | 73 | `GetFactionRank` | `FACT` parameter, ranks compared | membership global, else the record's rank |
 | 80 | `GetLevel` | scripts | `get_pc_stat(1)` for the player; 1 for a critter (fallback) |
-| 157 | `GetOpenState` | scripts | `3 - 2 obj_is_open(obj)` (1 open, 3 closed) |
+| 157 | `GetOpenState` | scripts | `3 - 2 obj_is_open(obj)` (1 open, 3 closed) for a door, container or critter; any other reference (no object, or an activator, terminal or other scenery: the engine opens no scenery) reads and writes its open state global `OPEN_<ref>` (`runtime_state::open_state_global`, starts 3; 2026-12-05) |
 | 230 | `GetInCellParam` | `CELL` parameter, run on a reference | `GetInCell` of the reference |
 | 612 | `PlayerInRegion` | `REGN` parameter | fixed 0, reported |
 | 365 | `IsChild` | scripts (Fallout 3), no parameter, 0/1 | fixed 0 |
@@ -2917,7 +2924,7 @@ panic and the worker's other probes run on.
 | `SetPlayerTeammate 1 / 0` | `party_add(obj)` / `party_remove(obj)` |
 | `EquipItem item` | `wield_obj_critter(obj, item)` of the carried item, created and given first when missing |
 | `UnequipItem item` | on the running critter: worn armour of that PID out of the inventory and back (`rm_obj_from_inven`, `add_obj_to_inven`), a weapon of it in a hand `inven_unwield`; on another actor a reported fallback (the word acts on the running critter only) |
-| `RemoveAllTypedItems target retain unequip type` | every inventory entry (`critter_inven_obj(obj, -2)`, `inven_cmds(obj, 13, i)`) whose `obj_item_subtype` matches the form type (`ITEM_TYPES`: 24 and 26 armour, 25 and 31 misc, 40 weapon, 41 ammo, 46 key, 47 drug) moves, stack whole, to the target (destroyed without one); retain and unequip are not kept; another type is a reported fallback |
+| `RemoveAllTypedItems target retain unequip type` | every item of the form type (`runtime_state::TYPED_ITEM_SIGS`: 24 armour, 25 book, 26 clothing, 31 misc, 40 weapon, 41 ammo, 46 key, 47 aid) that the layer has a prototype for is checked by PID on the subject (`obj_is_carrying_obj_pid`); each carried stack moves whole to the target (`rm_mult_objs_from_inven`, `add_mult_objs_to_inven`), or is destroyed without one. No inventory walk: `inven_cmds` is in the sfall overlap (decision 6). Retain and unequip are not kept; a type code no Fallout 2 subtype holds, or one known only at run time, is a reported fallback (2026-12-15) |
 | `AddItemHealthPercent` | `AddItem` of the item and count (the condition is not kept) |
 | `DamageActorValue` | Health `critter_damage(obj, n, 0)`; a body-part condition below |
 | Body-part conditions 25 (eyes), 27/28 (arms), 29/30 (legs) | read: `critter_state(obj)` bit 0x40 / 0x10, 0x20 / 0x04, 0x08 → 0 crippled, 100 whole (also in conditions; the torso 26 stays 100); `SetActorValue` ≤ 0, `ModActorValue` and `DamageActorValue` of 100 or more cripple it (`critter_injure(obj, bit)`); a restore or raise is a reported fallback: Fallout 2 has no script word that heals a crippled limb (engine gap) |
@@ -3103,6 +3110,15 @@ when set, so a module without triggers keeps its JSON.
   flag per distinct mover filter. `Gen::own_references` counts the
   volume as the program's own reference, so `Disable`, `GetDisabled` and
   `MarkForDelete` on self use its group.
+- **Elevation and timers** (2026-12-15): a mover is inside a volume only on
+  the volume's elevation (before, the map-entry and map-update passes
+  tested the hex distance alone, so a mover on another elevation of a
+  multi-level map could set the inside flag and hide a later entry). A
+  code box's `GameMode` reads `GetSecondsPassed` as the game time since its
+  last run (`L_LAST_GM`, ten ticks a second) at each map update, and one
+  second at map entry; before, every run counted one second, so a
+  scripted countdown (a capture scene's grenade and white-out timers)
+  took many map updates instead of its seconds.
 - Counts (whole-world logic-only New Vegas build): 1,157 volumes, 999
   programs, 999 spatial records.
 
@@ -3158,8 +3174,12 @@ teleport door activated by the player takes the player through it.
   the default action at once.
 - **Door exits** (`Module::door_exits`, left out when empty): per teleport
   door some script activates (another script naming it, or its own script
-  outside `OnActivate`), its exit grid hexes on its own map (the slice's
-  exits). The default action for the player is `move_to(dude_obj, grid,
+  outside `OnActivate`), its exit grid hexes on its own map: the slice's
+  `door_grids` (`SimSlice::door_grids`, from `map-sim.json`'s
+  `ExitFact::grids`, 2026-12-05), else (an older slice) its own hex from
+  the slice's exits. Before, the door's own hex was taken: the player was
+  moved onto the door and no map transition followed (the Vault 101 cave
+  door). The default action for the player is `move_to(dude_obj, grid,
   elevation)` onto the first: the engine checks exit grids on every
   placement of the player, so the map transition follows. A teleport door
   with no mailbox activated by the player from another script takes the
@@ -3177,6 +3197,141 @@ teleport door activated by the player takes the player through it.
   door's among them. `audit-story` does not see the change (457 and 559
   `Activate` calls, classes unchanged): its probe puts each call in an
   actor's or a quest's script.
+
+### 11.16 Marker distance, objective areas, holotapes, sitting, arrivals (2026-12-05)
+
+Fixes found by the Fallout 3 act 2 scenarios (`fo3_act2_rivet_to_purity_*`),
+each general:
+
+- **Distance to a fixed place** (`codegen::places`, `Gen::fixed_place`).
+  `GetDistance` to (or from) a reference that is no object of the written
+  map (a marker, a placement with no PID) has no slot and read as far
+  away. It now measures from the object's hex to the place's hex: on the
+  place's map and elevation, the hex distance times that map's units per
+  hex; else 1,000,000. Counted "GetDistance to a fixed place".
+- **A displayed objective's targets mark their areas known**
+  (`codegen::calls`, `mark_target_areas`). `LowerFacts::reference_areas`
+  (whole-world layers only; `sim` fills it from `world-areas.json`, the
+  lowest area naming a map owning it, and the placement index's own
+  placements and markers) gives each reference's area;
+  `SetObjectiveDisplayed q n 1` calls `mark_area_known(0, area, 1)` for
+  each target of objective n with one, as the source's world map shows a
+  displayed objective's target. Empty table: nothing marked. Only areas
+  with a source map marker are in the table (2026-12-15): an area built for
+  a child worldspace with none (a gated district, reached through a door)
+  is never found on the world map, so an objective whose target stands
+  there marks nothing; the area becomes known on arriving at one of its
+  own exterior maps.
+- **Holotapes run their INFO's result scripts** (`codegen::readers`). A
+  voice note's program, when its document reader closes on its last page
+  or takes a copy (result 1 or 2), runs the begin and end result scripts
+  of the first INFO of the note's topic whose condition passes, the
+  speaker's identity terms taken as true (a voice note has no speaker).
+  A note item's prototype carries the use flag (`catalogue`, `NOTE`), as
+  the engine offers Use only with it.
+- **The sitting model** (`actor_state::sit_global`, `codegen::activation`).
+  When some code reads `GetSitting`, every placed furniture reference
+  (base `FURN`) whose script has an `OnActivate` block is in
+  `Module::furniture`, and the layer gains `MF_RT_PLAYER_SITTING` (-1):
+  the furniture's default action for the player (an `Activate` in its
+  `OnActivate` blocks, or a scripted activation) stores its place, packed
+  as an arrival is. `GetSitting` of the player reads 3 while the player
+  stands within one hex of that seat on its map and elevation, else 0
+  (walking away is standing up); another actor's reads 0 (gap F). A layer
+  with no reader of `GetSitting` gains nothing. The gate's byte-identity
+  conversions run no simulation stage (their layers hold no program), so
+  they are unchanged (6,866 and 1,117 files, checked 2026-12-05).
+- **The arrival check on map update** (`codegen::travel`, `programs`).
+  The pinned engine moved no player from a map script's
+  `map_enter_p_proc`: an arrival (a cross-map `MoveTo` of the player) left
+  the player on the entrance. Every map script now applies the arrival in
+  `map_enter_p_proc` and in `map_update_p_proc`, which the engine runs
+  once the load has placed the player (`override_map_start` moves it);
+  the arrival is cleared on any map as before.
+
+### 11.17 Dialogue packages and `StartConversation` (2026-12-05)
+
+`transpile::conversation` (a middle pass after `packages`) and
+`codegen::conversation`. Before, a dialogue package (type 15) was a plain
+wait and `StartConversation` was dropped.
+
+- **Two kinds**, by the package's target. With the player, a force-greet
+  (`Runner::Greet`): the actor walks to the player and opens its dialogue
+  once per package start, on the package's topic (its pick, through the
+  program variable `d_fg` that `talk_p_proc` reads before the greeting) or,
+  with none, its greeting, with `dialogue_system_enter` (the engine opens
+  it on the next tick, outside the program, and drops it in combat or with
+  a dialogue open; no program runs while a reader is open); never in
+  combat, never with the player on another elevation. A force-greet
+  package with a location (a fixed hex or a reference, not the player or
+  where the actor stands) sends the actor there first: while the greeting
+  is idle and the actor stands on the place's map farther than its radius
+  (at least one hex), it walks there and the greeting waits
+  (`Gen::greet_place_first`, 2026-12-15; a guide's "greet the player at the
+  map table"). With another actor,
+  a conversation (`Runner::Converse`): the speaker walks to the target
+  until within two hexes, then the two say the conversation's lines in
+  turn, one every 40 ticks.
+- **The beats** (`Module::conversations`, per speaker base: its dialogue
+  packages' first, then its script requests; `ir::Conversation`, `Beat`,
+  `BeatLine`). The first beat is the opening topic's INFOs (the package's
+  topic, else `GREETING`) said by the speaker; an INFO's next beat is said
+  by the other party: its follow-ups (`TCFU`) when it has them, else the
+  INFOs of its choice topics (`TCLT`); a goodbye INFO, or one with
+  neither, ends it. Each line's condition is rewritten for its sayer: the
+  terms run on the subject are the sayer's, those run on the target (the
+  player in a dialogue condition) the other party's, the identity terms
+  folded for each party by its record (a line false for its side is left
+  out), and what remains is read in the speaker's program (the target is
+  its placed reference). At most 48 beats (`MAX_BEATS`, counted).
+- **Saying a line**: the first line of the beat whose condition passes;
+  its responses float over the party saying it (`float_msg`), its begin
+  and end result scripts run once, in order, in the speaker's program; no
+  line passing ends the conversation. At the end the packages are
+  evaluated again, so that the next package can be selected; the
+  conversation does not start again until the runner selects another slot.
+- **State**: two instance locals after the script's variables, only in a
+  program whose actor has conversations: the state (`k * 1024 + step`,
+  0 idle, -1 done) and the next line's game time. A change of slot clears a
+  finished conversation and abandons a package conversation still
+  approaching its target (step 0); one whose lines have begun runs to its
+  end, as in the source, where a conversation's lines often change what its
+  package's own condition reads (`reset_slot_conversation`).
+- **Never across maps**: the speaker's program runs only on its map, and
+  a conversation waits while the target's object is not on the current map
+  or not on the speaker's elevation. A conversation the player does not
+  watch still runs its result scripts while the speaker's map is loaded.
+- **`StartConversation`** (`X.StartConversation target [topic]`, now
+  compiled): each distinct (speaker, target, topic) a script names is a
+  request of the speaker's (the speaker a placed reference's base, or the
+  running actor's own base: an object script's actors, an INFO result's one
+  speaker); the speaker's mailbox `MF_RT_<ACTOR>_CONV` (the request's
+  ordinal + 1, `conversation::mailbox_global`) carries it; the speaker's
+  `critter_p_proc` reads and clears it and runs the conversation (a
+  force-greet when the target is the player) whatever package runs.
+- **Falls back** (a diagnostic, the slot waits or the call is dropped): a
+  dialogue package with no target, an actor target the slice does not
+  place, or no line its speaker can say first; a `StartConversation` whose
+  speaker or target the lowering cannot name, or whose request has no
+  conversation.
+- **Completion** (2026-12-15): a dialogue package whose package has an End
+  event completes, as a travel does: a force-greet when its dialogue
+  closes, a conversation with another actor when its last line is said
+  (or no line passes). The package's done flag is set and its End event
+  runs once (`package_conversation_completed`), so the runner moves on to
+  the next package instead of greeting again, and the End script's hand-off
+  (often a variable of the listener's that its next greeting reads) happens.
+  A talk the player starts while a force-greet is selected and has not
+  opened yet (the actor idle or walking up) is that force-greet's dialogue:
+  it opens on the package's topic and completes the same way
+  (`talk_completes_force_greet`). A conversation a script asked for
+  (`StartConversation`) has no package and completes nothing.
+- **Presence** (`packages::pinned`, 2026-12-15): a dialogue package keeps
+  its actor present like any other placed package: at the package's
+  location, or, with none, on the maps where its target reference (not the
+  player) is placed.
+- A layer with no dialogue package and no `StartConversation` gains no
+  code, no local and no global.
 
 ## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
 
@@ -3653,6 +3808,12 @@ map under `## Target B`):
   `GetDistance` converts at the units per hex of the map it is measured on
   (`codegen::places`: a constant when every map the program runs on shares
   the spacing, else the current map's, looked up from `cur_map_index`).
+  `GetDistance` to a reference the build placed only as a marker (no
+  object, a hex of the index: an `XMarker` a quest measures against) is
+  the hex distance from the subject to that hex when the current map and
+  the subject's elevation are the marker's, else far (1,000,000);
+  2026-12-05: before, a marker had no object and was always far (MQ02's
+  museum marker never set stage 20).
 - **Default entrance** (`layer::default_entrance`, the start map with no
   `entrance`): the lowest elevation holding a teleport door, a person or a
   terminal; the point of its largest walkable component (inside the camera
@@ -4421,6 +4582,7 @@ keys, wrong types and values out of range are errors naming the step.
 | `teleport` | `near` (REF) or `hex` [+ `elevation`] | debug teleport of the player: beside REF (a walkable neighbour, else a free neighbour, else a walkable hex within 4; never an exit grid), then Home |
 | `walk` | `near` or `hex` | the agent's walk (the engine's route) |
 | `use`, `talk`, `look` | `target` (REF) | the agent's interact with that verb, as a click on it |
+| `pickup` | `target` (REF) | the agent's interact with the pick-up verb: a placed item into the inventory (a note item's `pickup_p_proc` adds the note). Using a carried item from the inventory is not offered: the pinned engine's inventory use of a carried item runs no `use_p_proc` (13.7); a note is read by `use` on it where it lies |
 | `dialogue` | `choice` (1 to 9) or `"end": true` | the agent's dialogue option, or Esc |
 | `reader` | `entry` (1 to 9) and/or `label` | the agent's reader entry (its number key); a label resolves when one reader has it and no conditional entry stands before it |
 | `close` | `times` (default 1) | the agent's Esc |
@@ -4487,8 +4649,16 @@ engine entered straight onto a map, area state 1); 240 ticks; a probe
 press (the map, its area). It passes when the area was known before and
 the player is then on a map whose area (`metarule3(111)`) is the area, and
 on the entrance's map when the build has that map. An entrance that is
-not in `city.txt`, is `Off` at the start or has no marker stops the plan,
-as does a map with no exit grid off it.
+not in `city.txt`, is `Off` at the start or has no marker stops the plan.
+A map with no exit grid to the world map or the town map is left first
+through its doors (`story::plan::way_out`, 2026-12-05): along the fewest
+exit grids (the index's order breaking ties, at most 4 maps) to a map
+that has one, each taken as an `exit` step takes it (the detail names
+each); a map from which no such way leads stops the plan. A whole-world
+build's interiors have no town-map exit, so a travel from one walks out
+to its exterior first. The engine loads an area's first entrance
+directly the first time it is entered from the world map (area state 1)
+and shows the town map afterwards (state 2).
 
 ### 13.4 `story-index.json`
 
@@ -4517,9 +4687,11 @@ of the written map (read back with the engine's parser) that is not flat,
 not marked non-blocking and not an exit grid. A teleport beside an object
 (`teleport near`, the setup of `use`/`talk`) takes a walkable neighbour
 that is no exit grid and no placed or occupied hex first, then a walkable
-one that is no exit grid, then a free neighbour, then a walkable hex within
-4 steps that is no exit grid and not occupied; never an exit grid (the
-engine takes the player off the map at once). `exit` starts two or three
+hex within 4 steps that is no exit grid and not occupied (2026-12-15: the
+engine refuses a teleport onto a hex a blocking object stands on, such as
+a person beside the target), then a walkable neighbour that is no exit
+grid, then a free neighbour; never an exit grid (the engine takes the
+player off the map at once). `exit` starts two or three
 steps from the grid on a free hex (walkable, no grid, not occupied), at
 two steps with a free hex between it and the grid first; with `via`, the
 grids nearest that door first; when the player's elevation has no grid
@@ -4627,7 +4799,10 @@ failure).
   player's click cannot reach one), hence `assert_visible`;
 - no agent action equips an item (the inventory screen is the player's
   way, and it runs no item procedure): `equip_item` and `unequip_item` do
-  it as a script does, through the probe.
+  it as a script does, through the probe;
+- the agent's `use_item` of a carried object does the engine's default
+  action and runs no `use_p_proc` (measured 2026-12-05: a carried
+  holotape does not open), so the scenario has no step for it.
 
 
 ## 14. Whole-world layers (`mojave-convert world`, 2026-12-04)
@@ -4755,6 +4930,25 @@ ordinary stages. The module notes of `world` (and of `world::partition`,
   with `PartitionError::Cap` naming the limit, its constant, what is needed
   and what is available.
 
+**Nudges and narrower anchor windows** (`world::partition::nudge`,
+`fit_smaller_anchor_window`, `PlannedMap::window_side`, 2026-12-15): when a
+full-side anchor window does not fit with the marker margin, `nudge` tries
+edge clearances of 8%, 2% and 0.5% of the window's side: first moving one
+window that is not an override's without meeting any other, then shifting
+one movable neighbour out of its way when both stay within `NUDGE_SHARE`
+(half their side), meet no third window, and keep every marker, door,
+quest reference, named person and anchor they held. When no full-side
+placement or nudge holds the anchor, `fit_smaller_anchor_window` fits the
+largest square window that overlaps none, down to
+`MIN_ANCHOR_WINDOW_SIDE` (4,000 source units, in steps of 200 so that
+`units_per_hex = side / 200` is exact, between 20 and 280), and
+`world::layer_text` writes that map's `readability.units_per_hex`.
+A moved window also keeps each exterior teleport door that sat within
+`DOOR_KEEP_SHARE` (16% of the side, rows and columns 32 to 168 of 200, in
+camera reach) of its edge-free middle inside that margin, so a nudge never
+pushes a door into the outer border where the player cannot click its
+grid.
+
 ### 14.3 The world map (`world::project`)
 
 Each worldspace's offset onto the main one: the median displacement of
@@ -4850,7 +5044,9 @@ the layer is built as `all` builds a layer file, with the mode flags given.
   the slicer's rules keep a marker off the map), so it gets its own usable scenery
   prototype, as a hub build's backdrop rule gives it (the Megaton bomb and
   a Securitron vault console were wall prototypes, which never run `use`);
-  every teleport door is pinned too, and a pinned door is never dropped by
+  every teleport door is pinned too, and a pinned reference (a door, or
+  since 2026-12-05 any usable object: the Tranquility Lane exit's
+  activator lives under `effects\`) is never dropped by
   a model path skip pattern (New Vegas lost 44 doors to the
   `effects\` pattern, among them the gates of Freeside, the Strip and the
   Old Mormon Fort). `## World areas` counts the pinned references still
@@ -4887,6 +5083,114 @@ the layer is built as `all` builds a layer file, with the mode flags given.
   source point lies in it, as walkable runs are written (`"a-b c d-e"`,
   every elevation alike): what `GetInCell` asks of the player's hex on a
   map made of many cells. Optional (serde default), schema 1 unchanged.
+  The `sim` stage passes them to the lowering (`LowerFacts::cell_hexes`,
+  2026-12-05): `GetInCell C` of the player, the running object or the
+  action reference on such a map, when some of its cells are `C` (or begin
+  with `C`'s editor id) and some not, compares the subject's `tile_num`
+  with the matching cells' hex ranges (`codegen::places`); a placed
+  reference's answer there is that of the hex it is placed on. Counted as
+  "GetInCell, the subject's hex on a map of several cells".
+- **Script holders** (2026-12-05): a trigger volume whose base's script
+  runs no trigger block (`OnTrigger`, `OnTriggerEnter`, `OnTriggerLeave`)
+  but code of its own (`GameMode`, `OnLoad`, `OnActivate`: a code box;
+  New Vegas 123, among them the Lucky 38 penthouse's, which enables Yes
+  Man's mainframe after the upload) got no program, so its script never
+  ran. `layer::world_objects` names each one in
+  `SlicerConfig::holder_references`; the slicer places it as one scenery
+  object on the hex under its origin, drawn as one transparent pixel
+  (`map_slicer::HOLDER_SOURCE`, one art entry a run), non-blocking; it
+  stays listed among the skipped references as a trigger volume, and the
+  layer leaves a placed holder out of the index's triggers. It gets an
+  ordinary object program (a timer for `GameMode`).
+  Since 2026-12-15 holders also include a scripted usable reference with
+  no model that is no trigger volume, and on maps of several elevations
+  each holder is placed on one elevation only (the one nearest its height).
+- **Interior height clamping** (`InteriorBuild::clamp_levels`, set for
+  whole-world interiors, 2026-12-15): people and scripted fixtures standing
+  a little above a storey's walk band are clamped onto the nearest kept
+  storey instead of being dropped.
+- **Trigger elevation** (`layer::pick_trigger_elevation`, 2026-12-15): on a
+  map of several elevations a trigger volume takes the elevation whose
+  walkable ground meets its footprint (within its radius) and whose
+  vertical slice span `[floor_z + floor_band[0], floor_z + cut_height]`,
+  widened by half the volume's height, is nearest its origin; before, one
+  above the walk band fell to elevation 0.
+- **Approaches to usable objects** (`BuildOptions::open_object_approaches`,
+  set by a world layer, 2026-12-15): maps not on the painted-backdrop target
+  also run the bounded `plan::open_approaches` (`APPROACH_GROUND_MAX`, then
+  an `APPROACH_MAX` pass for scripted doors still unreached), so a recessed
+  console or teleport door gets at least one walkable neighbour in its
+  elevation's main component.
+- **Storey connectors and link islands** (`SplitOptions::floor_edge_connectors`,
+  `BuildOptions::bridge_link_islands`, set by a world layer, 2026-12-15):
+  `storeys::split_storeys` emits one connector for each connected
+  boundary between two floors split at a height-band edge with no steep
+  ramp between them; `layer::bridge_storeys` keeps every connector between
+  a pair of storeys and picks the landing nearest a teleport door on each
+  kept end; `passages::reconnect` falls back to
+  `passages::relaxed_open_costs` (a minimal one-hex in-view path across an
+  off-navmesh gap or non-door scenery) when strict passages fail; and
+  `links::prune_dead_end_stairs` judges a dead end across components within
+  `passage_max_length` hexes, so a stair whose landing reaches a nearby door
+  or used island is kept.
+- **Presence copies from script moves** (`script_actor_moves`, 2026-12-15):
+  a named actor that a script moves (`MoveTo`) or gives a package
+  (`AddScriptPackage`) toward a map of the layer gets a presence copy there,
+  written hidden, like a copy from its own packages.
+- **Usable objects never close a way** (`BuildOptions::open_pinch_objects`,
+  set by a world layer, 2026-12-05): an interactive scenery object whose
+  blocking hex is the only way between walkable ground on its sides, the
+  source hexes of the map's people counted as taken, is written
+  non-blocking (`plan::pinch_objects`; the notes name each). A chair in
+  Doc Mitchell's one-hex aisle cut the house in two, so the player never
+  left the exit trigger's reach. New Vegas: 27 objects.
+- **Discovery guard** (2026-12-05): `mfworld.int` marks an area known only
+  while `metarule(17, area)` reads 0. `mark_area_known(0, area, 1)` sets
+  the state, and state 1 again on an area entered before (2) made every
+  later entry from the world map load its first entrance directly instead
+  of showing the town map.
+- **The world's storey rule, 2026-12-05**: a teleport door belongs to the
+  storey holding its floor: among the floors from 64 units above its
+  origin to 256 below it (`layer::DOOR_BELOW`, `DOOR_ABOVE`: a door's
+  origin can be the middle of its frame), the one whose plan box lies
+  nearest the door, then the nearest in height; with none in that band,
+  the nearest in height as before (the Museum of Technology's front door
+  went to a gallery storey with no floor near it, and its link was one
+  way). Kept storeys no stair joins, because the storeys between them on
+  the connectors' way were left out, get a stair across them
+  (`layer::bridge_storeys`: by the fewest connectors through left-out
+  storeys, from the first connector's landing on the kept storey it
+  leaves to the last one's on the kept storey it reaches; repeated until
+  no such way is left; each named in the notes). A dead-end stair pocket
+  (`LayerOptions::prune_dead_end_stairs`) that holds a usable object, a
+  container or a person keeps its stair (`BuildOptions::keep_used_pockets`,
+  set by a world layer).
+- **Every usable reference is in the index** (2026-12-05): a world
+  layer's placement index lists every reference `world_objects` named
+  usable (the builder's interactive set) whatever its kind, placed or
+  unplaced with its reason. Before, a scripted activator that no other
+  script named was placed but left out of `map-placements.json` (the
+  index listed scenery only when named, grouped or linked), so the `sim`
+  stage attached no program to it (Fallout 3: 860 of 1,605 scripted
+  activators in built interiors, among them the MQ04 failsafe objects).
+- **Usable objects that start disabled** (2026-12-05): a world layer's
+  usable object (`SlicerConfig::object_references`) that starts disabled
+  with no enable group is a group of one (`map::apply_enable_groups`):
+  handed to the slicer enabled and written hidden, so that the script
+  that enables it finds it (the Tranquility Lane exit door's activator).
+- **Far doorsteps stand on ground** (2026-12-05): a doorstep sought beyond
+  the door's reach (the four-times fallback of the doorsteps rule) only
+  stands on a walkable component of at least
+  `exits::FAR_DOORSTEP_GROUND` (8) hexes; a one-hex island took the
+  Lucky 38's front door, whose grid then had no hex beside it.
+- **Subsets keep script-reached isolated maps** (2026-12-05):
+  `WorldFacts::script_links` lists, for each placed reference whose own
+  script names a reference standing in another interior cell, where it
+  stands and that cell; `--areas` keeps every isolated cluster a kept
+  map's link leads to, repeatedly (a kept isolated map's own links too;
+  `partition::isolated_reached`): the Lucky 38 control room and basement,
+  Tranquility Lane. A cell reached only by a quest's or a dialogue's
+  script (Raven Rock) is not followed.
 - **Discovery** (`world::discovery`, `world::DISCOVERY_SCRIPT`
   `mfworld.int`, 2026-12-04): the pinned engine makes an area known only
   by a script's `mark_area_known`, and nothing on a main path need mark the
@@ -4894,10 +5198,12 @@ the layer is built as `all` builds a layer file, with the mode flags given.
   repeat `world::DISCOVERY_REPEAT`, 30: a new game's first map loads before
   the global scripts) whose `start` and `map_enter_p_proc` compare `cur_map_index` with every
   built exterior map and calls `mark_area_known(0, area, 1)` for every area
-  having that map among its entrances (or owning it) and every area whose
-  world position lies within the world file's `discovery_radius` (source
-  units, default 16384, four cells; 0: the map's own areas only) of such an
-  area's. `map-report.md`'s `## World areas` says how many maps and pairs.
+  having that map among its entrances (or owning it) and every area with
+  a source map marker whose world position lies within the world file's
+  `discovery_radius` (source units, default 16384, four cells; 0: the
+  map's own areas only) of such an area's; an area with no source marker (a
+  child worldspace reached through a door) is marked only from its own
+  exterior maps, never by nearness (2026-12-15). `map-report.md`'s `## World areas` says how many maps and pairs.
   A quest objective's target could mark its area known when the objective
   is displayed: that is the lowering's (`SetObjectiveDisplayed`), from data
   the build has (the objective's targets in the MIR, each target reference's
@@ -4960,10 +5266,16 @@ the layer is built as `all` builds a layer file, with the mode flags given.
   travel): every percentage key of `[Data]` but `terrain_types` set to
   `0%`, a `0%` key added for each default frequency name the file lacks
   (`Forced`, `Frequent`, `Common`, `Uncommon`, `Rare`; `None` is 0
-  already), nothing else changed byte for byte; read back through the
+  already), and every tile's `walk_mask_name` emptied (the key and its
+  line stay; 2026-12-05): a tile's walk mask blocks the base game's
+  coastline and ocean, which mean nothing to a converted world whose areas
+  are projected by their own coordinates, and an area projected onto the
+  base ocean was never reached (Smith Casey's Garage and Tranquility Lane
+  on the Fallout 3 world; `Quiet::unmasked` lists the tiles); nothing else
+  changed byte for byte; read back through the
   engine's parser over the layer's `data/maps.txt` (the world's size
-  unchanged, every frequency and every subtile's three chances 0, no
-  diagnostic the base file lacks). The map stage's check
+  unchanged, every frequency and every subtile's three chances 0, no tile
+  with a walk mask, no diagnostic the base file lacks). The map stage's check
   (`map_builder::verify_layer`, `WORLDMAP_TXT`) reads it again and refuses
   a subtile with a chance; only `world::finish` writes the file, so a hub
   or single-map layer is unchanged. Then `<out>/world-areas.json` with

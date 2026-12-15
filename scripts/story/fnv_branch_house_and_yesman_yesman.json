@@ -1,390 +1,451 @@
 {
- "name": "fnv_branch_house_and_yesman_yesman",
- "description": "Part 3 of 4 of the New Vegas act 3 House and Yes Man branches (whole-world layer, logic-only): the Yes Man branch, VMQYesMan01 to VMQYesMan03. A part of its own because Yes Man's takeover destroys Mr. House's terminal, which part 1 talks to throughout. Act-boundary state (acts 1 and 2 ended, set, not played): the Platinum Chip in the inventory, VMQTops at stage 80, Benny killed at the Tops (VStoryEventBennySeen 1, VStoryEventBennyKilledCasino 1), the Lucky 38 open (VDialogueLucky38Entrance at stage 10), the Lucky 38, The Strip and El Dorado Substation known on the world map (set_area_known). The game starts on Benny's floor of the Tops (2etopsbe), where Yes Man stands. Real player actions: Yes Man's first talk (what he is doing here, his name, the chip, Benny's plan, whether it can be done, taking over New Vegas, the plan's details: The Fort known by his ShowMap, VMQYesMan01's objective 50, kill or neutralize Mr. House); Yes Man again (topic 049: YesManL38 1, objectives 50 done, 60 shown); world map travel to the Lucky 38 and Yes Man in the penthouse (his greeting 1588da: the chip uploaded, VMQYesMan01 stage 70), and the El Dorado substation's reactor message box (Lucky38ReactorActiveMsg; button 1 needs the override chip). Preconditions and handoffs, each with its reason: (1) VStoryEventMrHouseNeutralized 1: the control-room terminal override, played in part _control (the control room, Lucky38ControlRoom, is an isolated map reached only by the private elevator's MoveTo, which a subset build leaves out; a scenario cannot name its references where it is not built); (2) VStoryEventSecuritronsUpgraded 1: the basement Securitron demonstration (Lucky38BasementFloorB2, an isolated map; its trigger needs VMQYesMan01 stage 75) is not played; (3) VMQYesMan01a at stage 100 (the Fort bunker for Yes Man; part _fort plays the console, which a player reaches only past the guard's death, combat: wave N+4) and VMQYesMan02 at stage 100 (Side Bets: the outcomes of the Boomers', Khans', Omertas' and Brotherhood questlines, their own scenarios and mostly combat). (4) After the upload Yes Man speaks through his mainframe (YesManMainframeREF): that reference starts disabled in the data and the built penthouse map (an exterior window of Lucky38World) does not place references that start disabled (a map-stage fault reported to the map agent), so the mainframe's greetings are not reachable: 1588e8 (VMQYesMan01 75: a talk and its check are kept, and fail), 1588e4 (100), 1588e3 (the override chip, VMQYesMan03 objective 80); their effects are set as handoffs. VMQYesMan03 (Finishing Touches) also ends in Yes Man's mainframe in the penthouse (YesManMainframeREF): that reference starts disabled in the data and the built penthouse map (an exterior window of Lucky38World) does not place references that start disabled (a map-stage fault reported to the map agent), so the closing talk (topics 067/073) is not reachable on this build; the run checks the substation's part of VMQYesMan03 (objective 90 shown) instead.",
- "game": "fnv",
- "start_map": "2etopsbe",
- "premade": 1,
- "steps": [
-  {
-   "do": "assert_map",
-   "name": "the new game starts on Benny's floor of the Tops",
-   "map": "2etopsbe"
-  },
-  {
-   "do": "give_item",
-   "name": "act boundary: the Platinum Chip in the inventory",
-   "item": "falloutnv.esm:1164fb"
-  },
-  {
-   "do": "set_quest_stage",
-   "name": "act boundary: VMQTops at stage 80",
-   "quest": "VMQTops",
-   "stage": 80
-  },
-  {
-   "do": "set_global",
-   "name": "act boundary: Benny seen",
-   "global": "MF_GLOB_VSTORYEVENTBENNYSEEN",
-   "value": 1
-  },
-  {
-   "do": "set_global",
-   "name": "act boundary: Benny killed at the Tops",
-   "global": "MF_GLOB_VSTORYEVENTBENNYKILLEDCASINO",
-   "value": 1
-  },
-  {
-   "do": "set_quest_stage",
-   "name": "act boundary: the Lucky 38 open (VDialogueLucky38Entrance 10)",
-   "quest": "VDialogueLucky38Entrance",
-   "stage": 10
-  },
-  {
-   "do": "set_area_known",
-   "name": "act boundary: the Lucky 38 known",
-   "area": "Lucky 38"
-  },
-  {
-   "do": "set_area_known",
-   "name": "act boundary: El Dorado Substation known",
-   "area": "El Dorado Substation"
-  },
-  {
-   "do": "set_area_known",
-   "name": "act boundary: The Strip known",
-   "area": "The Strip"
-  },
-  {
-   "do": "assert_area_known",
-   "name": "The Fort not known yet",
-   "area": "TheFortMapMarker",
-   "known": false
-  },
-  {
-   "do": "assert_gvar",
-   "name": "Mr. House not neutralized",
-   "global": "MF_GLOB_VSTORYEVENTMRHOUSENEUTRALIZED",
-   "value": 0
-  },
-  {
-   "do": "assert_visible",
-   "name": "VMQYesMan01: Yes Man is shown at the Tops (a player can click him)",
-   "target": "falloutnv.esm:1164fa"
-  },
-  {
-   "do": "teleport",
-   "name": "beside Yes Man (setup)",
-   "near": "falloutnv.esm:1164fa"
-  },
-  {
-   "do": "talk",
-   "name": "talk to Yes Man (greeting 1164f1: first meeting)",
-   "target": "falloutnv.esm:1164fa",
-   "wait": 600
-  },
-  {
-   "do": "dialogue",
-   "name": "option 1 (what he is doing here)",
-   "choice": 1,
-   "wait": 150
-  },
-  {
-   "do": "dialogue",
-   "name": "option 1 (topic 000: his name)",
-   "choice": 1,
-   "wait": 150
-  },
-  {
-   "do": "dialogue",
-   "name": "option 3 (YesManChip: the chip; ShowMap TheFortMapMarker)",
-   "choice": 3,
-   "wait": 150
-  },
-  {
-   "do": "dialogue",
-   "name": "option 3 (YesManBenny: Benny's plan; gives topic 008)",
-   "choice": 3,
-   "wait": 150
-  },
-  {
-   "do": "dialogue",
-   "name": "option 2 (topic 003: can it be done)",
-   "choice": 2,
-   "wait": 150
-  },
-  {
-   "do": "dialogue",
-   "name": "option 3 (topic 008: taking over New Vegas; gives topic 009)",
-   "choice": 3,
-   "wait": 150
-  },
-  {
-   "do": "dialogue",
-   "name": "option 3 (topic 009: the plan's details)",
-   "choice": 3,
-   "wait": 150
-  },
-  {
-   "do": "dialogue",
-   "name": "leave the dialogue (the result script runs at the end of its line)",
-   "end": true,
-   "wait": 60
-  },
-  {
-   "do": "assert_area_known",
-   "name": "The Fort known (Yes Man's ShowMap)",
-   "area": "TheFortMapMarker",
-   "known": true
-  },
-  {
-   "do": "assert_gvar",
-   "name": "VMQTops: Yes Man met",
-   "global": "MF_QVAR_VMQTOPS_METYESMAN",
-   "value": 1
-  },
-  {
-   "do": "assert_gvar",
-   "name": "VMQTops: asked about the plan",
-   "global": "MF_QVAR_VMQTOPS_ASKEDABOUTPLAN",
-   "value": 1
-  },
-  {
-   "do": "assert_gvar",
-   "name": "VMQYesMan01 objective 50 shown (deal with Mr. House)",
-   "global": "MF_QUEST_VMQYESMAN01_OBJ50",
-   "value": 1
-  },
-  {
-   "do": "assert_zero_refusals",
-   "name": "no refusal through Yes Man's first talk"
-  },
-  {
-   "do": "set_global",
-   "name": "handoff (1): Mr. House neutralized by the control-room override (played in part _control)",
-   "global": "MF_GLOB_VSTORYEVENTMRHOUSENEUTRALIZED",
-   "value": 1
-  },
-  {
-   "do": "assert_map",
-   "name": "on Benny's floor",
-   "map": "2etopsbe"
-  },
-  {
-   "do": "teleport",
-   "name": "beside Yes Man (setup)",
-   "near": "falloutnv.esm:1164fa"
-  },
-  {
-   "do": "talk",
-   "name": "talk to Yes Man again",
-   "target": "falloutnv.esm:1164fa",
-   "wait": 600
-  },
-  {
-   "do": "dialogue",
-   "name": "option 1 (topic 049: join me at the Lucky 38)",
-   "choice": 1,
-   "wait": 150
-  },
-  {
-   "do": "dialogue",
-   "name": "leave the dialogue",
-   "end": true,
-   "wait": 60
-  },
-  {
-   "do": "assert_gvar",
-   "name": "VMQYesMan01: Yes Man relocates to the Lucky 38 (YesManL38 1)",
-   "global": "MF_QVAR_VMQYESMAN01_YESMANL38",
-   "value": 1
-  },
-  {
-   "do": "assert_gvar",
-   "name": "VMQYesMan01 objective 50 completed",
-   "global": "MF_QUEST_VMQYESMAN01_OBJ50",
-   "value": 2
-  },
-  {
-   "do": "assert_gvar",
-   "name": "VMQYesMan01 objective 60 shown",
-   "global": "MF_QUEST_VMQYESMAN01_OBJ60",
-   "value": 1
-  },
-  {
-   "do": "exit",
-   "name": "down to the casino",
-   "to": "topscasi",
-   "wait": 300
-  },
-  {
-   "do": "exit",
-   "name": "out to the Strip",
-   "to": "thestr02",
-   "wait": 300
-  },
-  {
-   "do": "travel_area",
-   "name": "world map travel to the Lucky 38",
-   "area": "Lucky 38",
-   "wait": 900
-  },
-  {
-   "do": "assert_map",
-   "name": "in the penthouse",
-   "map": "lucky38"
-  },
-  {
-   "do": "teleport",
-   "name": "beside Yes Man's place in the penthouse (setup)",
-   "near": "falloutnv.esm:1164fa"
-  },
-  {
-   "do": "assert_visible",
-   "name": "Yes Man is shown in the penthouse (his presence copy)",
-   "target": "falloutnv.esm:1164fa"
-  },
-  {
-   "do": "talk",
-   "name": "talk to Yes Man in the penthouse (greeting 1588da: upload)",
-   "target": "falloutnv.esm:1164fa",
-   "wait": 600
-  },
-  {
-   "do": "dialogue",
-   "name": "leave the dialogue (the upload runs at the end of its line)",
-   "end": true,
-   "wait": 120
-  },
-  {
-   "do": "assert_quest_stage",
-   "name": "VMQYesMan01 at stage 70 (Yes Man in the mainframe)",
-   "quest": "VMQYesMan01",
-   "stage": 70,
-   "compare": "ge",
-   "done": true
-  },
-  {
-   "do": "assert_gvar",
-   "name": "VMQYesMan01 objective 70 shown",
-   "global": "MF_QUEST_VMQYESMAN01_OBJ70",
-   "value": 1,
-   "compare": "ge"
-  },
-  {
-   "do": "talk",
-   "name": "talk to Yes Man again (blocked: after the upload his lines are the mainframe's, YesManMainframeREF, which the built penthouse does not place)",
-   "target": "falloutnv.esm:1164fa",
-   "wait": 600
-  },
-  {
-   "do": "dialogue",
-   "name": "leave the dialogue",
-   "end": true,
-   "wait": 60
-  },
-  {
-   "do": "assert_quest_stage",
-   "name": "VMQYesMan01 at stage 75 (the mainframe's greeting 1588e8; blocked by the map fault)",
-   "quest": "VMQYesMan01",
-   "stage": 75,
-   "compare": "ge",
-   "done": true
-  },
-  {
-   "do": "assert_zero_refusals",
-   "name": "no refusal through VMQYesMan01"
-  },
-  {
-   "do": "set_quest_stage",
-   "name": "handoff (4): VMQYesMan01 at stage 100 (the mainframe's greetings 1588e8 and 1588e4 and the basement demonstration not reachable)",
-   "quest": "VMQYesMan01",
-   "stage": 100
-  },
-  {
-   "do": "set_global",
-   "name": "precondition (2): the Lucky 38 Securitrons upgraded (the basement demonstration not played)",
-   "global": "MF_GLOB_VSTORYEVENTSECURITRONSUPGRADED",
-   "value": 1
-  },
-  {
-   "do": "set_quest_stage",
-   "name": "precondition (3): VMQYesMan01a at stage 100 (the Fort bunker for Yes Man)",
-   "quest": "VMQYesMan01a",
-   "stage": 100
-  },
-  {
-   "do": "set_quest_stage",
-   "name": "precondition (3): VMQYesMan02 at stage 100 (Side Bets: the outcomes of other questlines)",
-   "quest": "VMQYesMan02",
-   "stage": 100
-  },
-  {
-   "do": "give_item",
-   "name": "handoff (4): the override chip (the mainframe's greeting 1588e3 gives it)",
-   "item": "falloutnv.esm:1554ed"
-  },
-  {
-   "do": "set_global",
-   "name": "handoff (4): VMQYesMan03 objective 80 shown (the same greeting shows it)",
-   "global": "MF_QUEST_VMQYESMAN03_OBJ80",
-   "value": 1
-  },
-  {
-   "do": "travel_area",
-   "name": "world map travel to El Dorado Substation",
-   "area": "El Dorado Substation",
-   "wait": 900
-  },
-  {
-   "do": "exit",
-   "name": "into the substation",
-   "to": "edsubsta",
-   "wait": 300
-  },
-  {
-   "do": "assert_map",
-   "name": "in the substation",
-   "map": "edsubsta"
-  },
-  {
-   "do": "teleport",
-   "name": "beside the wall terminal (setup)",
-   "near": "falloutnv.esm:12910e"
-  },
-  {
-   "do": "use",
-   "name": "use the wall terminal (its script's Lucky38ReactorActiveMsg)",
-   "target": "falloutnv.esm:12910e",
-   "wait": 200
-  },
-  {
-   "do": "reader",
-   "name": "entry 2: power the substation (button 1, shown with the override chip)",
-   "entry": 2,
-   "wait": 240
-  },
-  {
-   "do": "assert_gvar",
-   "name": "the Lucky 38 reactor relit",
-   "global": "MF_GLOB_VSTORYEVENTLUCKY38RELIT",
-   "value": 1
-  },
-  {
-   "do": "assert_gvar",
-   "name": "VMQYesMan03 objective 90 shown (report back to Yes Man)",
-   "global": "MF_QUEST_VMQYESMAN03_OBJ90",
-   "value": 1
-  },
-  {
-   "do": "assert_gvar",
-   "name": "VStoryState at least 50",
-   "global": "MF_GLOB_VSTORYSTATE",
-   "value": 50,
-   "compare": "ge"
-  },
-  {
-   "do": "assert_zero_refusals",
-   "name": "no refusal through the Yes Man branch"
-  }
- ]
+  "name": "fnv_branch_house_and_yesman_yesman",
+  "description": "Part 3 of 4 of the New Vegas act 3 House and Yes Man branches (whole-world layer, logic-only): the Yes Man branch, VMQYesMan01 to VMQYesMan03. A part of its own because Yes Man's takeover destroys Mr. House's terminal, which part 1 talks to throughout. Act-boundary state (acts 1 and 2 ended, set, not played): the Platinum Chip in the inventory, VMQTops at stage 80, Benny killed at the Tops (VStoryEventBennySeen 1, VStoryEventBennyKilledCasino 1), the Lucky 38 open (VDialogueLucky38Entrance at stage 10), the Lucky 38, The Strip and El Dorado Substation known on the world map (set_area_known). The game starts on Benny's floor of the Tops (2etopsbe), where Yes Man stands. Real player actions: Yes Man's first talk (what he is doing here, his name, the chip, Benny's plan, whether it can be done, taking over New Vegas, the plan's details: The Fort known by his ShowMap, VMQYesMan01's objective 50, kill or neutralize Mr. House); Yes Man again (topic 049: YesManL38 1, objectives 50 done, 60 shown); world map travel to the Lucky 38 and Yes Man in the penthouse (his greeting 1588da: the chip uploaded, VMQYesMan01 stage 70), and the El Dorado substation's reactor message box (Lucky38ReactorActiveMsg; button 1 needs the override chip). Preconditions and handoffs, each with its reason: (1) VStoryEventMrHouseNeutralized 1: the control-room terminal override, played in part _control (the control room, Lucky38ControlRoom, is an isolated map reached only by the private elevator's MoveTo, which a subset build leaves out; a scenario cannot name its references where it is not built); (3) VMQYesMan01a at stage 100 (the Fort bunker for Yes Man; part _fort plays the console, which a player reaches only past the guard's death, combat: wave N+4) and VMQYesMan02 at stage 100 (Side Bets: the outcomes of the Boomers', Khans', Omertas' and Brotherhood questlines, their own scenarios and mostly combat). (4) After the upload Yes Man speaks through his mainframe (YesManMainframeREF): it starts disabled, is placed hidden on the penthouse map, and the penthouse's code box (VLucky38DemoCodeBox, placed as a script holder) enables it; its first greeting, 158263, completes objective 70 and its follow-up 1588e8 sets VMQYesMan01 75 (the mainframe's script reads its own bTalkingDisabled, not the Securitron's, which the upload set). Its later greeting 1588e3 (the override chip, VMQYesMan03 objective 80) needs Side Bets (3), so its effect stays a handoff. VMQYesMan03 (Finishing Touches) also ends at the mainframe (topics 067/073), after the El Dorado substation; the run checks the substation's part of VMQYesMan03 (objective 90 shown). On the Strip Vulpes Inculta walks up and opens his dialogue (his force-greet once Benny is dealt with); the scenario answers [Continue], then Goodbye. After Yes Man's objective the penthouse's demonstration script moves the player to the basement, the Securitron demonstration plays (VStoryEventSecuritronsUpgraded 1, VMQYesMan01 stage 100), and its end moves the player back up to the Lucky 38's end-game marker, all as in the source.",
+  "game": "fnv",
+  "start_map": "2etopsbe",
+  "premade": 1,
+  "steps": [
+    {
+      "do": "assert_map",
+      "name": "the new game starts on Benny's floor of the Tops",
+      "map": "2etopsbe"
+    },
+    {
+      "do": "give_item",
+      "name": "act boundary: the Platinum Chip in the inventory",
+      "item": "falloutnv.esm:1164fb"
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "act boundary: VMQTops at stage 80",
+      "quest": "VMQTops",
+      "stage": 80
+    },
+    {
+      "do": "set_global",
+      "name": "act boundary: Benny seen",
+      "global": "MF_GLOB_VSTORYEVENTBENNYSEEN",
+      "value": 1
+    },
+    {
+      "do": "set_global",
+      "name": "act boundary: Benny killed at the Tops",
+      "global": "MF_GLOB_VSTORYEVENTBENNYKILLEDCASINO",
+      "value": 1
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "act boundary: the Lucky 38 open (VDialogueLucky38Entrance 10)",
+      "quest": "VDialogueLucky38Entrance",
+      "stage": 10
+    },
+    {
+      "do": "set_area_known",
+      "name": "act boundary: the Lucky 38 known",
+      "area": "Lucky 38"
+    },
+    {
+      "do": "set_area_known",
+      "name": "act boundary: El Dorado Substation known",
+      "area": "El Dorado Substation"
+    },
+    {
+      "do": "set_area_known",
+      "name": "act boundary: The Strip known",
+      "area": "The Strip"
+    },
+    {
+      "do": "assert_area_known",
+      "name": "The Fort not known yet",
+      "area": "TheFortMapMarker",
+      "known": false
+    },
+    {
+      "do": "assert_gvar",
+      "name": "Mr. House not neutralized",
+      "global": "MF_GLOB_VSTORYEVENTMRHOUSENEUTRALIZED",
+      "value": 0
+    },
+    {
+      "do": "assert_visible",
+      "name": "VMQYesMan01: Yes Man is shown at the Tops (a player can click him)",
+      "target": "falloutnv.esm:1164fa"
+    },
+    {
+      "do": "teleport",
+      "name": "beside Yes Man (setup)",
+      "near": "falloutnv.esm:1164fa"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Yes Man (greeting 1164f1: first meeting)",
+      "target": "falloutnv.esm:1164fa",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (what he is doing here)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (topic 000: his name)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 3 (YesManChip: the chip; ShowMap TheFortMapMarker)",
+      "choice": 3,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 3 (YesManBenny: Benny's plan; gives topic 008)",
+      "choice": 3,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (topic 003: can it be done)",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 3 (topic 008: taking over New Vegas; gives topic 009)",
+      "choice": 3,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 3 (topic 009: the plan's details)",
+      "choice": 3,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue (the result script runs at the end of its line)",
+      "end": true,
+      "wait": 60
+    },
+    {
+      "do": "assert_area_known",
+      "name": "The Fort known (Yes Man's ShowMap)",
+      "area": "TheFortMapMarker",
+      "known": true
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQTops: Yes Man met",
+      "global": "MF_QVAR_VMQTOPS_METYESMAN",
+      "value": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQTops: asked about the plan",
+      "global": "MF_QVAR_VMQTOPS_ASKEDABOUTPLAN",
+      "value": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQYesMan01 objective 50 shown (deal with Mr. House)",
+      "global": "MF_QUEST_VMQYESMAN01_OBJ50",
+      "value": 1
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through Yes Man's first talk"
+    },
+    {
+      "do": "set_global",
+      "name": "handoff (1): Mr. House neutralized by the control-room override (played in part _control)",
+      "global": "MF_GLOB_VSTORYEVENTMRHOUSENEUTRALIZED",
+      "value": 1
+    },
+    {
+      "do": "assert_map",
+      "name": "on Benny's floor",
+      "map": "2etopsbe"
+    },
+    {
+      "do": "teleport",
+      "name": "beside Yes Man (setup)",
+      "near": "falloutnv.esm:1164fa"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Yes Man again",
+      "target": "falloutnv.esm:1164fa",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (topic 049: join me at the Lucky 38)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 60
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQYesMan01: Yes Man relocates to the Lucky 38 (YesManL38 1)",
+      "global": "MF_QVAR_VMQYESMAN01_YESMANL38",
+      "value": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQYesMan01 objective 50 completed",
+      "global": "MF_QUEST_VMQYESMAN01_OBJ50",
+      "value": 2
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQYesMan01 objective 60 shown",
+      "global": "MF_QUEST_VMQYESMAN01_OBJ60",
+      "value": 1
+    },
+    {
+      "do": "exit",
+      "name": "down to the casino",
+      "to": "topscasi",
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "out to the Strip",
+      "to": "thestr02",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "Vulpes Inculta walks up on the Strip (his force-greet after Benny: the Mark of Caesar): [Continue]",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "his topics: Goodbye (the Yes Man route declines the invitation)",
+      "choice": 5,
+      "wait": 120
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to the Lucky 38",
+      "area": "Lucky 38",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in the penthouse",
+      "map": "lucky38"
+    },
+    {
+      "do": "teleport",
+      "name": "beside Yes Man's place in the penthouse (setup)",
+      "near": "falloutnv.esm:1164fa"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Yes Man is shown in the penthouse (his presence copy)",
+      "target": "falloutnv.esm:1164fa"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Yes Man in the penthouse (greeting 1588da: upload)",
+      "target": "falloutnv.esm:1164fa",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue (the upload runs at the end of its line)",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQYesMan01 at stage 70 (Yes Man in the mainframe)",
+      "quest": "VMQYesMan01",
+      "stage": 70,
+      "compare": "ge",
+      "done": true
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQYesMan01 objective 70 shown",
+      "global": "MF_QUEST_VMQYESMAN01_OBJ70",
+      "value": 1,
+      "compare": "ge"
+    },
+    {
+      "do": "wait",
+      "name": "the penthouse's code box (VLucky38DemoCodeBox, VLucky38DemoPortScript) after the upload: Yes Man's mainframe enabled",
+      "wait": 1200
+    },
+    {
+      "do": "teleport",
+      "name": "beside Yes Man's mainframe (setup)",
+      "near": "falloutnv.esm:16a21e"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Yes Man's mainframe is shown (YesManMainframeREF, placed hidden, enabled by the code box)",
+      "target": "falloutnv.esm:16a21e"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Yes Man's mainframe (its first greeting after the upload, 158263: VMQYesMan01 objective 70 completed)",
+      "target": "falloutnv.esm:16a21e",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] to the follow-up 1588e8 (VStoryEventSecuritronsUpgraded 0: the demonstration, SetStage VMQYesMan01 75)",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue (1588e8 is a goodbye line)",
+      "end": true,
+      "wait": 60
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQYesMan01 objective 70 completed (158263)",
+      "global": "MF_QUEST_VMQYESMAN01_OBJ70",
+      "value": 2,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQYesMan01 at stage 75 (the follow-up 1588e8)",
+      "quest": "VMQYesMan01",
+      "stage": 75,
+      "compare": "ge",
+      "done": true
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through VMQYesMan01"
+    },
+    {
+      "do": "wait",
+      "name": "the penthouse's demonstration sequence runs (VLucky38DemoPortScript, on VMQYesMan01's upgrade objective)",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "the sequence moves the player to the Lucky 38 basement for the Securitron upgrade, as in the source",
+      "map": "lucky38b"
+    },
+    {
+      "do": "wait",
+      "name": "the basement demonstration plays (SecuritronTrigger2 on arrival, Lucky38UpgradeSecuritronsSCRIPT's slides)",
+      "wait": 1500
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the Lucky 38 Securitrons upgraded (the demonstration's last slide)",
+      "global": "MF_GLOB_VSTORYEVENTSECURITRONSUPGRADED",
+      "value": 1
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQYesMan01 at stage 100 after the demonstration",
+      "quest": "VMQYesMan01",
+      "stage": 100,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_map",
+      "name": "the demonstration's end moves the player to VHouseEndGameMarker in the Lucky 38, as in the source",
+      "map": "lucky38"
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "precondition (3): VMQYesMan01a at stage 100 (the Fort bunker for Yes Man)",
+      "quest": "VMQYesMan01a",
+      "stage": 100
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "precondition (3): VMQYesMan02 at stage 100 (Side Bets: the outcomes of other questlines)",
+      "quest": "VMQYesMan02",
+      "stage": 100
+    },
+    {
+      "do": "give_item",
+      "name": "handoff (4): the override chip (the mainframe's greeting 1588e3 gives it)",
+      "item": "falloutnv.esm:1554ed"
+    },
+    {
+      "do": "set_global",
+      "name": "handoff (4): VMQYesMan03 objective 80 shown (the same greeting shows it)",
+      "global": "MF_QUEST_VMQYESMAN03_OBJ80",
+      "value": 1
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to El Dorado Substation",
+      "area": "El Dorado Substation",
+      "wait": 900
+    },
+    {
+      "do": "exit",
+      "name": "into the substation",
+      "to": "edsubsta",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the substation",
+      "map": "edsubsta"
+    },
+    {
+      "do": "teleport",
+      "name": "beside the wall terminal (setup)",
+      "near": "falloutnv.esm:12910e"
+    },
+    {
+      "do": "use",
+      "name": "use the wall terminal (its script's Lucky38ReactorActiveMsg)",
+      "target": "falloutnv.esm:12910e",
+      "wait": 200
+    },
+    {
+      "do": "reader",
+      "name": "entry 2: power the substation (button 1, shown with the override chip)",
+      "entry": 2,
+      "wait": 240
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the Lucky 38 reactor relit",
+      "global": "MF_GLOB_VSTORYEVENTLUCKY38RELIT",
+      "value": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQYesMan03 objective 90 shown (report back to Yes Man)",
+      "global": "MF_QUEST_VMQYESMAN03_OBJ90",
+      "value": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VStoryState at least 50",
+      "global": "MF_GLOB_VSTORYSTATE",
+      "value": 50,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through the Yes Man branch"
+    }
+  ]
 }

@@ -931,6 +931,7 @@ fn package_from_row(l: &mut Loader<'_>, row: &mir::PackageRow) -> Result<SourceP
         }),
         conditions,
         events,
+        topic: opt(row.dialogue_topic.as_ref()),
     })
 }
 
@@ -1472,6 +1473,8 @@ fn load_dialogue(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()> {
     for found in l.records.find_editor_id(FAILURE_TOPIC)? {
         seeds.insert(FormKey::from(&found));
     }
+    // A dialogue package's topic (`crate::conversation`).
+    seeds.extend(source.packages.values().filter_map(|p| p.topic.clone()));
     // Reverse links: topic T is offered after topic X when an INFO of T
     // names X in `TCLF`.
     let mut linked_from: BTreeMap<FormKey, BTreeSet<FormKey>> = BTreeMap::new();

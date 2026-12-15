@@ -385,6 +385,10 @@ pub struct SourcePackage {
     pub conditions: Vec<SourceCondition>,
     /// Begin, end and change scripts, by event.
     pub events: Vec<(crate::ir::PackageEvent, Option<SourceBody>)>,
+    /// A dialogue package's topic (`TNAM` of a type 15 package), when it
+    /// names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<FormKey>,
 }
 
 /// An actor base (`NPC_`, `CREA`, `LVLN`, `LVLC`).

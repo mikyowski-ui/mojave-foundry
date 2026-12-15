@@ -243,7 +243,7 @@ fn slice() -> SimSlice {
     objects.sort();
     SimSlice {
         name: "places".into(),
-        placement: Placement { objects },
+        placement: Placement::new(objects),
         ..SimSlice::default()
     }
 }
@@ -628,8 +628,8 @@ fn in_the_dispatcher_the_player_s_cell_is_the_current_map_s() {
     );
     // Two maps: the yard (an exterior of the worldspace) and the shed.
     let mut facts = LowerFacts {
-        placement: Placement {
-            objects: [("plyard", 1u32), ("plshed", 2)]
+        placement: Placement::new(
+            [("plyard", 1u32), ("plshed", 2)]
                 .iter()
                 .map(|&(map, number)| PlacedObject {
                     map: map.into(),
@@ -643,7 +643,7 @@ fn in_the_dispatcher_the_player_s_cell_is_the_current_map_s() {
                     ..PlacedObject::default()
                 })
                 .collect(),
-        },
+        ),
         ..LowerFacts::default()
     };
     facts.map_cells.insert("plyard".into(), [key(YARD)].into());
@@ -694,6 +694,174 @@ fn in_the_dispatcher_the_player_s_cell_is_the_current_map_s() {
     assert!(
         out.plan.sources["mfquest"].contains("cur_map_index"),
         "the dispatcher compares the map index"
+    );
+}
+
+#[test]
+fn on_a_map_of_several_cells_the_player_s_hex_picks_the_cell() {
+    let quest = key(0x100);
+    let mut m = Module::default();
+    let results: Vec<SimId> = (0..3)
+        .map(|i| SimId::of(SimKind::Global, &key(0x600 + i)))
+        .collect();
+    for r in &results {
+        global(&mut m, r.clone(), GlobalPurpose::Glob, -1);
+    }
+    let body = vec![
+        Stmt::Set(
+            get(&results[0]),
+            value("GetInCell", Some(RefExpr::Player), key(SHED)),
+        ),
+        Stmt::Set(get(&results[1]), value("GetInWorldspace", None, key(WORLD))),
+        Stmt::Set(
+            get(&results[2]),
+            value("GetInCell", Some(RefExpr::Player), key(YARD)),
+        ),
+    ];
+    let script = SimId::stage_script(&quest, 10, 0);
+    m.scripts.insert(
+        script.clone(),
+        IrScript {
+            id: script.clone(),
+            editor_id: "Stage".into(),
+            kind: ScriptKind::Result(ResultOwner::Stage(SimId::stage(&quest, 10))),
+            vars: Vec::new(),
+            blocks: vec![Block {
+                event: Event::Result,
+                body,
+            }],
+            diagnostics: Vec::new(),
+        },
+    );
+    for (sub, initial) in [
+        (quest_sub::STAGE, 0),
+        (quest_sub::FLAGS, 1),
+        (quest_sub::DONE, 0),
+        (quest_sub::PEND, 0),
+    ] {
+        global(
+            &mut m,
+            SimId::quest_state(&quest, sub),
+            GlobalPurpose::QuestState,
+            initial,
+        );
+    }
+    m.quests.insert(
+        SimId::of(SimKind::Quest, &quest),
+        Quest {
+            id: SimId::of(SimKind::Quest, &quest),
+            editor_id: "PLQuest".into(),
+            name: None,
+            start_enabled: true,
+            priority: 0,
+            delay_seconds: None,
+            script: None,
+            vars: Vec::new(),
+            stages: vec![Stage {
+                id: SimId::stage(&quest, 10),
+                index: 10,
+                entries: vec![LogEntry {
+                    complete: false,
+                    fail: false,
+                    condition: Cond::Cmp {
+                        lhs: value("GetStage", None, quest.clone()),
+                        op: CmpOp::Ge,
+                        rhs: Expr::Int(10),
+                    },
+                    text: None,
+                    script: Some(script),
+                    next_quest: None,
+                }],
+            }],
+            objectives: Vec::new(),
+            condition: Cond::True,
+        },
+    );
+    // Two maps: the yard (an exterior of the worldspace) and the shed.
+    let mut facts = LowerFacts {
+        placement: Placement::new(
+            [("plyard", 1u32), ("plshed", 2)]
+                .iter()
+                .map(|&(map, number)| PlacedObject {
+                    map: map.into(),
+                    map_number: number,
+                    hex: 100 + number,
+                    kind: PlacedKind::Scenery,
+                    object_id: Some(number),
+                    pid: Some(0x0200_0001),
+                    reference: Some(key(0x700 + number)),
+                    base: Some(key(0x710)),
+                    ..PlacedObject::default()
+                })
+                .collect(),
+        ),
+        ..LowerFacts::default()
+    };
+    facts.map_cells.insert("plyard".into(), [key(YARD)].into());
+    facts.map_cells.insert("plshed".into(), [key(SHED)].into());
+    facts.cells.insert(
+        key(YARD),
+        CellFact {
+            editor_id: Some("PLYard".into()),
+            worldspace: Some(key(WORLD)),
+            interior: false,
+        },
+    );
+    facts.cells.insert(
+        key(SHED),
+        CellFact {
+            editor_id: Some("PLYardShed".into()),
+            worldspace: None,
+            interior: true,
+        },
+    );
+    facts.cell_hexes.insert(
+        "plyard".into(),
+        vec![
+            (key(YARD), vec![[100, 199]]),
+            (key(0x906), vec![[200, 299]]),
+        ],
+    );
+    facts.cells.insert(
+        key(0x906),
+        CellFact {
+            editor_id: Some("PLField".into()),
+            worldspace: Some(key(WORLD)),
+            interior: false,
+        },
+    );
+    let out =
+        transpile::lower_layer(&m, &facts, &BaseFiles::default(), &SimConfig::default()).unwrap();
+    let bytes = &out.lowered.files["scripts/mfquest.int"];
+    assert_program_ok("mfquest.int", bytes);
+    let order: Vec<SimId> = m
+        .globals_in_allocation_order()
+        .iter()
+        .map(|g| g.id.clone())
+        .collect();
+    let index = |id: &SimId| order.iter().position(|g| g == id).unwrap();
+    let run = |map: i32, hex: i32| -> Vec<i32> {
+        let mut world = Host::new(order.len(), 0);
+        world.objects.get_mut(&DUDE).unwrap().hex = hex;
+        for g in m.globals_in_allocation_order() {
+            world.globals[index(&g.id)] = g.initial;
+        }
+        world.globals[index(&SimId::quest_state(&quest, quest_sub::STAGE))] = 10;
+        world.globals[index(&SimId::quest_state(&quest, quest_sub::PEND))] = 1;
+        world.map_index = map;
+        let mut dispatcher = Instance::load("mfquest.int", bytes, &mut world);
+        dispatcher.call(&mut world, "start");
+        results.iter().map(|r| world.globals[index(r)]).collect()
+    };
+    // The yard map is made of the yard cell (hexes 100 to 199) and a
+    // field (200 to 299): in the yard by its hexes only. The shed is one
+    // cell as before.
+    assert_eq!(run(1, 150), vec![0, 1, 1]);
+    assert_eq!(run(1, 250), vec![0, 1, 0]);
+    assert_eq!(run(2, 250), vec![1, 0, 1]);
+    assert!(
+        out.plan.sources["mfquest"].contains("tile_num"),
+        "the dispatcher reads the player's hex"
     );
 }
 
@@ -880,18 +1048,16 @@ fn get_distance_to_a_marker_measures_to_its_hex_on_its_map() {
         },
     );
     let facts = LowerFacts {
-        placement: Placement {
-            objects: vec![PlacedObject {
-                map: "plshed".into(),
-                map_number: 2,
-                elevation: 1,
-                hex: 10100,
-                kind: PlacedKind::Scenery,
-                reference: Some(marker),
-                marker: true,
-                ..PlacedObject::default()
-            }],
-        },
+        placement: Placement::new(vec![PlacedObject {
+            map: "plshed".into(),
+            map_number: 2,
+            elevation: 1,
+            hex: 10100,
+            kind: PlacedKind::Scenery,
+            reference: Some(marker),
+            marker: true,
+            ..PlacedObject::default()
+        }]),
         ..LowerFacts::default()
     };
     let out =

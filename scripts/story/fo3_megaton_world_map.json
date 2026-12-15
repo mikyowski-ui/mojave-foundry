@@ -1,19 +1,88 @@
 {
   "name": "fo3_megaton_world_map",
-  "description": "Megaton: the town's area (49, on the hub build and on the whole-world build alike) is known on the world map and a Fallout 2 area (0) is not; Lucas Simms (LucasSimmsRef) stands shown in the plaza. Leave the plaza by its exit grid to the town map, take the Town/World button to the world map, travel to area 49 and enter it through the town map's entrance labelled Moriarty's Saloon (slot 9 on the hub build, 8 on the whole-world build, which lists the area's entrances in its own order), where Gob (GobRef) is shown; then the same way back to the plaza through entrance 0 (the plaza on both builds).",
+  "description": "Megaton: the town's area (49, on the hub build and on the whole-world build alike) is known on the world map and a Fallout 2 area (0) is not; Lucas Simms (LucasSimmsRef) stands shown in the plaza. Leave the plaza by its exit grid to the town map, take the Town/World button to the world map and travel to area 49 through entrance 0 (the plaza): the engine's first entry into an area it has not entered from the world map yet loads entrance 0 directly (the whole-world build's new game starts on the plaza, so the area is not entered yet), the hub build shows its town map. Then the same way to the entrance labelled Moriarty's Saloon (slot 9 on the hub build, 8 on the whole-world build, which lists the area's entrances in its own order), through the town map now, where Gob (GobRef) is shown; then back to the plaza through entrance 0: on the hub build by the saloon's exit grid to the town map, on the whole-world build out through the saloon's door to the plaza and its town-map exit (the travel walks out through a map's doors when it has no exit grid to the town map or the world map). On arrival Lucas Simms walks up and opens his greeting (his force-greet package, as in the source); the scenario leaves that dialogue before travelling on. In the saloon Mister Burke's force-greet opens his dialogue; the player leaves it before travelling back.",
   "game": "fo3",
   "start_map": "megaton",
   "premade": 1,
   "steps": [
-    {"do": "assert_map", "name": "the new game starts in the plaza", "map": "megaton"},
-    {"do": "assert_area_known", "name": "area 49 is known on the world map", "area": 49, "known": true},
-    {"do": "assert_area_known", "name": "area 0 is not known", "area": 0, "known": false},
-    {"do": "assert_visible", "name": "Lucas Simms is shown in the plaza", "target": "fallout3.esm:003b46"},
-    {"do": "travel_area", "name": "world map travel to area 49, Moriarty's Saloon", "area": 49, "entrance_label": "Moriarty's Saloon", "wait": 60},
-    {"do": "assert_map", "name": "in Moriarty's Saloon", "map": "moriarty"},
-    {"do": "assert_visible", "name": "Gob is shown in the saloon", "target": "fallout3.esm:003b3d"},
-    {"do": "travel_area", "name": "back to the plaza through entrance 0", "area": 49, "entrance": 0, "wait": 60},
-    {"do": "assert_map", "name": "back in the plaza", "map": "megaton"},
-    {"do": "assert_zero_refusals", "name": "no refusal through the travels"}
+    {
+      "do": "assert_map",
+      "name": "the new game starts in the plaza",
+      "map": "megaton"
+    },
+    {
+      "do": "assert_area_known",
+      "name": "area 49 is known on the world map",
+      "area": 49,
+      "known": true
+    },
+    {
+      "do": "assert_area_known",
+      "name": "area 0 is not known",
+      "area": 0,
+      "known": false
+    },
+    {
+      "do": "assert_visible",
+      "name": "Lucas Simms is shown in the plaza",
+      "target": "fallout3.esm:003b46"
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to area 49, its first entrance (the engine's first entry into an area loads entrance 0 directly; the hub build shows its town map, marker 0)",
+      "area": 49,
+      "entrance": 0,
+      "wait": 60
+    },
+    {
+      "do": "assert_map",
+      "name": "in the plaza",
+      "map": "megaton"
+    },
+    {
+      "do": "dialogue",
+      "name": "Lucas Simms walks up and greets the player in the plaza (his force-greet, MS11LucasForceGreet): leave his dialogue",
+      "end": true,
+      "wait": 60
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to area 49, Moriarty's Saloon",
+      "area": 49,
+      "entrance_label": "Moriarty's Saloon",
+      "wait": 60
+    },
+    {
+      "do": "assert_map",
+      "name": "in Moriarty's Saloon",
+      "map": "moriarty"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Gob is shown in the saloon",
+      "target": "fallout3.esm:003b3d"
+    },
+    {
+      "do": "dialogue",
+      "name": "Mister Burke walks up and greets the player in the saloon (his force-greet, a dialogue package aimed at the player): leave his dialogue",
+      "end": true,
+      "wait": 60
+    },
+    {
+      "do": "travel_area",
+      "name": "back to the plaza through entrance 0 (on the whole-world build out through the saloon's door to the plaza first: its doors lead there, not to the town map)",
+      "area": 49,
+      "entrance": 0,
+      "wait": 60
+    },
+    {
+      "do": "assert_map",
+      "name": "back in the plaza",
+      "map": "megaton"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through the travels"
+    }
   ]
 }

@@ -326,12 +326,10 @@ fn facts() -> LowerFacts {
         ..PlacedObject::default()
     };
     let mut facts = LowerFacts {
-        placement: Placement {
-            objects: vec![
-                placed(R_TERM, TERM, PlacedKind::Terminal, 1),
-                placed(R_BOMB, BOMB, PlacedKind::Item, 2),
-            ],
-        },
+        placement: Placement::new(vec![
+            placed(R_TERM, TERM, PlacedKind::Terminal, 1),
+            placed(R_BOMB, BOMB, PlacedKind::Item, 2),
+        ]),
         ..LowerFacts::default()
     };
     facts
@@ -492,7 +490,11 @@ fn the_locked_terminal_runs_its_item_script_and_its_sub_menu() {
 /// Runs the bomb's activation with the reader closing on `result`; the
 /// three result globals.
 fn press(result: i32, stage: i32) -> (Vec<i32>, Vec<i32>) {
-    let m = module();
+    press_in(module(), result, stage)
+}
+
+/// [`press`] over a given module.
+fn press_in(m: Module, result: i32, stage: i32) -> (Vec<i32>, Vec<i32>) {
     let out = lowered(&m);
     let plan = program(&out, "object");
     let mut w = world(&m, plan.local_vars as usize);
@@ -518,6 +520,27 @@ fn get_button_pressed_gives_each_button_once() {
     // The second button shows only from stage 10.
     assert_eq!(press(1, 0).1, [0]);
     assert_eq!(press(1, 10).1, [1]);
+}
+
+#[test]
+fn esc_counts_as_the_last_button_shown_never_a_hidden_one() {
+    // The conditioned button last: Disarm (shown from stage 10) after
+    // Leave.
+    let reordered = || {
+        let mut m = module();
+        let message = SimId::of(SimKind::Message, &key(MESSAGE));
+        let b = &mut m.messages.get_mut(&message).unwrap().buttons;
+        b.swap(1, 2);
+        global(&mut m, message.with_sub(3), GlobalPurpose::OnceFlag, 0);
+        m
+    };
+    assert_eq!(
+        press_in(reordered(), 0, 0).0[0],
+        1,
+        "Esc: Leave, Disarm hidden"
+    );
+    assert_eq!(press_in(reordered(), 0, 10).0[0], 2, "Esc: Disarm, shown");
+    assert_eq!(press_in(reordered(), 3, 10).0[0], 2, "Disarm pressed");
 }
 
 #[test]

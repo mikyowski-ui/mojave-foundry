@@ -295,7 +295,8 @@ fn every_block_type() {
             Event::OnTriggerLeave { by: player },
             Event::OnStartCombat,
             Event::OnCombatEnd,
-            Event::SayToDone,
+            Event::SayToDone(None),
+            Event::SayToDone(sandbox.clone()),
             Event::OnPackageStart(sandbox.clone()),
             Event::OnPackageEnd(sandbox),
             Event::OnPackageChange(None),
@@ -319,7 +320,7 @@ fn every_block_type() {
     // MenuMode, the three effect blocks and the unknown one (spec 5.3);
     // SayToDone runs after a floated line, OnAdd, OnEquip and OnUnequip in
     // the item watcher.
-    assert_eq!(unsupported, [7, 41, 43, 45, 47]);
+    assert_eq!(unsupported, [7, 43, 45, 47, 49]);
     assert_eq!(problems(script).len(), unsupported.len());
 }
 

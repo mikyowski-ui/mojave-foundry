@@ -1408,7 +1408,19 @@ pub(crate) fn apply_enable_groups(
     let mut hidden: BTreeSet<String> = BTreeSet::new();
     for reference in &mut scene.references {
         let key = reference.form.to_string();
-        let Some(member) = members.get(&key) else {
+        // A usable object of a whole-world layer (`SlicerConfig::
+        // object_references`) that starts disabled with no group is a group
+        // of one: written hidden, so that the script enabling it finds it.
+        let alone = reference.flags.initially_disabled
+            && reference.enable_parent.is_none()
+            && scene.slicer_config.object_references.contains(&key);
+        let lone = crate::placements::Member {
+            root: key.clone(),
+            opposite: false,
+            has_parent: false,
+            starts_disabled: true,
+        };
+        let Some(member) = members.get(&key).or(alone.then_some(&lone)) else {
             continue;
         };
         report.members += 1;
@@ -2958,6 +2970,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
                         .trim_start_matches("maps/")
                         .trim_end_matches(".map")
                         .to_owned(),
+                    grids: Vec::new(),
                 })
                 .collect(),
             items: crate::placements::item_pids_of(built.loot.as_ref()),

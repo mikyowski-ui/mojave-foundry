@@ -356,15 +356,27 @@ fn door_exits(pass: &mut Pass<'_>, contexts: &[Context]) {
         else {
             continue;
         };
-        let grids: Vec<HexAt> = pass
+        // Its exit grids, else (a slice without them) its own hex.
+        let mut grids: Vec<HexAt> = pass
             .slice
-            .exits
+            .door_grids
             .get(&object.map)
             .into_iter()
             .flatten()
-            .filter(|(d, _, _)| *d == door)
-            .map(|(_, at, _)| *at)
+            .filter(|(d, _)| *d == door)
+            .map(|(_, at)| *at)
             .collect();
+        if grids.is_empty() {
+            grids = pass
+                .slice
+                .exits
+                .get(&object.map)
+                .into_iter()
+                .flatten()
+                .filter(|(d, _, _)| *d == door)
+                .map(|(_, at, _)| *at)
+                .collect();
+        }
         if !grids.is_empty() {
             pass.module.door_exits.insert(door, grids);
         }

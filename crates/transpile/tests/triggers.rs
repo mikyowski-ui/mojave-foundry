@@ -14,6 +14,12 @@
 //! - **The bell** rings for a guest (`OnTriggerEnter TrGuestRef`), an
 //!   actor placed once: the mover is told by its PID, so that a presence
 //!   copy of the guest on another map rings it too.
+//! - **The twins**, two volumes of one base, tell themselves apart with
+//!   `GetSelf == <reference>`: a volume is no object, so the test is
+//!   settled by the program's own reference.
+//! - **The code box** has no trigger block, only `GameMode`: it runs while
+//!   its map is loaded (at map entry and each map update) and enabled (the
+//!   quest's stage 30 disables it).
 //!
 //! Everything is invented; no game data.
 
@@ -52,6 +58,16 @@ const BELL_SCRIPT: u32 = 0x116;
 const GUEST: u32 = 0x120;
 const R_BELL: u32 = 0x203;
 const R_GUEST: u32 = 0x204;
+const TWIN: u32 = 0x117;
+const TWIN_SCRIPT: u32 = 0x118;
+const R_TWIN_A: u32 = 0x205;
+const R_TWIN_B: u32 = 0x206;
+const TWIN_A_HEX: u32 = 15_100;
+const TWIN_B_HEX: u32 = 35_100;
+const CODEBOX: u32 = 0x119;
+const CODEBOX_SCRIPT: u32 = 0x11a;
+const R_CODEBOX: u32 = 0x207;
+const CODEBOX_HEX: u32 = 5_100;
 const GUEST_PID: u32 = 0x0100_0120;
 const BELL_HEX: u32 = 25_100;
 /// The guest stands in the bell's volume.
@@ -112,6 +128,13 @@ fn room() -> (SimSource, SimSlice) {
         (GUEST, "NPC_", "TrGuest"),
         (R_BELL, "REFR", "TrBellRef"),
         (R_GUEST, "ACHR", "TrGuestRef"),
+        (TWIN, "ACTI", "TrTwin"),
+        (TWIN_SCRIPT, "SCPT", "TrTwinScript"),
+        (R_TWIN_A, "REFR", "TrTwinARef"),
+        (R_TWIN_B, "REFR", "TrTwinBRef"),
+        (CODEBOX, "ACTI", "TrCodeBox"),
+        (CODEBOX_SCRIPT, "SCPT", "TrCodeBoxScript"),
+        (R_CODEBOX, "REFR", "TrCodeBoxRef"),
     ];
     for &(id, sig, name) in named {
         s.names.push(SourceName {
@@ -137,6 +160,9 @@ fn room() -> (SimSource, SimSlice) {
         (R_LATCH, LATCH, true),
         (R_BELL, BELL, false),
         (R_GUEST, GUEST, false),
+        (R_TWIN_A, TWIN, false),
+        (R_TWIN_B, TWIN, false),
+        (R_CODEBOX, CODEBOX, false),
     ] {
         s.refs.insert(
             key(reference),
@@ -163,6 +189,8 @@ fn room() -> (SimSource, SimSlice) {
         (SEALED, "TrSealed", Some(LATCH_SCRIPT)),
         (LATCH, "TrLatch", Some(LATCH_SCRIPT)),
         (BELL, "TrBell", Some(BELL_SCRIPT)),
+        (TWIN, "TrTwin", Some(TWIN_SCRIPT)),
+        (CODEBOX, "TrCodeBox", Some(CODEBOX_SCRIPT)),
     ] {
         s.bases.insert(
             key(base),
@@ -222,6 +250,41 @@ fn room() -> (SimSource, SimSlice) {
             ),
         },
     );
+    s.scripts.insert(
+        key(TWIN_SCRIPT),
+        SourceScript {
+            editor_id: Some("TrTwinScript".to_owned()),
+            script_type: 0,
+            body: body(
+                "scn TrTwinScript\n\
+                 begin OnTriggerEnter player\n\
+                 if GetSelf == TrTwinARef\n\
+                 set TrLeft to 1\n\
+                 elseif GetSelf == TrTwinBRef\n\
+                 set TrLeft to 2\n\
+                 endif\n\
+                 if GetSelf != TrGuestRef\n\
+                 set TrEntered to TrEntered + 1\n\
+                 endif\n\
+                 end\n",
+            ),
+        },
+    );
+    s.scripts.insert(
+        key(CODEBOX_SCRIPT),
+        SourceScript {
+            editor_id: Some("TrCodeBoxScript".to_owned()),
+            script_type: 0,
+            body: body(
+                "scn TrCodeBoxScript\n\
+                 begin GameMode\n\
+                 if GetStage TrQuest == 10\n\
+                 set TrLeft to TrLeft + 1\n\
+                 endif\n\
+                 end\n",
+            ),
+        },
+    );
     s.bases.insert(
         key(GUEST),
         SourceBase {
@@ -266,31 +329,36 @@ fn room() -> (SimSource, SimSlice) {
             flags: 1,
             priority: 50,
             delay: None,
-            stages: vec![stage(10, None), stage(20, Some("TrLatchRef.Enable"))],
+            stages: vec![
+                stage(10, None),
+                stage(20, Some("TrLatchRef.Enable")),
+                stage(30, Some("TrCodeBoxRef.Disable")),
+            ],
             objectives: Vec::new(),
             conditions: Vec::new(),
         },
     );
-    let mut placement = Placement {
-        objects: vec![
-            trigger(R_DOORWAY, DOORWAY, DOORWAY_HEX),
-            trigger(R_SEALED, SEALED, SEALED_HEX),
-            trigger(R_LATCH, LATCH, LATCH_HEX),
-            trigger(R_BELL, BELL, BELL_HEX),
-            PlacedObject {
-                map: MAP.to_owned(),
-                map_number: 1,
-                elevation: 0,
-                hex: GUEST_HEX,
-                kind: PlacedKind::Critter,
-                object_id: Some(9),
-                pid: Some(GUEST_PID),
-                reference: Some(key(R_GUEST)),
-                base: Some(key(GUEST)),
-                ..PlacedObject::default()
-            },
-        ],
-    };
+    let mut placement = Placement::new(vec![
+        trigger(R_DOORWAY, DOORWAY, DOORWAY_HEX),
+        trigger(R_SEALED, SEALED, SEALED_HEX),
+        trigger(R_LATCH, LATCH, LATCH_HEX),
+        trigger(R_BELL, BELL, BELL_HEX),
+        trigger(R_TWIN_A, TWIN, TWIN_A_HEX),
+        trigger(R_TWIN_B, TWIN, TWIN_B_HEX),
+        trigger(R_CODEBOX, CODEBOX, CODEBOX_HEX),
+        PlacedObject {
+            map: MAP.to_owned(),
+            map_number: 1,
+            elevation: 0,
+            hex: GUEST_HEX,
+            kind: PlacedKind::Critter,
+            object_id: Some(9),
+            pid: Some(GUEST_PID),
+            reference: Some(key(R_GUEST)),
+            base: Some(key(GUEST)),
+            ..PlacedObject::default()
+        },
+    ]);
     placement.sort();
     let slice = SimSlice {
         name: "triggerroom".to_owned(),
@@ -388,6 +456,16 @@ fn every_volume_that_can_fire_gets_a_spatial_script_one_hex_wider() {
     assert_eq!(
         sites,
         vec![
+            (
+                CODEBOX_HEX as i32,
+                radius,
+                trigger_program(room, R_CODEBOX).unwrap().row
+            ),
+            (
+                TWIN_A_HEX as i32,
+                radius,
+                trigger_program(room, R_TWIN_A).unwrap().row
+            ),
             (DOORWAY_HEX as i32, radius, doorway.row),
             (
                 BELL_HEX as i32,
@@ -395,6 +473,11 @@ fn every_volume_that_can_fire_gets_a_spatial_script_one_hex_wider() {
                 trigger_program(room, R_BELL).unwrap().row
             ),
             (LATCH_HEX as i32, radius, latch.row),
+            (
+                TWIN_B_HEX as i32,
+                radius,
+                trigger_program(room, R_TWIN_B).unwrap().row
+            ),
         ]
     );
 }
@@ -531,6 +614,18 @@ fn movers_standing_inside_are_found_at_map_entry_and_update() {
         world.globals[global(room, &g.id)] = g.initial;
     }
     let mut doorway = Instance::load(&plan.stem, bytes, &mut world);
+    // On the volume's hex but another elevation: outside.
+    world.objects.insert(
+        DUDE,
+        Obj {
+            hex: DOORWAY_HEX as i32,
+            elevation: 1,
+            ..Obj::default()
+        },
+    );
+    world.source_obj = 0;
+    doorway.call(&mut world, "map_enter_p_proc");
+    assert_eq!(world.globals[entered], 0, "another elevation is outside");
     world.objects.insert(
         DUDE,
         Obj {
@@ -538,7 +633,6 @@ fn movers_standing_inside_are_found_at_map_entry_and_update() {
             ..Obj::default()
         },
     );
-    world.source_obj = 0;
     doorway.call(&mut world, "map_enter_p_proc");
     assert_eq!(world.globals[entered], 1, "found inside at map entry");
     doorway.call(&mut world, "map_update_p_proc");
@@ -564,4 +658,58 @@ fn movers_standing_inside_are_found_at_map_entry_and_update() {
     );
     bell.call(&mut world, "map_update_p_proc");
     assert_eq!(world.globals[entered], 50, "the guest found on its hex");
+}
+
+#[test]
+fn a_volume_tells_itself_from_its_twin_by_its_own_reference() {
+    let room = room_lowered();
+    let entered = global(room, &SimId::of(SimKind::Global, &key(ENTERED)));
+    let left = global(room, &SimId::of(SimKind::Global, &key(LEFT)));
+    for (reference, hex, want) in [(R_TWIN_A, TWIN_A_HEX, 1), (R_TWIN_B, TWIN_B_HEX, 2)] {
+        let plan = trigger_program(room, reference).expect("the twin's program");
+        let bytes = &room.out.lowered.files[&format!("scripts/{}.int", plan.stem)];
+        let mut world = World::new(room.module.globals.len() + 8, plan.local_vars as usize + 4);
+        let mut twin = Instance::load(&plan.stem, bytes, &mut world);
+        step(&mut twin, &mut world, hex as i32 + 3);
+        step(&mut twin, &mut world, hex as i32);
+        assert_eq!(world.globals[left], want, "the branch of its own reference");
+        assert_eq!(world.globals[entered], 1, "it is not the guest");
+    }
+}
+
+#[test]
+fn a_code_box_runs_its_game_mode_while_its_map_is_loaded() {
+    let room = room_lowered();
+    let plan = trigger_program(room, R_CODEBOX).expect("the code box's program");
+    let bytes = &room.out.lowered.files[&format!("scripts/{}.int", plan.stem)];
+    let mut world = World::new(room.module.globals.len() + 8, plan.local_vars as usize + 4);
+    for g in room.module.globals_in_allocation_order() {
+        world.globals[global(room, &g.id)] = g.initial;
+    }
+    let left = global(room, &SimId::of(SimKind::Global, &key(LEFT)));
+    let stage = global(room, &SimId::quest_state(&key(QUEST), quest_sub::STAGE));
+    let mut code_box = Instance::load(&plan.stem, bytes, &mut world);
+    world.objects.insert(
+        DUDE,
+        Obj {
+            hex: 1,
+            ..Obj::default()
+        },
+    );
+    world.globals[stage] = 0;
+    code_box.call(&mut world, "map_enter_p_proc");
+    assert_eq!(world.globals[left], 0, "its condition fails at stage 0");
+    world.globals[stage] = 10;
+    code_box.call(&mut world, "map_enter_p_proc");
+    code_box.call(&mut world, "map_update_p_proc");
+    assert_eq!(
+        world.globals[left], 2,
+        "run at map entry and at the update, wherever the player stands"
+    );
+    // Disabled (its group of one, which stage 30 switches): it does nothing.
+    let group = global(room, &SimId::of(SimKind::Group, &key(R_CODEBOX)));
+    assert_eq!(world.globals[group], 1, "enabled at the start");
+    world.globals[group] = 0;
+    code_box.call(&mut world, "map_update_p_proc");
+    assert_eq!(world.globals[left], 2, "a disabled code box does not run");
 }

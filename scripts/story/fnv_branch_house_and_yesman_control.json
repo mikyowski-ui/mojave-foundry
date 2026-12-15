@@ -1,14 +1,14 @@
 {
  "name": "fnv_branch_house_and_yesman_control",
- "description": "Part 4 of 4 of the New Vegas act 3 House and Yes Man branches (whole-world layer, logic-only): the Lucky 38 control-room terminal override, the step of the Yes Man branch (VMQYesMan01 objective 50) that neutralizes Mr. House. A part of its own because the control room (Lucky38ControlRoom, map lucky302) is an isolated map, reached only by the private elevator script's MoveTo: a subset build leaves it out and a scenario cannot name its references there, so this part runs on a full world build only. Act-boundary state (set, not played): VMQTops at stage 80, Benny killed at the Tops (VStoryEventBennySeen 1, VStoryEventBennyKilledCasino 1), the Lucky 38 open (VDialogueLucky38Entrance at stage 10), Yes Man's plan heard (VMQYesMan01 objective 50 shown: played in part _yesman). Player state: Science 75 (the penthouse terminals are difficulty 3: each opens on its Science hack, entry 1, automatic at that skill). The game starts in the penthouse (temporary start: the Strip's Lucky 38 door is not linked, a map-stage fault). Real player actions: Mr. House's penthouse terminal (Lucky38MrHouseTerminal) and its antechamber entry (Lucky38MrHouseTerminal04: the secret door opens, Mr. House turns hostile: VStoryEventMrHousePissed 1, WallTermWarn 1), the antechamber terminal (Lucky38MrHouseTerminal02) and its entry (Lucky38MrHouseTerminal05: the private elevator unlocked), the private elevator's menu (Lucky38MrHouseElevatorMessage, its Control Room button: MoveTo the control room), the control-room terminal (Lucky38ControlTerminal) and its cerebral-interface entry (Lucky38ControlTerminalWarning3, Mr. House unplugged: VStoryEventMrHouseNeutralized 1). Not covered: the penthouse Securitrons that Lucky38MrHouseTerminal04 sends into combat (robots: wave N+4).",
+ "description": "Part 4 of 4 of the New Vegas act 3 House and Yes Man branches (whole-world layer, logic-only): the Lucky 38 control-room terminal override, the step of the Yes Man branch (VMQYesMan01 objective 50) that neutralizes Mr. House. A part of its own because the control room (Lucky38ControlRoom, map lucky302) is an isolated map, reached only by the private elevator script's MoveTo: a subset build leaves it out and a scenario cannot name its references there, so this part runs on a full world build only. Act-boundary state (set, not played): VMQTops at stage 80, Benny killed at the Tops (VStoryEventBennySeen 1, VStoryEventBennyKilledCasino 1), the Lucky 38 open (VDialogueLucky38Entrance at stage 10), Yes Man's plan heard (VMQYesMan01 objective 50 shown: played in part _yesman). Player state: Science 75 (the penthouse terminals are difficulty 3: each opens on its Science hack, entry 1, automatic at that skill). The game starts on the Strip: through the Lucky 38's front door and up by the casino elevator's menu (Penthouse). Real player actions: Mr. House's penthouse terminal (Lucky38MrHouseTerminal) and its antechamber entry (Lucky38MrHouseTerminal04: the secret door opens, Mr. House turns hostile: VStoryEventMrHousePissed 1, WallTermWarn 1), the antechamber terminal (Lucky38MrHouseTerminal02) and its entry (Lucky38MrHouseTerminal05: the private elevator unlocked), the private elevator's menu (Lucky38MrHouseElevatorMessage, its Control Room button: MoveTo the control room), the control-room terminal (Lucky38ControlTerminal): its Unseal LS Chamber entry first (Lucky38ControlTerminalWarning: Mr. House's chamber opens, L38TimerQuest's 15 s), then its cerebral-interface entry (Lucky38ControlTerminalWarning3, Mr. House unplugged: VStoryEventMrHouseNeutralized 1). Not covered: the penthouse Securitrons that Lucky38MrHouseTerminal04 sends into combat (robots: wave N+4).",
  "game": "fnv",
- "start_map": "lucky38",
+ "start_map": "thestr02",
  "premade": 1,
  "steps": [
   {
    "do": "assert_map",
-   "name": "the new game starts in the Lucky 38 penthouse (temporary start)",
-   "map": "lucky38"
+   "name": "the new game starts on the Strip",
+   "map": "thestr02"
   },
   {
    "do": "set_quest_stage",
@@ -39,6 +39,39 @@
    "name": "handoff: Yes Man's plan heard (VMQYesMan01 objective 50 shown, part _yesman)",
    "global": "MF_QUEST_VMQYESMAN01_OBJ50",
    "value": 1
+  },
+  {
+   "do": "exit",
+   "name": "through the Lucky 38's front door onto the casino floor",
+   "to": "lucky38c",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "on the casino floor",
+   "map": "lucky38c"
+  },
+  {
+   "do": "teleport",
+   "name": "beside the casino floor's elevator door (setup)",
+   "near": "falloutnv.esm:116a5b"
+  },
+  {
+   "do": "use",
+   "name": "use the elevator door (Lucky38ElevatorDoorScript: Lucky38ElevatorMessage)",
+   "target": "falloutnv.esm:116a5b",
+   "wait": 200
+  },
+  {
+   "do": "reader",
+   "name": "Penthouse (entry 2, button 1: MoveTo Lucky38PenthouseMarker)",
+   "entry": 2,
+   "wait": 400
+  },
+  {
+   "do": "assert_map",
+   "name": "in the penthouse",
+   "map": "lucky38"
   },
   {
    "do": "set_skill",
@@ -171,7 +204,40 @@
   },
   {
    "do": "use",
-   "name": "use the control-room terminal (Lucky38ControlTerminal)",
+   "name": "use the control-room terminal (Lucky38ControlTerminal: only Unseal LS Chamber is shown while Mr. House's chamber is closed, HouseState 1 from his OnLoad)",
+   "target": "falloutnv.esm:14b271",
+   "wait": 200
+  },
+  {
+   "do": "reader",
+   "name": "entry 1: Unseal LS Chamber (sub-terminal Lucky38ControlTerminalWarning)",
+   "entry": 1,
+   "wait": 120
+  },
+  {
+   "do": "close",
+   "name": "close the entry's page (the sub-terminal opens)",
+   "times": 1
+  },
+  {
+   "do": "reader",
+   "name": "entry 1: Yes (HouseState 0, L38TimerQuest started: the chamber opens in 15 s)",
+   "entry": 1,
+   "wait": 120
+  },
+  {
+   "do": "close",
+   "name": "close the terminal",
+   "times": 3
+  },
+  {
+   "do": "wait",
+   "name": "L38TimerQuest's 15 s (open 1)",
+   "wait": 1500
+  },
+  {
+   "do": "use",
+   "name": "use the control-room terminal again (Sterilize and Disable Cerebral Interface shown now)",
    "target": "falloutnv.esm:14b271",
    "wait": 200
   },

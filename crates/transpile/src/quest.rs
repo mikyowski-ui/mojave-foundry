@@ -148,7 +148,7 @@ fn variables(pass: &mut Pass<'_>) {
             if matches!(&call.func, Func::Known(id) if id.name() == "RewardKarma") {
                 karma = true;
             }
-            if is_karma_read(call) {
+            if is_karma_read(call) || is_karma_write(call) {
                 karma = true;
             }
         }
@@ -237,6 +237,18 @@ fn is_karma_read(call: &Call) -> bool {
         id.name(),
         "GetActorValue" | "GetBaseActorValue" | "GetPermanentActorValue"
     ) && matches!(call.args.first(), Some(Expr::Int(v)) if ActorValue(*v as u32) == ActorValue(23))
+}
+
+/// A write of the player's karma actor value (23): `SetActorValue` or
+/// `ModActorValue` on the player, kept in the karma shadow like
+/// `RewardKarma`.
+fn is_karma_write(call: &Call) -> bool {
+    let Func::Known(id) = &call.func else {
+        return false;
+    };
+    matches!(id.name(), "SetActorValue" | "ModActorValue")
+        && matches!(call.on, Some(crate::ir::RefExpr::Player))
+        && matches!(call.args.first(), Some(Expr::Int(v)) if ActorValue(*v as u32) == ActorValue(23))
 }
 
 fn journal(pass: &mut Pass<'_>) {

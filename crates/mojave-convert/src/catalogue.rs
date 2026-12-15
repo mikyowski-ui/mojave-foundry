@@ -1986,8 +1986,8 @@ fn code_items(mir: &Mir, references: &[&mir::Reference], notes: &mut Vec<String>
         return Vec::new();
     }
     let _t = crate::timings::span("items the slice's code names");
-    let mut placement = Placement {
-        objects: references
+    let mut placement = Placement::new(
+        references
             .iter()
             .map(|r| PlacedObject {
                 map: "layer".to_owned(),
@@ -1997,7 +1997,7 @@ fn code_items(mir: &Mir, references: &[&mir::Reference], notes: &mut Vec<String>
                 ..PlacedObject::default()
             })
             .collect(),
-    };
+    );
     placement.sort();
     let slice = SimSlice {
         name: "items".to_owned(),

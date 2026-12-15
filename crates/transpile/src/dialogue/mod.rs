@@ -83,6 +83,27 @@ pub fn compile(pass: &mut Pass<'_>) {
             .filter(|t| t.top_level && t.kind == TopicKind::Topic)
             .map(|t| t.id.clone()),
     );
+    // Topics a force-greet or a script's `StartConversation` opens the
+    // dialogue on (`crate::conversation`).
+    roots.extend(
+        pass.module
+            .packages
+            .values()
+            .filter(|p| p.kind == crate::ir::PackageKind::Dialogue)
+            .filter_map(|p| p.topic.clone()),
+    );
+    for (_, body) in visit::module_bodies(pass.module) {
+        for call in visit::calls_in_stmts(body) {
+            if matches!(&call.func, Func::Known(id) if id.name() == "StartConversation")
+                && let Some(Expr::Form(topic)) = call.args.get(1)
+            {
+                let id = SimId::of(SimKind::Topic, topic);
+                if pass.module.topics.contains_key(&id) {
+                    roots.insert(id);
+                }
+            }
+        }
+    }
     let quest_terms = quest_terms(pass);
     let mut said_by_someone: BTreeSet<SimId> = BTreeSet::new();
     for speaker in speakers {

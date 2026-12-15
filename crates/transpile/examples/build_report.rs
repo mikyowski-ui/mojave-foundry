@@ -89,7 +89,7 @@ fn placement(index: &Value) -> Placement {
             trigger: None,
         });
     }
-    Placement { objects }
+    Placement::new(objects)
 }
 
 fn main() {

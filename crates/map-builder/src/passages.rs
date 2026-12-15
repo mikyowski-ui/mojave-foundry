@@ -82,6 +82,62 @@ pub(crate) fn open_costs(
         .collect()
 }
 
+/// Relaxed passage costs (`BuildOptions::bridge_link_islands`), evaluated only
+/// when strict [`open_costs`] finds no passage for an island holding a link,
+/// arrival, exit or critter: allows any non-walkable inner hex inside the
+/// engine's view border that is neither in `protected_hexes` nor a `Role::Door`
+/// hex, preferring ground that walks without blockers (`Standable`) over
+/// off-navmesh doorway gaps, steep exterior banks or non-door scenery
+/// (`OffNavmesh`).
+pub(crate) fn relaxed_open_costs(
+    frame: &Frame,
+    sampler: &GroundSampler,
+    cells: &[CellDoc],
+    options: &BuildOptions,
+    walkable: &[bool],
+    placements: &[Placement],
+    blocks: impl Fn(&Placement) -> bool,
+) -> Vec<Option<OpenCost>> {
+    let mut blocked = vec![false; HEXES];
+    let mut forbidden = vec![false; HEXES];
+    for placement in placements {
+        let hex = placement.hex as usize;
+        if placement.role == Role::Door {
+            forbidden[hex] = true;
+        }
+        if placement.role == Role::WallStrip || placement.role == Role::Door || blocks(placement) {
+            blocked[hex] = true;
+        }
+    }
+    for hex in &options.protected_hexes {
+        if let Some(slot) = usize::try_from(*hex)
+            .ok()
+            .and_then(|h| forbidden.get_mut(h))
+        {
+            *slot = true;
+        }
+    }
+    let (free, _) = walk::verdicts(frame, sampler, cells, &[], options);
+    (0..HEXES as i32)
+        .map(|hex| {
+            let h = hex as usize;
+            if walkable[h]
+                || forbidden[h]
+                || on_border(hex)
+                || !crate::plan::inside_view_border(hex)
+                || matches!(free[h], Verdict::OffGrid)
+            {
+                return None;
+            }
+            if free[h] == Verdict::Walkable && !blocked[h] {
+                Some(OpenCost::Standable)
+            } else {
+                Some(OpenCost::OffNavmesh)
+            }
+        })
+        .collect()
+}
+
 /// The island a target should be joined through: `None` when one of its
 /// hexes is already in `main` (or none is walkable), else the
 /// lowest-numbered (largest) component among its hexes.
@@ -102,6 +158,7 @@ pub(crate) fn reconnect(
     walkable: &mut [bool],
     targets: &[Target],
     costs: impl FnOnce() -> Vec<Option<OpenCost>>,
+    relaxed_costs: impl FnOnce() -> Vec<Option<OpenCost>>,
     options: &BuildOptions,
     enabled: bool,
     hub: Option<i32>,
@@ -135,6 +192,8 @@ pub(crate) fn reconnect(
         return (passages, left);
     }
     let mut cost = costs();
+    let mut relaxed_fn = Some(relaxed_costs);
+    let mut relaxed: Option<Vec<Option<OpenCost>>> = None;
     let mut current = comps.clone();
     for (id, holds) in holdings {
         let island_hex = comps.first_hex(id).unwrap_or(-1);
@@ -160,12 +219,30 @@ pub(crate) fn reconnect(
         }
         let reached = current.mask(main_now);
         let target = current.mask(now);
-        match shortest_passage(&reached, &target, &cost, Some(limit)) {
-            Some(passage) => {
-                let opened = widen(&passage.hexes, options.passage_rings, &reached, &cost);
+        let strict = shortest_passage(&reached, &target, &cost, Some(limit));
+        let found = match strict {
+            Some(p) => Some((p, false)),
+            None if options.bridge_link_islands => {
+                let r = relaxed.get_or_insert_with(|| relaxed_fn.take().expect("called once")());
+                shortest_passage(&reached, &target, r, Some(limit)).map(|p| (p, true))
+            }
+            None => None,
+        };
+        match found {
+            Some((passage, is_relaxed)) => {
+                let opened = if is_relaxed {
+                    // Keep relaxed bridges narrow (single-hex path) so only
+                    // the minimal off-navmesh or scenery gap is opened.
+                    passage.hexes.clone()
+                } else {
+                    widen(&passage.hexes, options.passage_rings, &reached, &cost)
+                };
                 for hex in &opened {
                     walkable[*hex as usize] = true;
                     cost[*hex as usize] = None;
+                    if let Some(r) = relaxed.as_mut() {
+                        r[*hex as usize] = None;
+                    }
                 }
                 passages.push(PassageReport {
                     from: passage.from,
@@ -244,4 +321,71 @@ pub(crate) fn targets_with(
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_link_islands_opens_narrow_relaxed_passage_when_strict_fails() {
+        // Main room at rows 100..104 cols 100..105; island holding an exit at
+        // rows 100..104 cols 108..110 separated by a 2-hex gap (cols 106..107).
+        let mut walkable = vec![false; HEXES];
+        for r in 100..=104 {
+            for c in 100..=105 {
+                walkable[r * 200 + c] = true;
+            }
+            for c in 108..=110 {
+                walkable[r * 200 + c] = true;
+            }
+        }
+        let target = Target {
+            hexes: vec![102 * 200 + 109],
+            what: "exit door".into(),
+        };
+        let strict = || vec![None; HEXES];
+        let relaxed = || {
+            let mut c = vec![None; HEXES];
+            for r in 100..=104 {
+                for col in 106..=107 {
+                    c[r * 200 + col] = Some(OpenCost::OffNavmesh);
+                }
+            }
+            c
+        };
+        // With bridge_link_islands off, the island stays unbridged.
+        let mut w_off = walkable.clone();
+        let (p_off, l_off) = reconnect(
+            &mut w_off,
+            std::slice::from_ref(&target),
+            strict,
+            relaxed,
+            &BuildOptions::default(),
+            true,
+            None,
+        );
+        assert!(p_off.is_empty());
+        assert_eq!(l_off.len(), 1);
+
+        // With bridge_link_islands on, a 2-hex bridge connects the exit island.
+        let mut w_on = walkable;
+        let opts = BuildOptions {
+            bridge_link_islands: true,
+            ..BuildOptions::default()
+        };
+        let (p_on, l_on) = reconnect(
+            &mut w_on,
+            std::slice::from_ref(&target),
+            strict,
+            relaxed,
+            &opts,
+            true,
+            None,
+        );
+        assert_eq!(p_on.len(), 1, "{p_on:?} {l_on:?}");
+        assert!(l_on.is_empty());
+        let comps = islands::components(|h| w_on[h as usize]);
+        assert_eq!(comps.of(102 * 200 + 102), comps.of(102 * 200 + 109));
+    }
 }

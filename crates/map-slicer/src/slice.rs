@@ -632,6 +632,7 @@ pub fn slice_with(
             settings,
             &mut done.sliced,
         )?;
+        place_holders(references, window, projection, config, &mut done.sliced);
         if let (Some((_, _, list)), Some(b)) = (twins, done.sliced.backdrop.as_mut()) {
             b.stats.door_twins = list;
         }
@@ -657,8 +658,73 @@ pub fn slice_with(
     if let Some(profile) = &config.declutter {
         measure(&inputs, renderer, &prepared, config, profile, &mut done)?;
     }
+    place_holders(references, window, projection, config, &mut done.sliced);
     done.sliced.report.check()?;
     Ok(done.sliced)
+}
+
+/// The art source of a script holder's object
+/// ([`SlicerConfig::holder_references`]).
+pub const HOLDER_SOURCE: &str = "script holder";
+
+/// Places every script holder ([`SlicerConfig::holder_references`]): one
+/// non-blocking scenery object on the hex under its origin, drawn as one
+/// transparent pixel (one art entry for all of them).
+fn place_holders(
+    references: &[Reference],
+    window: &MapWindow,
+    projection: &Projection,
+    config: &SlicerConfig,
+    sliced: &mut Sliced,
+) {
+    if config.holder_references.is_empty() {
+        return;
+    }
+    let mut art = None;
+    for r in references {
+        if !(r.trigger_volume || r.model.is_none())
+            || r.flags.deleted
+            || r.flags.initially_disabled
+            || !config.holder_references.contains(&r.form.to_string())
+            || !r.transform.is_finite()
+        {
+            continue;
+        }
+        let [x, y, z] = r.transform.position;
+        let anchor = [window.x_west, window.y_north, z];
+        let g = projection.screen(projection.tile_from_source(anchor, [x, y, z]));
+        let Some(h) = hex::pick([f64::from(g[0]), f64::from(g[1])]) else {
+            continue;
+        };
+        let art = *art.get_or_insert_with(|| {
+            sliced.art.push(ArtImage {
+                category: ArtCategory::Scenery,
+                width: 1,
+                height: 1,
+                pixels: vec![0],
+                shift: [0, 0],
+                source: HOLDER_SOURCE.to_owned(),
+            });
+            if let Some(c) = sliced
+                .report
+                .categories
+                .iter_mut()
+                .find(|c| c.category == ArtCategory::Scenery)
+            {
+                c.used += 1;
+            }
+            sliced.art.len() - 1
+        });
+        sliced.placements.push(Placement {
+            art,
+            hex: h,
+            displacement: [0, 0],
+            role: Role::Scenery,
+            reference: r.form.to_string(),
+            blocking: false,
+            run: None,
+        });
+    }
 }
 
 /// The declutter pass's floor metrics: this run's, and with

@@ -211,9 +211,7 @@ fn a_stage_script_that_enables_a_group_emits_its_applier_and_runs() {
         )]
     });
     let facts = LowerFacts {
-        placement: Placement {
-            objects: vec![placed(1, &child, 1234, 0x0200_0001, true)],
-        },
+        placement: Placement::new(vec![placed(1, &child, 1234, 0x0200_0001, true)]),
         ..LowerFacts::default()
     };
     let bytes = dispatcher_bytes(&m, &facts);

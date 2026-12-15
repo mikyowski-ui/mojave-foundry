@@ -1,102 +1,550 @@
 {
-  "name": "fo3_act2_rivet_to_purity_1_mq03",
-  "description": "Act 2, part 1 of 3 (whole-world Fallout 3 layer, logic-only): MQ03, from the Rivet City lead to the Vault 112 suit. Split into three parts at the quest boundaries (one new game each), so that a fault in one quest does not hide the next and each part's start state is explicit. ACT-BOUNDARY STATE (act 1's end, part 3 of act 1): CG03 at 100, CG04 at 200 (completed), MQ01 at 200 (stopped), MQ02 at 200 (completed), the vault suit carried, Rivet City known (MQ02 stage 200's ShowMap), MQ03 at stage 0 running with stage 0's pending bit (its script runs SetStage MQ03 10, whose script moves Doctor Li to ScienceLabMarker); a new game started at the GNR plaza (start_map gnr). Player actions: world map travel to Rivet City; through the marketplace (MQ03Script sets stage 20 in an RC cell), the upper deck and the Science Lab to Doctor Li (shown there: assert_visible); her MQ03 topics to MQ03LiOldLabLocation (stage 30: ShowMap PPMapMarker); out of Rivet City and world map travel to the Jefferson Memorial; through the museum and gift shop into the Rotunda and up its stairs (MQ03Script: stage 40 within 3000 units of MQ05ControlRoomMarker); Dad's holotape MQ03Holo21Ref picked up; stage 60's objective, whose target is the Vault 112 door panel, makes Smith Casey's Garage known; back out and world map travel to Smith Casey's Garage; through the garage and the vault door into Vault 112; the robobrain MQ03Robobrain01's greeting (stage 65, the Vault 112 suit); the suit put on (VaultSuit112Script OnEquip: stage 70). PRECONDITIONS: none. TEMPORARY STEPS (map-stage faults, reported): ppurit02 (PPurity02) builds three storeys with no stair between them, so the front door's elevation 2 cannot reach the rotunda doors on elevation 0 (a teleport each way); MQAFiltrationInput, whose MQAPanelScript GameMode sets MQ03 50 once the player holds the holotape at stage 40, is extracted but not placed on ppurity0 (stage 50 set with its pending bit); note items are written without the Use flag, so the engine refuses to play the holotape (fixed in catalogue and proven on a subset build, full rebuild owed): HoloRead and stage 60 set with stage 60's pending bit, as the holotape's INFO result script sets them. The world map table of this build copy is the fixed writer's (walk masks emptied; full rebuild owed): without it the journey to Smith Casey's Garage, projected onto the base game's ocean, never arrives. Dialogue options are chosen by number in the order the build lists an INFO's choices.",
-  "game": "fo3",
-  "start_map": "gnr",
-  "premade": 1,
-  "steps": [
-    {"do": "assert_map", "name": "the new game starts at the GNR plaza (where act 1 ends)", "map": "gnr"},
-    {"do": "set_quest_stage", "name": "ACT BOUNDARY: CG03 at stage 100", "quest": "CG03", "stage": 100},
-    {"do": "set_quest_stage", "name": "ACT BOUNDARY: CG04 at stage 200", "quest": "CG04", "stage": 200},
-    {"do": "set_global", "name": "ACT BOUNDARY: CG04 completed, not running", "global": "MF_QUEST_CG04_FLAGS", "value": 2},
-    {"do": "set_quest_stage", "name": "ACT BOUNDARY: MQ01 at stage 200", "quest": "MQ01", "stage": 200},
-    {"do": "set_global", "name": "ACT BOUNDARY: MQ01 stopped", "global": "MF_QUEST_MQ01_FLAGS", "value": 0},
-    {"do": "set_quest_stage", "name": "ACT BOUNDARY: MQ02 at stage 200", "quest": "MQ02", "stage": 200},
-    {"do": "set_global", "name": "ACT BOUNDARY: MQ02 completed, not running", "global": "MF_QUEST_MQ02_FLAGS", "value": 2},
-    {"do": "give_item", "name": "ACT BOUNDARY: the vault suit", "item": "fallout3.esm:00431e"},
-    {"do": "set_area_known", "name": "ACT BOUNDARY: Rivet City known (MQ02 stage 200: ShowMap RivetCityMapMarker)", "area": "RivetCityMapMarker"},
-    {"do": "set_quest_stage", "name": "ACT BOUNDARY: MQ03 at stage 0 (MQ02 stage 200: SetStage MQ03 0)", "quest": "MQ03", "stage": 0},
-    {"do": "set_global", "name": "ACT BOUNDARY: MQ03 running", "global": "MF_QUEST_MQ03_FLAGS", "value": 1},
-    {"do": "set_global", "name": "ACT BOUNDARY: MQ03 stage 0's script pending (it runs SetStage MQ03 10)", "global": "MF_QUEST_MQ03_PEND0", "value": 1, "wait": 180},
-    {"do": "assert_quest_stage", "name": "MQ03 at stage 10 (stage 0's script)", "quest": "MQ03", "stage": 10, "done": true},
-    {"do": "assert_area_known", "name": "the Jefferson Memorial is not known yet", "area": "PPMapMarker", "known": false},
-    {"do": "assert_zero_refusals", "name": "no refusal at the start"},
-    {"do": "travel_area", "name": "world map travel to Rivet City", "area": "RivetCityMapMarker", "wait": 900},
-    {"do": "assert_map", "name": "on the Rivet City exterior", "map": "rivet"},
-    {"do": "exit", "name": "through the ship's door into the marketplace", "to": "market", "wait": 300},
-    {"do": "assert_map", "name": "in the marketplace", "map": "market"},
-    {"do": "wait", "name": "MQ03's quest script polls", "wait": 300},
-    {"do": "assert_quest_stage", "name": "MQ03 at stage 20 (MQ03Script: stage 10 and the player in an RC cell)", "quest": "MQ03", "stage": 20, "done": true},
-    {"do": "exit", "name": "up to the upper deck", "to": "upperdk", "wait": 300},
-    {"do": "assert_map", "name": "on the upper deck", "map": "upperdk"},
-    {"do": "exit", "name": "down the stairs to the deck's lower floor", "to": "upperdk", "wait": 300},
-    {"do": "exit", "name": "into the Science Lab", "to": "sciencel", "wait": 300},
-    {"do": "assert_map", "name": "in the Science Lab", "map": "sciencel"},
-    {"do": "teleport", "name": "beside Doctor Li (setup)", "near": "fallout3.esm:019fc5"},
-    {"do": "assert_visible", "name": "Doctor Li is shown in the Science Lab (MQ03 stage 10: MoveTo ScienceLabMarker)", "target": "fallout3.esm:019fc5"},
-    {"do": "talk", "name": "talk to Doctor Li", "target": "fallout3.esm:019fc5", "wait": 900},
-    {"do": "dialogue", "name": "option 1 (MQ03LiGreetDoIKnowYou)", "choice": 1, "wait": 150},
-    {"do": "dialogue", "name": "option 1 (MQ03LiKnowFatherSeenHim)", "choice": 1, "wait": 150},
-    {"do": "dialogue", "name": "option 1 (MQ03LiWhereFatherGone)", "choice": 1, "wait": 150},
-    {"do": "dialogue", "name": "option 1 (her account of the father)", "choice": 1, "wait": 150},
-    {"do": "dialogue", "name": "option 1 (MQ03LiOldLabLocation: SetStage MQ03 30)", "choice": 1, "wait": 180},
-    {"do": "dialogue", "name": "leave the dialogue", "end": true, "wait": 120},
-    {"do": "assert_quest_stage", "name": "MQ03 at stage 30", "quest": "MQ03", "stage": 30, "done": true},
-    {"do": "assert_area_known", "name": "the Jefferson Memorial is known (stage 30: ShowMap PPMapMarker)", "area": "PPMapMarker", "known": true},
-    {"do": "assert_zero_refusals", "name": "no refusal in Rivet City"},
-    {"do": "exit", "name": "out of the Science Lab", "to": "upperdk", "wait": 300},
-    {"do": "exit", "name": "up the stairs", "to": "upperdk", "wait": 300},
-    {"do": "exit", "name": "down to the marketplace", "to": "market", "wait": 300},
-    {"do": "exit", "name": "out onto the Rivet City exterior", "to": "rivet", "wait": 300},
-    {"do": "assert_map", "name": "on the Rivet City exterior again", "map": "rivet"},
-    {"do": "travel_area", "name": "world map travel to the Jefferson Memorial", "area": "PPMapMarker", "wait": 900},
-    {"do": "assert_map", "name": "at the Jefferson Memorial", "map": "ppmapmar"},
-    {"do": "exit", "name": "through the memorial's front door into the museum and gift shop", "to": "ppurit02", "wait": 300},
-    {"do": "assert_map", "name": "in the museum and gift shop (PPurity02)", "map": "ppurit02"},
-    {"do": "teleport", "name": "TEMPORARY (map-stage fault: ppurit02 builds 3 storeys with no stair between them; the front door's elevation 2 cannot reach the rotunda doors on elevation 0): beside the rotunda door", "near": "fallout3.esm:018649"},
-    {"do": "exit", "name": "into the Jefferson Memorial Rotunda", "to": "ppurity0", "via": "fallout3.esm:018649", "wait": 300},
-    {"do": "assert_map", "name": "in the Rotunda (PPurity01)", "map": "ppurity0"},
-    {"do": "exit", "name": "up the rotunda's stairs", "to": "ppurity0", "wait": 300},
-    {"do": "wait", "name": "MQ03's quest script polls", "wait": 300},
-    {"do": "assert_quest_stage", "name": "MQ03 at stage 40 (within 3000 units of MQ05ControlRoomMarker)", "quest": "MQ03", "stage": 40, "done": true},
-    {"do": "assert_zero_refusals", "name": "no refusal to the Rotunda"},
-    {"do": "teleport", "name": "beside the holotape on the rotunda's upper floor (setup)", "near": "fallout3.esm:044cd4"},
-    {"do": "pickup", "name": "pick up Dad's holotape (MQ03Holo21Ref)", "target": "fallout3.esm:044cd4", "wait": 200},
-    {"do": "assert_gvar", "name": "the holotape is the player's (its note global)", "global": "MF_NOTE_NOTE_MQ03HOLO21", "value": 1},
-    {"do": "set_quest_stage", "name": "TEMPORARY (map-stage fault: MQAFiltrationInput, whose MQAPanelScript GameMode sets MQ03 50 once the player has the holotape at stage 40, is not placed on ppurity0): MQ03 at stage 50", "quest": "MQ03", "stage": 50},
-    {"do": "set_global", "name": "TEMPORARY: stage 50 pending (its own script runs)", "global": "MF_QUEST_MQ03_PEND0", "value": 32, "wait": 120},
-    {"do": "assert_quest_stage", "name": "MQ03 reads stage 50", "quest": "MQ03", "stage": 50, "done": true},
-    {"do": "set_global", "name": "TEMPORARY (map-stage fault: note items are written without the Use flag, so the engine refuses to play a holotape; fixed in catalogue, full rebuild owed): MQ03.HoloRead 1, as the holotape's INFO result script sets it", "global": "MF_QVAR_MQ03_HOLOREAD", "value": 1},
-    {"do": "set_quest_stage", "name": "TEMPORARY (same fault): MQ03 at stage 60, as the holotape's INFO result script sets it", "quest": "MQ03", "stage": 60},
-    {"do": "set_global", "name": "TEMPORARY: stage 60 pending (its own script runs: objective 60 shown)", "global": "MF_QUEST_MQ03_PEND0", "value": 64, "wait": 120},
-    {"do": "assert_quest_stage", "name": "MQ03 reads stage 60", "quest": "MQ03", "stage": 60, "done": true},
-    {"do": "assert_gvar", "name": "MQ03.HoloRead is 1", "global": "MF_QVAR_MQ03_HOLOREAD", "value": 1},
-    {"do": "assert_area_known", "name": "Smith Casey's Garage is known (objective 60's target, the Vault 112 door panel, is in its area)", "area": "Smith Casey's Garage", "known": true},
-    {"do": "assert_zero_refusals", "name": "no refusal in the Rotunda"},
-    {"do": "exit", "name": "down the rotunda's stairs", "to": "ppurity0", "wait": 300},
-    {"do": "exit", "name": "back into the museum and gift shop", "to": "ppurit02", "via": "fallout3.esm:018652", "wait": 300},
-    {"do": "assert_map", "name": "in the museum and gift shop", "map": "ppurit02"},
-    {"do": "teleport", "name": "TEMPORARY (map-stage fault: ppurit02's storeys have no stair between them): beside the front door on elevation 2", "near": "fallout3.esm:01bd73"},
-    {"do": "exit", "name": "out of the memorial's front door", "to": "ppmapmar", "via": "fallout3.esm:01bd73", "wait": 300},
-    {"do": "assert_map", "name": "at the Jefferson Memorial", "map": "ppmapmar"},
-    {"do": "travel_area", "name": "world map travel to Smith Casey's Garage (a long journey)", "area": "Smith Casey's Garage", "wait": 20000},
-    {"do": "assert_map", "name": "at Smith Casey's Garage", "map": "smithcas"},
-    {"do": "exit", "name": "into the garage", "to": "vault105", "wait": 300},
-    {"do": "assert_map", "name": "in the garage (Vault112Garage)", "map": "vault105"},
-    {"do": "exit", "name": "down the garage's stairs", "to": "vault105", "wait": 300},
-    {"do": "exit", "name": "down to the vault door", "to": "vault105", "wait": 300},
-    {"do": "exit", "name": "through the vault door into Vault 112", "to": "vault112", "wait": 300},
-    {"do": "assert_map", "name": "in Vault 112", "map": "vault112"},
-    {"do": "teleport", "name": "beside the robobrain at the entrance (setup)", "near": "fallout3.esm:014f83"},
-    {"do": "assert_visible", "name": "the robobrain (MQ03Robobrain01) is shown", "target": "fallout3.esm:014f83"},
-    {"do": "talk", "name": "talk to the robobrain (its greeting: SetStage MQ03 65, the Vault 112 suit)", "target": "fallout3.esm:014f83", "wait": 600},
-    {"do": "dialogue", "name": "leave the dialogue (the greeting's result script runs at its end)", "end": true, "wait": 120},
-    {"do": "assert_quest_stage", "name": "MQ03 at stage 65", "quest": "MQ03", "stage": 65, "done": true},
-    {"do": "assert_inventory_has", "name": "the Vault 112 suit is carried", "item": "fallout3.esm:0340ef"},
-    {"do": "equip_item", "name": "put the Vault 112 suit on (VaultSuit112Script OnEquip: SetStage MQ03 70)", "item": "fallout3.esm:0340ef", "wait": 300},
-    {"do": "assert_equipped", "name": "the suit is worn", "item": "fallout3.esm:0340ef"},
-    {"do": "assert_quest_stage", "name": "MQ03 at stage 70", "quest": "MQ03", "stage": 70, "done": true},
-    {"do": "assert_gvar", "name": "MQ03.SuitOn is 1", "global": "MF_QVAR_MQ03_SUITON", "value": 1},
-    {"do": "assert_zero_refusals", "name": "no refusal through MQ03"}
-  ]
+ "name": "fo3_act2_rivet_to_purity_1_mq03",
+ "description": "Act 2, part 1 of 3 (whole-world Fallout 3 layer, logic-only): MQ03, from the Rivet City lead to the Vault 112 suit. Split into three parts at the quest boundaries (one new game each), so that a fault in one quest does not hide the next and each part's start state is explicit. ACT-BOUNDARY STATE (act 1's end, part 3 of act 1): CG03 at 100, CG04 at 200 (completed), MQ01 at 200 (stopped), MQ02 at 200 (completed), the vault suit carried, Rivet City known (MQ02 stage 200's ShowMap), MQ03 at stage 0 running with stage 0's pending bit (its script runs SetStage MQ03 10, whose script moves Doctor Li to ScienceLabMarker); a new game started at the GNR plaza (start_map gnr). Player actions: world map travel to Rivet City; through the marketplace (MQ03Script sets stage 20 in an RC cell), the upper deck and the Science Lab to Doctor Li (shown there: assert_visible); her MQ03 topics to MQ03LiOldLabLocation (stage 30: ShowMap PPMapMarker); out of Rivet City and world map travel to the Jefferson Memorial; through the museum and gift shop into the Rotunda and up its stairs (MQ03Script: stage 40 within 3000 units of MQ05ControlRoomMarker); Dad's holotape MQ03Holo21Ref picked up; stage 60's objective, whose target is the Vault 112 door panel, makes Smith Casey's Garage known; back out and world map travel to Smith Casey's Garage; through the garage and the vault door into Vault 112; the robobrain MQ03Robobrain01's greeting (stage 65, the Vault 112 suit); the suit put on (VaultSuit112Script OnEquip: stage 70). PRECONDITIONS: none. TEMPORARY STEPS (map-stage faults, reported): ppurit02 (PPurity02) builds three storeys with no stair between them, so the front door's elevation 2 cannot reach the rotunda doors on elevation 0 (a teleport each way); MQAFiltrationInput, whose MQAPanelScript GameMode sets MQ03 50 once the player holds the holotape at stage 40, is extracted but not placed on ppurity0 (stage 50 set with its pending bit); note items are written without the Use flag, so the engine refuses to play the holotape (fixed in catalogue and proven on a subset build, full rebuild owed): HoloRead and stage 60 set with stage 60's pending bit, as the holotape's INFO result script sets them. The world map table of this build copy is the fixed writer's (walk masks emptied; full rebuild owed): without it the journey to Smith Casey's Garage, projected onto the base game's ocean, never arrives. Dialogue options are chosen by number in the order the build lists an INFO's choices.",
+ "game": "fo3",
+ "start_map": "gnr",
+ "premade": 1,
+ "steps": [
+  {
+   "do": "assert_map",
+   "name": "the new game starts at the GNR plaza (where act 1 ends)",
+   "map": "gnr"
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "ACT BOUNDARY: CG03 at stage 100",
+   "quest": "CG03",
+   "stage": 100
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "ACT BOUNDARY: CG04 at stage 200",
+   "quest": "CG04",
+   "stage": 200
+  },
+  {
+   "do": "set_global",
+   "name": "ACT BOUNDARY: CG04 completed, not running",
+   "global": "MF_QUEST_CG04_FLAGS",
+   "value": 2
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "ACT BOUNDARY: MQ01 at stage 200",
+   "quest": "MQ01",
+   "stage": 200
+  },
+  {
+   "do": "set_global",
+   "name": "ACT BOUNDARY: MQ01 stopped",
+   "global": "MF_QUEST_MQ01_FLAGS",
+   "value": 0
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "ACT BOUNDARY: MQ02 at stage 200",
+   "quest": "MQ02",
+   "stage": 200
+  },
+  {
+   "do": "set_global",
+   "name": "ACT BOUNDARY: MQ02 completed, not running",
+   "global": "MF_QUEST_MQ02_FLAGS",
+   "value": 2
+  },
+  {
+   "do": "give_item",
+   "name": "ACT BOUNDARY: the vault suit",
+   "item": "fallout3.esm:00431e"
+  },
+  {
+   "do": "set_area_known",
+   "name": "ACT BOUNDARY: Rivet City known (MQ02 stage 200: ShowMap RivetCityMapMarker)",
+   "area": "RivetCityMapMarker"
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "ACT BOUNDARY: MQ03 at stage 0 (MQ02 stage 200: SetStage MQ03 0)",
+   "quest": "MQ03",
+   "stage": 0
+  },
+  {
+   "do": "set_global",
+   "name": "ACT BOUNDARY: MQ03 running",
+   "global": "MF_QUEST_MQ03_FLAGS",
+   "value": 1
+  },
+  {
+   "do": "set_global",
+   "name": "ACT BOUNDARY: MQ03 stage 0's script pending (it runs SetStage MQ03 10)",
+   "global": "MF_QUEST_MQ03_PEND0",
+   "value": 1,
+   "wait": 180
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ03 at stage 10 (stage 0's script)",
+   "quest": "MQ03",
+   "stage": 10,
+   "done": true
+  },
+  {
+   "do": "assert_area_known",
+   "name": "the Jefferson Memorial is not known yet",
+   "area": "PPMapMarker",
+   "known": false
+  },
+  {
+   "do": "assert_zero_refusals",
+   "name": "no refusal at the start"
+  },
+  {
+   "do": "travel_area",
+   "name": "world map travel to Rivet City",
+   "area": "RivetCityMapMarker",
+   "wait": 900
+  },
+  {
+   "do": "assert_map",
+   "name": "on the Rivet City exterior",
+   "map": "rivet"
+  },
+  {
+   "do": "exit",
+   "name": "through the ship's door into the marketplace",
+   "to": "market",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "in the marketplace",
+   "map": "market"
+  },
+  {
+   "do": "wait",
+   "name": "MQ03's quest script polls",
+   "wait": 300
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ03 at stage 20 (MQ03Script: stage 10 and the player in an RC cell)",
+   "quest": "MQ03",
+   "stage": 20,
+   "done": true
+  },
+  {
+   "do": "exit",
+   "name": "up to the upper deck",
+   "to": "upperdk",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "on the upper deck",
+   "map": "upperdk"
+  },
+  {
+   "do": "exit",
+   "name": "down the stairs to the deck's lower floor",
+   "to": "upperdk",
+   "wait": 300
+  },
+  {
+   "do": "exit",
+   "name": "into the Science Lab",
+   "to": "sciencel",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "in the Science Lab",
+   "map": "sciencel"
+  },
+  {
+   "do": "teleport",
+   "name": "beside Doctor Li (setup)",
+   "near": "fallout3.esm:019fc5"
+  },
+  {
+   "do": "assert_visible",
+   "name": "Doctor Li is shown in the Science Lab (MQ03 stage 10: MoveTo ScienceLabMarker)",
+   "target": "fallout3.esm:019fc5"
+  },
+  {
+   "do": "talk",
+   "name": "talk to Doctor Li",
+   "target": "fallout3.esm:019fc5",
+   "wait": 900
+  },
+  {
+   "do": "dialogue",
+   "name": "option 1 (MQ03LiGreetDoIKnowYou)",
+   "choice": 1,
+   "wait": 150
+  },
+  {
+   "do": "dialogue",
+   "name": "option 1 (MQ03LiKnowFatherSeenHim)",
+   "choice": 1,
+   "wait": 150
+  },
+  {
+   "do": "dialogue",
+   "name": "option 1 (MQ03LiWhereFatherGone)",
+   "choice": 1,
+   "wait": 150
+  },
+  {
+   "do": "dialogue",
+   "name": "option 1 (her account of the father)",
+   "choice": 1,
+   "wait": 150
+  },
+  {
+   "do": "dialogue",
+   "name": "option 1 (MQ03LiOldLabLocation: SetStage MQ03 30)",
+   "choice": 1,
+   "wait": 180
+  },
+  {
+   "do": "dialogue",
+   "name": "leave the dialogue",
+   "end": true,
+   "wait": 120
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ03 at stage 30",
+   "quest": "MQ03",
+   "stage": 30,
+   "done": true
+  },
+  {
+   "do": "assert_area_known",
+   "name": "the Jefferson Memorial is known (stage 30: ShowMap PPMapMarker)",
+   "area": "PPMapMarker",
+   "known": true
+  },
+  {
+   "do": "assert_zero_refusals",
+   "name": "no refusal in Rivet City"
+  },
+  {
+   "do": "exit",
+   "name": "out of the Science Lab",
+   "to": "upperdk",
+   "wait": 300
+  },
+  {
+   "do": "exit",
+   "name": "up the stairs",
+   "to": "upperdk",
+   "wait": 300
+  },
+  {
+   "do": "exit",
+   "name": "down to the marketplace",
+   "to": "market",
+   "wait": 300
+  },
+  {
+   "do": "exit",
+   "name": "out onto the Rivet City exterior",
+   "to": "rivet",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "on the Rivet City exterior again",
+   "map": "rivet"
+  },
+  {
+   "do": "travel_area",
+   "name": "world map travel to the Jefferson Memorial",
+   "area": "PPMapMarker",
+   "wait": 900
+  },
+  {
+   "do": "assert_map",
+   "name": "at the Jefferson Memorial",
+   "map": "ppmapmar"
+  },
+  {
+   "do": "exit",
+   "name": "through the memorial's front door into the museum and gift shop",
+   "to": "ppurit02",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "in the museum and gift shop (PPurity02)",
+   "map": "ppurit02"
+  },
+  {
+   "do": "teleport",
+   "name": "TEMPORARY (map-stage fault: ppurit02 builds 3 storeys with no stair between them; the front door's elevation 2 cannot reach the rotunda doors on elevation 0): beside the rotunda door",
+   "near": "fallout3.esm:018649"
+  },
+  {
+   "do": "exit",
+   "name": "into the Jefferson Memorial Rotunda",
+   "to": "ppurity0",
+   "via": "fallout3.esm:018649",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "in the Rotunda (PPurity01)",
+   "map": "ppurity0"
+  },
+  {
+   "do": "exit",
+   "name": "up the rotunda's stairs",
+   "to": "ppurity0",
+   "wait": 300
+  },
+  {
+   "do": "wait",
+   "name": "MQ03's quest script polls",
+   "wait": 300
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ03 at stage 40 (within 3000 units of MQ05ControlRoomMarker)",
+   "quest": "MQ03",
+   "stage": 40,
+   "done": true
+  },
+  {
+   "do": "assert_zero_refusals",
+   "name": "no refusal to the Rotunda"
+  },
+  {
+   "do": "teleport",
+   "name": "beside the holotape on the rotunda's upper floor (setup)",
+   "near": "fallout3.esm:044cd4"
+  },
+  {
+   "do": "pickup",
+   "name": "pick up Dad's holotape (MQ03Holo21Ref)",
+   "target": "fallout3.esm:044cd4",
+   "wait": 200
+  },
+  {
+   "do": "assert_gvar",
+   "name": "the holotape is the player's (its note global)",
+   "global": "MF_NOTE_NOTE_MQ03HOLO21",
+   "value": 1
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "TEMPORARY (map-stage fault: MQAFiltrationInput, whose MQAPanelScript GameMode sets MQ03 50 once the player has the holotape at stage 40, is not placed on ppurity0): MQ03 at stage 50",
+   "quest": "MQ03",
+   "stage": 50
+  },
+  {
+   "do": "set_global",
+   "name": "TEMPORARY: stage 50 pending (its own script runs)",
+   "global": "MF_QUEST_MQ03_PEND0",
+   "value": 32,
+   "wait": 120
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ03 reads stage 50",
+   "quest": "MQ03",
+   "stage": 50,
+   "done": true
+  },
+  {
+   "do": "set_global",
+   "name": "TEMPORARY (map-stage fault: note items are written without the Use flag, so the engine refuses to play a holotape; fixed in catalogue, full rebuild owed): MQ03.HoloRead 1, as the holotape's INFO result script sets it",
+   "global": "MF_QVAR_MQ03_HOLOREAD",
+   "value": 1
+  },
+  {
+   "do": "set_quest_stage",
+   "name": "TEMPORARY (same fault): MQ03 at stage 60, as the holotape's INFO result script sets it",
+   "quest": "MQ03",
+   "stage": 60
+  },
+  {
+   "do": "set_global",
+   "name": "TEMPORARY: stage 60 pending (its own script runs: objective 60 shown)",
+   "global": "MF_QUEST_MQ03_PEND0",
+   "value": 64,
+   "wait": 120
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ03 reads stage 60",
+   "quest": "MQ03",
+   "stage": 60,
+   "done": true
+  },
+  {
+   "do": "assert_gvar",
+   "name": "MQ03.HoloRead is 1",
+   "global": "MF_QVAR_MQ03_HOLOREAD",
+   "value": 1
+  },
+  {
+   "do": "assert_area_known",
+   "name": "Smith Casey's Garage is known (objective 60's target, the Vault 112 door panel, is in its area)",
+   "area": "Smith Casey's Garage",
+   "known": true
+  },
+  {
+   "do": "assert_zero_refusals",
+   "name": "no refusal in the Rotunda"
+  },
+  {
+   "do": "exit",
+   "name": "down the rotunda's stairs",
+   "to": "ppurity0",
+   "wait": 300
+  },
+  {
+   "do": "exit",
+   "name": "back into the museum and gift shop",
+   "to": "ppurit02",
+   "via": "fallout3.esm:018652",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "in the museum and gift shop",
+   "map": "ppurit02"
+  },
+  {
+   "do": "teleport",
+   "name": "TEMPORARY (map-stage fault: ppurit02's storeys have no stair between them): beside the front door on elevation 2",
+   "near": "fallout3.esm:01bd73"
+  },
+  {
+   "do": "exit",
+   "name": "out of the memorial's front door",
+   "to": "ppmapmar",
+   "via": "fallout3.esm:01bd73",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "at the Jefferson Memorial",
+   "map": "ppmapmar"
+  },
+  {
+   "do": "travel_area",
+   "name": "world map travel to Smith Casey's Garage (a long journey)",
+   "area": "Smith Casey's Garage",
+   "wait": 20000
+  },
+  {
+   "do": "assert_map",
+   "name": "at Smith Casey's Garage",
+   "map": "smithcas"
+  },
+  {
+   "do": "exit",
+   "name": "into the garage",
+   "to": "vault105",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "in the garage (Vault112Garage)",
+   "map": "vault105"
+  },
+  {
+   "do": "exit",
+   "name": "down the garage's stairs",
+   "to": "vault105",
+   "wait": 300
+  },
+  {
+   "do": "exit",
+   "name": "down to the vault door",
+   "to": "vault105",
+   "wait": 300
+  },
+  {
+   "do": "exit",
+   "name": "through the vault door into Vault 112",
+   "to": "vault112",
+   "wait": 300
+  },
+  {
+   "do": "assert_map",
+   "name": "in Vault 112",
+   "map": "vault112"
+  },
+  {
+   "do": "teleport",
+   "name": "beside the robobrain at the entrance (setup)",
+   "near": "fallout3.esm:014f83"
+  },
+  {
+   "do": "assert_visible",
+   "name": "the robobrain (MQ03Robobrain01) is shown",
+   "target": "fallout3.esm:014f83"
+  },
+  {
+   "do": "talk",
+   "name": "talk to the robobrain (its greeting: SetStage MQ03 65, the Vault 112 suit)",
+   "target": "fallout3.esm:014f83",
+   "wait": 600
+  },
+  {
+   "do": "dialogue",
+   "name": "leave the dialogue (the greeting's result script runs at its end)",
+   "end": true,
+   "wait": 120
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ03 at stage 65",
+   "quest": "MQ03",
+   "stage": 65,
+   "done": true
+  },
+  {
+   "do": "assert_gvar",
+   "name": "MQ03Robobrain01.GreetOnce is 1 (the greeting's result script)",
+   "global": "MF_ACTOR_MQ03ROBOBRAIN01_GREETONCE",
+   "value": 1
+  },
+  {
+   "do": "assert_inventory_has",
+   "name": "the Vault 112 suit is carried",
+   "item": "fallout3.esm:0340ef"
+  },
+  {
+   "do": "equip_item",
+   "name": "put the Vault 112 suit on (VaultSuit112Script OnEquip: SetStage MQ03 70)",
+   "item": "fallout3.esm:0340ef",
+   "wait": 300
+  },
+  {
+   "do": "assert_equipped",
+   "name": "the suit is worn",
+   "item": "fallout3.esm:0340ef"
+  },
+  {
+   "do": "assert_quest_stage",
+   "name": "MQ03 at stage 70",
+   "quest": "MQ03",
+   "stage": 70,
+   "done": true
+  },
+  {
+   "do": "assert_gvar",
+   "name": "MQ03.SuitOn is 1",
+   "global": "MF_QVAR_MQ03_SUITON",
+   "value": 1
+  },
+  {
+   "do": "assert_zero_refusals",
+   "name": "no refusal through MQ03"
+  }
+ ]
 }

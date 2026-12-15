@@ -259,7 +259,7 @@ pub use report::{
     InteriorStats, KindTally, LadderKind, LadderStep, LandmarkCrop, LandmarkFallback,
     LandmarkStats, Spread, StripStats,
 };
-pub use slice::{estimate, estimate_with, slice_statics, slice_with};
+pub use slice::{HOLDER_SOURCE, estimate, estimate_with, slice_statics, slice_with};
 pub use structure::{Pocket, PocketStats, StructureClass, StructureFilter, StructureStats};
 
 /// The art lists the slicer fills.

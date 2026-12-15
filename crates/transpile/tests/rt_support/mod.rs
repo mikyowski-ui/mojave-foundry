@@ -310,7 +310,7 @@ pub fn source(script: &str) -> (SimSource, SimSlice) {
     ];
     let slice = SimSlice {
         name: MAP.to_owned(),
-        placement: Placement { objects },
+        placement: Placement::new(objects),
         ..SimSlice::default()
     };
     (s, slice)
@@ -357,6 +357,22 @@ pub fn build_with(script: &str, edit: impl FnOnce(&mut SimSource, &mut LowerFact
 
 pub fn build(script: &str) -> Built {
     build_with(script, |_, _| {})
+}
+
+/// [`build`] with `extra` placed too (in the slice and the facts).
+pub fn build_placing(script: &str, extra: PlacedObject) -> Built {
+    let (source, mut slice) = source(script);
+    slice.placement.objects.push(extra);
+    let facts = facts(&slice);
+    let module = build_module(&source, &slice, &SimConfig::default()).expect("the world builds");
+    let out = lower_layer(
+        &module,
+        &facts,
+        &BaseFiles::default(),
+        &SimConfig::default(),
+    )
+    .expect("the world lowers");
+    Built { module, out }
 }
 
 impl Built {
@@ -520,6 +536,16 @@ pub struct World {
     pub stopped: Vec<u32>,
     /// What `source_obj` gives (0: none).
     pub source_obj: u32,
+    /// What `cur_map_index` gives (1 unless a test moves the player).
+    pub map_index: i32,
+    /// `animate_move_obj_to_tile`: (object, hex); the object moves at once.
+    pub moves: Vec<(u32, i32)>,
+    /// `float_msg`: the objects a line floated over, in order.
+    pub floats: Vec<u32>,
+    /// `dialogue_system_enter`: the objects that asked, in order.
+    pub dialogue_requests: Vec<u32>,
+    /// What `combat_is_initialized` gives.
+    pub combat: bool,
     next_object: u32,
 }
 
@@ -534,6 +560,7 @@ impl World {
             globals,
             locals: vec![0; locals],
             level: 1,
+            map_index: 1,
             next_object: 1000,
             ..Self::default()
         };
@@ -632,7 +659,33 @@ impl VmHost for World {
             ),
             "game_time" => Some(self.game_time),
             "game_time_hour" => Some(1200),
-            "cur_map_index" => Some(1),
+            "cur_map_index" => Some(self.map_index),
+            "combat_is_initialized" => Some(i32::from(self.combat)),
+            "dialogue_system_enter" => {
+                self.dialogue_requests.push(self.self_obj);
+                None
+            }
+            "float_msg" => {
+                self.floats.push(obj(0));
+                None
+            }
+            "animate_move_obj_to_tile" => {
+                self.moves.push((obj(0), ops[1]));
+                if let Some(o) = self.objects.get_mut(&obj(0)) {
+                    o.hex = ops[1];
+                }
+                None
+            }
+            "tile_distance_objs" => {
+                let (a, b) = (self.objects.get(&obj(0)), self.objects.get(&obj(1)));
+                Some(match (a, b) {
+                    (Some(a), Some(b)) if a.elevation == b.elevation => {
+                        vault_formats::geometry::HexGrid::lattice_distance(a.hex, b.hex)
+                            .unwrap_or(9999)
+                    }
+                    _ => 9999,
+                })
+            }
             "get_pc_stat" => Some(if ops[0] == 1 { self.level } else { 0 }),
             "get_critter_stat" => Some(if obj(0) == DUDE {
                 *self.stats.get(&ops[1]).unwrap_or(&5)

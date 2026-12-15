@@ -475,7 +475,7 @@ pub fn slice() -> SimSlice {
         .collect();
     SimSlice {
         name: "testrobot".into(),
-        placement: Placement { objects },
+        placement: Placement::new(objects),
         ..SimSlice::default()
     }
 }

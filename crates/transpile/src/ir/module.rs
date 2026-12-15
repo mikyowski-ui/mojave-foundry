@@ -121,6 +121,11 @@ pub struct Module {
     /// when empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub furniture: BTreeSet<FormKey>,
+    /// Each speaker's scripted conversations (`crate::conversation`), by
+    /// base: its dialogue packages' first, in package order, then the
+    /// requests scripts make with `StartConversation`. Left out when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub conversations: BTreeMap<FormKey, Vec<crate::ir::Conversation>>,
 }
 
 impl Module {
@@ -266,11 +271,53 @@ pub struct WalkMask {
 pub struct Placement {
     /// The objects, sorted (map, elevation, object id, hex, reference).
     pub objects: Vec<PlacedObject>,
+    /// A lookup of [`Self::of_reference`], built on first use: no part of
+    /// the value (ignored by equality, cloning and serialisation).
+    #[serde(skip)]
+    by_reference: ReferenceIndex,
 }
 
+/// The positions of each reference's objects in [`Placement::objects`],
+/// with the length and buffer address of the list they were taken from:
+/// a list that grew, shrank, moved or was sorted since is indexed again.
+/// (A reference rewritten in place is not seen; nothing does that once a
+/// placement is built.)
+#[derive(Debug, Default)]
+struct ReferenceIndex(std::sync::RwLock<Option<ReferenceTable>>);
+
+#[derive(Debug)]
+struct ReferenceTable {
+    len: usize,
+    at: usize,
+    positions: BTreeMap<FormKey, Vec<usize>>,
+}
+
+impl Clone for ReferenceIndex {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for ReferenceIndex {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ReferenceIndex {}
+
 impl Placement {
+    /// A placement of these objects.
+    pub fn new(objects: Vec<PlacedObject>) -> Self {
+        Self {
+            objects,
+            by_reference: ReferenceIndex::default(),
+        }
+    }
+
     /// Sorts the objects into the index's order.
     pub fn sort(&mut self) {
+        self.by_reference = ReferenceIndex::default();
         self.objects.sort_by(|a, b| {
             (
                 &a.map,
@@ -291,14 +338,36 @@ impl Placement {
         });
     }
 
-    /// The objects of one reference, in order.
+    /// The objects of one reference, in order. Looked up in an index built
+    /// on first use, so a whole-world layer's tens of thousands of objects
+    /// are not scanned for every reference.
     pub fn of_reference<'a>(
         &'a self,
         reference: &'a FormKey,
     ) -> impl Iterator<Item = &'a PlacedObject> {
-        self.objects
-            .iter()
-            .filter(move |o| o.reference.as_ref() == Some(reference))
+        let (len, at) = (self.objects.len(), self.objects.as_ptr() as usize);
+        let fresh =
+            |t: &Option<ReferenceTable>| t.as_ref().is_some_and(|t| t.len == len && t.at == at);
+        let lock = &self.by_reference.0;
+        let stale = lock.read().map_or(true, |t| !fresh(&t));
+        if stale
+            && let Ok(mut table) = lock.write()
+            && !fresh(&table)
+        {
+            let mut positions: BTreeMap<FormKey, Vec<usize>> = BTreeMap::new();
+            for (i, o) in self.objects.iter().enumerate() {
+                if let Some(r) = &o.reference {
+                    positions.entry(r.clone()).or_default().push(i);
+                }
+            }
+            *table = Some(ReferenceTable { len, at, positions });
+        }
+        let found: Vec<usize> = lock
+            .read()
+            .ok()
+            .and_then(|t| t.as_ref().and_then(|t| t.positions.get(reference).cloned()))
+            .unwrap_or_default();
+        found.into_iter().map(move |i| &self.objects[i])
     }
 }
 
@@ -323,6 +392,13 @@ pub struct SimSlice {
     /// place is on that map ends there (`packages` notes, "Hubs").
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exits: BTreeMap<String, Vec<(FormKey, HexAt, String)>>,
+    /// The exit grid hexes of each teleport door of [`Self::exits`], by
+    /// map stem: `(door reference, grid hex)`, the grids in the order the
+    /// map stage wrote them. What a door's default action for the player
+    /// moves the player onto (`Module::door_exits`). May be empty: the
+    /// door's own hex is taken.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub door_grids: BTreeMap<String, Vec<(FormKey, HexAt)>>,
 }
 
 /// The `[sim]` table of `foundry.toml`: build options. Every default is an

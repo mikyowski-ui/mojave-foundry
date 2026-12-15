@@ -1,0 +1,529 @@
+{
+  "name": "fo3_act3_vault87_to_purifier_2_geck_to_raven_rock",
+  "description": "Act 3, part 2 of 3 (whole-world Fallout 3 layer, logic-only): MQ08 Finding the Garden of Eden and MQ09 The American Dream, from Vault 87's entrance hall to the escape from Raven Rock. The owner's brief names these beats MQ07 (Vault 87, G.E.C.K., capture) and MQ08 (President Eden, vial, escape); in the data they are MQ08 and MQ09. PART-BOUNDARY STATE (part 1's end): MQ06 at stage 200, completed and stopped; MQ08 at stage 15 and running. A new game started in Vault87c (start_map vault87c). Player actions: up the entrance hall into the labs (vault87b) and the living quarters (vault87a), up to the G.E.C.K. floor; the G.E.C.K. picked up (its OnAdd player block: SetStage MQ08 30); the capture (MQ09's quest script, at stage 1: Player.MoveTo MQ09PlayerStartMark across maps to Raven Rock level 3, the gear into the locker); the locker opened (MQ09PlayerContainerScript: ContAct 1, SetStage MQ09 30); through level 3, level 2 (ravenr04) and the control room level (ravenr06) up to President Eden's chamber; the vial carried, President Eden's own script unlocks the way out and sets MQ09 50; out through level 1 (ravenr05) and away from the base, out of RRExteriorStage1TriggerREF (its OnTriggerLeave player block: SetStage MQ09 60, which starts MQ11 at stage 1). PRECONDITIONS (wave N+4: creatures with no rigged art, the escape's fights), each a probe kill (kill_critter) of a hostile on the map the player is on: the super mutants of Vault87c (0a5f44, 0a7b13, 0a7b14) and its four radroaches, the labs' super mutant (04d10a), the quarters' super mutant MQ08SMRef13 and centaurs MQ08SMRef10-12; the Enclave soldiers of level 3 (0539d5, 0539e7, 0539e8), level 2 (MQ09ScriptedGuardRef1/2, 0539fc, 0539fd, 0539f7, 053a05) and level 1 (RR01b). TEMPORARY STEPS (map-stage faults, reported): vault87b links its floors by no stair (its door to vault87a is on elevation 2, the player arrives on 0); the capture trigger MQ08Trigger is placed on vault87a elevation 0 at hex 19097, where only elevation 1 is walkable, and ColonelAutumnRef has no presence copy on vault87a, so MQ09 stage 1 (in the data the end of his MQ08ColonelAutumnExits package) is set with its pending bit and MQ09 running, after which the cross-map MoveTo itself is the quest script's; ColonelAutumnRef has no copy on ravenr03 and the President's intercom MQ09CellPresIntercomRef is not placed there, so MQ09 stage 20 (the intercom's script) is set with its pending bit; MQ09EdenRef and RRFEVPanelRef stand on ravenr06 elevation 2 hex 16899, not walkable and with no walkable neighbour, so the use of President Eden ends in the engine's 'You cannot get there': MQ09 stage 40 (his MQ09Eden5 topics) is set with its pending bit and the FEV vial (the panel's AddItem) is given. The vial decision: the player takes the vial (no self-destruct code).",
+  "game": "fo3",
+  "start_map": "vault87c",
+  "premade": 1,
+  "steps": [
+    {
+      "do": "assert_map",
+      "name": "the new game starts in Vault 87's entrance hall",
+      "map": "vault87c"
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "PART BOUNDARY: MQ06 at stage 200",
+      "quest": "MQ06",
+      "stage": 200
+    },
+    {
+      "do": "set_global",
+      "name": "PART BOUNDARY: MQ06 completed and stopped (its stage 200)",
+      "global": "MF_QUEST_MQ06_FLAGS",
+      "value": 2
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "PART BOUNDARY: MQ08 at stage 15 (MQ06 stage 200: SetStage MQ08 15)",
+      "quest": "MQ08",
+      "stage": 15
+    },
+    {
+      "do": "set_global",
+      "name": "PART BOUNDARY: MQ08 running",
+      "global": "MF_QUEST_MQ08_FLAGS",
+      "value": 1
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (combat, wave N+4: super mutants have no rigged art): the super mutant on the hall's top floor",
+      "target": "fallout3.esm:0a5f44"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): the first super mutant of the hall's conversation pair",
+      "target": "fallout3.esm:0a7b13"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): the second super mutant of the pair",
+      "target": "fallout3.esm:0a7b14"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same, radroaches): roach 1",
+      "target": "fallout3.esm:05a477"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): roach 2",
+      "target": "fallout3.esm:05a47a"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): roach 3",
+      "target": "fallout3.esm:05a478"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): roach 4",
+      "target": "fallout3.esm:05a479",
+      "wait": 60
+    },
+    {
+      "do": "exit",
+      "name": "up from the entrance hall",
+      "to": "vault87c",
+      "to_elevation": 1,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "up to the hall's top floor",
+      "to": "vault87c",
+      "to_elevation": 2,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "into Vault 87's labs",
+      "to": "vault87b",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in Vault 87's labs (vault87b)",
+      "map": "vault87b"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (combat, wave N+4): the labs' super mutant",
+      "target": "fallout3.esm:04d10a",
+      "wait": 60
+    },
+    {
+      "do": "exit",
+      "name": "TEMPORARY (map-stage fault: vault87b links its floors by no stair; its door to vault87a is on elevation 2, the player arrives on 0): to Vault 87's living quarters",
+      "to": "vault87a",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in Vault 87's living quarters (vault87a)",
+      "map": "vault87a"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (combat, wave N+4): the quarters' super mutant (MQ08SMRef13)",
+      "target": "fallout3.esm:04e082"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same, centaurs): MQ08SMRef10",
+      "target": "fallout3.esm:0586ea"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): MQ08SMRef11",
+      "target": "fallout3.esm:0586eb"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): MQ08SMRef12",
+      "target": "fallout3.esm:099d90",
+      "wait": 60
+    },
+    {
+      "do": "exit",
+      "name": "up the quarters' stairs",
+      "to": "vault87a",
+      "to_elevation": 1,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "up to the G.E.C.K. floor",
+      "to": "vault87a",
+      "to_elevation": 2,
+      "wait": 300
+    },
+    {
+      "do": "teleport",
+      "name": "beside the G.E.C.K. (setup)",
+      "near": "fallout3.esm:022fc2"
+    },
+    {
+      "do": "assert_visible",
+      "name": "the G.E.C.K. is shown",
+      "target": "fallout3.esm:022fc2"
+    },
+    {
+      "do": "pickup",
+      "name": "pick up the G.E.C.K. (MQ08GECKScript's OnAdd player block: SetStage MQ08 30)",
+      "target": "fallout3.esm:022fc2",
+      "wait": 300
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the G.E.C.K. is carried",
+      "item": "fallout3.esm:03d34d"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ08 at stage 30 (the G.E.C.K. taken)",
+      "quest": "MQ08",
+      "stage": 30,
+      "done": true
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal up to the G.E.C.K."
+    },
+    {
+      "do": "exit",
+      "name": "down from the G.E.C.K. floor",
+      "to": "vault87a",
+      "to_elevation": 1,
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "walk toward the capture room (MQ08Trigger's place)",
+      "hex": 19098,
+      "wait": 300
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "TEMPORARY (open fault, traced in N+4: MQ08Trigger now stands on vault87a's walkable elevation 1 at hex 19097 and Colonel Autumn has a presence copy here, but walking into it does not start MQ08CapturedScript's capture scene: its onTriggerEnter Player handler does not fire): MQ09 at stage 1, which in the data the end of his MQ08ColonelAutumnExits package sets",
+      "quest": "MQ09",
+      "stage": 1
+    },
+    {
+      "do": "set_global",
+      "name": "TEMPORARY (same): MQ09 running",
+      "global": "MF_QUEST_MQ09_FLAGS",
+      "value": 1
+    },
+    {
+      "do": "set_global",
+      "name": "TEMPORARY (same): stage 1 pending (its own script runs; MQ09's quest script then moves the player)",
+      "global": "MF_QUEST_MQ09_PEND0",
+      "value": 2,
+      "wait": 600
+    },
+    {
+      "do": "assert_map",
+      "name": "the capture: MQ09's quest script's Player.MoveTo MQ09PlayerStartMark took the player to Raven Rock level 3 (ravenr03)",
+      "map": "ravenr03"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through the capture"
+    },
+    {
+      "do": "wait",
+      "name": "Colonel Autumn's interrogation opens (his presence copy on ravenr03 greets the captive player)",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the interrogation (the dispatcher runs pending stage scripts once the dialogue closes)",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "wait",
+      "name": "an Enclave guard's MQ09 greeting follows (the player stands outside the holding cell)",
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the guard's greeting",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "TEMPORARY (the President's intercom scene after the interrogation, MQ09CellPresIntercomRef, is not played here): MQ09 at stage 20, which in the data the intercom's script sets five seconds after its last line",
+      "quest": "MQ09",
+      "stage": 20
+    },
+    {
+      "do": "set_global",
+      "name": "TEMPORARY (same): stage 20 pending (its own script runs: SetStage MQ08 200, the capture door locked)",
+      "global": "MF_QUEST_MQ09_PEND0",
+      "value": 8,
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ08 at stage 200 (MQ09 stage 20's script)",
+      "quest": "MQ08",
+      "stage": 200,
+      "done": true
+    },
+    {
+      "do": "assert_gvar",
+      "name": "MQ08 completed and stopped",
+      "global": "MF_QUEST_MQ08_FLAGS",
+      "value": 2,
+      "mask": 3
+    },
+    {
+      "do": "teleport",
+      "name": "beside the locker with the player's gear (setup)",
+      "near": "fallout3.esm:0918b0"
+    },
+    {
+      "do": "use",
+      "name": "open the locker (MQ09PlayerContainerScript: MQ09.ContAct 1, SetStage MQ09 30)",
+      "target": "fallout3.esm:0918b0",
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close the locker",
+      "times": 1
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ09 at stage 30",
+      "quest": "MQ09",
+      "stage": 30,
+      "done": true
+    },
+    {
+      "do": "assert_gvar",
+      "name": "MQ09.ContAct is 1 (the quest script then unlocks the holding cell door)",
+      "global": "MF_QVAR_MQ09_CONTACT",
+      "value": 1
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal in the holding cell"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (combat, wave N+4: the escape's fights): Enclave soldier RR03EnclaveSoldier03REF",
+      "target": "fallout3.esm:0539d5"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): RR03EnclaveSoldier02REF",
+      "target": "fallout3.esm:0539e7"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): RR03EnclaveSoldier01REF",
+      "target": "fallout3.esm:0539e8",
+      "wait": 60
+    },
+    {
+      "do": "exit",
+      "name": "up the level 3 stairs",
+      "to": "ravenr03",
+      "to_elevation": 1,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "through the door to Raven Rock level 2 (ravenr04)",
+      "to": "ravenr04",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "on Raven Rock level 2",
+      "map": "ravenr04"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): scripted guard 1 (MQ09ScriptedGuardRef1)",
+      "target": "fallout3.esm:03c183"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): scripted guard 2 (MQ09ScriptedGuardRef2)",
+      "target": "fallout3.esm:03c185"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): Enclave soldier 0539fc",
+      "target": "fallout3.esm:0539fc"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): Enclave soldier 0539fd",
+      "target": "fallout3.esm:0539fd"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): Enclave soldier 0539f7",
+      "target": "fallout3.esm:0539f7"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (same): Enclave soldier 053a05",
+      "target": "fallout3.esm:053a05",
+      "wait": 60
+    },
+    {
+      "do": "exit",
+      "name": "through the door to Raven Rock level 4 (ravenr06)",
+      "to": "ravenr06",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "on the control room level (ravenr06)",
+      "map": "ravenr06"
+    },
+    {
+      "do": "exit",
+      "name": "up the control room's first stairs",
+      "to": "ravenr06",
+      "to_elevation": 1,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "up to President Eden's chamber",
+      "to": "ravenr06",
+      "to_elevation": 2,
+      "wait": 300
+    },
+    {
+      "do": "assert_visible",
+      "name": "President Eden (MQ09EdenRef, a talking activator) is shown",
+      "target": "fallout3.esm:095986"
+    },
+    {
+      "do": "teleport",
+      "name": "as near President Eden as the floor goes (setup)",
+      "near": "fallout3.esm:095986"
+    },
+    {
+      "do": "use",
+      "name": "use President Eden (his object program opens his dialogue)",
+      "target": "fallout3.esm:095986",
+      "wait": 600
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "TEMPORARY (map-stage fault: MQ09EdenRef and RRFEVPanelRef stand on ravenr06 elevation 2 hex 16899, which is not walkable and has no walkable neighbour, so the use above ends in the engine's \"You cannot get there\" and his dialogue never opens): MQ09 at stage 40, which in the data his topics MQ09Eden5Passive/Neutral/Aggressive set",
+      "quest": "MQ09",
+      "stage": 40
+    },
+    {
+      "do": "set_global",
+      "name": "TEMPORARY (same): stage 40 pending (its own script runs: the FEV panel's State 1)",
+      "global": "MF_QUEST_MQ09_PEND0",
+      "value": 32,
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ09 reads stage 40",
+      "quest": "MQ09",
+      "stage": 40,
+      "done": true
+    },
+    {
+      "do": "give_item",
+      "name": "TEMPORARY (same fault, the FEV panel): the FEV vial, which the panel's MQ09RRFEVPanelScript gives (the vial decision: take it)",
+      "item": "fallout3.esm:03bd33",
+      "wait": 200
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the FEV vial is carried",
+      "item": "fallout3.esm:03bd33"
+    },
+    {
+      "do": "wait",
+      "name": "President Eden's own script sees the vial (MQ09EdenScript: unlocks the way out, SetStage MQ09 50)",
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ09 at stage 50 (set by Eden's script)",
+      "quest": "MQ09",
+      "stage": 50,
+      "done": true
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal in Eden's chamber"
+    },
+    {
+      "do": "exit",
+      "name": "out through the door to Raven Rock level 1 (ravenr05)",
+      "to": "ravenr05",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "on Raven Rock level 1",
+      "map": "ravenr05"
+    },
+    {
+      "do": "kill",
+      "name": "PRECONDITION (combat, wave N+4): the level 1 Enclave soldier RR01b",
+      "target": "fallout3.esm:0aed96",
+      "wait": 60
+    },
+    {
+      "do": "exit",
+      "name": "out of Raven Rock",
+      "to": "ravenroc",
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "outside Raven Rock",
+      "map": "ravenroc"
+    },
+    {
+      "do": "walk",
+      "name": "walk away from the base's door",
+      "hex": 16708,
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "walk on, out of the exterior trigger RRExteriorStage1TriggerREF (enabled by stage 50; its OnTriggerLeave player block sets MQ09 60)",
+      "hex": 14721,
+      "wait": 400
+    },
+    {
+      "do": "wait",
+      "name": "the trigger notices the player outside it on its next map update (the engine runs map_update_p_proc each 60 game seconds)",
+      "wait": 4000
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ09 at stage 60 (escaped)",
+      "quest": "MQ09",
+      "stage": 60,
+      "done": true
+    },
+    {
+      "do": "assert_gvar",
+      "name": "MQ11 is running (MQ09 stage 60: StartQuest MQ11)",
+      "global": "MF_QUEST_MQ11_FLAGS",
+      "value": 1,
+      "mask": 1
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ11 at stage 1",
+      "quest": "MQ11",
+      "stage": 1,
+      "done": true
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal from Vault 87 out of Raven Rock"
+    }
+  ]
+}

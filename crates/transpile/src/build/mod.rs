@@ -127,6 +127,7 @@ pub fn build_module(
     crate::terminals::compile(&mut pass);
     crate::dialogue::compile(&mut pass);
     crate::packages::compile(&mut pass);
+    crate::conversation::compile(&mut pass);
     crate::actor_state::compile(&mut pass);
     crate::package_bus::compile(&mut pass);
     crate::runtime_state::compile(&mut pass);

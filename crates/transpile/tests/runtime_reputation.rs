@@ -222,3 +222,23 @@ fn showing_an_objective_starts_its_quest() {
         "GetQuestRunning reads it"
     );
 }
+
+#[test]
+fn karma_writes_are_kept_in_the_shadow_and_read_back() {
+    // The player sheet's karma reads 0 in the test host, so a karma read is
+    // the shadow alone: RewardKarma and ModActorValue add to it, and
+    // SetActorValue stores the wanted value minus the sheet's.
+    let built = build(
+        "RewardKarma 10\n\
+         player.ModActorValue Karma 5\n\
+         set RtResult to player.GetActorValue Karma\n\
+         player.SetActorValue Karma 40\n\
+         set RtResult2 to player.GetActorValue Karma\n",
+    );
+    let karma = built.global(&SimId::karma());
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 15);
+    assert_eq!(world.globals[built.result(2)], 40);
+    assert_eq!(world.globals[karma], 40);
+}

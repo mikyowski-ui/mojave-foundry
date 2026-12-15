@@ -198,6 +198,11 @@ pub enum ActorKind {
     Creature,
     /// `LVLN` or `LVLC`: a leveled list of actors.
     Leveled,
+    /// `TACT`: a talking activator that a dialogue line names as its
+    /// speaker (`GetIsID`). It is placed as an object, not a critter: its
+    /// dialogue runs from its object program (`codegen::programs`), and it
+    /// has no critter program, packages or fights.
+    Talking,
 }
 
 /// The AI data of an actor (`AIDT`), after templates. Filled once the

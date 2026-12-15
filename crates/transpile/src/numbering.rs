@@ -435,7 +435,7 @@ pub fn actor_programs(module: &Module, facts: &LowerFacts) -> BTreeSet<FormKey> 
     module
         .actors
         .values()
-        .filter(|a| a.kind != ActorKind::Leveled)
+        .filter(|a| a.kind != ActorKind::Leveled && a.kind != ActorKind::Talking)
         .filter(|a| placed.contains(&a.base) || !a.placements.is_empty())
         .filter(|a| {
             a.script.is_some()
@@ -489,7 +489,13 @@ pub fn object_key(
         .base_scripts
         .get(base)
         .is_some_and(|s| module.scripts.contains_key(s));
-    (scripted || lock.is_some()).then(|| ProgramKey::Object {
+    // A talking activator with a dialogue talks from its object program.
+    let talking = module
+        .actors
+        .get(base)
+        .is_some_and(|a| a.kind == ActorKind::Talking)
+        && module.dialogues.contains_key(base);
+    (scripted || lock.is_some() || talking).then(|| ProgramKey::Object {
         base: base.clone(),
         lock,
     })
@@ -506,14 +512,19 @@ pub fn is_trigger_event(event: &crate::ir::Event) -> bool {
 }
 
 /// The program key of a trigger volume (spec 5.7): one per volume whose
-/// base's script has a trigger block, unless the volume starts disabled
+/// base's script has a trigger block or a `GameMode` block (a "code box":
+/// an invisible volume whose script runs while its cell is loaded), unless
+/// the volume starts disabled
 /// and no group can ever enable it (no rule of its own or of a parent:
 /// it never fires).
 fn trigger_key(module: &Module, facts: &LowerFacts, object: &PlacedObject) -> Option<ProgramKey> {
     let reference = object.reference.as_ref()?;
     let script = facts.base_scripts.get(object.base.as_ref()?)?;
     let blocks = &module.scripts.get(script)?.blocks;
-    if !blocks.iter().any(|b| is_trigger_event(&b.event)) {
+    if !blocks
+        .iter()
+        .any(|b| is_trigger_event(&b.event) || b.event == crate::ir::Event::GameMode)
+    {
         return None;
     }
     let grouped = module

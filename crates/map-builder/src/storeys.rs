@@ -70,6 +70,11 @@ pub struct SplitOptions {
     pub step_z: f32,
     /// The z-band fallback's gap, units. Default `mir::storeys`' 120.
     pub gap: f32,
+    /// Emit connectors where two floors directly share navmesh edges (e.g. a
+    /// gentle ramp whose slope stays under `flat_max` and is split at the
+    /// height-band boundary without steep connector triangles). Default
+    /// `false`: only steep connector triangles emit connectors, as before.
+    pub floor_edge_connectors: bool,
 }
 
 impl Default for SplitOptions {
@@ -83,6 +88,7 @@ impl Default for SplitOptions {
             tolerance: 24.0,
             step_z: 40.0,
             gap: mir::DEFAULT_STOREY_GAP,
+            floor_edge_connectors: false,
         }
     }
 }
@@ -660,6 +666,86 @@ fn split_classified(
             landings,
         });
     }
+    // 5. Gentle-ramp connectors: when a single connected floor mesh was split
+    // at height-band boundaries without steep connector triangles, emit one
+    // connector per connected seam between each pair of directly adjacent floors.
+    if linked && options.floor_edge_connectors {
+        let mut tri_floor: Vec<Option<usize>> = vec![None; tris.len()];
+        for (f, (_, members)) in floors.iter().enumerate() {
+            for &i in members {
+                tri_floor[i] = Some(f);
+            }
+        }
+        let mut seam_pairs: BTreeMap<(usize, usize), BTreeSet<(usize, usize)>> = BTreeMap::new();
+        for (i, nbrs) in adjacent.iter().enumerate() {
+            let Some(fa) = tri_floor[i] else { continue };
+            for &j in nbrs {
+                let Some(fb) = tri_floor[j] else { continue };
+                if fa < fb {
+                    seam_pairs.entry((fa, fb)).or_default().insert((i, j));
+                }
+            }
+        }
+        for ((fa, fb), edges) in seam_pairs {
+            let edge_list: Vec<(usize, usize)> = edges.into_iter().collect();
+            let mut visited = vec![false; edge_list.len()];
+            for start in 0..edge_list.len() {
+                if visited[start] {
+                    continue;
+                }
+                visited[start] = true;
+                let mut stack = vec![start];
+                let mut side_a: BTreeSet<usize> = BTreeSet::new();
+                let mut side_b: BTreeSet<usize> = BTreeSet::new();
+                while let Some(idx) = stack.pop() {
+                    let (a, b) = edge_list[idx];
+                    side_a.insert(a);
+                    side_b.insert(b);
+                    for (other, &(oa, ob)) in edge_list.iter().enumerate() {
+                        if visited[other] {
+                            continue;
+                        }
+                        let touches = oa == a
+                            || ob == b
+                            || adjacent[a].contains(&oa)
+                            || adjacent[b].contains(&ob);
+                        if touches {
+                            visited[other] = true;
+                            stack.push(other);
+                        }
+                    }
+                }
+                let mean = |set: &BTreeSet<usize>| -> [f32; 3] {
+                    let mut sum = [0.0f64; 3];
+                    for &i in set {
+                        for k in 0..3 {
+                            sum[k] += f64::from(tris[i].centroid[k]);
+                        }
+                    }
+                    let n = set.len().max(1) as f64;
+                    sum.map(|s| (s / n) as f32)
+                };
+                let pa = mean(&side_a);
+                let pb = mean(&side_b);
+                let z_lo = pa[2].min(pb[2]);
+                let z_hi = pa[2].max(pb[2]);
+                connectors.push(Connector {
+                    triangles: 0,
+                    z_range: [z_lo, z_hi],
+                    landings: vec![
+                        StoreyLanding {
+                            floor: fa,
+                            point: pa,
+                        },
+                        StoreyLanding {
+                            floor: fb,
+                            point: pb,
+                        },
+                    ],
+                });
+            }
+        }
+    }
     StoreySplit {
         floors: floors.into_iter().map(|(f, _)| f).collect(),
         connectors,
@@ -938,5 +1024,45 @@ mod tests {
         assert_eq!(layout.maps[1].floors, [3, 4]);
         assert_eq!(layout.stairs.len(), 4);
         assert_eq!(layout.place(3), Some((1, 0)));
+    }
+
+    #[test]
+    fn a_gentle_ramp_split_at_band_edge_gets_a_floor_edge_connector_when_asked() {
+        // Two flat floors at z=0 and z=240 joined by a long gentle ramp
+        // (run=1200, rise=240 -> slope=0.20 <= flat_max=0.25) made of 4
+        // connected segments sharing edges.
+        let mut t = Vec::new();
+        t.extend(quad(-600.0, -300.0, 0.0, 300.0, 0.0, 0.0));
+        for s in 0..4 {
+            let x0 = s as f32 * 300.0;
+            let x1 = (s + 1) as f32 * 300.0;
+            let z0 = s as f32 * 60.0;
+            let z1 = (s + 1) as f32 * 60.0;
+            t.extend(quad(x0, -300.0, x1, 300.0, z0, z1));
+        }
+        t.extend(quad(1200.0, -300.0, 1800.0, 300.0, 240.0, 240.0));
+        let off = split_storeys(&[cell(&t)], &SplitOptions::default());
+        assert!(off.floors.len() >= 2, "{:?}", off.floors);
+        assert!(
+            off.connectors.is_empty(),
+            "default leaves gentle ramp unlinked"
+        );
+        let on = split_storeys(
+            &[cell(&t)],
+            &SplitOptions {
+                floor_edge_connectors: true,
+                ..SplitOptions::default()
+            },
+        );
+        assert_eq!(on.floors.len(), off.floors.len());
+        assert!(
+            !on.connectors.is_empty(),
+            "floor_edge_connectors must bridge band-split floors"
+        );
+        assert!(
+            on.connectors.iter().all(|c| c.landings.len() == 2),
+            "{:?}",
+            on.connectors
+        );
     }
 }

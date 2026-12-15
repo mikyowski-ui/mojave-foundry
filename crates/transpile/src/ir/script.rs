@@ -116,8 +116,9 @@ pub enum Event {
     OnStartCombat,
     /// `OnCombatEnd`
     OnCombatEnd,
-    /// `SayToDone`
-    SayToDone,
+    /// `SayToDone [topic]`: after a line the actor floats, of that topic
+    /// only when one is named.
+    SayToDone(Option<FormKey>),
     /// `OnPackageStart [package]`
     OnPackageStart(Option<FormKey>),
     /// `OnPackageEnd [package]`

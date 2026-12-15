@@ -17,18 +17,44 @@
 //! slot puts it elsewhere walks to its row's door while watched (bit
 //! `LEAVING`, the door in `L_GOAL`) and hides there; one that is hidden or
 //! leaving runs no package behaviour.
+//!
+//! **Completion.** The source runs a package's `End` event when the package
+//! completes, not only when another package replaces it: a travel (also
+//! use-item-at and find) when the actor reaches its location. Scenes chain
+//! on it (a guard's travel ends and counts itself in position; a colonel's
+//! walk out ends and starts the next quest). So a travel slot (not a
+//! patrol) whose package has an `End` event (its own script or an
+//! `OnPackageEnd` block of the actor's) runs it once in its behaviour, when
+//! the actor stands within the place's radius (at least one hex) of its
+//! goal, or at once for a place anchored on where it stands. It then sets
+//! `L_FLAGS` bit [`locals::DONE`] and asks for a new evaluation; a later
+//! switch away from the slot runs no `End` again, and the bit is cleared
+//! when another slot is selected. A force-greet completes the same way
+//! when its dialogue opens, or when the player starts a talk with the
+//! actor while it waits, and a conversation with another actor when its
+//! last line is said or no line passes (`super::conversation`). Other
+//! kinds keep their
+//! `End` for the switch, as before. A slot whose package has no `End` event
+//! gets no code.
+//!
+//! **Force-greet places.** A force-greet package with a location (a fixed
+//! hex or a reference) sends the actor there first: while its
+//! conversation is idle and the actor stands on the place's map farther
+//! than the place's radius from it, it walks there and the greeting waits
+//! ([`Gen::greet_place_first`]); once there, the greeting starts as
+//! before. A conversation with another actor still approaches that actor.
 
 use super::asm::Proc;
 use super::generator::{Gen, Section, locals};
 use super::words::{self as hw};
 use crate::ir::{
-    Anchor, Event, HexAt, PackageEvent, Place, RunSlot, RunTarget, Runner, Schedule, SimId,
-    SlotPresence, Stmt,
+    Anchor, Event, HexAt, PackageEvent, PackageKind, Place, RunSlot, RunTarget, Runner, Schedule,
+    SimId, SlotPresence, Stmt,
 };
 use crate::lowered::Outcome;
 
 impl Gen<'_, '_> {
-    fn run_slots(&self) -> Vec<RunSlot> {
+    pub(crate) fn run_slots(&self) -> Vec<RunSlot> {
         self.actor
             .as_ref()
             .and_then(|b| self.ctx.module.runs.get(b))
@@ -132,7 +158,7 @@ impl Gen<'_, '_> {
     }
 
     /// The event scripts and blocks of one package event.
-    fn package_event(&mut self, p: &mut Proc, package: &SimId, event: PackageEvent) {
+    pub(crate) fn package_event(&mut self, p: &mut Proc, package: &SimId, event: PackageEvent) {
         let events = self
             .ctx
             .module
@@ -179,6 +205,92 @@ impl Gen<'_, '_> {
         for body in blocks {
             self.block(p, &body);
         }
+    }
+
+    /// Whether a package event has anything to run: an event script of
+    /// the package, or a block of the actor's script for it.
+    pub(crate) fn has_package_event(&self, package: &SimId, event: PackageEvent) -> bool {
+        let own = self.ctx.module.packages.get(package).is_some_and(|pk| {
+            pk.events.iter().any(|(e, script)| {
+                *e == event
+                    && script
+                        .as_ref()
+                        .and_then(|s| self.ctx.module.scripts.get(s))
+                        .is_some_and(|s| !s.blocks.is_empty())
+            })
+        });
+        own || self
+            .actor
+            .as_ref()
+            .and_then(|b| self.ctx.module.actors.get(b))
+            .and_then(|a| a.script.as_ref())
+            .and_then(|s| self.ctx.module.scripts.get(s))
+            .is_some_and(|s| {
+                s.blocks.iter().any(|b| match (&b.event, event) {
+                    (Event::OnPackageStart(f), PackageEvent::Begin)
+                    | (Event::OnPackageEnd(f), PackageEvent::End)
+                    | (Event::OnPackageChange(f), PackageEvent::Change) => {
+                        f.as_ref().is_none_or(|f| *f == package.form)
+                    }
+                    _ => false,
+                })
+            })
+    }
+
+    /// Whether the slot completes ("Completion" in the module notes): a
+    /// travel that is not a patrol, a force-greet (its dialogue with the
+    /// player opened, or a talk the player started while it waited), or a
+    /// conversation with another actor (its last line said:
+    /// `super::conversation`), whose package has an `End` event.
+    pub(crate) fn completes(&self, slot: &RunSlot) -> bool {
+        let travel = matches!(
+            slot.kind,
+            PackageKind::Travel | PackageKind::UseItemAt | PackageKind::Find
+        ) && slot.runner == Runner::Travel;
+        let talk = matches!(slot.runner, Runner::Greet | Runner::Converse);
+        (travel || talk)
+            && slot.fallback.is_none()
+            && self.has_package_event(&slot.package, PackageEvent::End)
+    }
+
+    /// Whether any slot of the actor completes.
+    fn any_completes(&self, slots: &[RunSlot]) -> bool {
+        slots.iter().any(|s| self.completes(s))
+    }
+
+    /// The completion test of a completing slot on one of its places
+    /// (module notes, "Completion"): once, when the goal is reached, the
+    /// `DONE` bit, the `End` event and a new evaluation.
+    fn completion(&mut self, p: &mut Proc, slot: &RunSlot, place: &Place) {
+        if !place.patrol.is_empty() {
+            return;
+        }
+        let skip = p.label();
+        Self::unless_flag(p, locals::DONE, false, &skip);
+        let goal = p.temp();
+        self.anchor_hex(p, &place.anchor);
+        p.store_local(goal);
+        let reached = p.label();
+        // A place anchored on where it stands (-1) is reached at once.
+        p.branch_false(&reached, |p| {
+            p.fetch_local(goal);
+            p.push_i(0);
+            p.binary("ge");
+        });
+        let radius = place.radius.max(1) as i32;
+        p.branch_false(&skip, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::TILE_NUM);
+            p.fetch_local(goal);
+            p.host(hw::TILE_DISTANCE);
+            p.push_i(radius);
+            p.binary("le");
+        });
+        p.place(&reached);
+        self.flag_bit(p, locals::DONE, true);
+        self.package_event(p, &slot.package, PackageEvent::End);
+        self.set_local(p, locals::EVP, 1);
+        p.place(&skip);
     }
 
     /// A switch on the value `value` pushes, over the slots (1-based).
@@ -454,7 +566,83 @@ impl Gen<'_, '_> {
                 p.host(hw::ANIMATE_MOVE_OBJ_TO_TILE);
                 p.place(&skip);
             }
-            Runner::Follow | Runner::Wait | Runner::None => {}
+            Runner::Follow | Runner::Wait | Runner::None | Runner::Converse | Runner::Greet => {}
+        }
+    }
+
+    /// A force-greet whose package has a location (module notes,
+    /// "Force-greet places"): while its conversation is idle and the actor
+    /// stands on the place's map (and, for a fixed hex, its elevation)
+    /// farther than the place's radius (at least one hex) from its anchor,
+    /// the actor walks there and `label` skips the start of the greeting;
+    /// the source's actor goes to the location first and greets the
+    /// player there. A place anchored on the player or on where the actor
+    /// stands, or a patrol, adds nothing.
+    fn greet_place_first(&mut self, p: &mut Proc, slot: &RunSlot, label: &str) {
+        let Some((state, _)) = self.cv_local else {
+            return;
+        };
+        let run = i32::from(slot.run);
+        let mut any = false;
+        for place in &slot.places {
+            if !place.patrol.is_empty()
+                || place.exit_to.is_some()
+                || matches!(place.anchor, Anchor::Player | Anchor::Current)
+            {
+                continue;
+            }
+            let Some(map) = self.ctx.numbers.map_number(&place.map) else {
+                continue;
+            };
+            any = true;
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.push_i(state as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(0);
+                p.binary("eq");
+            });
+            p.branch_false(&next, |p| {
+                p.host(hw::CUR_MAP_INDEX);
+                p.push_i(map as i32);
+                p.binary("eq");
+            });
+            if let Anchor::Hex(at) = &place.anchor {
+                let elevation = i32::from(at.elevation);
+                p.branch_false(&next, |p| {
+                    p.host(hw::SELF_OBJ);
+                    p.host(hw::ELEVATION);
+                    p.push_i(elevation);
+                    p.binary("eq");
+                });
+            }
+            let goal = p.temp();
+            self.anchor_hex(p, &place.anchor);
+            p.store_local(goal);
+            p.branch_false(&next, |p| {
+                p.fetch_local(goal);
+                p.push_i(0);
+                p.binary("ge");
+            });
+            let radius = place.radius.max(1) as i32;
+            p.branch_false(&next, |p| {
+                p.host(hw::SELF_OBJ);
+                p.host(hw::TILE_NUM);
+                p.fetch_local(goal);
+                p.host(hw::TILE_DISTANCE);
+                p.push_i(radius);
+                p.binary("gt");
+            });
+            Self::walk_to(p, goal, run);
+            p.jump(label);
+            p.place(&next);
+        }
+        if any {
+            self.count_in(
+                Section::Packages,
+                Outcome::Compiled,
+                "force-greet with a location: the actor walks there before greeting",
+            );
         }
     }
 
@@ -638,6 +826,16 @@ impl Gen<'_, '_> {
             self.follow(p, &slot.target);
             return;
         }
+        if matches!(slot.runner, Runner::Converse | Runner::Greet) {
+            let not_yet = p.label();
+            if slot.runner == Runner::Greet {
+                self.greet_place_first(p, slot, &not_yet);
+            }
+            self.start_slot_conversation(p, slot);
+            p.place(&not_yet);
+            return;
+        }
+        let completes = self.completes(slot);
         for place in &slot.places {
             let Some(map) = self.ctx.numbers.map_number(&place.map) else {
                 continue;
@@ -655,6 +853,9 @@ impl Gen<'_, '_> {
                     self.arrive(p, at);
                 }
                 self.place_behaviour(p, slot, place);
+                if completes {
+                    self.completion(p, slot, place);
+                }
             }
             p.place(&skip);
         }
@@ -714,15 +915,31 @@ impl Gen<'_, '_> {
             },
             &slots,
             |g, p, slot| {
-                g.package_event(p, &slot.package, PackageEvent::End);
+                if g.completes(slot) {
+                    // A completed slot ran its End already; a conversation
+                    // still talking runs it at its last line.
+                    let ended = p.label();
+                    Self::unless_flag(p, locals::DONE, false, &ended);
+                    if slot.runner == Runner::Converse {
+                        g.skip_while_talking(p, &ended);
+                    }
+                    g.package_event(p, &slot.package, PackageEvent::End);
+                    p.place(&ended);
+                } else {
+                    g.package_event(p, &slot.package, PackageEvent::End);
+                }
                 g.package_event(p, &slot.package, PackageEvent::Change);
                 g.leave(p, slot);
             },
         );
+        self.reset_slot_conversation(&mut p);
         self.set_local_with(&mut p, locals::PKG, |_, p| p.fetch_local(selected));
         self.publish_package(&mut p, selected);
         self.set_local(&mut p, locals::PHASE, 0);
         self.set_local(&mut p, locals::STUCK, 0);
+        if self.any_completes(&slots) {
+            self.flag_bit(&mut p, locals::DONE, false);
+        }
         self.slot_switch(
             &mut p,
             |p| p.fetch_local(selected),
@@ -795,7 +1012,7 @@ impl Gen<'_, '_> {
 
     /// The actor's run when it has presence copies (spec 7.6): its maps,
     /// its idle rows and its slots' rows.
-    fn copied_run(&self) -> Option<&crate::ir::ActorRun> {
+    pub(crate) fn copied_run(&self) -> Option<&crate::ir::ActorRun> {
         let run = self.ctx.module.runs.get(self.actor.as_ref()?)?;
         (!run.presence.is_empty() && run.idle.len() == run.presence.len()).then_some(run)
     }

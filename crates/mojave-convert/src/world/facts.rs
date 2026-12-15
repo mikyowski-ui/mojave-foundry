@@ -148,6 +148,25 @@ pub struct WorldFacts {
     pub exterior_refs: Vec<ExteriorRef>,
     /// Navmesh triangles of exterior cells, by (worldspace form key, x, y).
     pub navmesh: BTreeMap<(String, i32, i32), Vec<Triangle>>,
+    /// Interior cells a placed reference's own script names a reference
+    /// in (an elevator's or a pod's `MoveTo` to a marker of a cell no door
+    /// leads to): where the scripted reference stands, and the cell.
+    /// Sorted. Optional (serde default).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_links: Vec<ScriptLink>,
+}
+
+/// A placed reference whose own script names a reference standing in an
+/// interior cell other than its own ([`WorldFacts::script_links`]).
+#[derive(Debug, Clone, PartialEq, PartialOrd, Default, Serialize, Deserialize)]
+pub struct ScriptLink {
+    /// Where the scripted reference stands: its interior cell's form key,
+    /// else its worldspace's editor id and position.
+    pub from_interior: Option<String>,
+    pub from_world: Option<String>,
+    pub at: [f32; 2],
+    /// The interior cell (form key) of the reference its script names.
+    pub to_interior: String,
 }
 
 impl WorldFacts {
@@ -459,6 +478,51 @@ pub fn from_loaded(
     }
     facts.markers.sort_by(|a, b| a.form.cmp(&b.form));
     facts.exterior_refs.sort_by(|a, b| a.form.cmp(&b.form));
+    // Interior cells a reference's own script names a reference in.
+    let interior_of = |form: u32| -> Option<u32> {
+        let cell = places.placed(form)?.cell?;
+        loaded.cells.get(&cell).filter(|c| c.interior).map(|_| cell)
+    };
+    for p in &loaded.placed {
+        let Some(script) = p
+            .base
+            .and_then(|b| loaded.scripts_of.get(&b))
+            .and_then(|s| loaded.scripts.get(s))
+        else {
+            continue;
+        };
+        let from_cell = p
+            .cell
+            .filter(|c| loaded.cells.get(c).is_some_and(|c| c.interior));
+        for r in &script.body.references {
+            let fnv_esm::ScriptReference::Form(f) = r else {
+                continue;
+            };
+            let Some(to) = interior_of(f.0) else {
+                continue;
+            };
+            if Some(to) == from_cell {
+                continue;
+            }
+            let (from_interior, from_world) = match from_cell {
+                Some(c) => (Some(key(c)), None),
+                None => match places.world_of(p) {
+                    Some(w) => (None, facts.worlds.get(&key(w)).map(|w| w.editor_id.clone())),
+                    None => continue,
+                },
+            };
+            facts.script_links.push(ScriptLink {
+                from_interior,
+                from_world,
+                at: [p.position[0], p.position[1]],
+                to_interior: key(to),
+            });
+        }
+    }
+    facts
+        .script_links
+        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    facts.script_links.dedup();
     // Clusters and their doors.
     let lock_of = |door: u32| -> (bool, bool) {
         let lock = places.placed(door).and_then(|p| p.lock);

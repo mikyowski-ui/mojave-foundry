@@ -118,6 +118,9 @@ pub struct World {
     pub reader_globals: Vec<Vec<i32>>,
     /// What `mod_reader_last` gives.
     pub reader_last: String,
+    /// A map loaded from its saved state is being restored: the engine
+    /// ignores `set_obj_visibility` until the load ends.
+    pub restoring: bool,
     in_dialogue: bool,
 }
 
@@ -285,7 +288,8 @@ impl VmHost for World {
                 int(vm, found)?;
             }
             "set_obj_visibility" => {
-                if let Some(o) = self.objects.get_mut(&obj(1)) {
+                if self.restoring {
+                } else if let Some(o) = self.objects.get_mut(&obj(1)) {
                     o.hidden = call.int(0) != 0;
                 }
             }

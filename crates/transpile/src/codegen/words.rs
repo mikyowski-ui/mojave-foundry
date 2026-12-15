@@ -128,6 +128,10 @@ pub const GSAY_OPTION: HostWord = w("gsay_option", 4, false);
 pub const GIQ_OPTION: HostWord = w("giq_option", 5, false);
 /// `combat_is_initialized`
 pub const COMBAT_IS_INITIALIZED: HostWord = w("combat_is_initialized", 0, true);
+/// `dialogue_system_enter`: the running object asks to open its dialogue
+/// with the player (entered on the next tick, outside the program; dropped
+/// in combat or while a dialogue is open).
+pub const DIALOGUE_SYSTEM_ENTER: HostWord = w("dialogue_system_enter", 0, false);
 /// `gdialog_barter(parameter)`
 pub const GDIALOG_BARTER: HostWord = w("gdialog_barter", 1, false);
 /// `obj_is_locked(object)`
@@ -210,6 +214,7 @@ pub const ALL: &[HostWord] = &[
     GSAY_OPTION,
     GIQ_OPTION,
     COMBAT_IS_INITIALIZED,
+    DIALOGUE_SYSTEM_ENTER,
     GDIALOG_BARTER,
     OBJ_IS_LOCKED,
     OBJ_LOCK,

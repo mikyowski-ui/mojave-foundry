@@ -51,8 +51,10 @@
 //!   (no slot selected) on [`crate::ir::ActorRun::idle`]. A slot puts the
 //!   actor on the maps of its places when its location is a fixed spot (a
 //!   reference other than the player, a cell, the linked reference, a
-//!   placed object), on its home map for "near the editor location", and
-//!   on its home map alone otherwise (a follow, a wait, a fallback, "near
+//!   placed object), the same for a dialogue package with such a
+//!   location, on the maps its target stands on for a dialogue package
+//!   with no location aimed at another actor, on its home map for "near
+//!   the editor location", and on its home map alone otherwise (a follow, a wait, a fallback, "near
 //!   the current location", "near the player"; with no home, nowhere). A
 //!   row on a map where the slot puts it is `here`, with the hex an
 //!   instance not yet shown takes at map entry (the place's first sandbox
@@ -854,12 +856,31 @@ pub fn first_door(
 /// The maps a slot puts a presence actor on (module notes, "Presence"):
 /// those of its places when its location is a fixed spot (a reference
 /// other than the player, a cell, the linked reference, a placed object);
-/// home for "near the editor location"; none (home, by the caller) for a
-/// follow, a wait, a fallback, "near the current location" and "near the
-/// player".
+/// home for "near the editor location"; for a dialogue package with no
+/// place, aimed at another actor, the maps that actor stands on; none
+/// (home, by the caller) for a follow, a wait, a fallback, "near the
+/// current location" and "near the player".
 fn pinned(pass: &Pass<'_>, slot: &RunSlot, home: Option<&str>) -> BTreeSet<String> {
-    if !needs_place(slot.runner) || slot.fallback.is_some() {
+    // A dialogue package (a conversation or a force-greet, whatever runner
+    // it has before `crate::conversation` gives it one) is where its
+    // location is when it has one, else, aimed at another actor, where
+    // that actor stands.
+    let dialogue = slot.kind == PackageKind::Dialogue;
+    if (!needs_place(slot.runner) && !dialogue) || slot.fallback.is_some() {
         return BTreeSet::new();
+    }
+    if dialogue && slot.places.is_empty() {
+        return match &slot.target {
+            Some(RunTarget::Ref(r)) if !is_player(pass, r) => pass
+                .placed
+                .get(r)
+                .into_iter()
+                .flatten()
+                .filter(|o| !o.marker)
+                .map(|o| o.map.clone())
+                .collect(),
+            _ => BTreeSet::new(),
+        };
     }
     let maps = || slot.places.iter().map(|p| p.map.clone()).collect();
     match pass

@@ -14,6 +14,10 @@ use emit::map::ScriptAttachment;
 
 use crate::ir::{FormKey, Placement, SimId};
 
+/// A map's source cells with their hex ranges (first and last hex,
+/// inclusive): [`LowerFacts::cell_hexes`].
+pub type CellHexes = Vec<(FormKey, Vec<[i32; 2]>)>;
+
 /// What the lowering reads besides the module. Every field may be empty:
 /// the lowering then drops what needs it and counts the loss.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -41,6 +45,13 @@ pub struct LowerFacts {
     /// What is known of the cells of [`Self::map_cells`] and of the cells
     /// the module's code names.
     pub cells: BTreeMap<FormKey, CellFact>,
+    /// The hexes of each source cell of a map made of several exterior
+    /// cells (a whole-world exterior: `map-sim.json`'s cells), by map
+    /// stem: each cell with its hex ranges (first and last hex, inclusive;
+    /// every elevation alike). `GetInCell` of a cell some of whose map's
+    /// hexes are in it and some not asks the subject's hex. Empty: a map's
+    /// answer is that of its cells as a whole.
+    pub cell_hexes: BTreeMap<String, CellHexes>,
     /// How the layer registers its programs' script rows.
     pub script_rows: ScriptRows,
     /// The world map area (`data/city.txt`) each map marker reference

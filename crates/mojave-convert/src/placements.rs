@@ -1496,6 +1496,11 @@ pub struct ExitFact {
     pub hex: i32,
     /// The destination map's stem.
     pub to: String,
+    /// The door's exit grid hexes on this map (on its elevation), as
+    /// written: where a door's default action for the player puts the
+    /// player. Optional (serde default), schema 1 unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grids: Vec<i32>,
 }
 
 /// The walkable hexes of one elevation, as inclusive runs: `"a-b c d-e"`.
@@ -1559,6 +1564,19 @@ impl WalkRuns {
         }
         Ok(out)
     }
+}
+
+/// The ranges of a runs text as [`WalkRuns::runs`] writes it (`"a-b c"`):
+/// first and last hex of each run, inclusive, in the text's order; a part
+/// that does not parse, or runs backwards or off the grid, is left out.
+pub fn parse_runs(runs: &str) -> Vec<[i32; 2]> {
+    runs.split_ascii_whitespace()
+        .filter_map(|part| {
+            let (a, b) = part.split_once('-').unwrap_or((part, part));
+            let (a, b): (i32, i32) = (a.parse().ok()?, b.parse().ok()?);
+            (0 <= a && a <= b && b < 40_000).then_some([a, b])
+        })
+        .collect()
 }
 
 /// The hexes of an exterior map that one source cell covers (the cell

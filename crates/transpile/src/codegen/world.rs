@@ -328,6 +328,27 @@ impl Gen<'_, '_> {
         true
     }
 
+    /// Whether [`Self::apply_self_groups`] emits anything: some placement
+    /// of this critter program's base is a child of a group with a global.
+    pub fn has_self_groups(&self) -> bool {
+        let Some(base) = self.actor.as_ref() else {
+            return false;
+        };
+        self.ctx
+            .numbers
+            .slots
+            .iter()
+            .filter(|(_, s)| s.placed.as_ref().and_then(|o| o.base.as_ref()) == Some(base))
+            .any(|(form, _)| {
+                self.ctx.groups_of_child.get(form).is_some_and(|groups| {
+                    self.memberships(form).len() > 1
+                        || groups
+                            .iter()
+                            .any(|(g, _)| self.ctx.numbers.global(g).is_some())
+                })
+            })
+    }
+
     /// In a critter program: hide or show this instance by the groups its
     /// placements are children of (spec 8.3, critter children).
     pub fn apply_self_groups(&mut self, p: &mut Proc) {
@@ -393,6 +414,50 @@ impl Gen<'_, '_> {
             p.place(&skip);
             self.count_in(Section::State, Outcome::Compiled, "");
         }
+    }
+
+    /// Jumps to `label` while the running critter instance is disabled by
+    /// its enable groups (the rule [`Self::apply_self_groups`] applies):
+    /// a disabled actor neither fights nor runs its packages. Emits
+    /// nothing for an actor in no group.
+    pub fn when_disabled(&mut self, p: &mut Proc, label: &str) -> bool {
+        let Some(base) = self.actor.clone() else {
+            return false;
+        };
+        let entries: Vec<(u32, FormKey)> = self
+            .ctx
+            .numbers
+            .slots
+            .iter()
+            .filter(|(_, s)| s.placed.as_ref().and_then(|o| o.base.as_ref()) == Some(&base))
+            .filter(|(form, _)| self.ctx.groups_of_child.contains_key(*form))
+            .map(|(form, s)| (s.k, form.clone()))
+            .collect();
+        let mut any = false;
+        for (k, form) in entries {
+            let list = self.memberships(&form);
+            if list.is_empty() {
+                continue;
+            }
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.push_i(locals::SLOT as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(k as i32);
+                p.binary("eq");
+            });
+            let mut pushed = false;
+            p.branch_false(&next, |p| {
+                pushed = self.push_hidden(p, &list);
+                if !pushed {
+                    p.push_i(0);
+                }
+            });
+            p.jump(label);
+            any |= pushed;
+            p.place(&next);
+        }
+        any
     }
 
     // ---- locks -------------------------------------------------------------

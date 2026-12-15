@@ -86,6 +86,70 @@ impl Gen<'_, '_> {
         })
     }
 
+    /// The hexes of map `stem` that are in the cell `form` asks for, when
+    /// the map knows its hexes' cells ([`crate::lowered::LowerFacts::
+    /// cell_hexes`]) and some of its cells are in it and some not: the
+    /// matching cells' hex ranges, sorted and merged. `None`: the map's
+    /// answer is its cells' as a whole.
+    fn cell_hex_ranges(
+        &self,
+        stem: &str,
+        kind: PlaceKind,
+        form: &FormKey,
+    ) -> Option<Vec<[i32; 2]>> {
+        if kind != PlaceKind::Cell {
+            return None;
+        }
+        let facts = self.ctx.facts;
+        let cells = facts.cell_hexes.get(stem)?;
+        let wanted = facts.cells.get(form);
+        let (matching, other): (Vec<_>, Vec<_>) = cells
+            .iter()
+            .partition(|(cell, _)| CellFact::in_cell(cell, facts.cells.get(cell), form, wanted));
+        if matching.is_empty() || other.is_empty() {
+            return None;
+        }
+        let mut ranges: Vec<[i32; 2]> = matching
+            .iter()
+            .flat_map(|(_, r)| r.iter().copied())
+            .collect();
+        ranges.sort_unstable();
+        let mut merged: Vec<[i32; 2]> = Vec::new();
+        for r in ranges {
+            match merged.last_mut() {
+                Some(last) if r[0] <= last[1] + 1 => last[1] = last[1].max(r[1]),
+                _ => merged.push(r),
+            }
+        }
+        Some(merged)
+    }
+
+    /// Pushes 1 when hex local `t` lies in one of `ranges`, else 0: a sum
+    /// of range tests (the ranges are disjoint, at most one holds).
+    fn hex_among(p: &mut Proc, t: u32, ranges: &[[i32; 2]]) {
+        if ranges.is_empty() {
+            p.push_i(0);
+            return;
+        }
+        for (i, [a, b]) in ranges.iter().enumerate() {
+            p.fetch_local(t);
+            if a == b {
+                p.push_i(*a);
+                p.binary("eq");
+            } else {
+                p.push_i(*a);
+                p.binary("ge");
+                p.fetch_local(t);
+                p.push_i(*b);
+                p.binary("le");
+                p.binary("band");
+            }
+            if i > 0 {
+                p.binary("add");
+            }
+        }
+    }
+
     /// The maps a program can run on: its own maps when it is bound to
     /// some, else every map of the slice.
     fn candidate_maps(&self) -> BTreeSet<String> {
@@ -151,7 +215,48 @@ impl Gen<'_, '_> {
             return;
         }
         let number = |stem: &str| self.ctx.numbers.maps.get(stem).copied();
+        // Maps of several exterior cells, some in the place and some not:
+        // their answer is the subject's hex's cell.
+        let partial: BTreeMap<String, Vec<[i32; 2]>> = self
+            .candidate_maps()
+            .iter()
+            .filter_map(|m| self.cell_hex_ranges(m, kind, &form).map(|r| (m.clone(), r)))
+            .collect();
         match &call.on {
+            None | Some(RefExpr::SelfRef | RefExpr::Player | RefExpr::Action)
+                if !partial.is_empty() =>
+            {
+                let subject = match &call.on {
+                    Some(r) => r.clone(),
+                    None if self.scope.has_self => RefExpr::SelfRef,
+                    None => RefExpr::Player,
+                };
+                let hex = p.temp();
+                self.object(p, &subject);
+                p.host(hw::TILE_NUM);
+                p.store_local(hex);
+                let yes: BTreeSet<u32> = holds
+                    .iter()
+                    .filter(|(m, v)| **v && !partial.contains_key(*m))
+                    .filter_map(|(m, _)| number(m))
+                    .collect();
+                self.current_map_among(p, &yes);
+                for (m, ranges) in &partial {
+                    let Some(n) = number(m) else {
+                        continue;
+                    };
+                    p.host(hw::CUR_MAP_INDEX);
+                    p.push_i(n as i32);
+                    p.binary("eq");
+                    Self::hex_among(p, hex, ranges);
+                    p.binary("band");
+                    p.binary("add");
+                }
+                self.count(
+                    Outcome::Compiled,
+                    &format!("{name}, the subject's hex on a map of several cells"),
+                );
+            }
             None | Some(RefExpr::SelfRef | RefExpr::Player | RefExpr::Action) => {
                 let candidates = self.candidate_maps();
                 let values: BTreeSet<bool> = candidates
@@ -176,19 +281,19 @@ impl Gen<'_, '_> {
                 );
             }
             Some(RefExpr::Placed(reference)) => {
-                let placed: Vec<(String, bool)> = self
+                let placed: Vec<(String, bool, u32)> = self
                     .ctx
                     .facts
                     .placement
                     .of_reference(reference)
                     .filter(|o| !o.marker)
-                    .map(|o| (o.map.clone(), o.presence))
+                    .map(|o| (o.map.clone(), o.presence, o.hex))
                     .collect();
                 let Some(home) = placed
                     .iter()
-                    .find(|(_, copy)| !copy)
+                    .find(|(_, copy, _)| !copy)
                     .or_else(|| placed.first())
-                    .map(|(m, _)| m.clone())
+                    .map(|(m, _, _)| m.clone())
                 else {
                     self.count(
                         Outcome::Folded,
@@ -197,14 +302,21 @@ impl Gen<'_, '_> {
                     p.push_i(0);
                     return;
                 };
-                let on: BTreeSet<&str> = placed.iter().map(|(m, _)| m.as_str()).collect();
-                let at_home = holds.get(&home).copied().unwrap_or(false);
+                let on: BTreeSet<&str> = placed.iter().map(|(m, _, _)| m.as_str()).collect();
+                // On a map of several cells, the cell of the hex it is
+                // placed on.
+                let holds_on = |m: &str| match partial.get(m) {
+                    Some(ranges) => placed.iter().any(|(pm, _, hex)| {
+                        pm == m
+                            && ranges
+                                .iter()
+                                .any(|[a, b]| (*a..=*b).contains(&(*hex as i32)))
+                    }),
+                    None => holds.get(m).copied().unwrap_or(false),
+                };
+                let at_home = holds_on(&home);
                 let value_on = |m: &str| {
-                    if on.contains(m) {
-                        holds.get(m).copied().unwrap_or(false)
-                    } else {
-                        at_home
-                    }
+                    if on.contains(m) { holds_on(m) } else { at_home }
                 };
                 let candidates = self.candidate_maps();
                 let values: BTreeSet<bool> = candidates.iter().map(|m| value_on(m)).collect();

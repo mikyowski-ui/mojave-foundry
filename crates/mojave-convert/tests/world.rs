@@ -510,6 +510,41 @@ fn a_subset_keeps_its_areas_and_degrades_links_to_stubs() {
 }
 
 #[test]
+fn a_subset_keeps_the_isolated_maps_its_scripts_lead_to() {
+    let mut f = facts();
+    let filter = vec!["Beta*".to_owned()];
+    let p = run(&f, &config(), &limits(), &BTreeMap::new(), &filter).unwrap();
+    let dream = |p: &partition::Partition| {
+        p.maps
+            .iter()
+            .any(|m| m.interior_editor_id.as_deref() == Some("DreamVault"))
+    };
+    assert!(!dream(&p), "an isolated map no script leads to is left out");
+    // A script of a reference standing on a Beta Town exterior names a
+    // reference in the dream vault.
+    let beta = p.maps.iter().find(|m| m.is_exterior()).unwrap();
+    f.script_links
+        .push(mojave_convert::world::facts::ScriptLink {
+            from_interior: None,
+            from_world: beta.worldspace.clone(),
+            at: beta.centre.unwrap(),
+            to_interior: key(0x140),
+        });
+    let p = run(&f, &config(), &limits(), &BTreeMap::new(), &filter).unwrap();
+    assert!(
+        dream(&p),
+        "kept: {:?}",
+        p.maps.iter().map(|m| &m.stem).collect::<Vec<_>>()
+    );
+    assert!(
+        p.maps
+            .iter()
+            .filter(|m| m.area.is_none())
+            .all(|m| m.interior_editor_id.as_deref() == Some("DreamVault"))
+    );
+}
+
+#[test]
 fn overrides_set_the_kind_and_plug_in_a_layers_maps() {
     let f = facts();
     let mut c = config();
@@ -893,6 +928,13 @@ fn arriving_on_an_exterior_makes_the_areas_around_it_known() {
         .collect();
     let marks = world::discovery(&p, &by_stem, &numbers);
     assert!(!marks.is_empty());
+    let markerless = p
+        .areas
+        .iter()
+        .position(|a| a.markers.is_empty())
+        .expect("synthetic world includes an enclosed markerless child worldspace");
+    let mut saw_adjacent_markered = false;
+    let mut saw_adjacent_markerless = false;
     for m in p.maps.iter().filter(|m| m.is_exterior()) {
         let number = by_stem[&m.stem].0;
         let area = m.area.expect("an exterior of an area");
@@ -902,12 +944,39 @@ fn arriving_on_an_exterior_makes_the_areas_around_it_known() {
             .filter(|b| *b == area || p.areas[*b].entrances.contains(&m.stem))
             .collect();
         for (b, n) in numbers.iter().enumerate() {
+            let is_own = own.contains(&b);
             let near = own.iter().any(|o| (b as i64 - *o as i64).abs() <= 1);
             if !near {
                 assert!(!known.contains(n), "map {} marks area {b}", m.stem);
+            } else if !is_own {
+                if p.areas[b].markers.is_empty() {
+                    saw_adjacent_markerless = true;
+                    assert!(
+                        !known.contains(n),
+                        "map {} must not mark markerless child-worldspace area {b} by proximity",
+                        m.stem
+                    );
+                } else {
+                    saw_adjacent_markered = true;
+                    assert!(
+                        known.contains(n),
+                        "map {} should mark adjacent marker-backed area {b} by proximity",
+                        m.stem
+                    );
+                }
             }
         }
     }
+    assert!(saw_adjacent_markered);
+    assert!(saw_adjacent_markerless);
+    // The markerless child-worldspace area is still marked known when arriving
+    // on its own exterior map.
+    let inner_map = p
+        .maps
+        .iter()
+        .find(|m| m.is_exterior() && m.area == Some(markerless))
+        .expect("enclosed child worldspace has an exterior map");
+    assert!(marks[&by_stem[&inner_map.stem].0].contains(&numbers[markerless]));
     // No interior marks anything.
     for m in p.maps.iter().filter(|m| !m.is_exterior()) {
         assert!(!marks.contains_key(&by_stem[&m.stem].0));
@@ -916,5 +985,266 @@ fn arriving_on_an_exterior_makes_the_areas_around_it_known() {
     let source = world::discovery_source(&marks);
     assert!(source.contains("map_enter_p_proc"));
     assert!(source.contains("mark_area_known"));
+    // Each mark only for an area not known yet (metarule 17 reads 0): a
+    // mark of an area entered before would demote it, and its next entry
+    // would skip the town map.
+    let marks_n = source.matches("    mark_area_known").count();
+    assert_eq!(source.matches("    metarule\n").count(), marks_n);
+    assert_eq!(source.matches("    push.i 17\n").count(), marks_n);
     emit::int::assemble(&source, &emit::int::Words::FALLOUT2.with_mods(true)).unwrap();
+}
+
+#[test]
+fn a_coupled_nudge_shifts_a_movable_neighbour_to_take_a_quest_anchor() {
+    let real_side = 14_000.0f32;
+    let mut f = WorldFacts {
+        game: "fo3".into(),
+        ..WorldFacts::default()
+    };
+    f.worlds.insert(
+        MAIN.into(),
+        WorldRow {
+            form: MAIN.into(),
+            editor_id: "Main".into(),
+            name: Some("The Main".into()),
+            map_cells: Some([[-20, 20], [20, -20]]),
+            ..WorldRow::default()
+        },
+    );
+    let marker = |n: u32, name: &str, at: [f32; 2]| MarkerRow {
+        form: key(n),
+        editor_id: Some(format!("{name}Marker")),
+        name: Some(name.into()),
+        world: MAIN.into(),
+        at,
+    };
+    // Two movable windows only 600 units apart: West at 0 (right edge +7,000)
+    // and East at 14,600 (left edge +7,600). Anchor at 7,300 stands in the
+    // 600-unit crack (too narrow for any 4,000-unit window, and a strict single
+    // nudge of West or East collides with the other).
+    f.markers = vec![
+        marker(0x10, "West", [0.0, 0.0]),
+        marker(0x11, "East", [14_600.0, 0.0]),
+    ];
+    let mut a = reference(0x100, MAIN, [7_300.0, 0.0], true, false);
+    a.quests = vec!["MainQuest01".into()];
+    f.exterior_refs.push(a);
+
+    let lim = Limits {
+        first_map: 100,
+        base_areas: BTreeSet::new(),
+        window_side: real_side,
+    };
+    let p = run(&f, &anchor_config(""), &lim, &BTreeMap::new(), &[]).unwrap();
+    assert!(
+        p.left_out.quest_anchors.is_empty(),
+        "coupled nudge should take the crack anchor: {:?}",
+        p.left_out.quest_anchors
+    );
+    let exteriors: Vec<_> = p.maps.iter().filter(|m| m.is_exterior()).collect();
+    assert_eq!(exteriors.len(), 2, "no extra window needed");
+    let c0 = exteriors[0].centre.unwrap();
+    let c1 = exteriors[1].centre.unwrap();
+    assert!(
+        (c0[0] - c1[0]).abs() >= real_side || (c0[1] - c1[1]).abs() >= real_side,
+        "windows must not overlap: {c0:?} vs {c1:?}"
+    );
+}
+
+#[test]
+fn a_gap_between_fixed_windows_gets_a_narrower_anchor_window_with_valid_readability() {
+    let real_side = 14_000.0f32;
+    let mut f = WorldFacts {
+        game: "fo3".into(),
+        ..WorldFacts::default()
+    };
+    f.worlds.insert(
+        MAIN.into(),
+        WorldRow {
+            form: MAIN.into(),
+            editor_id: "Main".into(),
+            name: Some("The Main".into()),
+            map_cells: Some([[-20, 20], [20, -20]]),
+            ..WorldRow::default()
+        },
+    );
+    let marker = |n: u32, name: &str, at: [f32; 2]| MarkerRow {
+        form: key(n),
+        editor_id: Some(format!("{name}Marker")),
+        name: Some(name.into()),
+        world: MAIN.into(),
+        at,
+    };
+    // West fixed at [0, 0] (right edge 7,000), East fixed at [21,000, 0]
+    // (left edge 14,000): 7,000-unit gap between two immovable override windows.
+    f.markers = vec![
+        marker(0x10, "West", [0.0, 0.0]),
+        marker(0x11, "East", [21_000.0, 0.0]),
+    ];
+    let mut a = reference(0x100, MAIN, [10_500.0, 0.0], true, false);
+    a.quests = vec!["MainQuest01".into()];
+    f.exterior_refs.push(a);
+
+    let mut cfg = anchor_config("");
+    cfg.overrides = vec![
+        Override {
+            area: "West".into(),
+            layer: Some("west.toml".into()),
+            ..Override::default()
+        },
+        Override {
+            area: "East".into(),
+            layer: Some("east.toml".into()),
+            ..Override::default()
+        },
+    ];
+    let mut layers = BTreeMap::new();
+    layers.insert(
+        0,
+        OverrideLayer {
+            file: "west.toml".into(),
+            exteriors: vec![("west".into(), "Main".into(), [0.0, 0.0], toml::Table::new())],
+            ..OverrideLayer::default()
+        },
+    );
+    layers.insert(
+        1,
+        OverrideLayer {
+            file: "east.toml".into(),
+            exteriors: vec![(
+                "east".into(),
+                "Main".into(),
+                [21_000.0, 0.0],
+                toml::Table::new(),
+            )],
+            ..OverrideLayer::default()
+        },
+    );
+    let lim = Limits {
+        first_map: 100,
+        base_areas: BTreeSet::new(),
+        window_side: real_side,
+    };
+    let p = run(&f, &cfg, &lim, &layers, &[]).unwrap();
+    assert!(
+        p.left_out.quest_anchors.is_empty(),
+        "narrower anchor window should cover the gap: {:?}",
+        p.left_out.quest_anchors
+    );
+    let narrow = p
+        .maps
+        .iter()
+        .find(|m| m.window_side.is_some())
+        .expect("a narrower gap-fitted anchor window");
+    let w_side = narrow.window_side.unwrap();
+    assert!(
+        (4_000.0..real_side).contains(&w_side),
+        "unexpected window_side {w_side}"
+    );
+    // Generated layer file carries valid readability.units_per_hex for the narrow window.
+    let toml_text = world::layer_text(&p, &cfg, &layers).unwrap();
+    let parsed: toml::Table = toml::from_str(&toml_text).unwrap();
+    let maps = parsed["maps"].as_array().unwrap();
+    let narrow_tbl = maps
+        .iter()
+        .find(|v| v.get("map").and_then(toml::Value::as_str) == Some(narrow.stem.as_str()))
+        .unwrap();
+    let uph = narrow_tbl
+        .get("readability")
+        .and_then(|r| r.get("units_per_hex"))
+        .and_then(toml::Value::as_float)
+        .expect("units_per_hex emitted on narrow anchor window");
+    assert!(
+        (20.0..70.0).contains(&uph),
+        "unexpected units_per_hex {uph}"
+    );
+    assert!((uph * 200.0 - f64::from(w_side)).abs() < 1e-3);
+}
+
+#[test]
+fn anchor_nudge_keeps_exterior_door_in_camera_margin() {
+    // A movable marker window holds a teleport door comfortably inside the
+    // camera-visible margin; a distant quest anchor sits in the gap between
+    // this window and a fixed neighbour to the south. Nudging the marker
+    // window south to swallow the anchor would push the teleport door into
+    // the outer edge border (row 2, off-screen), so `nudge` must refuse and
+    // leave the anchor to a narrower gap-fitted window instead.
+    let side = 14_000.0f32;
+    let mut f = WorldFacts {
+        game: "test".into(),
+        ..WorldFacts::default()
+    };
+    f.worlds.insert(
+        MAIN.into(),
+        WorldRow {
+            form: MAIN.into(),
+            editor_id: "Main".into(),
+            name: Some("The Main".into()),
+            map_cells: Some([[-20, 20], [20, -20]]),
+            ..WorldRow::default()
+        },
+    );
+    let marker = |n: u32, name: &str, at: [f32; 2]| MarkerRow {
+        form: key(n),
+        editor_id: Some(format!("{name}Marker")),
+        name: Some(name.into()),
+        world: MAIN.into(),
+        at,
+    };
+    f.markers = vec![
+        marker(0x10, "Substation", [0.0, 0.0]),
+        marker(0x20, "SouthPlant", [0.0, -21_000.0]),
+    ];
+    let door_at = [0.0f32, 3_000.0];
+    let mut door = reference(0x50, MAIN, door_at, false, false);
+    door.door = true;
+    f.exterior_refs.push(door);
+    let mut anchor = reference(0x100, MAIN, [0.0, -10_500.0], true, false);
+    anchor.quests = vec!["MainQuest01".into()];
+    f.exterior_refs.push(anchor);
+
+    let mut cfg = anchor_config("");
+    cfg.start = Some("Substation".into());
+    cfg.overrides = vec![Override {
+        area: "SouthPlant".into(),
+        layer: Some("south.toml".into()),
+        ..Override::default()
+    }];
+    let mut layers = BTreeMap::new();
+    layers.insert(
+        0,
+        OverrideLayer {
+            file: "south.toml".into(),
+            exteriors: vec![(
+                "south".into(),
+                "Main".into(),
+                [0.0, -21_000.0],
+                toml::Table::new(),
+            )],
+            ..OverrideLayer::default()
+        },
+    );
+    let lim = Limits {
+        first_map: 100,
+        base_areas: BTreeSet::new(),
+        window_side: side,
+    };
+    let p = run(&f, &cfg, &lim, &layers, &[]).unwrap();
+    assert!(
+        p.left_out.quest_anchors.is_empty(),
+        "narrower anchor window should cover the anchor: {:?}",
+        p.left_out.quest_anchors
+    );
+    let sub = p
+        .maps
+        .iter()
+        .find(|m| m.stem.starts_with("substat"))
+        .expect("substation exterior map");
+    let c = sub.centre.expect("exterior centre");
+    let s = sub.window_side.unwrap_or(side);
+    let max_offset = s * (0.5 - world::partition::DOOR_KEEP_SHARE);
+    assert!(
+        (door_at[0] - c[0]).abs() <= max_offset && (door_at[1] - c[1]).abs() <= max_offset,
+        "door {door_at:?} pushed past camera margin of substation centre {c:?} (side {s})"
+    );
 }

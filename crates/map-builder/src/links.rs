@@ -304,32 +304,107 @@ fn prune_dead_end_stairs(plans: &mut [MapPlan], layer: &LayerInput) {
             }
             let walkable = &elevation.walkable;
             let comps = islands::components(|h| walkable[h as usize]);
+            let bridge = plan.input.options.bridge_link_islands;
+            let limit = plan.input.options.passage_max_length;
+            let forbidden: Vec<bool> = if bridge {
+                let mut f = vec![false; HEXES];
+                for p in elevation.placements.iter() {
+                    if p.role == crate::Role::Door {
+                        f[p.hex as usize] = true;
+                    }
+                }
+                for &hex in &elevation.options.protected_hexes {
+                    if let Some(slot) = usize::try_from(hex).ok().and_then(|h| f.get_mut(h)) {
+                        *slot = true;
+                    }
+                }
+                f
+            } else {
+                Vec::new()
+            };
             for (s, grid, _) in &elevation.stair_grids {
                 let Some(id) = grid.iter().find_map(|h| comps.of(*h)) else {
                     continue;
                 };
-                let size = comps.sizes()[id];
+                // With `bridge_link_islands`, Phase C will merge any nearby
+                // walkable island within `passage_max_length` inner in-view
+                // hexes into this landing, so judge dead-end status on the
+                // merged cluster rather than the pre-bridge fragment.
+                let mut cluster: BTreeSet<usize> = [id].into_iter().collect();
+                if bridge && comps.sizes()[id] <= DEAD_END_HEXES && limit > 0 {
+                    let mut frontier: Vec<usize> = vec![id];
+                    while let Some(seed) = frontier.pop() {
+                        let mut dist = vec![usize::MAX; HEXES];
+                        let mut queue = std::collections::VecDeque::new();
+                        for h in comps.members(seed) {
+                            dist[h as usize] = 0;
+                            queue.push_back(h);
+                        }
+                        while let Some(u) = queue.pop_front() {
+                            let d = dist[u as usize];
+                            if d > limit {
+                                continue;
+                            }
+                            for v in crate::walk::neighbours(u) {
+                                let vi = v as usize;
+                                if let Some(other) = comps.of(v) {
+                                    if cluster.insert(other) {
+                                        frontier.push(other);
+                                    }
+                                    continue;
+                                }
+                                if d < limit
+                                    && dist[vi] == usize::MAX
+                                    && !on_border(v)
+                                    && crate::plan::inside_view_border(v)
+                                    && !forbidden[vi]
+                                {
+                                    dist[vi] = d + 1;
+                                    queue.push_back(v);
+                                }
+                            }
+                        }
+                    }
+                }
+                let size: usize = cluster.iter().map(|&c| comps.sizes()[c]).sum();
                 if size > DEAD_END_HEXES {
                     continue;
                 }
+                let in_cluster = |h: i32| comps.of(h).is_some_and(|c| cluster.contains(&c));
                 let other_stair = elevation
                     .stair_grids
                     .iter()
-                    .any(|(t, g, _)| t != s && g.iter().any(|h| comps.of(*h) == Some(id)));
+                    .any(|(t, g, _)| t != s && g.iter().any(|&h| in_cluster(h)));
                 // A door beside the component, or whose grid (its doorstep
                 // further out) stands in it, is a way out.
                 let door = elevation.doors.iter().any(|d| {
                     std::iter::once(d.door_hex)
                         .chain(crate::walk::neighbours(d.door_hex))
                         .chain(d.grid.iter().copied())
-                        .any(|h| comps.of(h) == Some(id))
+                        .any(in_cluster)
                 });
                 // A seam into another district is a way out too.
-                let seam = elevation
-                    .seam_grids
-                    .iter()
-                    .any(|(h, _)| comps.of(*h) == Some(id));
-                if !other_stair && !door && !seam {
+                let seam = elevation.seam_grids.iter().any(|(h, _)| in_cluster(*h));
+                // A pocket holding something to use (a usable object, a
+                // container) or a person is somewhere to go: its stair stays.
+                let usable = elevation.placements.iter().any(|p| {
+                    (p.role == crate::Role::Container
+                        || (p.role == crate::Role::Scenery
+                            && plan.input.options.interactive.contains(&p.reference)))
+                        && std::iter::once(p.hex)
+                            .chain(crate::walk::neighbours(p.hex))
+                            .any(in_cluster)
+                });
+                let person = plan.input.critters.iter().enumerate().any(|(i, c)| {
+                    plan.critter_elevation.get(i) == Some(&e)
+                        && !c.hidden
+                        && plan
+                            .frame
+                            .hex_of_source(f64::from(c.position[0]), f64::from(c.position[1]))
+                            .is_some_and(in_cluster)
+                });
+                let used = plan.input.options.keep_used_pockets && (usable || person);
+                if !other_stair && !door && !seam && !used {
                     dead.entry(*s).or_insert_with(|| {
                         format!(
                             "its landing on elevation {e} is a dead end ({size} walkable hexes, no other stair or door there)"

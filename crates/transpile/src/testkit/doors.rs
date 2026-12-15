@@ -208,14 +208,22 @@ pub fn slice() -> SimSlice {
     let grid = |hex| HexAt { elevation: 0, hex };
     let mut slice = SimSlice {
         name: "testdoors".into(),
-        placement: Placement { objects },
+        placement: Placement::new(objects),
         ..SimSlice::default()
     };
+    // As the map stage writes them: the doors' own hexes, and their grids.
     slice.exits.insert(
         MAP.into(),
         vec![
-            (key(R_GATE), grid(hexes::GATE_GRID), OTHER.into()),
-            (key(R_HATCH), grid(hexes::HATCH_GRID), OTHER.into()),
+            (key(R_GATE), grid(hexes::GATE), OTHER.into()),
+            (key(R_HATCH), grid(hexes::HATCH), OTHER.into()),
+        ],
+    );
+    slice.door_grids.insert(
+        MAP.into(),
+        vec![
+            (key(R_GATE), grid(hexes::GATE_GRID)),
+            (key(R_HATCH), grid(hexes::HATCH_GRID)),
         ],
     );
     slice

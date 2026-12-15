@@ -827,6 +827,34 @@ pub struct BuildOptions {
     /// before (a whole-world layer names every scripted or script-named
     /// door).
     pub door_stands: BTreeSet<String>,
+    /// Usable objects never close a way ([`plan`], "pinch objects"): an
+    /// interactive scenery object (a chair, a console) whose blocking hex
+    /// is the only way between walkable ground on either side of it, with
+    /// the hexes the map's people stand on counted as taken, is written
+    /// non-blocking, so that it cannot cut a room in two on a grid whose
+    /// hex is wider than the object (a chair in a one-hex aisle). Each one
+    /// is named in the map's notes. Default `false`: every object blocks
+    /// as its role says (a whole-world layer sets it).
+    pub open_pinch_objects: bool,
+    /// A dead-end pocket ([`LayerOptions::prune_dead_end_stairs`]) that
+    /// holds a usable object (an interactive scenery object, a container)
+    /// or a person is somewhere to go: its stair is kept. Default `false`:
+    /// every dead-end stair is dropped as before (a whole-world layer sets
+    /// it: a storey a quest or a person needs must be reached).
+    pub keep_used_pockets: bool,
+    /// Open a short walkable approach (up to 3 hexes inside the engine's view
+    /// border) to every placed door or interactive object that has no
+    /// walkable neighbour in the main component on non-backdrop maps (e.g. a
+    /// recessed console whose base keeps the navmesh two hexes away).
+    /// Default `false`: approaches open only on painted backdrops, as before
+    /// (a whole-world layer sets it).
+    pub open_object_approaches: bool,
+    /// When strict island reconnection finds no passage through strictly
+    /// openable hexes for an island holding a link, exit, arrival or critter,
+    /// try a relaxed fallback passage inside the view border across narrow
+    /// off-navmesh doorway gaps, steep exterior banks or non-door scenery.
+    /// Default `false` (a whole-world layer sets it).
+    pub bridge_link_islands: bool,
     /// Only these hexes may walk (a hub's plaza vignette): walkable ground
     /// elsewhere is closed as [`BuildOptions::view_box_only`] closes it
     /// (off the grid, never opened, no blocker; what stands there is still
@@ -1157,6 +1185,10 @@ impl Default for BuildOptions {
             view_box_only: false,
             place_every_critter: false,
             door_stands: BTreeSet::new(),
+            open_pinch_objects: false,
+            keep_used_pockets: false,
+            open_object_approaches: false,
+            bridge_link_islands: false,
             walk_only: None,
             entrance_in_main: false,
             hub: None,

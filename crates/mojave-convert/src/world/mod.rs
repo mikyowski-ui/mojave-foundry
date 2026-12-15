@@ -877,6 +877,16 @@ pub fn layer_text(
                         toml::Value::Float(f64::from(centre[1].round())),
                     ]),
                 );
+                if let Some(side) = m.window_side {
+                    // An exterior map's window side is `200 * units_per_hex`
+                    // source units (`MAP_SIDE_SQUARES * 2 * units_per_hex`).
+                    let mut readability = toml::Table::new();
+                    readability.insert(
+                        "units_per_hex".into(),
+                        toml::Value::Float((f64::from(side) / 200.0).clamp(20.0, 280.0)),
+                    );
+                    t.insert("readability".into(), toml::Value::Table(readability));
+                }
             }
             _ => {
                 let id = m.interior_id.clone().ok_or_else(|| {
@@ -1280,10 +1290,13 @@ pub const DISCOVERY_SCRIPT: &str = "mfworld.int";
 
 /// Discovery (contracts 14.4, "Discovery"): for every built exterior map,
 /// by map number, the area numbers arriving there makes known: every area
-/// that has the map among its entrances, and every area whose world
-/// position lies within `discovery_radius` of the position of an area the
-/// map belongs to (`areas`: the written city table's numbers, in the
-/// partition's area order). Sorted, deterministic.
+/// that has the map among its entrances, and every marker-backed area
+/// (`!other.markers.is_empty()`) whose world position lies within
+/// `discovery_radius` of the position of an area the map belongs to
+/// (`areas`: the written city table's numbers, in the partition's area
+/// order). A child-worldspace area with no source map marker becomes known
+/// only when arriving on one of its own exterior maps, never by proximity
+/// across worldspaces. Sorted, deterministic.
 pub fn discovery(
     p: &Partition,
     by_stem: &BTreeMap<String, (u32, i32, i32)>,
@@ -1303,7 +1316,8 @@ pub fn discovery(
                 continue;
             };
             for (b, other) in p.areas.iter().enumerate() {
-                if let Some(bt) = other.world_xy
+                if !other.markers.is_empty()
+                    && let Some(bt) = other.world_xy
                     && (bt[0] - at[0]).hypot(bt[1] - at[1]) <= p.discovery_radius
                     && let Some(n) = areas.get(b)
                 {
@@ -1352,11 +1366,23 @@ pub fn discovery_source(marks: &BTreeMap<u32, Vec<u32>>) -> String {
         let _ = writeln!(s, "    push.i {map}");
         let _ = writeln!(s, "    eq");
         let _ = writeln!(s, "    bz");
+        // Only an area not known yet: `mark_area_known` sets the state, and
+        // state 1 again on an area entered before (2) would make every
+        // later entry from the world map load its first entrance directly
+        // instead of showing the town map.
         for area in areas {
+            let _ = writeln!(s, "    push.a known_{map}_{area}");
+            let _ = writeln!(s, "    push.i 17");
+            let _ = writeln!(s, "    push.i {area}");
+            let _ = writeln!(s, "    metarule");
+            let _ = writeln!(s, "    push.i 0");
+            let _ = writeln!(s, "    eq");
+            let _ = writeln!(s, "    bz");
             let _ = writeln!(s, "    push.i 0");
             let _ = writeln!(s, "    push.i {area}");
             let _ = writeln!(s, "    push.i 1");
             let _ = writeln!(s, "    mark_area_known");
+            let _ = writeln!(s, "known_{map}_{area}:");
         }
         let _ = writeln!(s, "not_{map}:");
     }

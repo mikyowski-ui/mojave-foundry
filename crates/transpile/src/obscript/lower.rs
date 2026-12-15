@@ -105,7 +105,7 @@ impl Resolver<'_> {
             },
             "onstartcombat" => Event::OnStartCombat,
             "oncombatend" => Event::OnCombatEnd,
-            "saytodone" => Event::SayToDone,
+            "saytodone" => Event::SayToDone(self.event_form(args)),
             "onpackagestart" => Event::OnPackageStart(self.event_form(args)),
             "onpackageend" => Event::OnPackageEnd(self.event_form(args)),
             "onpackagechange" => Event::OnPackageChange(self.event_form(args)),

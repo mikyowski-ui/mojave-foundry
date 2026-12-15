@@ -1,39 +1,200 @@
 {
   "name": "fnv_branch_house_and_yesman_fort",
-  "description": "Part 2 of 4 of the New Vegas act 3 House and Yes Man branches (whole-world layer, logic-only): The House Always Wins, II (VMQHouse2), the Securitron bunker under Fortification Hill. A part of its own because it starts inside the weather station: its exterior door (WeatherStationExteriorDoorRef) is locked with a key no one carries, and the data unlocks it only by the guard's death (FortWeatherStationGuardScript OnDeath) or VMQ02 stage 5's script, which set_quest_stage does not run; the pinned harness has no step that kills (combat, wave N+4), so the part starts where that death would let the player in. Act-boundary state of this part (the end of VMQHouse1 and the start of VMQHouse2, both set, not played): the Platinum Chip in the inventory (Mr. House gives it back at the start of VMQHouse2), VMQHouse1 at stage 100, VMQHouse2 at stage 30 with objective 30 shown, VStoryEventChipTurnedIn 1, VStoryEventSecuritronsUpgraded 1, Mr. House met (VDialogueMrHouse.FirstTalk 1). Then real player actions: the weather station console (WeatherStationConsole, a ShowMessage menu; button 1, insert the chip, needs the chip) opens the hatch and completes objective 30 (shows 31); down the hatch (the elevator door to SecuritronVault); the vault's main console (SVMainConsole, a ShowMessage menu; button 1 needs the chip and VStoryEventSecuritronsFort 0) upgrades the Securitrons: VStoryEventSecuritronsFort 1, objective 36 shown, VStoryState at least 30, VStoryHouseState at least 1. Temporary step: the console stands on the station's upper storey and the hatch on its lower one, and the built map has no stair between them (a map-stage fault reported to the map agent), so the player is teleported beside the hatch.",
+  "description": "Part 2 of 4 of the New Vegas act 3 House and Yes Man branches (whole-world layer, logic-only): The House Always Wins, II (VMQHouse2), the Securitron bunker under Fortification Hill. A part of its own because it starts inside the weather station: its exterior door (WeatherStationExteriorDoorRef) is locked with a key no one carries, and the data unlocks it only by the guard's death (FortWeatherStationGuardScript OnDeath) or VMQ02 stage 5's script, which set_quest_stage does not run; the pinned harness has no step that kills (combat, wave N+4), so the part starts where that death would let the player in. Act-boundary state of this part (the end of VMQHouse1 and the start of VMQHouse2, both set, not played): the Platinum Chip in the inventory (Mr. House gives it back at the start of VMQHouse2), VMQHouse1 at stage 100, VMQHouse2 at stage 30 with objective 30 shown, VStoryEventChipTurnedIn 1, VStoryEventSecuritronsUpgraded 1, Mr. House met (VDialogueMrHouse.FirstTalk 1). Then real player actions: the weather station console (WeatherStationConsole, a ShowMessage menu; button 1, insert the chip, needs the chip) opens the hatch and completes objective 30 (shows 31); down the hatch (the elevator door to SecuritronVault); the vault's main console (SVMainConsole, a ShowMessage menu; button 1 needs the chip and VStoryEventSecuritronsFort 0) upgrades the Securitrons: VStoryEventSecuritronsFort 1, objective 36 shown, VStoryState at least 30, VStoryHouseState at least 1. The console stands on the station's upper storey and the hatch on its lower one: the player takes the built stair down. On arrival a Legion guard's force-greet (the weapons returned) opens a dialogue first; the player answers it before using the console. Caesar having met the player is an act boundary: the Fort's confiscation quest otherwise takes the chip, as in the source.",
   "game": "fnv",
   "start_map": "fortific",
   "premade": 1,
   "steps": [
-    {"do": "assert_map", "name": "the new game starts in the Fortification Hill weather station", "map": "fortific"},
-    {"do": "give_item", "name": "act boundary: the Platinum Chip in the inventory", "item": "falloutnv.esm:1164fb"},
-    {"do": "set_quest_stage", "name": "act boundary: VMQHouse1 at stage 100", "quest": "VMQHouse1", "stage": 100},
-    {"do": "set_quest_stage", "name": "act boundary: VMQHouse2 at stage 30", "quest": "VMQHouse2", "stage": 30},
-    {"do": "set_global", "name": "act boundary: VMQHouse2 objective 30 shown", "global": "MF_QUEST_VMQHOUSE2_OBJ30", "value": 1},
-    {"do": "set_global", "name": "act boundary: the chip was turned in to Mr. House", "global": "MF_GLOB_VSTORYEVENTCHIPTURNEDIN", "value": 1},
-    {"do": "set_global", "name": "act boundary: the Lucky 38 Securitrons upgraded (VMQHouse1)", "global": "MF_GLOB_VSTORYEVENTSECURITRONSUPGRADED", "value": 1},
-    {"do": "set_global", "name": "act boundary: Mr. House met", "global": "MF_QVAR_VDIALOGUEMRHOUSE_FIRSTTALK", "value": 1},
-    {"do": "assert_inventory_has", "name": "the chip is carried", "item": "falloutnv.esm:1164fb"},
-    {"do": "assert_gvar", "name": "the bunker's Securitrons not upgraded yet", "global": "MF_GLOB_VSTORYEVENTSECURITRONSFORT", "value": 0},
-    {"do": "assert_visible", "name": "the weather station console is shown", "target": "falloutnv.esm:125217"},
-    {"do": "teleport", "name": "beside the weather station console (setup)", "near": "falloutnv.esm:125217"},
-    {"do": "use", "name": "use the weather station console (WeatherStationConsoleMsg)", "target": "falloutnv.esm:125217", "wait": 200},
-    {"do": "reader", "name": "entry 2: insert the Platinum Chip (button 1, shown with the chip)", "entry": 2, "wait": 120},
-    {"do": "assert_gvar", "name": "VMQHouse2 objective 30 completed", "global": "MF_QUEST_VMQHOUSE2_OBJ30", "value": 2},
-    {"do": "assert_gvar", "name": "VMQHouse2 objective 31 shown", "global": "MF_QUEST_VMQHOUSE2_OBJ31", "value": 1, "compare": "ge"},
-    {"do": "teleport", "name": "beside the hatch on the lower storey (temporary: no stair links the storeys)", "near": "falloutnv.esm:156fb6"},
-    {"do": "exit", "name": "down the hatch into the Securitron vault", "to": "securitr", "wait": 300},
-    {"do": "assert_map", "name": "in the Securitron vault", "map": "securitr"},
-    {"do": "teleport", "name": "beside the main console on the vault's middle storey (setup)", "near": "falloutnv.esm:12a410"},
-    {"do": "assert_visible", "name": "the vault's main console is shown", "target": "falloutnv.esm:12a410"},
-    {"do": "use", "name": "use the main console (SVMainConsoleMsg)", "target": "falloutnv.esm:12a410", "wait": 200},
-    {"do": "reader", "name": "entry 3: insert the chip and install the Mk. II upgrade (button 1; entry 1 is the full text, its line being long)", "entry": 3, "wait": 180},
-    {"do": "close", "name": "close the upgrade message", "times": 1},
-    {"do": "assert_gvar", "name": "the bunker's Securitrons upgraded", "global": "MF_GLOB_VSTORYEVENTSECURITRONSFORT", "value": 1},
-    {"do": "assert_gvar", "name": "VMQHouse2 objective 36 shown (report to Mr. House)", "global": "MF_QUEST_VMQHOUSE2_OBJ36", "value": 1, "compare": "ge"},
-    {"do": "assert_gvar", "name": "VStoryState at least 30", "global": "MF_GLOB_VSTORYSTATE", "value": 30, "compare": "ge"},
-    {"do": "assert_gvar", "name": "VStoryHouseState at least 1", "global": "MF_GLOB_VSTORYHOUSESTATE", "value": 1, "compare": "ge"},
-    {"do": "assert_quest_stage", "name": "VMQHouse2 still at stage 30 (Mr. House sets 100)", "quest": "VMQHouse2", "stage": 30},
-    {"do": "assert_zero_refusals", "name": "no refusal through the bunker"}
+    {
+      "do": "assert_map",
+      "name": "the new game starts in the Fortification Hill weather station",
+      "map": "fortific"
+    },
+    {
+      "do": "give_item",
+      "name": "act boundary: the Platinum Chip in the inventory",
+      "item": "falloutnv.esm:1164fb"
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "act boundary: VMQHouse1 at stage 100",
+      "quest": "VMQHouse1",
+      "stage": 100
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "act boundary: VMQHouse2 at stage 30",
+      "quest": "VMQHouse2",
+      "stage": 30
+    },
+    {
+      "do": "set_global",
+      "name": "act boundary: VMQHouse2 objective 30 shown",
+      "global": "MF_QUEST_VMQHOUSE2_OBJ30",
+      "value": 1
+    },
+    {
+      "do": "set_global",
+      "name": "act boundary: the chip was turned in to Mr. House",
+      "global": "MF_GLOB_VSTORYEVENTCHIPTURNEDIN",
+      "value": 1
+    },
+    {
+      "do": "set_global",
+      "name": "act boundary: the Lucky 38 Securitrons upgraded (VMQHouse1)",
+      "global": "MF_GLOB_VSTORYEVENTSECURITRONSUPGRADED",
+      "value": 1
+    },
+    {
+      "do": "set_global",
+      "name": "act boundary: Mr. House met",
+      "global": "MF_QVAR_VDIALOGUEMRHOUSE_FIRSTTALK",
+      "value": 1
+    },
+    {
+      "do": "set_global",
+      "name": "act boundary: Caesar has met the player (on this route the bunker is reached through him; without it FortEquipmentConfiscationQuest takes the chip for Caesar)",
+      "global": "MF_GLOB_VSTORYEVENTCAESARMEETSPLAYER",
+      "value": 1
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the chip is carried",
+      "item": "falloutnv.esm:1164fb"
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the bunker's Securitrons not upgraded yet",
+      "global": "MF_GLOB_VSTORYEVENTSECURITRONSFORT",
+      "value": 0
+    },
+    {
+      "do": "assert_visible",
+      "name": "the weather station console is shown",
+      "target": "falloutnv.esm:125217"
+    },
+    {
+      "do": "dialogue",
+      "name": "a Legion guard walks up and returns the player's weapons (his force-greet): option 1, \"All right.\"",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave his dialogue",
+      "end": true,
+      "wait": 60
+    },
+    {
+      "do": "teleport",
+      "name": "beside the weather station console (setup)",
+      "near": "falloutnv.esm:125217"
+    },
+    {
+      "do": "use",
+      "name": "use the weather station console (WeatherStationConsoleMsg)",
+      "target": "falloutnv.esm:125217",
+      "wait": 200
+    },
+    {
+      "do": "reader",
+      "name": "entry 2: insert the Platinum Chip (button 1, shown with the chip)",
+      "entry": 2,
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQHouse2 objective 30 completed",
+      "global": "MF_QUEST_VMQHOUSE2_OBJ30",
+      "value": 2
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQHouse2 objective 31 shown",
+      "global": "MF_QUEST_VMQHOUSE2_OBJ31",
+      "value": 1,
+      "compare": "ge"
+    },
+    {
+      "do": "exit",
+      "name": "down the stairs to the lower storey, where the hatch is",
+      "to": "fortific",
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "down the hatch into the Securitron vault",
+      "to": "securitr",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the Securitron vault",
+      "map": "securitr"
+    },
+    {
+      "do": "teleport",
+      "name": "beside the main console on the vault's middle storey (setup)",
+      "near": "falloutnv.esm:12a410"
+    },
+    {
+      "do": "assert_visible",
+      "name": "the vault's main console is shown",
+      "target": "falloutnv.esm:12a410"
+    },
+    {
+      "do": "use",
+      "name": "use the main console (SVMainConsoleMsg)",
+      "target": "falloutnv.esm:12a410",
+      "wait": 200
+    },
+    {
+      "do": "reader",
+      "name": "entry 3: insert the chip and install the Mk. II upgrade (button 1; entry 1 is the full text, its line being long)",
+      "entry": 3,
+      "wait": 180
+    },
+    {
+      "do": "close",
+      "name": "close the upgrade message",
+      "times": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the bunker's Securitrons upgraded",
+      "global": "MF_GLOB_VSTORYEVENTSECURITRONSFORT",
+      "value": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQHouse2 objective 36 shown (report to Mr. House)",
+      "global": "MF_QUEST_VMQHOUSE2_OBJ36",
+      "value": 1,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VStoryState at least 30",
+      "global": "MF_GLOB_VSTORYSTATE",
+      "value": 30,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VStoryHouseState at least 1",
+      "global": "MF_GLOB_VSTORYHOUSESTATE",
+      "value": 1,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQHouse2 still at stage 30 (Mr. House sets 100)",
+      "quest": "VMQHouse2",
+      "stage": 30
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through the bunker"
+    }
   ]
 }

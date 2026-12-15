@@ -26,6 +26,8 @@ begin OnCombatEnd
 end
 begin SayToDone
 end
+begin SayToDone TSSandbox
+end
 begin OnPackageStart TSSandbox
 end
 begin OnPackageEnd TSSandbox

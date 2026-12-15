@@ -42,8 +42,8 @@
 //! **Message boxes with buttons.** One reader per message (layer-wide): a
 //! paper-style menu with the title and text as the header and one `result`
 //! entry per button (result = button index + 1; Esc counts as the last
-//! button; a conditioned button has a visibility global as an item
-//! does). `ShowMessage` opens it and stores the button in the campaign
+//! button shown, never a hidden one; a conditioned button has a
+//! visibility global as an item does). `ShowMessage` opens it and stores the button in the campaign
 //! global `GetButtonPressed` reads (and clears to -1), with its caller in
 //! a second global: the program and, in an object program, its object's
 //! tile. `GetButtonPressed` gives the button only to that caller (-1 to
@@ -283,8 +283,13 @@ pub(crate) struct MessageReader {
     pub id: String,
     /// Its ordinal among the layer's message readers (from 0).
     pub ordinal: usize,
-    /// The index of its last button (Esc's).
+    /// The index of its last button (Esc's when no button is shown).
     pub last: i32,
+    /// Esc's button: the buttons the reader holds from the last one back
+    /// to the last that is always shown, each with its visibility global
+    /// (`None`: always shown). Esc counts as the last button shown when
+    /// the reader opened, never a hidden one.
+    pub esc: Vec<(i32, Option<u32>)>,
     /// The visibility global of each conditioned button, with its
     /// condition, set before the reader opens.
     pub visibility: Vec<(u32, Cond)>,
@@ -326,11 +331,13 @@ pub(crate) fn message_book(
         let (head, left_out) = header(&lines);
         let mut entries = Vec::new();
         let mut shown = Vec::new();
+        let mut esc = Vec::new();
         let mut full: Vec<String> = Vec::new();
         for (index, (label, cond)) in message.buttons.iter().enumerate() {
             let Ok(gate) = visibility(numbers, cond, &id.with_sub(index as u32 + 1)) else {
                 continue;
             };
+            esc.push((index as i32, gate.as_ref().map(|(_, g)| *g)));
             let condition = gate.map(|(c, g)| {
                 shown.push((g, cond.clone()));
                 c
@@ -377,6 +384,11 @@ pub(crate) fn message_book(
                 ));
             }
         }
+        // Esc's order: from the last button back to the last always shown.
+        esc.reverse();
+        if let Some(keep) = esc.iter().position(|(_, g)| g.is_none()) {
+            esc.truncate(keep + 1);
+        }
         let mut more = 0;
         let menu = fit_menu(entries, &mut more);
         book.readers.push(ReaderSpec {
@@ -396,6 +408,7 @@ pub(crate) fn message_book(
                 id: reader,
                 ordinal,
                 last: message.buttons.len() as i32 - 1,
+                esc,
                 visibility: shown,
             },
         );
@@ -1034,17 +1047,18 @@ impl Gen<'_, '_> {
             self.set_global(p, button, -1);
             self.set_global(p, pending, reader.ordinal as i32 + 1);
         } else {
-            self.set_global(p, button, reader.last);
+            self.set_esc_button(p, button, &reader);
         }
         p.jump(&end);
         p.place(&opened);
-        self.store_button(p, button, r, reader.last);
+        self.store_button(p, button, r, &reader);
         p.place(&end);
         true
     }
 
-    /// `button := r > 0 ? r - 1 : last` (Esc counts as the last button).
-    fn store_button(&mut self, p: &mut Proc, button: u32, r: u32, last: i32) {
+    /// `button := r > 0 ? r - 1 : Esc's` (Esc counts as the last button
+    /// shown, [`MessageReader::esc`]).
+    fn store_button(&mut self, p: &mut Proc, button: u32, r: u32, reader: &MessageReader) {
         let esc = p.label();
         let end = p.label();
         p.branch_false(&esc, |p| {
@@ -1059,7 +1073,31 @@ impl Gen<'_, '_> {
         });
         p.jump(&end);
         p.place(&esc);
-        self.set_global(p, button, last);
+        self.set_esc_button(p, button, reader);
+        p.place(&end);
+    }
+
+    /// `button :=` the last button shown: the first of
+    /// [`MessageReader::esc`] that is always shown or whose visibility
+    /// global is set, else the last button.
+    fn set_esc_button(&mut self, p: &mut Proc, button: u32, reader: &MessageReader) {
+        let end = p.label();
+        let mut fallback = reader.last;
+        for (index, gate) in &reader.esc {
+            let Some(global) = gate else {
+                fallback = *index;
+                break;
+            };
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.push_i(*global as i32);
+                p.host(hw::GLOBAL_VAR);
+            });
+            self.set_global(p, button, *index);
+            p.jump(&end);
+            p.place(&next);
+        }
+        self.set_global(p, button, fallback);
         p.place(&end);
     }
 
@@ -1096,7 +1134,7 @@ impl Gen<'_, '_> {
                 p.binary("ne");
             });
             self.set_global(&mut p, pending, 0);
-            self.store_button(&mut p, button, r, reader.last);
+            self.store_button(&mut p, button, r, &reader);
             p.jump(&end);
             p.place(&next);
         }

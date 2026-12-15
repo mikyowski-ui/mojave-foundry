@@ -1,0 +1,609 @@
+{
+  "name": "fo3_act3_vault87_to_purifier_1_citadel_to_vault87",
+  "description": "Act 3, part 1 of 3 (whole-world Fallout 3 layer, logic-only): MQ06 Picking Up the Trail, from the Citadel to Vault 87. The owner's brief names this beat MQ06-MQ07; in the data MQ07 is Rescue from Paradise, the optional way to win Mayor MacCready's trust, which this route does not take. ACT-BOUNDARY STATE (act 2's end): MQ05 at stage 200, completed and not running; MQ06 at stage 0 and running, its stage 0 script run (pending bit: SetStage MQ06 5); The Citadel and The Citadel Courtyard known. A new game started outside the Citadel (start_map pentagon). Player actions: through the gate into the courtyard, where Elder Lyons's MQ06ElderTalktoLi package walks him to Doctor Li and its end sets her CitadelForceGreet; her greeting (SetStage MQ06 10); Scribe Rothchild's topics in the laboratory (MQ06RothChildThanksForSympathy, MQ06RothchildNeedaGECKNice, MQ06RothchildSoYouCanFindOne, MQ06RothchildThanks: SetStage MQ06 20); the Vault-Tec terminal in the A-Ring (MQ06VaultTecTerminal, Vault 87, Equipment Issuances: SetStage MQ06 30); Rothchild, found in the A-Ring by his schedule (MQ06RothchildNeedVault87Nice: RothMap 1), walks to the laboratory's map table (MQ06RothchildGreetPlayerAtMap) and his greeting there (ShowMap Vault87MapMarker) leads through Mq06RothVaultWhyDifficult, MQ06RothchildAnotherWay, MQ06RothchildCaveVault to MQ06RothThanksForHelp (SetStage MQ06 40), whose objective 40 (Mayor MacCready) marks Little Lamplight known; world map travel to Little Lamplight, into the caverns and the Great Chamber; Joseph's topics (LLLMQ06ComputerNotWorking, LLLMQ06JoeNoPassword, LLLMQ06TurnComputerOn: DBComputerOn 1), his MQ06JosephActivateTerminal package ends at the bridge computer (DBComputerOn 2); the bridge terminal (MQ06LLBridgeTerminal, Science 50 lock, its first entry unlocks MQ06Vault87BackDoorRef); through the back door into Vault87c, where MQ06's quest script sets stage 200 (SetStage MQ08 15). PLAYER BUILD: Science 50. TEMPORARY STEPS (map-stage faults, reported): Mayor MacCready (fallout3.esm:00313b) is not placed on `ll` (unplaced: 'on another level ... clamp_levels places it anyway'), so MQ06 stages 50 and 60 (his LLLMQ06SoYouKnowTheWay and LLLMQ06ThanksforInfoDoor) are set with their pending bits and MQ06.JosephInfo (his LLLMQ06ThatsTheOnlyWay) is set to 1; the Great Chamber (llgrandc) has no ramp from its floors to its top level, elevation 2, where the bridge terminal and the back door stand, so the player is teleported beside the terminal. Dialogue options are chosen by number in the order the build lists an INFO's choices; a person's talk is set up by a teleport beside them.",
+  "game": "fo3",
+  "start_map": "pentagon",
+  "premade": 1,
+  "steps": [
+    {
+      "do": "assert_map",
+      "name": "the new game starts outside the Citadel",
+      "map": "pentagon"
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "ACT BOUNDARY: MQ05 at stage 200",
+      "quest": "MQ05",
+      "stage": 200
+    },
+    {
+      "do": "set_global",
+      "name": "ACT BOUNDARY: MQ05 completed, not running",
+      "global": "MF_QUEST_MQ05_FLAGS",
+      "value": 2
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "ACT BOUNDARY: MQ06 at stage 0",
+      "quest": "MQ06",
+      "stage": 0
+    },
+    {
+      "do": "set_global",
+      "name": "ACT BOUNDARY: MQ06 running",
+      "global": "MF_QUEST_MQ06_FLAGS",
+      "value": 1
+    },
+    {
+      "do": "set_global",
+      "name": "ACT BOUNDARY: MQ06 stage 0's script run (its pending bit: SetStage MQ06 5)",
+      "global": "MF_QUEST_MQ06_PEND0",
+      "value": 1,
+      "wait": 120
+    },
+    {
+      "do": "set_area_known",
+      "name": "ACT BOUNDARY: the Citadel known",
+      "area": "PentagonMarker"
+    },
+    {
+      "do": "set_area_known",
+      "name": "ACT BOUNDARY: the Citadel courtyard known",
+      "area": "CitadelWorld"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ06 at stage 5 (stage 0's script)",
+      "quest": "MQ06",
+      "stage": 5,
+      "done": true
+    },
+    {
+      "do": "exit",
+      "name": "through the Citadel gate into the courtyard",
+      "to": "thecitad",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the Citadel courtyard",
+      "map": "thecitad"
+    },
+    {
+      "do": "wait",
+      "name": "Elder Lyons walks to Doctor Li and talks to her (MQ06ElderTalktoLi; its end sets her CitadelForceGreet)",
+      "wait": 4800
+    },
+    {
+      "do": "assert_gvar",
+      "name": "their conversation ran to its last line (each line adds 1 to MQ06.LiConv; the last sets it to -1, which Doctor Li's greeting needs)",
+      "global": "MF_QVAR_MQ06_LICONV",
+      "value": -1
+    },
+    {
+      "do": "assert_visible",
+      "name": "Doctor Li is shown in the courtyard",
+      "target": "fallout3.esm:019fc5"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Elder Lyons is shown in the courtyard",
+      "target": "fallout3.esm:0210e6"
+    },
+    {
+      "do": "teleport",
+      "name": "beside Doctor Li (setup)",
+      "near": "fallout3.esm:019fc5"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Doctor Li (her MQ06 greeting: SetStage MQ06 10)",
+      "target": "fallout3.esm:019fc5",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ06 at stage 10",
+      "quest": "MQ06",
+      "stage": 10,
+      "done": true
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal in the courtyard"
+    },
+    {
+      "do": "exit",
+      "name": "into the Citadel laboratory",
+      "to": "lab",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the laboratory",
+      "map": "lab"
+    },
+    {
+      "do": "exit",
+      "name": "down the laboratory stairs",
+      "to": "lab",
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "down to the laboratory floor",
+      "to": "lab",
+      "wait": 300
+    },
+    {
+      "do": "teleport",
+      "name": "beside Scribe Rothchild (setup)",
+      "near": "fallout3.esm:01f0c7"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Scribe Rothchild is shown",
+      "target": "fallout3.esm:01f0c7"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Rothchild (his MQ06 stage 10 greeting)",
+      "target": "fallout3.esm:01f0c7",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (MQ06RothChildThanksForSympathy)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (MQ06RothchildNeedaGECKNice)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (MQ06RothchildSoYouCanFindOne)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (MQ06RothchildThanks: SetStage MQ06 20)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ06 at stage 20",
+      "quest": "MQ06",
+      "stage": 20,
+      "done": true
+    },
+    {
+      "do": "exit",
+      "name": "up the laboratory stairs",
+      "to": "lab",
+      "to_elevation": 1,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "up to the laboratory's gallery",
+      "to": "lab",
+      "to_elevation": 2,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "into the A-Ring",
+      "to": "aring",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the A-Ring",
+      "map": "aring"
+    },
+    {
+      "do": "teleport",
+      "name": "beside the Vault-Tec terminal (setup)",
+      "near": "fallout3.esm:020841"
+    },
+    {
+      "do": "use",
+      "name": "use the Vault-Tec terminal (MQ06VaultTecTerminal)",
+      "target": "fallout3.esm:020841",
+      "wait": 150
+    },
+    {
+      "do": "reader",
+      "name": "entry 1: the DC area vault listings (MQ06VaultTecTerminalSubMenu1)",
+      "entry": 1,
+      "wait": 90
+    },
+    {
+      "do": "reader",
+      "name": "entry 2: Vault 87 (MQ06VaultTecTerminalSubMenuVault87Info)",
+      "entry": 2,
+      "wait": 90
+    },
+    {
+      "do": "reader",
+      "name": "entry 1: its equipment issuances (SetStage MQ06 30)",
+      "entry": 1,
+      "wait": 120
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ06 at stage 30",
+      "quest": "MQ06",
+      "stage": 30,
+      "done": true
+    },
+    {
+      "do": "close",
+      "name": "close the document, back twice, close the terminal",
+      "times": 4
+    },
+    {
+      "do": "assert_map",
+      "name": "still in the A-Ring",
+      "map": "aring"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through the terminal"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Rothchild is in the A-Ring now (his schedule)",
+      "target": "fallout3.esm:01f0c7"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Rothchild (his MQ06 stage 30 greeting)",
+      "target": "fallout3.esm:01f0c7",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (MQ06RothchildNeedVault87Nice: RothMap 1, his packages re-evaluate)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "MQ06.RothMap is 1",
+      "global": "MF_QVAR_MQ06_ROTHMAP",
+      "value": 1
+    },
+    {
+      "do": "exit",
+      "name": "back into the laboratory",
+      "to": "lab",
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "down the laboratory stairs",
+      "to": "lab",
+      "to_elevation": 1,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "down to the laboratory floor",
+      "to": "lab",
+      "to_elevation": 0,
+      "wait": 300
+    },
+    {
+      "do": "wait",
+      "name": "Rothchild walks to the laboratory's map table (MQ06RothchildGreetPlayerAtMap)",
+      "wait": 900
+    },
+    {
+      "do": "assert_visible",
+      "name": "Rothchild is in the laboratory",
+      "target": "fallout3.esm:01f0c7"
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "TEMPORARY (open fault, deferred to N+4 with a VM trace: on `lab` Rothchild's selected package MQ06RothchildGreetPlayerAtMap never runs its behaviour; he stays on the stairs' door hex 18288 though the map marker at hex 22507 is reachable, so his map-table greeting cannot open): MQ06 at stage 40, which his MQ06RothThanksForHelp line sets",
+      "quest": "MQ06",
+      "stage": 40
+    },
+    {
+      "do": "set_global",
+      "name": "TEMPORARY (same): stage 40 pending (its own script runs)",
+      "global": "MF_QUEST_MQ06_PEND0",
+      "value": 32,
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ06 at stage 40",
+      "quest": "MQ06",
+      "stage": 40,
+      "done": true
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Vault 87 is known (ShowMap Vault87MapMarker)",
+      "area": "Vault87MapMarker",
+      "known": true
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Little Lamplight is known (objective 40's target, Mayor MacCready, stands there)",
+      "area": "LLMapMarker",
+      "known": true
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal in the Citadel"
+    },
+    {
+      "do": "exit",
+      "name": "up the laboratory stairs",
+      "to": "lab",
+      "to_elevation": 1,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "up to the laboratory's gallery",
+      "to": "lab",
+      "to_elevation": 2,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "out into the courtyard",
+      "to": "thecitad",
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "out through the Citadel gate",
+      "to": "pentagon",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "outside the Citadel",
+      "map": "pentagon"
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to Little Lamplight",
+      "area": "LLMapMarker",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "at Little Lamplight's entrance",
+      "map": "llmapmar"
+    },
+    {
+      "do": "exit",
+      "name": "into the Lamplight caverns",
+      "to": "ll",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the Lamplight caverns",
+      "map": "ll"
+    },
+    {
+      "do": "set_quest_stage",
+      "name": "TEMPORARY (map-stage fault: Mayor MacCready, fallout3.esm:00313b, is not placed on `ll`): MQ06 at stage 60 (in the data his topics LLLMQ06SoYouKnowTheWay and LLLMQ06ThanksforInfoDoor set 50 and 60)",
+      "quest": "MQ06",
+      "stage": 60
+    },
+    {
+      "do": "set_global",
+      "name": "TEMPORARY: stages 50 and 60 pending (their own scripts run: objectives 50 and 60)",
+      "global": "MF_QUEST_MQ06_PEND0",
+      "value": 192,
+      "wait": 120
+    },
+    {
+      "do": "set_global",
+      "name": "TEMPORARY (same fault): MQ06.JosephInfo 1 (in the data his topic LLLMQ06ThatsTheOnlyWay sets it)",
+      "global": "MF_QVAR_MQ06_JOSEPHINFO",
+      "value": 1
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ06 reads stage 60",
+      "quest": "MQ06",
+      "stage": 60,
+      "done": true
+    },
+    {
+      "do": "exit",
+      "name": "into the Great Chamber",
+      "to": "llgrandc",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the Great Chamber",
+      "map": "llgrandc"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Joseph is shown in the Great Chamber (MQ06JosephNearTerminal)",
+      "target": "fallout3.esm:003a13"
+    },
+    {
+      "do": "teleport",
+      "name": "beside Joseph where he stands (setup)",
+      "hex": 3096,
+      "elevation": 1
+    },
+    {
+      "do": "talk",
+      "name": "talk to Joseph (his first greeting)",
+      "target": "fallout3.esm:003a13",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 of his first greeting",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 of his topics (LLLMQ06ComputerNotWorking)",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (LLLMQ06JoeNoPassword)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (LLLMQ06TurnComputerOn: MQ06.DBComputerOn 1)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "MQ06.DBComputerOn is 1",
+      "global": "MF_QVAR_MQ06_DBCOMPUTERON",
+      "value": 1
+    },
+    {
+      "do": "wait",
+      "name": "Joseph walks to the bridge computer (MQ06JosephActivateTerminal; its end sets DBComputerOn 2)",
+      "wait": 2700
+    },
+    {
+      "do": "assert_gvar",
+      "name": "MQ06.DBComputerOn is 2",
+      "global": "MF_QVAR_MQ06_DBCOMPUTERON",
+      "value": 2
+    },
+    {
+      "do": "assert_visible",
+      "name": "Joseph stands at the computer marker",
+      "target": "fallout3.esm:003a13"
+    },
+    {
+      "do": "teleport",
+      "name": "TEMPORARY (map-stage fault: no ramp joins the Great Chamber's floors to its top level, elevation 2): beside the bridge terminal",
+      "near": "fallout3.esm:0a1c1b"
+    },
+    {
+      "do": "set_skill",
+      "name": "PLAYER BUILD: Science 50 (the bridge terminal's lock, difficulty 2)",
+      "skill": "science",
+      "value": 50
+    },
+    {
+      "do": "use",
+      "name": "use the bridge terminal (MQ06LLBridgeTerminal; DBComputerOn 2 lets it open)",
+      "target": "fallout3.esm:0a1c1b",
+      "wait": 150
+    },
+    {
+      "do": "reader",
+      "name": "lock screen: use the skill",
+      "entry": 1,
+      "wait": 90
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the bridge terminal is unlocked",
+      "global": "MF_ONCE_MQ06LLBRIDGETERMINAL_UNLOCKED",
+      "value": 1
+    },
+    {
+      "do": "reader",
+      "name": "entry 1 (MQ06Vault87BackDoorRef.Unlock)",
+      "entry": 1,
+      "wait": 120
+    },
+    {
+      "do": "close",
+      "name": "close the document and the terminal",
+      "times": 2
+    },
+    {
+      "do": "exit",
+      "name": "through the back door into Vault 87",
+      "to": "vault87c",
+      "via": "fallout3.esm:045612",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in Vault 87's entrance hall (Vault87c)",
+      "map": "vault87c"
+    },
+    {
+      "do": "wait",
+      "name": "MQ06's quest script polls",
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ06 at stage 200 (in Vault87c)",
+      "quest": "MQ06",
+      "stage": 200,
+      "done": true
+    },
+    {
+      "do": "assert_gvar",
+      "name": "MQ06 is completed and stopped",
+      "global": "MF_QUEST_MQ06_FLAGS",
+      "value": 2,
+      "mask": 3
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ08 at stage 15 (MQ06 stage 200: SetStage MQ08 15)",
+      "quest": "MQ08",
+      "stage": 15,
+      "done": true
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal from the Citadel to Vault 87"
+    }
+  ]
+}

@@ -161,10 +161,6 @@ pub enum Action {
     /// Pick a placed item up off the ground (the engine's own pick-up
     /// action, as a click on it with the pick-up verb).
     Pickup(Ref),
-    /// Use an item the player carries, as from the inventory (the
-    /// autoplay agent's `use_item`): the placed item the player picked up
-    /// earlier, by its reference.
-    UseItem(Ref),
     /// A dialogue option, numbered from 1 as shown; `None` ends the
     /// dialogue (Esc).
     Dialogue(Option<u32>),
@@ -188,10 +184,12 @@ pub enum Action {
     /// Walk onto an exit grid of the current map that leads to `to` (a
     /// map stem, or `town_map` / `world_map`); with `via` (a door or other
     /// reference of the current map), the grid nearest it first, when
-    /// several lead there.
+    /// several lead there; with `to_elevation`, only a grid that arrives
+    /// on that elevation (a stair of the same map leads both up and down).
     Exit {
         to: String,
         via: Option<Ref>,
+        to_elevation: Option<u8>,
     },
     /// On the town map: take the entrance labelled `label`.
     TownEntrance {
@@ -224,6 +222,13 @@ pub enum Action {
     },
     UnequipItem {
         item: Ref,
+    },
+    /// The probe kills the target's placed entry on the current map
+    /// (`kill_critter`, as a script does): a stand-in for a fight the layer
+    /// cannot stage yet (creatures with no rigged art), a scenario
+    /// precondition.
+    Kill {
+        target: Ref,
     },
     SetGlobal {
         global: GlobalRef,
@@ -293,7 +298,6 @@ impl Action {
             Self::Talk(_) => "talk",
             Self::Look(_) => "look",
             Self::Pickup(_) => "pickup",
-            Self::UseItem(_) => "use_item",
             Self::Dialogue(_) => "dialogue",
             Self::Reader { .. } => "reader",
             Self::Close { .. } => "close",
@@ -306,6 +310,7 @@ impl Action {
             Self::GiveItem { .. } => "give_item",
             Self::EquipItem { .. } => "equip_item",
             Self::UnequipItem { .. } => "unequip_item",
+            Self::Kill { .. } => "kill",
             Self::SetGlobal { .. } => "set_global",
             Self::SetQuestStage { .. } => "set_quest_stage",
             Self::SetAreaKnown { .. } => "set_area_known",
@@ -335,7 +340,6 @@ pub const KINDS: &[&str] = &[
     "talk",
     "look",
     "pickup",
-    "use_item",
     "dialogue",
     "reader",
     "close",
@@ -348,6 +352,7 @@ pub const KINDS: &[&str] = &[
     "give_item",
     "equip_item",
     "unequip_item",
+    "kill",
     "set_global",
     "set_quest_stage",
     "set_area_known",
@@ -666,7 +671,6 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
         "talk" => Action::Talk(f.reference("target")?),
         "look" => Action::Look(f.reference("target")?),
         "pickup" => Action::Pickup(f.reference("target")?),
-        "use_item" => Action::UseItem(f.reference("target")?),
         "dialogue" => {
             let choice = f.int("choice", 1, 9)?;
             let end = f.bool("end")?.unwrap_or(false);
@@ -709,6 +713,9 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
                 }
                 None => None,
             },
+            to_elevation: f
+                .int("to_elevation", 0, 2)?
+                .and_then(|e| u8::try_from(e).ok()),
         },
         "town_entrance" => Action::TownEntrance {
             label: f.need_string("label")?,
@@ -748,6 +755,9 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
         },
         "unequip_item" => Action::UnequipItem {
             item: f.reference("item")?,
+        },
+        "kill" => Action::Kill {
+            target: f.reference("target")?,
         },
         "set_global" => Action::SetGlobal {
             global: f.global()?,

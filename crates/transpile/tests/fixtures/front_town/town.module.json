@@ -2270,6 +2270,13 @@
       "ty": "float",
       "initial": 500
     },
+    "global/testtown.esm:000c04/67840": {
+      "id": "global/testtown.esm:000c04/67840",
+      "purpose": "runtime",
+      "name": "LOCK_TSDOORREF",
+      "ty": "int",
+      "initial": -1
+    },
     "group/testtown.esm:000c05/0": {
       "id": "group/testtown.esm:000c05/0",
       "purpose": "group",

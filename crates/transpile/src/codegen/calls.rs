@@ -1423,9 +1423,14 @@ impl Gen<'_, '_> {
                         gw.expr_int(p, &amount);
                         p.binary("add");
                     });
+                    // Every karma read adds this shadow to the player
+                    // sheet's karma, so quests and dialogue see the reward;
+                    // only the character screen does not (gap K: no Fallout 2
+                    // script word writes the sheet's karma).
                     self.count(
-                        Outcome::Fallback,
-                        "RewardKarma: shadow global, not shown (gap K)",
+                        Outcome::Compiled,
+                        "RewardKarma: kept in the karma shadow global; read back by every karma \
+                         condition, not shown on the character screen (gap K)",
                     );
                 }
                 None => self.fallback("RewardKarma without the karma global; dropped"),
@@ -1449,6 +1454,16 @@ impl Gen<'_, '_> {
                     p.fetch_local(t);
                     p.host(word);
                 });
+                // Kept for the object's map, which applies it when it loads
+                // (the object may stand on another map).
+                if let Some(RefExpr::Placed(r)) = &call.on
+                    && let Some(g) = self
+                        .ctx
+                        .numbers
+                        .global(&crate::runtime_state::lock_state_global(r))
+                {
+                    self.set_global(p, g, i32::from(name == "Lock"));
+                }
                 self.count_in(Section::Terminals, Outcome::Compiled, "");
                 compiled(self);
             }
@@ -1577,6 +1592,14 @@ impl Gen<'_, '_> {
                     compiled(self);
                 }
             }
+            "StartConversation" => match self.conversation_request(call) {
+                Some((g, n)) => {
+                    self.set_global(p, g, n);
+                    compiled(self);
+                }
+                None => self
+                    .fallback("StartConversation: no conversation of the speaker matches; dropped"),
+            },
             "DisablePlayerControls" => {
                 p.host(hw::GAME_UI_DISABLE);
                 compiled(self);

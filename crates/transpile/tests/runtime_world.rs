@@ -277,6 +277,389 @@ fn a_seat_s_default_action_seats_the_player_and_get_sitting_reads_it() {
     assert!(!plain.has_global(&transpile::actor_state::sit_global()));
 }
 
+#[test]
+fn a_scripted_door_used_by_the_player_shows_its_message_box() {
+    use transpile::ir::{BaseFiles, PlacedKind, PlacedObject, SimConfig};
+    use transpile::obscript::DeclaredVar;
+    use transpile::source::{
+        CondValue, SourceBase, SourceBody, SourceCondition, SourceMessage, SourceName, SourceRef,
+        SourceScript,
+    };
+    const DOOR: u32 = 0x890;
+    const DOOR_SCRIPT: u32 = 0x891;
+    const R_DOOR: u32 = 0xC20;
+    const MSG: u32 = 0x892;
+    const DOOR_OBJECT: u32 = 120;
+    // An invented lift door: its `OnActivate` shows a floor menu (a
+    // message box with buttons) to the player instead of opening, under a
+    // quest condition or-ed with a reference test, as script lifts do.
+    let (mut source, mut slice) = rt_support::source("set s to 0\n");
+    for (form, sig, name) in [
+        (DOOR, "DOOR", "RtLiftDoor"),
+        (DOOR_SCRIPT, "SCPT", "RtLiftDoorScript"),
+        (R_DOOR, "REFR", "RtLiftDoorRef"),
+        (MSG, "MESG", "RtLiftMessage"),
+    ] {
+        source.names.push(SourceName {
+            form: key(form),
+            sig: sig.to_owned(),
+            editor_id: name.to_owned(),
+        });
+    }
+    source.names.sort();
+    source.messages.insert(
+        key(MSG),
+        SourceMessage {
+            editor_id: Some("RtLiftMessage".to_owned()),
+            title: None,
+            text: Some("Which floor?".to_owned()),
+            flags: 1,
+            buttons: vec![
+                ("Stay here".to_owned(), Vec::new()),
+                // Shown while the player carries the item: the data's
+                // shape, `GetItemCount` run on the player's reference
+                // (`0x14`, no record of the plugin list).
+                (
+                    "Basement".to_owned(),
+                    vec![SourceCondition {
+                        function: 47,
+                        comparison: ">".to_owned(),
+                        value: CondValue::Literal(0.0),
+                        param1: f::MISC,
+                        param2: 0,
+                        param1_form: Some(key(f::MISC)),
+                        param2_form: None,
+                        run_on: 2,
+                        reference: Some(key(0x14)),
+                        is_or: false,
+                    }],
+                ),
+            ],
+        },
+    );
+    source.bases.insert(
+        key(DOOR),
+        SourceBase {
+            sig: "DOOR".to_owned(),
+            editor_id: Some("RtLiftDoor".to_owned()),
+            script: Some(key(DOOR_SCRIPT)),
+        },
+    );
+    source.base_scripts.insert(key(DOOR), key(DOOR_SCRIPT));
+    source.scripts.insert(
+        key(DOOR_SCRIPT),
+        SourceScript {
+            editor_id: Some("RtLiftDoorScript".to_owned()),
+            script_type: 0,
+            body: SourceBody {
+                source: "scn RtLiftDoorScript\r\n\r\nint Button\r\n\r\nref ThisDoor\r\n\r\nbegin OnActivate\r\n\r\n\tSet ThisDoor to GetSelf\r\n\t\r\n\tif IsActionRef Player == 1\r\n\t\tif (getStage RtQuest == 0) || (ThisDoor == RtMerchantRef)\r\n\t\t\tshowmessage RtLiftMessage\r\n\t\telse\r\n\t\t\t;Activate\r\n\t\tendif\r\n\telse\r\n\t\tActivate\r\n\tendif\r\nend\r\n\r\nbegin GameMode\r\n\tset Button to GetButtonPressed\r\n\tif Button == 1\r\n\t\tset RtResult to 5\r\n\tendif\r\nend\r\n"
+                    .to_owned(),
+                vars: vec![
+                    DeclaredVar {
+                        index: 1,
+                        name: "Button".to_owned(),
+                        flags: 1,
+                    },
+                    DeclaredVar {
+                        index: 2,
+                        name: "ThisDoor".to_owned(),
+                        flags: 1,
+                    },
+                ],
+                references: Vec::new(),
+            },
+        },
+    );
+    source.refs.insert(
+        key(R_DOOR),
+        SourceRef {
+            sig: "REFR".to_owned(),
+            editor_id: Some("RtLiftDoorRef".to_owned()),
+            base: Some(key(DOOR)),
+            linked_ref: None,
+            enable_parent: None,
+            initially_disabled: false,
+            persistent: true,
+            lock: None,
+            cell: None,
+            grid_cell: None,
+        },
+    );
+    source.ref_bases.insert(key(R_DOOR), key(DOOR));
+    slice.placement.objects.push(PlacedObject {
+        map: rt_support::MAP.to_owned(),
+        map_number: 1,
+        elevation: 0,
+        hex: 20_120,
+        kind: PlacedKind::Door,
+        object_id: Some(DOOR_OBJECT),
+        pid: Some(0x0200_0020),
+        reference: Some(key(R_DOOR)),
+        base: Some(key(DOOR)),
+        ..PlacedObject::default()
+    });
+    let mut facts = rt_support::facts(&slice);
+    facts.base_scripts.insert(
+        key(DOOR),
+        transpile::ir::SimId::of(transpile::ir::SimKind::Script, &key(DOOR_SCRIPT)),
+    );
+    let module =
+        transpile::build_module(&source, &slice, &SimConfig::default()).expect("the world builds");
+    let out = transpile::lower_layer(
+        &module,
+        &facts,
+        &BaseFiles::default(),
+        &SimConfig::default(),
+    )
+    .expect("the world lowers");
+    let built = rt_support::Built { module, out };
+    let door = built
+        .out
+        .plan
+        .programs
+        .iter()
+        .find(|p| p.owner.contains("RtLiftDoor") || p.owner == key(DOOR).to_string())
+        .unwrap_or_else(|| panic!("no door program: {:?}", built.out.plan.programs));
+    let bytes = built.bytes(door).to_vec();
+    rt_support::assert_program_ok(&door.stem, &bytes);
+    let (mut world, _merchant) = built.run_merchant();
+    world.objects.insert(
+        DOOR_OBJECT,
+        rt_support::Obj {
+            hex: 20_120,
+            ..rt_support::Obj::default()
+        },
+    );
+    world.self_obj = DOOR_OBJECT;
+    world.source_obj = DUDE;
+    let gate = built.global(&SimId::of(SimKind::Message, &key(MSG)).with_sub(2));
+    let mut program = rt_support::Instance::load(&door.stem, &bytes, &mut world);
+    program.call(&mut world, "use_p_proc");
+    assert_eq!(
+        world.calls_of("mod_reader_open").len(),
+        1,
+        "the floor menu opens: {}",
+        built.asm(door)
+    );
+    assert_eq!(
+        world.globals[gate], 0,
+        "no item carried: the button is hidden"
+    );
+    // The player carries the item: the button is shown.
+    let item = 130;
+    world.objects.insert(
+        item,
+        rt_support::Obj {
+            pid: pid(f::MISC) as i32,
+            ..rt_support::Obj::default()
+        },
+    );
+    world.objects.get_mut(&DUDE).unwrap().inventory.push(item);
+    program.call(&mut world, "use_p_proc");
+    assert_eq!(
+        world.globals[gate],
+        1,
+        "the item is carried: the button is shown: {}",
+        built.asm(door)
+    );
+}
+
+#[test]
+fn a_talking_activator_named_as_a_speaker_talks_from_its_object_program() {
+    use transpile::ir::{ActorKind, BaseFiles, PlacedKind, PlacedObject, SimConfig};
+    use transpile::source::{SourceBase, SourceCondition, SourceRef};
+    let (mut source, mut slice) = rt_support::source("");
+    with_topic("GREETING", "")(&mut source, &mut transpile::lowered::LowerFacts::default());
+    // An invented console that speaks: a `TACT` base placed once, the
+    // greeting's speaker by `GetIsID`.
+    let speaker = key(0x8a0);
+    let placed = key(0x8a1);
+    source.bases.insert(
+        speaker.clone(),
+        SourceBase {
+            sig: "TACT".to_owned(),
+            editor_id: Some("RtConsole".to_owned()),
+            script: None,
+        },
+    );
+    source.refs.insert(
+        placed.clone(),
+        SourceRef {
+            sig: "REFR".to_owned(),
+            editor_id: None,
+            base: Some(speaker.clone()),
+            linked_ref: None,
+            enable_parent: None,
+            initially_disabled: false,
+            persistent: true,
+            lock: None,
+            cell: None,
+            grid_cell: None,
+        },
+    );
+    source.ref_bases.insert(placed.clone(), speaker.clone());
+    let info = source.infos.get_mut(&key(0x871)).expect("the greeting");
+    info.speaker = None;
+    info.conditions = vec![SourceCondition::literal(72, "==", 1.0).with_form(speaker.clone())];
+    slice.placement.objects.push(PlacedObject {
+        map: rt_support::MAP.to_owned(),
+        map_number: 1,
+        elevation: 0,
+        hex: 20_108,
+        kind: PlacedKind::Scenery,
+        object_id: Some(60),
+        pid: Some(0x0200_0060),
+        reference: Some(placed.clone()),
+        base: Some(speaker.clone()),
+        ..PlacedObject::default()
+    });
+    let facts = rt_support::facts(&slice);
+    let module = transpile::build_module(&source, &slice, &SimConfig::default()).expect("builds");
+    assert_eq!(module.actors[&speaker].kind, ActorKind::Talking);
+    assert!(module.dialogues.contains_key(&speaker), "its own dialogue");
+    let out = transpile::lower_layer(
+        &module,
+        &facts,
+        &BaseFiles::default(),
+        &SimConfig::default(),
+    )
+    .expect("lowers");
+    let programs: Vec<_> = out
+        .plan
+        .programs
+        .iter()
+        .filter(|p| p.owner == speaker.to_string())
+        .collect();
+    assert_eq!(programs.len(), 1, "one program: {programs:?}");
+    assert_eq!(programs[0].kind, "object", "no critter program");
+    for procedure in ["use_p_proc", "talk_p_proc", "say"] {
+        assert!(
+            programs[0].procedures.iter().any(|p| p == procedure),
+            "{procedure} in {:?}",
+            programs[0].procedures
+        );
+    }
+    for (path, bytes) in &out.lowered.files {
+        if path.ends_with(".int") {
+            rt_support::assert_program_ok(path, bytes);
+        }
+    }
+}
+
+#[test]
+fn a_talking_activator_that_says_a_topic_has_its_float_procedure() {
+    use transpile::ir::{BaseFiles, PlacedKind, PlacedObject, SimConfig};
+    use transpile::obscript::DeclaredVar;
+    use transpile::source::{
+        SourceBase, SourceBody, SourceCondition, SourceName, SourceRef, SourceScript,
+    };
+    let (mut source, mut slice) = rt_support::source("");
+    with_topic("GREETING", "")(&mut source, &mut transpile::lowered::LowerFacts::default());
+    // An invented speaking console whose own script says the greeting
+    // once (`Say` on self: a floated line, `fl_<t>`).
+    let speaker = key(0x8a0);
+    let placed = key(0x8a1);
+    let script = key(0x8a2);
+    source.names.push(SourceName {
+        form: script.clone(),
+        sig: "SCPT".to_owned(),
+        editor_id: "RtConsoleScript".to_owned(),
+    });
+    source.names.sort();
+    source.scripts.insert(
+        script.clone(),
+        SourceScript {
+            editor_id: Some("RtConsoleScript".to_owned()),
+            script_type: 0,
+            body: SourceBody {
+                source: "scn RtConsoleScript\nshort s\nbegin GameMode\nif s == 0\nset s to 1\nSay GREETING\nendif\nend\n"
+                    .to_owned(),
+                vars: vec![DeclaredVar {
+                    index: 1,
+                    name: "s".to_owned(),
+                    flags: 1,
+                }],
+                references: Vec::new(),
+            },
+        },
+    );
+    source.bases.insert(
+        speaker.clone(),
+        SourceBase {
+            sig: "TACT".to_owned(),
+            editor_id: Some("RtConsole".to_owned()),
+            script: Some(script.clone()),
+        },
+    );
+    source.base_scripts.insert(speaker.clone(), script.clone());
+    source.refs.insert(
+        placed.clone(),
+        SourceRef {
+            sig: "REFR".to_owned(),
+            editor_id: None,
+            base: Some(speaker.clone()),
+            linked_ref: None,
+            enable_parent: None,
+            initially_disabled: false,
+            persistent: true,
+            lock: None,
+            cell: None,
+            grid_cell: None,
+        },
+    );
+    source.ref_bases.insert(placed.clone(), speaker.clone());
+    let info = source.infos.get_mut(&key(0x871)).expect("the greeting");
+    info.speaker = None;
+    info.conditions = vec![SourceCondition::literal(72, "==", 1.0).with_form(speaker.clone())];
+    slice.placement.objects.push(PlacedObject {
+        map: rt_support::MAP.to_owned(),
+        map_number: 1,
+        elevation: 0,
+        hex: 20_108,
+        kind: PlacedKind::Scenery,
+        object_id: Some(60),
+        pid: Some(0x0200_0060),
+        reference: Some(placed.clone()),
+        base: Some(speaker.clone()),
+        ..PlacedObject::default()
+    });
+    let mut facts = rt_support::facts(&slice);
+    facts.base_scripts.insert(
+        speaker.clone(),
+        transpile::ir::SimId::of(transpile::ir::SimKind::Script, &script),
+    );
+    let module = transpile::build_module(&source, &slice, &SimConfig::default()).expect("builds");
+    let out = transpile::lower_layer(
+        &module,
+        &facts,
+        &BaseFiles::default(),
+        &SimConfig::default(),
+    )
+    .expect("lowers");
+    let program = out
+        .plan
+        .programs
+        .iter()
+        .find(|p| p.owner == speaker.to_string())
+        .expect("its program");
+    assert_eq!(program.kind, "object");
+    assert!(
+        program.procedures.iter().any(|p| p.starts_with("fl_")),
+        "the floated line's procedure: {:?}",
+        program.procedures
+    );
+    assert!(
+        out.plan.fallbacks.is_empty(),
+        "no program falls back: {:?}",
+        out.plan.fallbacks
+    );
+    for (path, bytes) in &out.lowered.files {
+        if path.ends_with(".int") {
+            rt_support::assert_program_ok(path, bytes);
+        }
+    }
+}
+
 /// Gives the merchant a greeting INFO whose result script is `script`.
 fn with_dialogue(
     script: &'static str,
@@ -364,6 +747,35 @@ fn show_barter_menu_outside_dialogue_opens_at_the_next_talk() {
 }
 
 #[test]
+fn a_talk_runs_on_activate_with_the_player_as_the_action_reference() {
+    // The engine runs `talk_p_proc` with no source object; an `OnActivate`
+    // block that checks `IsActionRef player` before `Activate` still opens
+    // the dialogue.
+    let built = build_with(
+        "set s to 0\n\
+         end\n\
+         begin OnActivate\n\
+         if IsActionRef player\n\
+         set RtResult to 7\n\
+         Activate\n\
+         endif",
+        with_dialogue(""),
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    world.self_obj = object(f::R_MERCHANT);
+    merchant.call(&mut world, "talk_p_proc");
+    assert_eq!(
+        world.globals[built.result(1)],
+        7,
+        "the player is the action reference"
+    );
+    assert!(
+        !world.calls_of("start_gdialog").is_empty(),
+        "Activate opened the dialogue"
+    );
+}
+
+#[test]
 fn show_barter_menu_inside_dialogue_opens_at_once() {
     let built = build_with("set RtResult to 0\n", with_dialogue("ShowBarterMenu\n"));
     assert!(!built.has_global(&rt::barter_global(&key(f::MERCHANT))));
@@ -408,6 +820,88 @@ fn open_state_of_a_reference_with_no_object_is_kept_in_a_global() {
     assert_eq!(world.globals[built.result(1)], 3, "closed at the start");
     assert_eq!(world.globals[built.result(2)], 1, "open once set");
     assert_eq!(world.globals[g], 1);
+}
+
+#[test]
+fn open_state_of_a_placed_activator_is_kept_in_a_global() {
+    // The marker reference placed as scenery (an activator: a desk that
+    // slides aside): the engine opens no scenery, so its state is the
+    // global's, and `SetOpenState` changes what `GetOpenState` reads.
+    let desk = transpile::ir::PlacedObject {
+        map: rt_support::MAP.to_owned(),
+        map_number: 1,
+        elevation: 0,
+        hex: 20_108,
+        kind: transpile::ir::PlacedKind::Scenery,
+        object_id: Some(object(f::R_MARKER) - 100),
+        pid: Some(0x0200_0001),
+        reference: Some(key(f::R_MARKER)),
+        ..transpile::ir::PlacedObject::default()
+    };
+    let built = rt_support::build_placing(
+        "set RtResult to RtMarkerRef.GetOpenState\n\
+         RtMarkerRef.SetOpenState 1\n\
+         set RtResult2 to RtMarkerRef.GetOpenState\n",
+        desk,
+    );
+    let g = built.global(&rt::open_state_global(&key(f::R_MARKER)));
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 3, "closed at the start");
+    assert_eq!(world.globals[built.result(2)], 1, "open once set");
+    assert_eq!(world.globals[g], 1);
+}
+
+#[test]
+fn another_references_variable_of_a_shared_script_stays_its_own() {
+    // The guard's base gets the merchant's script too. Code sets the
+    // guard's `s` (hoisted into a global of the guard's); the merchant's
+    // program reads its own `s`, an instance local, not the guard's.
+    let built = build_with("set RtGuardRef.s to 5\nset RtResult to s\n", |source, _| {
+        let script = key(f::MERCHANT_SCRIPT);
+        source.actors.get_mut(&key(f::GUARD)).unwrap().script = Some(script.clone());
+        source.bases.get_mut(&key(f::GUARD)).unwrap().script = Some(script.clone());
+        source.base_scripts.insert(key(f::GUARD), script);
+    });
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[built.result(1)], 0, "the merchant's own s");
+    let guard_s = built
+        .module
+        .globals_in_allocation_order()
+        .iter()
+        .position(|g| g.name.contains("RTGUARDREF"))
+        .expect("the guard's hoisted s");
+    assert_eq!(world.globals[guard_s], 5);
+}
+
+#[test]
+fn get_distance_to_a_marker_reads_its_hex() {
+    // The marker reference has no object: a marker of the index on hex
+    // 20,110 (the merchant stands on 20,100), then on another elevation.
+    let marker = |elevation: u8| transpile::ir::PlacedObject {
+        map: rt_support::MAP.to_owned(),
+        map_number: 1,
+        elevation,
+        hex: 20_110,
+        kind: transpile::ir::PlacedKind::Scenery,
+        marker: true,
+        reference: Some(key(f::R_MARKER)),
+        ..transpile::ir::PlacedObject::default()
+    };
+    let run = |elevation: u8| {
+        let built = rt_support::build_placing(
+            "set RtResult to GetDistance RtMarkerRef\n",
+            marker(elevation),
+        );
+        let (mut world, mut merchant) = built.run_merchant();
+        built.tick(&mut world, &mut merchant);
+        world.globals[built.result(1)]
+    };
+    let near = run(0);
+    assert!(near > 0 && near < 1_000_000, "{near}");
+    assert_eq!(near % 10, 0, "ten hexes times the spacing: {near}");
+    assert_eq!(run(1), 1_000_000, "another elevation is far away");
 }
 
 #[test]
@@ -519,10 +1013,10 @@ fn stop_combat_teammates_and_equipment_run() {
 }
 
 #[test]
-fn remove_all_typed_items_is_a_reported_fallback_that_moves_nothing() {
-    // Its inventory walk needs `inven_cmds`, which the engine's sfall mode
-    // cannot reach (the overlap `0x8156..=0x8183`): dropped and counted, and
-    // the program around it still runs.
+fn remove_all_typed_items_moves_every_item_of_the_type_by_prototype() {
+    // No inventory walk (`inven_cmds` is in the sfall overlap): every
+    // weapon base the layer has a prototype for is checked by PID, and each
+    // carried stack moves to the target; other types stay.
     let built = build(
         "if RtResult == 0\n\
          set RtResult to 1\n\
@@ -530,10 +1024,10 @@ fn remove_all_typed_items_is_a_reported_fallback_that_moves_nothing() {
          endif\n",
     );
     assert!(
-        built
+        !built
             .fallbacks()
             .iter()
-            .any(|r| r.contains("RemoveAllTypedItems needs an inventory walk")),
+            .any(|r| r.contains("RemoveAllTypedItems")),
         "{:?}",
         built.fallbacks()
     );
@@ -544,14 +1038,16 @@ fn remove_all_typed_items_is_a_reported_fallback_that_moves_nothing() {
     let me = object(f::R_MERCHANT);
     world.give(me, f::RIFLE);
     world.give(me, f::MISC);
+    world.give(me, f::PISTOL);
     built.tick(&mut world, &mut merchant);
     assert_eq!(world.globals[built.result(1)], 1, "the program ran");
-    assert_eq!(
-        world.carried(me),
-        vec![pid(f::RIFLE) as i32, pid(f::MISC) as i32]
-    );
-    assert!(world.carried(object(f::R_GUARD)).is_empty());
-    // A form type no Fallout 2 subtype holds: its own reported fallback.
+    assert_eq!(world.carried(me), vec![pid(f::MISC) as i32]);
+    let mut moved = world.carried(object(f::R_GUARD));
+    moved.sort_unstable();
+    let mut weapons = vec![pid(f::RIFLE) as i32, pid(f::PISTOL) as i32];
+    weapons.sort_unstable();
+    assert_eq!(moved, weapons);
+    // A form type no Fallout 2 subtype holds: a reported fallback.
     let other = build("RemoveAllTypedItems RtGuardRef 1 0 33\n");
     assert!(other.fallbacks().iter().any(|r| r.contains("form type 33")));
 }

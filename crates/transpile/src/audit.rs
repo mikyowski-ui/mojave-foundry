@@ -1686,6 +1686,7 @@ fn probe_world(stages: &BTreeSet<i16>, objectives: &BTreeSet<i32>) -> (SimSource
             target: None,
             conditions: Vec::new(),
             events: Vec::new(),
+            topic: None,
         },
     );
     s.factions.insert(
@@ -1750,7 +1751,7 @@ fn probe_world(stages: &BTreeSet<i16>, objectives: &BTreeSet<i32>) -> (SimSource
     );
     let slice = SimSlice {
         name: PROBE_MAP.to_owned(),
-        placement: Placement { objects },
+        placement: Placement::new(objects),
         ..SimSlice::default()
     };
     (s, slice)

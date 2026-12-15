@@ -34,6 +34,8 @@ pub struct ProbeRead {
     pub equipped: BTreeMap<u32, i32>,
     /// Items put on (`on`) or taken off: PID, on, slot before, slot after.
     pub equips: Vec<(u32, bool, i32, i32)>,
+    /// Objects killed: map object id, whether a placed object held it.
+    pub kills: Vec<(u32, bool)>,
     /// Its `end` line was read.
     pub complete: bool,
     /// The stderr line its `begin` stood on (from 0).
@@ -191,6 +193,7 @@ pub fn read(stderr: &str, exit_code: Option<i32>, timed_out: bool) -> Evidence {
                         ProbeLine::Equipped { pid, slot, .. } => {
                             p.equipped.insert(pid, slot);
                         }
+                        ProbeLine::Kill { id, found, .. } => p.kills.push((id, found)),
                         ProbeLine::Object {
                             id,
                             found,
@@ -601,6 +604,32 @@ fn check_row(
             };
             visible_row(target, candidates, (map, elevation, hex), read, index)
         }
+        Check::Killed { target, candidates } => {
+            let Some(read) = read else { return missing() };
+            let killed: Vec<String> = candidates
+                .iter()
+                .filter(|c| {
+                    c.id.as_ref()
+                        .is_ok_and(|id| read.kills.iter().any(|k| k.0 == *id && k.1))
+                })
+                .map(|c| format!("`{}` (object {})", c.reference, c.id.clone().unwrap_or(0)))
+                .collect();
+            if killed.is_empty() {
+                (
+                    Verdict::Fail,
+                    format!(
+                        "no placed entry of `{target}` was found on the player's map to kill \
+                         (kill lines: {:?})",
+                        read.kills
+                    ),
+                )
+            } else {
+                (
+                    Verdict::Pass,
+                    format!("PRECONDITION: killed {}", killed.join(", ")),
+                )
+            }
+        }
         Check::Equipped {
             item,
             pid,
@@ -958,6 +987,7 @@ mod tests {
                 area: Some(49),
                 equipped: [(890, 0), (41, NO_SLOT)].into_iter().collect(),
                 equips: vec![(890, true, NO_SLOT, 0), (41, true, NO_SLOT, NO_SLOT)],
+                kills: vec![(7, true)],
                 objects: [
                     (7, object(true, 0x0100_0001, 0, 0)),
                     (8, object(true, 0x0100_0001, FLAG_HIDDEN | 0x10, 0)),

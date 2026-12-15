@@ -25,6 +25,8 @@ const L_PKG: usize = 5;
 const L_EVP: usize = 12;
 /// The inactive bit of `L_FLAGS`.
 const INACTIVE: i32 = 8;
+/// The completed-package bit of `L_FLAGS`.
+const DONE: i32 = 256;
 
 const PASS_PID: u32 = 0x0000_0042;
 
@@ -610,4 +612,33 @@ fn the_report_counts_the_pod_as_a_fallback() {
         reasons.iter().any(|r| r.contains("activate children")),
         "{reasons:?}"
     );
+}
+
+#[test]
+fn a_travel_package_runs_its_end_event_once_when_it_arrives() {
+    // Awake but with Variable01 at 0, only the idle package holds: a travel
+    // to its own placed hex, where it stands. Arriving completes it: its
+    // OnPackageEnd block runs in the tick, without any switch to another
+    // package (activate, then SetUnconscious 1).
+    let mut run = Run::new(false);
+    run.bot_locals[L_FLAGS] &= !INACTIVE;
+    run.bot_locals[L_EVP] = 1;
+    run.turn(10);
+    assert_eq!(run.bot_locals[L_PKG], 4, "the idle package");
+    assert_ne!(run.bot_locals[L_FLAGS] & DONE, 0, "it completed");
+    assert!(run.inactive(), "its end block ran on arrival");
+    // A second evaluation that keeps it selected does not run it again.
+    run.bot_locals[L_FLAGS] &= !INACTIVE;
+    run.bot_locals[L_EVP] = 1;
+    run.turn(10);
+    assert_eq!(run.bot_locals[L_PKG], 4);
+    assert!(!run.inactive(), "the end ran once");
+    // Variable01 1: the wake package replaces it, and the switch clears
+    // the bit.
+    run.world.globals[variable01()] = 1;
+    run.bot_locals[L_EVP] = 1;
+    run.turn(10);
+    assert_eq!(run.bot_locals[L_PKG], 3, "the wake package");
+    assert!(!run.inactive());
+    assert_eq!(run.bot_locals[L_FLAGS] & DONE, 0, "cleared by the switch");
 }

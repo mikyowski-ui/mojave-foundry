@@ -23,6 +23,7 @@
 mod activation;
 pub(crate) mod asm;
 mod calls;
+mod conversation;
 mod dialogue;
 mod generator;
 mod items;
