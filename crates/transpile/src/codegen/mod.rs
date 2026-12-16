@@ -25,6 +25,7 @@ pub(crate) mod asm;
 mod calls;
 mod conversation;
 mod dialogue;
+mod endings;
 mod generator;
 mod items;
 mod package_bus;

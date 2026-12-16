@@ -35,13 +35,18 @@ fn the_codegen_word_table_is_the_engines() {
 }
 
 #[test]
-fn the_reader_words_are_the_engines_manifest_words() {
+fn the_manifest_words_are_the_engines() {
     let words = WordSet::FALLOUT2.with_mods(true);
     for word in transpile::codegen::words::MOD {
         let number = transpile::codegen::WORDS
             .word_named(word.name)
             .unwrap_or_else(|| panic!("{} does not assemble", word.name));
-        assert!((0x8320..=0x8322).contains(&number), "{}", word.name);
+        // The reader words (Revision 7) and the editor word (Revision 9).
+        assert!(
+            (0x8320..=0x8322).contains(&number) || number == 0x830b,
+            "{}",
+            word.name
+        );
         let spec = extensions::opcode_in(&words, number)
             .unwrap_or_else(|| panic!("{} has no row with manifest scripting", word.name));
         assert_eq!(spec.name, word.name);

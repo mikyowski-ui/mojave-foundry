@@ -74,6 +74,36 @@ impl Gen<'_, '_> {
         }
         p.push_i(1);
         p.store_global(inited);
+        // The new-game hand-off (contracts 11.19): stage 0 of a quest only
+        // a skipped intro would set, once (its done bit guards a reload).
+        for quest in crate::quest::new_game_openings(module) {
+            let Some((word, mask)) = self.stage_bit(&quest, 0) else {
+                continue;
+            };
+            let Some(done) = self
+                .ctx
+                .numbers
+                .global(&SimId::quest_state(&quest, quest_sub::DONE + word))
+            else {
+                continue;
+            };
+            let set = p.label();
+            p.branch_false(&set, |p| {
+                p.push_i(done as i32);
+                p.host(hw::GLOBAL_VAR);
+                p.push_i(mask);
+                p.binary("band");
+                p.push_i(0);
+                p.binary("eq");
+            });
+            self.set_stage(&mut p, &quest, &crate::ir::Expr::Int(0));
+            self.count_in(
+                Section::Quests,
+                Outcome::Compiled,
+                "new-game hand-off: stage 0 of a start-enabled quest only a skipped intro sets",
+            );
+            p.place(&set);
+        }
         p.place(&ready);
         for (b, due) in dues.iter().enumerate() {
             let members: Vec<&(&Quest, Vec<Vec<crate::ir::Stmt>>)> =

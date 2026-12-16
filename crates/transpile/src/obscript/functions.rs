@@ -204,6 +204,14 @@ pub static TABLE: &[Signature] = &[
     c("RewardXP", &[Int]),
     c("RewardKarma", &[Int]),
     co("ShowBarterMenu", &[Int], 0),
+    // Character creation's menus: each opens the engine's character
+    // editor (contracts 11.20).
+    c("GetPlayerName", &[]),
+    c("ShowRaceMenu", &[]),
+    co("ShowLoveTesterMenuParams", &[Number], 0),
+    co("SetTagSkills", &[Int, Int], 0),
+    c("ShowTraitMenu", &[]),
+    c("ShowTraitSelectMenu", &[]),
     co("Lock", &[Int, Int], 0),
     co("Unlock", &[Int], 0),
     c("GetLocked", &[]).cond(5),
@@ -222,6 +230,9 @@ pub static TABLE: &[Signature] = &[
     co("EnablePlayerControls", CONTROLS, 0),
     co("Say", &[Form, Int, Ref, Int], 1),
     co("SayTo", &[Ref, Form, Int, Int], 2),
+    co("PlayBink", &[Str, Int, Int, Int], 1),
+    c("ExitGame", &[]),
+    d("SwapTexture", &[Ref, Str, Str], 3),
     // ---- dialogue state (spec 4.5)
     c("AddTopic", &[Form]),
     // ---- spec 4.8: condition functions with a runtime lowering
@@ -282,6 +293,7 @@ pub static TABLE: &[Signature] = &[
     d("GetCasinoWinningStage", &[Form], 1).cond(610),
     d("GetFriendHit", &[Ref], 0).cond(288),
     c("GetSitting", &[]).cond(159),
+    c("IsCurrentFurnitureRef", &[Ref]),
     d("GetIsCreatureType", &[Int], 1).cond(438),
     d("GetTrespassWarningLevel", &[], 0).cond(144),
     d("IsActorTalkingThroughActivator", &[], 0).cond(430),

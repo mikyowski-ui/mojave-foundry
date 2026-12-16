@@ -72,7 +72,7 @@ pub const SIM_VERSION: &str = "sim-1";
 
 /// The transpiler revision the key names. `transpile` exposes no version
 /// of its own; this constant moves with every change of its output.
-pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix14 (2026-12-15): dialogue packages and StartConversation, dialogue packages completing (force-greets also when the player talks first, on the package topic; conversations with another actor at their last line, kept to it across a change of package), dialogue packages keeping their actor present, karma in its shadow global, RemoveAllTypedItems by item prototype, floated lines in every program kind, Fallout 3 act 3 and New Vegas NCR and Legion fixes, door grids, cells per hex; no word of the sfall overlap; package bus, cross-map MoveTo, groups of one, presence rows across doors, sandbox holds near the player; runtime state (reputations, factions, perks, markers, spawns, actor values); item events (OnEquip, OnUnequip, OnAdd watcher); the value stack bound (compact code, programs falling back alone); objective targets mark only areas with a source map marker; force-greets go to their package's location first; trigger volumes test the mover's elevation and time their GameMode by game time; a presence instance saved while leaving arrives at its entry on map entry; a force-greet at its location waits there until the player has stood beside it for three seconds";
+pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix15 (2026-12-15): dialogue packages and StartConversation, dialogue packages completing (force-greets also when the player talks first, on the package topic; conversations with another actor at their last line, kept to it across a change of package), dialogue packages keeping their actor present, karma in its shadow global, RemoveAllTypedItems by item prototype, floated lines in every program kind, Fallout 3 act 3 and New Vegas NCR and Legion fixes, door grids, cells per hex; no word of the sfall overlap; package bus, cross-map MoveTo, groups of one, presence rows across doors, sandbox holds near the player; runtime state (reputations, factions, perks, markers, spawns, actor values); item events (OnEquip, OnUnequip, OnAdd watcher); the value stack bound (compact code, programs falling back alone); objective targets mark only areas with a source map marker; force-greets go to their package's location first; trigger volumes test the mover's elevation and time their GameMode by game time; a presence instance saved while leaving arrives at its entry on map entry; a force-greet at its location waits there until the player has stood beside it for three seconds; endgame slides: a narrated SayToDone chain picks each slot line into its global, PlayBink flags and ExitGame, endgame.txt, subtitles and the art manifest; the new-game hand-off sets stage 0 of an opening only a skipped intro sets; character creation's menus open the engine's character editor (mod_character_editor, engine 9f44336); IsCurrentFurnitureRef reads the sitting model";
 
 /// The report's name, beside `map-report.md`.
 pub const REPORT_FILE: &str = "sim-report.md";
@@ -1100,6 +1100,43 @@ pub struct MapAttached {
     pub spatial: usize,
 }
 
+/// The endgame slides' art manifest, under `--out` (contracts 11.18): the
+/// slides in show order, as the art stage reads them (`stem`, `narration`,
+/// `source_texture` or `source_video`, `voice_files`, `pan`), each with
+/// its line (`info`) so the art stage can find the line's voice files in
+/// the install. Removed when the module shows no slide.
+pub const SLIDES_MANIFEST: &str = "cache/sim/endgame-slides.json";
+
+fn write_slides_manifest(
+    out: &Path,
+    module: Option<&transpile::ir::Module>,
+) -> Result<(), SimError> {
+    let path = out.join(SLIDES_MANIFEST);
+    let slides = module.map(|m| m.endings.slides()).unwrap_or_default();
+    if slides.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return Ok(());
+    }
+    let entries: Vec<serde_json::Value> = slides
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "stem": s.art,
+                "narration": s.narration,
+                "source_texture": s.texture.as_ref().map(|t| format!("textures/{t}.dds")),
+                "source_video": s.video.as_ref().map(|v| format!("Video/{v}")),
+                "voice_files": [],
+                "pan": 0,
+                "info": s.info.as_ref().map(|i| i.form.as_str().to_owned()),
+            })
+        })
+        .collect();
+    let text = serde_json::to_string_pretty(&serde_json::json!({ "slides": entries }))
+        .unwrap_or_default()
+        + "\n";
+    std::fs::write(&path, text).map_err(|e| fail(SLIDES_MANIFEST, e))
+}
+
 /// Writes the lowering's output into the layer through `emit`. Returns
 /// what each map got and the new state.
 fn write_layer(
@@ -1963,6 +2000,7 @@ pub fn sim(out: &Path, options: &SimOptions) -> Result<SimOutcome, SimError> {
         std::fs::create_dir_all(&dir).map_err(|e| fail(STATE_DIR, e))?;
         let text = serde_json::to_string_pretty(&state).unwrap_or_default() + "\n";
         std::fs::write(state_path(out), text).map_err(|e| fail(STATE_DIR, e))?;
+        write_slides_manifest(out, built.module.as_ref())?;
     }
     let report = SimReport::new(&inputs, &built, maps, options.report_only);
     write_report(out, &report)?;

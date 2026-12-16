@@ -94,6 +94,11 @@ impl TextTable {
         table
     }
 
+    /// The text of an id, when it has one.
+    pub fn source(&self, id: TextId) -> Option<&str> {
+        self.texts.get(id.0 as usize).map(|t| t.source.as_str())
+    }
+
     /// The id of a text, added if new.
     pub fn intern(&mut self, owner: &SimId, role: TextRole, source: &str) -> TextId {
         let key = (owner.clone(), role, source.to_owned());

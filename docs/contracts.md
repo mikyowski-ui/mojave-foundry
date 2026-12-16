@@ -3348,6 +3348,120 @@ wait and `StartConversation` was dropped.
 - A layer with no dialogue package and no `StartConversation` gains no
   code, no local and no global.
 
+### 11.18 Endgame slides (`transpile::ending`, 2026-12-15)
+
+The source's ending scripts become the engine's endgame slideshow
+(`endgame_slideshow`, `data/endgame.txt`, SPEC-018 §4.6). The rules are found
+from the scripts, never from quest, topic or form ids.
+
+- **Narrated chain.** A `SayToDone <topic>` block that `SayTo`s further
+  topics links them. A `SwapTexture` whose last string argument is under
+  `interface\endgame\` names a slide picture: in the block, before the
+  `SayTo` it leads to, or in a line's own result script (which wins). A
+  chain starts at a `SayToDone` key that no block leads to, and only if its
+  walk shows a picture. Each topic of the walk (each once, in walk order)
+  is a **slot**. Its lines are the topic's INFOs in topic order, and a line
+  without a picture shows the placeholder still.
+- **Its start.** A `SayTo` (or `Say`) of the start topic, on a placed
+  reference or on self, lowers to this sequence. For each slot, the
+  1-based index of the first line whose condition holds goes into the
+  slot's global `END_<topic>`, or 0 if none holds. The condition is the one
+  the speaker's dialogue keeps, folded for that speaker; a line folded away
+  is never picked. Then `endgame_slideshow` runs. The chain is not floated.
+- **Video sequence.** Each distinct `PlayBink "<file>"` in a block that also
+  calls `ExitGame` gets a flag global
+  `END_<file stem>`, in first-play order over the scripts. The call sets the
+  flag to 1. A video played elsewhere (a mid-game time skip) is no slide and
+  is dropped. `ExitGame` lowers to `endgame_slideshow` when the module has a
+  video, and is dropped otherwise.
+- **`data/endgame.txt`.** It has one row per slide in show order: each
+  chain's slots and lines, then the videos. A row is
+  `<global index>, <value>, ends<NNN>, endn<NNN>`.
+  - The art stems number the distinct pictures and videos from 1: the same
+    picture gives the same stem, and the placeholder takes one stem of its
+    own.
+  - The narration stems number the slides.
+  - The file is not written when no script shows a slide.
+- **Subtitles.** `text/english/cuts/endn<NNN>.txt` holds one `n:text` line
+  per response of a narrated line. Stage directions (`{...}`) are left out
+  and spaces folded. Videos have none.
+- **Art manifest.** `sim` writes `cache/sim/endgame-slides.json` under
+  `--out`: `{"slides": [...]}` with `stem`, `narration`, `source_texture`
+  (`textures/<picture>.dds`) or `source_video` (`Video/<file>`), an empty
+  `voice_files`, `pan` 0, and `info` (the line's form). The art command
+  reads it, as do Lane B's `world::slides` builders. That command has the
+  install, so it resolves a line's voice files there. Without slides the
+  file is removed.
+
+### 11.19 The new-game hand-off (`quest::new_game_openings`, 2026-12-15)
+
+A source game can start its opening from its own new-game code, which is
+not in the data. New Vegas plays an intro quest whose last stage sets the
+opening quest's stage 0. The converted game starts on the layer's start
+map and never plays that intro, so the opening would never begin.
+
+- **An intro** is a quest that is not start enabled and that only its own
+  code starts with `StartQuest`, `SetStage` or a log entry's next quest.
+  Its own code is its quest script, its stage scripts, its INFOs'
+  result scripts, and the event scripts of packages whose conditions need
+  it. A package needs a quest when one of its `All` terms is
+  `GetQuestRunning <q> == 1`, or a `GetStage <q>` comparison that stage 0
+  fails.
+- **An opening** is a start-enabled quest with a stage 0 that something
+  sets with `SetStage <q> 0`, where every such setter is the code of an
+  intro other than itself.
+- At a new game, the quest dispatcher `mfquest` sets each opening's
+  stage 0 once, in its first `start`. The stage's done bit guards it, so
+  a reload does not run it again. A stage 0 that code outside every
+  quest sets, or that nothing sets, is left alone, as in the source.
+- The rule is found from the data alone, with no quest ids in code. On
+  the 2026-12-15 builds it picks one quest in New Vegas (the character
+  creation quest) and none in Fallout 3.
+- The intro's own effects, such as its cinematic and its stage scripts,
+  are not replayed.
+
+### 11.20 Character creation's menus (`transpile::chargen`, 2026-12-15)
+
+Owner decision, 2026-12-15: a source campaign's character creation
+menus open the engine's own character editor. The engine word is
+`0x830B` `mod_character_editor(mode)` (SPEC-024a Revision 9, engine
+`9f44336`). It is in the set with manifest scripting on, which every
+converted layer has.
+
+- **The calls.** `GetPlayerName`, `ShowRaceMenu`,
+  `ShowLoveTesterMenuParams`, `SetTagSkills`, `ShowTraitMenu` and
+  `ShowTraitSelectMenu` each lower to `mod_character_editor(0)`, the
+  editor on the player's sheet. The selection screen's premade can be
+  adjusted there, as the new game's Modify does.
+  - The program waits until the editor closes.
+  - A result of 1 (Done) sets the converter global `MF_ACTOR_CHARGEN_DONE`.
+  - While that global is set, every later menu call does nothing. One
+    editor therefore stands for the source's sequence of menus.
+  - Cancel (0) and a refused open (-1) leave the global unset, so the next
+    menu call opens the editor again.
+  - The global exists only when some code calls one of the menus.
+- **The race and sex menu's block.** `MenuMode 1036` (the source engine's
+  code for the menu `ShowRaceMenu` opens) runs with the `GameMode` blocks,
+  as a message box's `MenuMode 1001` does. The editor word waits, so the
+  block runs on the program's next tick, after the editor closes. The
+  menu codes of the other character creation menus are not used by any
+  block in the converted games, so they stay unsupported.
+- **Known limit.** A later call to re-edit the character finds
+  `MF_ACTOR_CHARGEN_DONE` set and does nothing. In New Vegas this is Doc
+  Mitchell's offer after the opening, `VCG04ActivatorScript`.
+
+### 11.21 In the furniture (`codegen::calls`, 2026-12-15)
+
+`ref.IsCurrentFurnitureRef seat` reads the sitting model (11.16): 1 while
+both objects exist on the current map, on the same elevation, within one
+hex of each other (`tile_distance_objs`), else 0. Using furniture walks
+the player beside it, so a played run that uses a seat is in it; walking
+away is standing up. It holds for any actor, not only the player (an
+actor standing at its chair by a package counts as seated). A seat that
+is no reference reads 0 (counted fallback). The condition form (function
+162) is not lowered yet: the two terms that name furniture read their
+fixed value as before.
+
 ## 12. Target B: painted backdrops, extended rows, districts (Pass 2.75)
 
 Engine pin: `c35b55c` (Engine Wave 2B-2b, 2026-12-02: the data-driven
@@ -4587,9 +4701,22 @@ check fails, the engine fails or the scenario does not parse or resolve.
 
 JSON: `name` (required), `description`, `game` (`fo3`/`fnv`, checked),
 `start_map` (a stem; the layer's start map when absent), `premade` (0 to
-2, the selection screen's Right presses), `steps`. Each step: `do`, an
-optional `name`, an optional `wait` (ticks of 16 ms after it). Unknown
-keys, wrong types and values out of range are errors naming the step.
+2, the selection screen's Right presses), `no_shortcuts` (a played run,
+2026-12-15), `steps`. Each step: `do`, an optional `name`, an optional
+`wait` (ticks of 16 ms after it). Unknown keys, wrong types and values out
+of range are errors naming the step.
+
+**Shortcuts** (`docs/beta.md`) are the steps a player cannot take:
+`teleport`, `goto_map`, `set_skill`, `give_item`, `equip_item`,
+`unequip_item`, `kill`, `set_global`, `set_quest_stage` and
+`set_area_known`.
+- With `"no_shortcuts": true`, loading refuses each one with an error
+  naming the step.
+- The table's last line counts them: `shortcuts: <n> of <m> steps (<do>
+  <count>, ...)`, or `shortcuts: none (a played run)`.
+- `exit` is not counted, but its debug teleport sets the player two or
+  three hexes from the grid. A played run therefore walks to the grid
+  first, so the teleport moves the player only a step.
 
 | `do` | Fields | What it sends |
 |---|---|---|
@@ -5367,3 +5494,45 @@ the layer is built as `all` builds a layer file, with the mode flags given.
   Pip-Boy perk icons from `*Textures*.bsa` (with procedural silhouette
   fallback) over transparent index `0` quantized to `color.pal` static indices
   `1..=228`.
+
+### 14.6 Wave N+5: optional HD world map, regional encounters, slides command (2026-12-15)
+
+Lane B's text, as posted:
+
+- **Optional HD world map and regional encounters** (`mojave-convert hd-worldmap`,
+  `world::hd_worldmap`, `world::encounters`, 2026-12-15): builds an additive
+  optional layer (`mods/<game>-hd-worldmap`, mounted above `mods/mojave` via
+  `load_order.toml`; base `mods/mojave` is untouched). `world::hd_worldmap`
+  upgrades the main worldspace's `WRLD.ICON` (`_1024_` -> `_2048_`) to the
+  source install's `2048 × 2048` world-map `.dds` texture, aligns it 1-to-1 with
+  `world::project::project`'s `[60..1340] × [110..1390]` active rectangle inside
+  `1400 × 1500` (keeping existing `data/city.txt` positions unchanged), applies
+  a percentile-normalized sepia-parchment ramp (`WorldMapStyle::Parchment`, or
+  `Raw`), and slices into 20 opaque `350 × 300` `art/intrface/wrldmp00..19.frm`
+  tiles quantized to `color.pal` static indices `1..=228` (larger grids register
+  `hdwmNN.frm` via `[[art]]`). When `--world-out` is supplied without
+  `--no-encounters`, `world::encounters::sample_world_encounters` samples
+  exterior hostile `ACRE`/`ACHR` placements and `TPLT -> LVLC/LVLN` chains from
+  the master plugin onto Fallout 2's `7 × 6`-per-tile subtile grid, carves
+  `None` safe halos around peaceful settlements, clusters active subtiles into
+  up to 20 regional `[Encounter Table N]` sections bound strictly to hostile
+  critter PIDs present in `map-placements.json`, and emits a
+  `WorldmapTable::parse`-validated `data/worldmap.txt` with zero diagnostics and
+  empty walk masks. By default (`build_biome_arenas = true`, opt out via
+  `--stock-encounter-maps`), `build_biome_arenas_into_layer` also ships three
+  self-contained Target B backdrop encounter arenas (`mfencdes`, `mfencmnt`,
+  `mfenccty`) using `blank_tiles()`, source `textures\landscape\*.dds` ground
+  backdrops (`emit::backdrop::write`), a closed radius-16 world-map exit ring
+  (`map = -2`, `EXIT_GRID_PID` `0x0500_0010`), `[[maps]]` registration and
+  appended `[Map NNN]` records in `data/maps.txt`, avoiding `tiles.lst`
+  collisions above `--standalone` rendered world layers.
+- **Endgame slides and premade portraits CLI** (`mojave-convert slides`,
+  `world::slides::{SIM_SLIDES_MANIFEST_REL, populate_mod_dir_from_manifest, run_cli}`,
+  2026-12-15): post-`sim` command reading `<out>/cache/sim/endgame-slides.json`
+  (written by `sim`, or an explicit `--manifest <FILE>`) and the source install
+  (`--fo3`, `--fnv`, or `--game-dir`) to decode `.dds` / `.bik` slide stills
+  into `<out>/mods/mojave/art/intrface/<stem>.{frm,pal}` and, when `--f2` is
+  provided without `--skip-portraits`, write the three `212 × 187` premade
+  portraits (`art/intrface/{combat,stealth,diplomat}.frm`) quantized to
+  `color.pal`. Narration `.acm` encoding is reported as deferred (slides display
+  stills and subtitles until an ACM encoder or engine `.ogg` support lands).

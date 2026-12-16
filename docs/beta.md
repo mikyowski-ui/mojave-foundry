@@ -1,0 +1,132 @@
+# First playable beta: definition and checklist
+
+Status: **draft for the owner** (2026-12-15). Lane A (Claude) wrote it from
+the project's state on that day. The owner confirms or changes each item
+marked **Decision**.
+
+## 1. Why a definition
+
+Pass 2 defined "playable" for one slice (simulation-layer-spec §1.2). Since
+then, both main storylines pass as automated scenarios on whole-world
+builds (23 scenarios, `scripts/story/`). Those scenarios are not play: 310
+of their 957 actions are **shortcuts**. A shortcut is a step a player
+cannot take:
+
+| Game | Actions | Shortcuts | Most used |
+|---|---:|---:|---|
+| New Vegas | 465 | 133 | `set_global` 50, `teleport` 46, `set_quest_stage` 17 |
+| Fallout 3 | 492 | 177 | `set_global` 52, `set_quest_stage` 41, `teleport` 36, `kill` 22 |
+
+Each shortcut either skips walking or stands in for something the build
+cannot do yet. The New Vegas act 1 run, for example, skips the whole
+character creation by setting `VCG01` to stage 110. The beta bar is
+therefore measured on **played runs**: scenarios with no shortcuts.
+
+## 2. Measuring: played runs
+
+- `"no_shortcuts": true` in a scenario makes `test-story` refuse every
+  shortcut step when it loads the file (contracts §13.3). The shortcut
+  `do` words are `teleport`, `goto_map`, `set_skill`, `give_item`,
+  `equip_item`, `unequip_item`, `kill`, `set_global`, `set_quest_stage`
+  and `set_area_known`.
+- Every `test-story` table now ends with `shortcuts: <n> of <m> steps
+  (...)`, or `shortcuts: none (a played run)`.
+- `exit` is allowed, but it sets the player beside the exit grid by a
+  short debug teleport. A played run walks there first.
+- `test-story` starts every run from a new game and cannot load a save,
+  so a played run is **one continuous scenario**. It grows a part at a
+  time, and each part's first failing check is the next work item.
+- The first one is `scripts/story/fnv_beta_played_opening.json`. Its
+  baseline is in §6.
+
+## 3. Milestone B1: internal beta (one storyline, played)
+
+**Decision:** New Vegas first. Its main-quest scenarios need fewer
+shortcuts, and its act 1 is mostly played already.
+
+| # | Criterion | How it is checked |
+|---|---|---|
+| B1.1 | A new game reaches an ending of the New Vegas main quest with no shortcut, on one of the four branches | the played run passes from a new game to the endgame slideshow |
+| B1.2 | Character creation is played: name, face, S.P.E.C.I.A.L., tag skills, traits | the played run's opening part passes |
+| B1.3 | Zero script refusals and zero engine errors over the played run | `assert_zero_refusals` at each part, plus the run's `engine` row |
+| B1.4 | The endings show: pictures and subtitles for the slides the run earned | `data/endgame.txt` rows, `mojave-convert slides` output, a captured frame |
+| B1.5 | No regressions: every scenario with shortcuts still passes | the 23-scenario run |
+| B1.6 | The gate passes on the joint commit | `scripts/gate.sh` |
+| B1.7 | The owner plays the first hour (Goodsprings to Primm) on the desktop build and logs what blocks play | a list in `out/`. **Decision:** whether a human session is required |
+| B1.8 | Known gaps are listed and accepted | §5 |
+
+Fights the layer cannot stage yet (creatures without rigged art) are the
+one allowed exception. A played run that must pass one marks it as a
+gap, not a shortcut.
+
+## 4. Milestone B2: wider beta
+
+| # | Criterion |
+|---|---|
+| B2.1 | B1 on Fallout 3 as well: a played run from Vault 101 to the Purifier and the ending videos' stills |
+| B2.2 | The other three New Vegas branches reach their endings in played runs |
+| B2.3 | A named sample of side quests per game is played to completion. **Decision:** which ones |
+| B2.4 | Companions follow, fight and talk (out of scope until now) |
+| B2.5 | Narration and voice: endings narrated, voiced lines played. This needs engine `.ogg` support or an ACM step |
+| B2.6 | Stability: the engine's autoplay bot runs several hours on each world with zero crashes and zero stuck loops |
+| B2.7 | A tester can install it: one command from the installs to a runnable layer, plus a short guide (`docs/running.md`) |
+
+## 5. Known gaps today (to accept or close)
+
+- **Karma display.** `RewardKarma` lowers, but the engine shows no karma
+  change. This is an engine item, handled in another chat.
+- **Narration.** The slides show stills and subtitles only. There is no
+  `.acm` encoder yet, and the engine has no `.ogg` narration.
+- **Fallout 3 ending subtitles.** The ending videos' text lines are not
+  paired reliably.
+- **Fallout 3 act 3.** One scenario step is a placeholder (Sarah, MQ11),
+  and the Vault 87 capture trigger is still open.
+- **Fights.** 22 Fallout 3 fights are stood in by `kill` steps, for
+  creatures without rigged art.
+- **Engine pin.** The converter is pinned to engine `9f44336` (the
+  character-editor word); re-pinning needs the owner.
+
+## 6. Baseline (2026-12-15)
+
+The played opening's first run is recorded below. Each later run adds a
+line.
+
+| Date | Played run | Reached | First failing check |
+|---|---|---|---|
+| 2026-12-15 | `fnv_beta_played_opening` v0 | the new game in Doc Mitchell's house: 0 refusals, 0 engine errors | step 3: `VCG01` stays at stage 0. The opening never starts |
+| 2026-12-15 | `fnv_beta_played_opening` v1 (engine `9f44336`) | the whole opening in Doc Mitchell's house: hand-off, the character editor (Done), the vigor tester, the couch, the psych test (31 answers), traits and farewell, to `VCG01` stage 110 (the player may leave); 19 of 19 checks, 0 refusals, 0 engine errors | none |
+
+Work list from v0, in order:
+
+1. **New-game hand-off** (done 2026-12-15, contracts §11.19).
+   - `VCG01` is a start-game quest, but only the last stage of `VCG00`
+     (the intro cinematic) sets its opening stage 0. The source engine
+     starts `VCG00` from its own new-game code, which is not in the data.
+     The converted game starts in Doc Mitchell's house and never plays the
+     cinematic.
+   - Proposed general rule: at a new game, set stage 0 of a start-game
+     quest when every setter of that stage is in a quest that nothing in
+     the data starts.
+2. **Character-creation menus** (done 2026-12-15, contracts §11.20,
+   engine `9f44336`).
+   - The opening's stages call `GetPlayerName`, `ShowRaceMenu`,
+     `SetTagSkills` and `ShowTraitMenu`, and the vigor tester's script
+     drives S.P.E.C.I.A.L.
+   - **Owner decision (2026-12-15):** these open the engine's own
+     character screen.
+   - The pinned engine has that screen (the in-game one, and the new-game
+     editor), but no script word that opens it. That is an engine request,
+     handled in the engine chat, not in this repository.
+   - The request, in short: a word that opens the character editor as a
+     modal screen from a script (name, S.P.E.C.I.A.L., tag skills,
+     traits). The calling program waits until the screen closes, as
+     `mod_reader_open` does.
+   - Done: the first menu call opens the editor (`mod_character_editor`
+     mode 0) once; Done sets `MF_ACTOR_CHARGEN_DONE`, and later menu calls
+     do nothing. `MenuMode 1036` runs as the face menu's close.
+3. **Sitting** (done 2026-12-15, contracts §11.21):
+   `IsCurrentFurnitureRef` reads the sitting model, so the couch and
+   Doc's chair start the psych test.
+4. Next: the rest of the opening as the act 1 scenario plays it today,
+   from Doc's exit trigger onwards (`VCG01` objective 50, leaving the
+   house, `VCG02`).

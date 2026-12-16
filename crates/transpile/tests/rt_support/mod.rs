@@ -652,6 +652,8 @@ impl VmHost for World {
                 None
             }
             "self_obj" => Some(self.self_obj as i32),
+            // The player leaves the character editor with Done.
+            "mod_character_editor" => Some(1),
             "source_obj" => Some(self.source_obj as i32),
             "dude_obj" => Some(DUDE as i32),
             "tile_distance" => Some(

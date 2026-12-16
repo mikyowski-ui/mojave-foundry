@@ -1,11 +1,11 @@
 # Copy to .cargo/config.toml (which is gitignored) to resolve the pinned
 # vault-engine dependency from a local checkout instead of the network.
 # Replace the path below with your own absolute path.
-[source."git+https://github.com/mikyowski-ui/vault-engine.git?rev=73a02a7954fc32697b137b8537aa103dc472a1b6"]
+[source."git+https://github.com/mikyowski-ui/vault-engine.git?rev=9f4433621d5911e9af3ff9106afa53d7db7e2902"]
 git = "https://github.com/mikyowski-ui/vault-engine.git"
-rev = "73a02a7954fc32697b137b8537aa103dc472a1b6"
+rev = "9f4433621d5911e9af3ff9106afa53d7db7e2902"
 replace-with = "vault-engine-local"
 
 [source.vault-engine-local]
 git = "file:///absolute/path/to/vault-engine"
-rev = "73a02a7954fc32697b137b8537aa103dc472a1b6"
+rev = "9f4433621d5911e9af3ff9106afa53d7db7e2902"

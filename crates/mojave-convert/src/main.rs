@@ -459,6 +459,92 @@ enum Command {
     /// step, written with the raw evidence under <out>/story/<name>/.
     /// Exits non-zero on any failed check or engine error.
     TestStory(TestStoryArgs),
+    /// Build an additive optional HD world-map mod layer
+    /// (`mods/<game>-hd-worldmap`) with high-resolution `wrldmp00..19.frm`
+    /// tiles and (when `--world-out` is given) regional `data/worldmap.txt`
+    /// encounters plus self-contained Target B biome encounter arenas.
+    HdWorldmap(HdWorldmapArgs),
+    /// Populate endgame slideshow art (`art/intrface/<stem>.{frm,pal}`) and
+    /// premade character-selection portraits (`combat`/`stealth`/`diplomat`)
+    /// into `<out>/mods/mojave/` from `<out>/cache/sim/endgame-slides.json`
+    /// (written by `sim`) or an explicit `--manifest`.
+    Slides(SlidesArgs),
+}
+
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("source").required(true).args(["game_dir", "fnv", "fo3"])))]
+struct SlidesArgs {
+    /// The source install directory (or its Data directory).
+    #[arg(long, value_name = "DIR")]
+    game_dir: Option<PathBuf>,
+    /// The source game, when the install should not decide it: fo3 or fnv.
+    #[arg(long, value_name = "GAME")]
+    game: Option<String>,
+    /// A Fallout: New Vegas install: --game-dir with --game fnv.
+    #[arg(long, value_name = "DIR")]
+    fnv: Option<PathBuf>,
+    /// A Fallout 3 install: --game-dir with --game fo3.
+    #[arg(long, value_name = "DIR")]
+    fo3: Option<PathBuf>,
+    /// Output directory of a converted build (reads
+    /// `<out>/cache/sim/endgame-slides.json` by default and writes into
+    /// `<out>/mods/mojave/art/intrface/`).
+    #[arg(long)]
+    out: PathBuf,
+    /// Optional Fallout 2 install directory (holding master.dat) to also write
+    /// the three premade character-selection portraits quantized to `color.pal`.
+    #[arg(long, value_name = "DIR")]
+    f2: Option<PathBuf>,
+    /// Optional explicit slide manifest JSON file. Default:
+    /// `<out>/cache/sim/endgame-slides.json`.
+    #[arg(long, value_name = "FILE")]
+    manifest: Option<PathBuf>,
+    /// Skip writing premade character-selection portraits even when `--f2` is
+    /// passed.
+    #[arg(long)]
+    skip_portraits: bool,
+}
+
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("source").required(true).args(["game_dir", "fnv", "fo3"])))]
+struct HdWorldmapArgs {
+    /// The source install directory (or its Data directory).
+    #[arg(long, value_name = "DIR")]
+    game_dir: Option<PathBuf>,
+    /// The source game, when the install should not decide it: fo3 or fnv.
+    #[arg(long, value_name = "GAME")]
+    game: Option<String>,
+    /// A Fallout: New Vegas install: --game-dir with --game fnv.
+    #[arg(long, value_name = "DIR")]
+    fnv: Option<PathBuf>,
+    /// A Fallout 3 install: --game-dir with --game fo3.
+    #[arg(long, value_name = "DIR")]
+    fo3: Option<PathBuf>,
+    /// The Fallout 2 install directory (holding master.dat).
+    #[arg(long)]
+    f2: PathBuf,
+    /// Output directory (writes `<out>/mods/<game>-hd-worldmap/` and
+    /// `<out>/gallery/<game>-hd-worldmap.png`). Keep it outside git.
+    #[arg(long)]
+    out: PathBuf,
+    /// Optional base world build directory (holding `map-placements.json` and
+    /// `mods/mojave/data/maps.txt`) to bind regional `data/worldmap.txt`
+    /// encounters and converted biome encounter arenas.
+    #[arg(long, value_name = "DIR")]
+    world_out: Option<PathBuf>,
+    /// World-map cartographic style: parchment (default) or raw.
+    #[arg(long, default_value = "parchment")]
+    style: String,
+    /// Write only the 20 HD `wrldmp00..19.frm` tiles; omit regional encounters.
+    #[arg(long)]
+    no_encounters: bool,
+    /// Reference stock Fallout 2 `Desert/Mountain/City Encounter *` maps
+    /// instead of generating self-contained Target B biome encounter arenas.
+    #[arg(long)]
+    stock_encounter_maps: bool,
+    /// Worker threads for reading the master plugin.
+    #[arg(long)]
+    jobs: Option<usize>,
 }
 
 #[derive(Args)]
@@ -954,7 +1040,140 @@ fn run(cli: Cli) -> Result<(), String> {
             plan_only,
         } => world_cli(&common, &mode, &world, &areas, plan_only),
         Command::TestStory(args) => test_story_cli(&args),
+        Command::HdWorldmap(args) => hd_worldmap_cli(&args),
+        Command::Slides(args) => slides_cli(&args),
     }
+}
+
+fn slides_cli(args: &SlidesArgs) -> Result<(), String> {
+    use mojave_convert::world::slides::{DEFAULT_PORTRAIT_SIZE, SlidesCliOptions, run_cli};
+
+    let asked = match &args.game {
+        Some(text) => Some(
+            text.parse::<GameVariant>()
+                .map_err(|_| format!("--game {text}: expected fo3 or fnv"))?,
+        ),
+        None => None,
+    };
+    let install = match (&args.game_dir, &args.fnv, &args.fo3) {
+        (Some(dir), None, None) => Install::any(dir, asked),
+        (None, Some(dir), None) => Install::new_vegas(dir),
+        (None, None, Some(dir)) => Install::fallout3(dir),
+        _ => return Err("give exactly one of --game-dir, --fnv and --fo3".to_owned()),
+    };
+    if let (Some(asked), Some(fixed)) = (asked, install.game)
+        && asked != fixed
+    {
+        return Err(format!(
+            "{} is a {} install, but --game asks for {}",
+            install.flag,
+            fixed.display_name(),
+            asked.display_name()
+        ));
+    }
+    let started = std::time::Instant::now();
+    let summary = run_cli(&SlidesCliOptions {
+        install,
+        out: args.out.clone(),
+        f2: args.f2.clone(),
+        manifest: args.manifest.clone(),
+        portrait_size: DEFAULT_PORTRAIT_SIZE,
+        skip_portraits: args.skip_portraits,
+    })
+    .map_err(|e| e.to_string())?;
+    println!(
+        "slides: {} distinct stems ({} manifest rows: {} from texture, {} from video, {} placeholder) -> {}",
+        summary.distinct_stems,
+        summary.manifest_entries,
+        summary.slides_report.from_texture,
+        summary.slides_report.from_video,
+        summary.slides_report.placeholders,
+        summary.mod_dir.display()
+    );
+    if let Some(portraits) = &summary.portraits_report {
+        println!(
+            "portraits: {} from texture, {} fallback (212x187)",
+            portraits.from_texture, portraits.fallback
+        );
+    }
+    if summary.narration_stems_deferred > 0 {
+        println!(
+            "narration: {} stems deferred (engine reads .acm narration; slides display stills + subtitles)",
+            summary.narration_stems_deferred
+        );
+    }
+    println!("manifest: {}", summary.manifest_path.display());
+    println!("time: {:.2} s", started.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn hd_worldmap_cli(args: &HdWorldmapArgs) -> Result<(), String> {
+    use mojave_convert::world::hd_worldmap::{HdWorldmapCliOptions, WorldMapStyle, run_cli};
+
+    let asked = match &args.game {
+        Some(text) => Some(
+            text.parse::<GameVariant>()
+                .map_err(|_| format!("--game {text}: expected fo3 or fnv"))?,
+        ),
+        None => None,
+    };
+    let install = match (&args.game_dir, &args.fnv, &args.fo3) {
+        (Some(dir), None, None) => Install::any(dir, asked),
+        (None, Some(dir), None) => Install::new_vegas(dir),
+        (None, None, Some(dir)) => Install::fallout3(dir),
+        _ => return Err("give exactly one of --game-dir, --fnv and --fo3".to_owned()),
+    };
+    if let (Some(asked), Some(fixed)) = (asked, install.game)
+        && asked != fixed
+    {
+        return Err(format!(
+            "{} is a {} install, but --game asks for {}",
+            install.flag,
+            fixed.display_name(),
+            asked.display_name()
+        ));
+    }
+    let style = match args.style.to_ascii_lowercase().as_str() {
+        "parchment" => WorldMapStyle::Parchment,
+        "raw" => WorldMapStyle::Raw,
+        other => return Err(format!("--style {other}: expected parchment or raw")),
+    };
+    let jobs = args
+        .jobs
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().min(8)));
+    let started = std::time::Instant::now();
+    let summary = run_cli(&HdWorldmapCliOptions {
+        install,
+        f2: args.f2.clone(),
+        out: args.out.clone(),
+        world_out: args.world_out.clone(),
+        style,
+        no_encounters: args.no_encounters,
+        stock_encounter_maps: args.stock_encounter_maps,
+        jobs,
+    })
+    .map_err(|e| e.to_string())?;
+    println!(
+        "hd-worldmap: {} tiles ({}x{}, source {:?}) -> {}",
+        summary.report.tiles,
+        summary.report.world_px[0],
+        summary.report.world_px[1],
+        summary.report.source_texture.as_deref().unwrap_or("none"),
+        summary.mod_dir.display()
+    );
+    if let Some(stats) = &summary.encounter_stats {
+        println!(
+            "encounters: {} active subtiles / {}, {} regional tables, {} bound critter PIDs, {} Target B biome arenas",
+            stats.active_subtiles,
+            stats.total_subtiles,
+            stats.tables,
+            summary.bound_actor_pids,
+            summary.arena_count
+        );
+    }
+    println!("preview: {}", summary.preview_png.display());
+    println!("time: {:.2} s", started.elapsed().as_secs_f64());
+    Ok(())
 }
 
 fn world_cli(

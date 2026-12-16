@@ -203,7 +203,7 @@ impl Gen<'_, '_> {
 
     /// The actor base of a placed reference: the module's actor that lists
     /// it, else its placement's base.
-    fn base_of_ref(&self, reference: &FormKey) -> Option<FormKey> {
+    pub(crate) fn base_of_ref(&self, reference: &FormKey) -> Option<FormKey> {
         if let Some(actor) = self
             .ctx
             .module
@@ -776,6 +776,7 @@ impl Gen<'_, '_> {
                 }
             }
             "PlaceAtMe" | "PlaceLeveledActorAtMe" => self.spawn(p, call, name),
+            "Say" | "SayTo" if self.ending_chain(p, call, name) => return true,
             "Say" | "SayTo" => return self.say_request(p, call, name),
             "StopCombat" => {
                 self.with_object(p, &call.on, |_, p, t| {

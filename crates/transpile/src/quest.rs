@@ -44,6 +44,146 @@ pub fn stage_bit(quest: &Quest, index: i16) -> Option<(u32, u32)> {
     Some((position / BITS_PER_GLOBAL, position % BITS_PER_GLOBAL))
 }
 
+/// The start-enabled quests whose stage 0 a new game sets (the new-game
+/// hand-off, contracts 11.19): a quest that runs from the start but whose
+/// stage 0 only an **intro** sets. An intro is a quest that is not start
+/// enabled and that only its own code starts (its quest script, its stage
+/// scripts, its INFOs' result scripts): the source engine starts it from
+/// its own new-game code, which is not in the data, and the converted game
+/// never plays it. A stage 0 nothing sets stays unset, as in the source.
+pub fn new_game_openings(module: &Module) -> Vec<FormKey> {
+    use crate::ir::{ResultOwner, ScriptKind};
+    // The quest whose code each script is.
+    let mut owner: BTreeMap<&SimId, &FormKey> = BTreeMap::new();
+    for quest in module.quests.values() {
+        if let Some(s) = &quest.script {
+            owner.insert(s, &quest.id.form);
+        }
+    }
+    let stage_quest: BTreeMap<&SimId, &FormKey> = module
+        .quests
+        .values()
+        .flat_map(|q| q.stages.iter().map(move |s| (&s.id, &q.id.form)))
+        .collect();
+    for script in module.scripts.values() {
+        let quest = match &script.kind {
+            ScriptKind::Result(ResultOwner::Stage(stage)) => stage_quest.get(stage).copied(),
+            ScriptKind::Result(ResultOwner::InfoBegin(info) | ResultOwner::InfoEnd(info)) => {
+                module.infos.get(info).map(|i| &i.quest.form)
+            }
+            // A package's event script is the code of the quest the
+            // package's conditions need running (or past stage 0).
+            ScriptKind::Result(ResultOwner::PackageEvent(package, _)) => module
+                .packages
+                .get(package)
+                .and_then(|p| quest_needed(&p.condition)),
+            _ => None,
+        };
+        if let Some(q) = quest {
+            owner.insert(&script.id, q);
+        }
+    }
+    // Who starts each quest, and who sets each quest's stage 0 (`None`:
+    // code outside every quest).
+    let mut starters: BTreeMap<&FormKey, Vec<Option<&FormKey>>> = BTreeMap::new();
+    let mut zero_setters: BTreeMap<&FormKey, Vec<Option<&FormKey>>> = BTreeMap::new();
+    for (script, body) in visit::module_bodies(module) {
+        let from = owner.get(script).copied();
+        for call in visit::calls_in_stmts(body) {
+            let Func::Known(id) = &call.func else {
+                continue;
+            };
+            let Some(Expr::Form(quest)) = call.args.first() else {
+                continue;
+            };
+            match id.name() {
+                "StartQuest" => starters.entry(quest).or_default().push(from),
+                "SetStage" => {
+                    starters.entry(quest).or_default().push(from);
+                    let zero = match call.args.get(1) {
+                        Some(Expr::Int(v)) => *v == 0,
+                        Some(Expr::Float(v)) => *v == 0.0,
+                        _ => false,
+                    };
+                    if zero {
+                        zero_setters.entry(quest).or_default().push(from);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for quest in module.quests.values() {
+        for stage in &quest.stages {
+            for entry in &stage.entries {
+                if let Some(next) = &entry.next_quest {
+                    starters
+                        .entry(&next.form)
+                        .or_default()
+                        .push(Some(&quest.id.form));
+                }
+            }
+        }
+    }
+    let quest_of = |form: &FormKey| module.quests.get(&SimId::of(SimKind::Quest, form));
+    let is_intro = |form: &FormKey| {
+        quest_of(form).is_some_and(|q| !q.start_enabled)
+            && starters
+                .get(form)
+                .is_none_or(|s| s.iter().all(|from| *from == Some(form)))
+    };
+    module
+        .quests
+        .values()
+        .filter(|q| q.start_enabled && q.stages.iter().any(|s| s.index == 0))
+        .filter(|q| {
+            zero_setters.get(&q.id.form).is_some_and(|setters| {
+                setters
+                    .iter()
+                    .all(|from| from.is_some_and(|f| f != &q.id.form && is_intro(f)))
+            })
+        })
+        .map(|q| q.id.form.clone())
+        .collect()
+}
+
+/// The quest a condition needs running: one of its `All` terms is
+/// `GetQuestRunning q == 1`, or a `GetStage q` comparison that stage 0
+/// fails (`== n`, `>= n` with n above 0, `> n` with n at least 0).
+fn quest_needed(cond: &crate::ir::Cond) -> Option<&FormKey> {
+    use crate::ir::{CmpOp, Cond};
+    let terms: Vec<&Cond> = match cond {
+        Cond::All(terms) => terms.iter().collect(),
+        other => vec![other],
+    };
+    terms.into_iter().find_map(|term| {
+        let Cond::Cmp { lhs, op, rhs } = term else {
+            return None;
+        };
+        let Expr::Call(call) = lhs else {
+            return None;
+        };
+        let Func::Known(id) = &call.func else {
+            return None;
+        };
+        let Some(Expr::Form(quest)) = call.args.first() else {
+            return None;
+        };
+        let value = match rhs {
+            Expr::Int(v) => f64::from(*v),
+            Expr::Float(v) => f64::from(*v),
+            _ => return None,
+        };
+        let needs = match (id.name(), op) {
+            ("GetQuestRunning", CmpOp::Eq) => value == 1.0,
+            ("GetStage", CmpOp::Eq | CmpOp::Ge) => value > 0.0,
+            ("GetStage", CmpOp::Gt) => value >= 0.0,
+            _ => false,
+        };
+        needs.then_some(quest)
+    })
+}
+
 /// How many done (and pending) globals a quest needs.
 pub fn stage_globals(quest: &Quest) -> u32 {
     let count = u32::try_from(quest.stages.len()).unwrap_or(u32::MAX);
@@ -491,5 +631,43 @@ fn scan(
             }
             Stmt::Set(..) | Stmt::Return => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{CmpOp, Cond, FuncId};
+
+    fn cmp(func: &str, quest: &FormKey, op: CmpOp, value: Expr) -> Cond {
+        Cond::Cmp {
+            lhs: Expr::Call(Box::new(Call {
+                func: Func::Known(FuncId::named(func).expect(func)),
+                on: None,
+                args: vec![Expr::Form(quest.clone())],
+            })),
+            op,
+            rhs: value,
+        }
+    }
+
+    #[test]
+    fn a_package_needs_a_quest_running_or_past_stage_0() {
+        let q = FormKey::new("t.esm", 0x10);
+        let running = cmp("GetQuestRunning", &q, CmpOp::Eq, Expr::Int(1));
+        let at_nine = cmp("GetStage", &q, CmpOp::Eq, Expr::Float(9.0));
+        let past = cmp("GetStage", &q, CmpOp::Ge, Expr::Int(12));
+        let any_stage = cmp("GetStage", &q, CmpOp::Ge, Expr::Int(0));
+        let at_zero = cmp("GetStage", &q, CmpOp::Eq, Expr::Int(0));
+        assert_eq!(quest_needed(&running), Some(&q));
+        assert_eq!(quest_needed(&at_nine), Some(&q));
+        assert_eq!(quest_needed(&Cond::All(vec![Cond::True, past])), Some(&q));
+        assert_eq!(quest_needed(&any_stage), None, "stage 0 passes it");
+        assert_eq!(quest_needed(&at_zero), None);
+        assert_eq!(
+            quest_needed(&Cond::Any(vec![running.clone(), Cond::True])),
+            None,
+            "an Any term does not need the quest"
+        );
     }
 }

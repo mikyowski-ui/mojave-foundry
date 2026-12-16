@@ -92,7 +92,9 @@
 //! layer and [`finish`] writes the city table and the entrances' hexes.
 
 pub mod config;
+pub mod encounters;
 pub mod facts;
+pub mod hd_worldmap;
 pub mod partition;
 pub mod project;
 pub mod report;

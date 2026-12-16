@@ -20,11 +20,13 @@
 pub mod actor_state;
 pub mod audit;
 pub mod build;
+pub mod chargen;
 pub mod codegen;
 pub mod cond;
 pub mod conversation;
 pub mod diag;
 pub mod dialogue;
+pub mod ending;
 mod error;
 pub mod ir;
 pub mod item_events;

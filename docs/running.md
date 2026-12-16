@@ -877,9 +877,12 @@ cargo test --workspace
 ```
 
 `vault-formats` is a git dependency pinned by revision. The pin is now
-`c35b55c` (Engine Wave 2B-2b, 2026-12-02; `.cargo/config.toml.example`
-names it). The scripts' engine is
-`target/engine-wave2b2/target/release/vault-platform`. To resolve it from a local `vault-engine` checkout instead
+`9f44336` (Engine Wave 2B-4, 2026-12-15: the character editor word;
+`.cargo/config.toml.example` names it). That commit was local and not yet
+pushed when it was pinned, so it resolves only through the local-checkout
+override below. The scripts' engine is
+`target/engine-wave2b4/target/release/vault-platform`, an export of that
+commit (`target/engine-wave2b4/REV`). To resolve it from a local `vault-engine` checkout instead
 of the network, copy `.cargo/config.toml.example` to `.cargo/config.toml` and
 set the path.
 

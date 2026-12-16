@@ -26,7 +26,7 @@ impl Resolver<'_> {
     /// `GameMode` blocks.
     pub fn block(&mut self, ast: &BlockAst) -> Block {
         let mut event = self.event(ast);
-        if event == Event::MenuMode && message_box_menu(ast) {
+        if event == Event::MenuMode && (message_box_menu(ast) || race_menu(ast)) {
             event = Event::GameMode;
         }
         if !is_supported(&event) {
@@ -156,6 +156,17 @@ impl Resolver<'_> {
         }
         out
     }
+}
+
+/// Whether a `MenuMode` block is the race and sex menu's
+/// ([`crate::chargen::RACE_MENU`]): character creation opens the engine's
+/// editor there, which the program waits on, so the block runs with the
+/// `GameMode` blocks after it closes (contracts 11.20).
+pub(crate) fn race_menu(ast: &BlockAst) -> bool {
+    matches!(
+        ast.args.as_slice(),
+        [ExprAst::Int(crate::chargen::RACE_MENU, _)]
+    )
 }
 
 /// Whether every statement is an unsupported call.

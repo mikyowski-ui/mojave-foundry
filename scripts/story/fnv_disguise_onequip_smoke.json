@@ -5,6 +5,7 @@
   "start_map": "goodspri",
   "premade": 1,
   "steps": [
+    {"do": "set_global", "name": "character creation done (this scenario does not play the opening: the new-game hand-off starts VCG01, whose first menu would open the character editor; contracts 11.20)", "global": "MF_ACTOR_CHARGEN_DONE", "value": 1},
     {"do": "assert_map", "name": "the new game starts in Goodsprings", "map": "goodspri"},
     {"do": "give_item", "name": "the Powder Ganger outfit into the inventory", "item": "falloutnv.esm:0a472f", "wait": 30},
     {"do": "assert_inventory_has", "name": "carried", "item": "falloutnv.esm:0a472f"},

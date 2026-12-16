@@ -132,6 +132,8 @@ pub fn build_module(
     crate::package_bus::compile(&mut pass);
     crate::runtime_state::compile(&mut pass);
     crate::item_events::compile(&mut pass);
+    crate::ending::compile(&mut pass);
+    crate::chargen::compile(&mut pass);
     module.leveled = crate::items::leveled_of(&module, &source.leveled);
     module.texts = texts.into_texts();
     module.diagnostics.sort();

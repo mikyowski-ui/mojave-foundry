@@ -191,7 +191,7 @@ pub enum Game {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Words {
     pub game: Game,
-    /// The manifest scripting words `0x8300..=0x830A` and the reader words
+    /// The manifest scripting words `0x8300..=0x830B` and the reader words
     /// `0x8320..=0x8322` (SPEC-024a Revisions 5 and 7).
     pub mods: bool,
     /// The enhanced range `0x8200..=0x82FF`.

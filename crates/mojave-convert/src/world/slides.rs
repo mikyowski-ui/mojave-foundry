@@ -19,14 +19,14 @@
 //!   `PATH` and otherwise falls back cleanly to a framed dark placeholder still
 //!   without downloading or shelling out to external installers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use emit::frm::{FrmDirection, FrmFrameSpec, FrmSpec, write_frm};
 use quantize::{ALPHA_THRESHOLD, Dither, LAST_STATIC_INDEX, PaletteMap, oklab_from_rgb8};
 use serde::{Deserialize, Serialize};
-use vault_formats::Palette;
+use vault_formats::{Dat2Archive, Palette, Vfs};
 
 use crate::config::ConvertError;
 
@@ -1073,6 +1073,161 @@ pub fn build_premade_portraits_into_dir(
     let (files, report) = build_premade_portraits_files(source, palette_map, size)?;
     write_files_into_dir(mod_dir, &files)?;
     Ok(report)
+}
+
+/// Relative path under `--out` where the `sim` stage writes the derived
+/// endgame slide manifest (`<out>/cache/sim/endgame-slides.json`).
+pub const SIM_SLIDES_MANIFEST_REL: &str = "cache/sim/endgame-slides.json";
+
+/// CLI options for `mojave-convert slides`.
+#[derive(Debug, Clone)]
+pub struct SlidesCliOptions {
+    /// Source game install (`--game-dir`, `--fnv`, or `--fo3`).
+    pub install: crate::source::Install,
+    /// Output directory of a converted build (holding `mods/mojave` and
+    /// `cache/sim/endgame-slides.json`).
+    pub out: PathBuf,
+    /// Optional Fallout 2 install directory (holding `master.dat`) for
+    /// quantizing premade character portraits to `color.pal`.
+    pub f2: Option<PathBuf>,
+    /// Optional explicit slide manifest JSON path. Defaults to
+    /// `<out>/cache/sim/endgame-slides.json`.
+    pub manifest: Option<PathBuf>,
+    /// Target dimensions for premade portraits (defaults to
+    /// [`DEFAULT_PORTRAIT_SIZE`], `212 × 187`).
+    pub portrait_size: [u16; 2],
+    /// When `true`, write endgame slides only and skip premade portraits even
+    /// if `--f2` is provided.
+    pub skip_portraits: bool,
+}
+
+/// Summary returned by [`populate_mod_dir_from_manifest`] and [`run_cli`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlidesCliSummary {
+    pub mod_dir: PathBuf,
+    pub manifest_path: PathBuf,
+    pub manifest_entries: usize,
+    pub distinct_stems: usize,
+    pub slides_report: SlidesReport,
+    pub portraits_report: Option<PortraitsReport>,
+    /// Distinct narration stems carrying voice `.ogg` paths or `.bik` video
+    /// audio whose `.acm` encoding is currently deferred.
+    pub narration_stems_deferred: usize,
+}
+
+/// Reads `manifest_path`, decodes source textures/videos from `data_dir`, and
+/// writes `art/intrface/<stem>.{frm,pal}` (and, when `color_pal_bytes` is
+/// supplied, `art/intrface/{combat,stealth,diplomat}.frm`) into `mod_dir`.
+pub fn populate_mod_dir_from_manifest(
+    data_dir: &Path,
+    manifest_path: &Path,
+    mod_dir: &Path,
+    color_pal_bytes: Option<&[u8]>,
+    portrait_size: [u16; 2],
+) -> Result<SlidesCliSummary, ConvertError> {
+    let text = std::fs::read_to_string(manifest_path).map_err(|e| {
+        fail(format!(
+            "read manifest {}: {e} (run `mojave-convert sim` first or pass --manifest)",
+            manifest_path.display()
+        ))
+    })?;
+    let manifest = SlidesManifest::from_json_str(&text)?;
+    let distinct_stems = manifest
+        .slides
+        .iter()
+        .map(|s| s.stem.as_str())
+        .collect::<BTreeSet<_>>()
+        .len();
+    let narration_stems_deferred = manifest
+        .slides
+        .iter()
+        .filter(|s| !s.voice_files.is_empty() || s.source_video.is_some())
+        .filter_map(|s| s.narration.as_deref())
+        .collect::<BTreeSet<_>>()
+        .len();
+
+    let source = TextureSource::open(data_dir)?;
+    let slides_report = build_slides_into_dir(&source, &manifest, mod_dir)?;
+    let portraits_report = if let Some(pal_bytes) = color_pal_bytes {
+        let palette = Palette::parse(pal_bytes).map_err(|e| fail(format!("color.pal: {e}")))?;
+        let palette_map =
+            PaletteMap::try_new(&palette).map_err(|e| fail(format!("palette map: {e}")))?;
+        Some(build_premade_portraits_into_dir(
+            Some(&source),
+            &palette_map,
+            portrait_size,
+            mod_dir,
+        )?)
+    } else {
+        None
+    };
+
+    Ok(SlidesCliSummary {
+        mod_dir: mod_dir.to_path_buf(),
+        manifest_path: manifest_path.to_path_buf(),
+        manifest_entries: manifest.slides.len(),
+        distinct_stems,
+        slides_report,
+        portraits_report,
+        narration_stems_deferred,
+    })
+}
+
+/// Runs the `mojave-convert slides` CLI workflow: resolves `opts.install`,
+/// reads `<out>/cache/sim/endgame-slides.json` (or `opts.manifest`), and
+/// populates `<out>/mods/mojave/art/intrface/` with endgame slide stills and
+/// (when `opts.f2` is given and `!opts.skip_portraits`) premade portraits.
+pub fn run_cli(opts: &SlidesCliOptions) -> Result<SlidesCliSummary, ConvertError> {
+    let resolved = crate::source::resolve(&opts.install, None)?;
+    let manifest_path = opts
+        .manifest
+        .clone()
+        .unwrap_or_else(|| opts.out.join(SIM_SLIDES_MANIFEST_REL));
+    let mod_dir = opts.out.join("mods").join("mojave");
+    let pal_bytes = if !opts.skip_portraits
+        && let Some(f2_dir) = &opts.f2
+    {
+        let master_path = find_file_ci(f2_dir, "master.dat").ok_or_else(|| {
+            fail(format!(
+                "no master.dat found under --f2 {}",
+                f2_dir.display()
+            ))
+        })?;
+        let master = Dat2Archive::open(&master_path)
+            .map_err(|e| fail(format!("open {}: {e}", master_path.display())))?;
+        let bytes = master.read("color.pal").map_err(|e| {
+            fail(format!(
+                "read color.pal from {}: {e}",
+                master_path.display()
+            ))
+        })?;
+        Some(bytes)
+    } else {
+        None
+    };
+    populate_mod_dir_from_manifest(
+        &resolved.data_dir,
+        &manifest_path,
+        &mod_dir,
+        pal_bytes.as_deref(),
+        opts.portrait_size,
+    )
+}
+
+fn find_file_ci(dir: &Path, name: &str) -> Option<PathBuf> {
+    let direct = dir.join(name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let mut matches: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    matches.sort();
+    matches.into_iter().next()
 }
 
 fn write_files_into_dir(

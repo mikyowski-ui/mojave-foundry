@@ -26,6 +26,10 @@ pub struct Scenario {
     pub start_map: Option<String>,
     /// The premade character taken on the selection screen (0, 1 or 2).
     pub premade: u32,
+    /// A played run (`"no_shortcuts": true`): the loader refuses every
+    /// shortcut step ([`SHORTCUTS`]), so the run shows what a player gets
+    /// from a new game with the engine's own actions only.
+    pub no_shortcuts: bool,
     pub steps: Vec<Step>,
 }
 
@@ -325,10 +329,38 @@ impl Action {
             Self::AssertEquipped { .. } => "assert_equipped",
         }
     }
+    /// Whether the step is a shortcut ([`SHORTCUTS`]): setup a player
+    /// cannot do.
+    pub fn is_shortcut(&self) -> bool {
+        is_shortcut(self.kind())
+    }
+
     /// Whether the step is an assertion (read at a checkpoint).
     pub fn is_assertion(&self) -> bool {
         self.kind().starts_with("assert_")
     }
+}
+
+/// The shortcut `do` words: a debug teleport or map change, story state or
+/// a world map area set by the probe, an item given, put on or taken off,
+/// a skill raised, a critter killed by script. Each stands in for play;
+/// test-story counts them, and a `no_shortcuts` scenario refuses them.
+pub const SHORTCUTS: &[&str] = &[
+    "teleport",
+    "goto_map",
+    "set_skill",
+    "give_item",
+    "equip_item",
+    "unequip_item",
+    "kill",
+    "set_global",
+    "set_quest_stage",
+    "set_area_known",
+];
+
+/// Whether `kind` (a `do` word) is a shortcut.
+pub fn is_shortcut(kind: &str) -> bool {
+    SHORTCUTS.contains(&kind)
 }
 
 /// Every `do` word, for the error of an unknown one.
@@ -564,12 +596,14 @@ pub fn parse(text: &str) -> Result<Scenario, String> {
             "game",
             "start_map",
             "premade",
+            "no_shortcuts",
             "steps",
         ]
         .contains(&key.as_str())
         {
             return Err(format!(
-                "unknown top-level key `{key}` (name, description, game, start_map, premade, steps)"
+                "unknown top-level key `{key}` (name, description, game, start_map, premade, \
+                 no_shortcuts, steps)"
             ));
         }
     }
@@ -597,6 +631,11 @@ pub fn parse(text: &str) -> Result<Scenario, String> {
             _ => return Err("`premade` must be 0, 1 or 2".to_owned()),
         },
     };
+    let no_shortcuts = match root.get("no_shortcuts") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("`no_shortcuts` must be true or false".to_owned()),
+    };
     let Some(Value::Array(raw)) = root.get("steps") else {
         return Err("`steps` is required: a list of steps".to_owned());
     };
@@ -608,7 +647,16 @@ pub fn parse(text: &str) -> Result<Scenario, String> {
     }
     let mut steps = Vec::with_capacity(raw.len());
     for (k, value) in raw.iter().enumerate() {
-        steps.push(parse_step(k + 1, value)?);
+        let step = parse_step(k + 1, value)?;
+        if no_shortcuts && step.action.is_shortcut() {
+            return Err(format!(
+                "step {}: `{}` is a shortcut, refused in a `no_shortcuts` scenario (shortcuts: {})",
+                step.label().trim(),
+                step.action.kind(),
+                SHORTCUTS.join(", ")
+            ));
+        }
+        steps.push(step);
     }
     Ok(Scenario {
         name,
@@ -616,6 +664,7 @@ pub fn parse(text: &str) -> Result<Scenario, String> {
         game,
         start_map,
         premade,
+        no_shortcuts,
         steps,
     })
 }
@@ -825,6 +874,33 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_no_shortcuts_scenario_refuses_setup_and_others_count_it() {
+        let played = r#"{"name": "t", "no_shortcuts": true, "steps": [
+            {"do": "talk", "target": "editor:DocMitchellREF"},
+            {"do": "dialogue", "choice": 1}
+        ]}"#;
+        let s = parse(played).expect("a played run parses");
+        assert!(s.no_shortcuts);
+        assert!(s.steps.iter().all(|st| !st.action.is_shortcut()));
+        let err = parse(
+            r#"{"name": "t", "no_shortcuts": true, "steps": [
+                {"do": "talk", "target": "editor:DocMitchellREF"},
+                {"name": "skip", "do": "set_global", "global": "X", "value": 1}
+            ]}"#,
+        )
+        .expect_err("a shortcut is refused");
+        assert!(
+            err.contains("2 skip") && err.contains("set_global"),
+            "{err}"
+        );
+        let setup =
+            parse(r#"{"name": "t", "steps": [{"do": "set_global", "global": "X", "value": 1}]}"#)
+                .expect("shortcuts are allowed by default");
+        assert!(!setup.no_shortcuts && setup.steps[0].action.is_shortcut());
+        assert!(SHORTCUTS.iter().all(|k| KINDS.contains(k)));
+    }
 
     #[test]
     fn a_minimal_scenario_parses() {

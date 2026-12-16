@@ -7,8 +7,9 @@
 //!
 //! Plain Fallout 2 words ([`ALL`]): no sfall word (owner decision 6). The
 //! only manifest scripting words are the reader words of SPEC-024a
-//! Revision 7 ([`MOD`]): a converted layer is scripted (it registers a
-//! global script, hooks and readers), so they load.
+//! Revision 7 and the character editor word of Revision 9 ([`MOD`]): a
+//! converted layer is scripted (it registers a global script, hooks and
+//! readers), so they load.
 
 /// One host word: the assembler mnemonic, the operand count, whether it
 /// pushes a result.
@@ -156,6 +157,8 @@ pub const MOVE_OBJ_INVEN_TO_OBJ: HostWord = w("move_obj_inven_to_obj", 2, false)
 pub const CRITTER_ADD_TRAIT: HostWord = w("critter_add_trait", 4, true);
 /// `anim(object, animation, direction)`
 pub const ANIM: HostWord = w("anim", 3, false);
+/// `endgame_slideshow`
+pub const ENDGAME_SLIDESHOW: HostWord = w("endgame_slideshow", 0, false);
 /// `get_month`
 pub const GET_MONTH: HostWord = w("get_month", 0, true);
 /// `get_day`
@@ -164,6 +167,7 @@ pub const GET_DAY: HostWord = w("get_day", 0, true);
 /// Every word above, for the table test.
 pub const ALL: &[HostWord] = &[
     GIVE_EXP_POINTS,
+    ENDGAME_SLIDESHOW,
     GET_PC_STAT,
     TILE_CONTAINS_PID_OBJ,
     HAS_SKILL,
@@ -244,5 +248,16 @@ pub const MOD_READER_LAST: HostWord = w("mod_reader_last", 0, true);
 /// `mod_reader_exists(id)`: 1 when an enabled layer registers reader `id`.
 pub const MOD_READER_EXISTS: HostWord = w("mod_reader_exists", 1, true);
 
+/// `mod_character_editor(mode)`: opens the character editor as a modal
+/// screen, on the player's sheet (mode 0) or a blank one (mode 1); the
+/// program waits and gets 1 for Done, 0 for Cancel, -1 at once when it
+/// cannot open (SPEC-024a Revision 9 section 7.6).
+pub const MOD_CHARACTER_EDITOR: HostWord = w("mod_character_editor", 1, true);
+
 /// The manifest scripting words code generation emits.
-pub const MOD: &[HostWord] = &[MOD_READER_OPEN, MOD_READER_LAST, MOD_READER_EXISTS];
+pub const MOD: &[HostWord] = &[
+    MOD_READER_OPEN,
+    MOD_READER_LAST,
+    MOD_READER_EXISTS,
+    MOD_CHARACTER_EDITOR,
+];

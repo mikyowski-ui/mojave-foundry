@@ -1663,3 +1663,458 @@ fn real_install_all_endgame_slides_stress() {
         "set MOJAVE_FNV_DATA and/or MOJAVE_FO3_DATA before running this stress test"
     );
 }
+
+#[test]
+fn complete_hd_worldmap_mod_bundles_tiles_and_validated_regional_worldmap_txt() {
+    use fnv_esm::{AiData, Creature, MapData, Npc, World, sigs};
+    use mojave_convert::audit_story::load::{Loaded, Placed};
+    use mojave_convert::placements::{PlacedKind, PlacedRef, PlacementIndex};
+    use mojave_convert::world::encounters::EncounterGridOptions;
+    use mojave_convert::world::hd_worldmap::{
+        HdWorldMapOptions, OptionalEncountersInput, TILE_HEIGHT, TILE_WIDTH,
+        build_complete_hd_worldmap_mod_from_rgba,
+    };
+    use vault_formats::Palette;
+    use vault_formats::fallout2::maps::MapsTable;
+    use vault_formats::fallout2::text::Diagnostics;
+    use vault_formats::fallout2::worldmap::WorldmapTable;
+    use vault_formats::frm::FrmArchive;
+
+    let mut loaded = Loaded {
+        plugin: "test.esm".into(),
+        ..Loaded::default()
+    };
+    let mut w = World::new(0x10, "TestWorld");
+    w.map_data = Some(MapData {
+        usable_width: 2048,
+        usable_height: 2048,
+        north_west: [-10, 10],
+        south_east: [10, -10],
+    });
+    loaded.worlds.insert(0x10, w);
+
+    let mut villager = Npc::new(0x100, "TownNpc", "Townsfolk");
+    villager.ai = Some(AiData {
+        aggression: AiData::UNAGGRESSIVE,
+        ..AiData::default()
+    });
+    loaded.npcs.insert(0x100, villager);
+
+    let mut beast = Creature::default();
+    beast.common.editor_id = Some("WastelandBeast".into());
+    beast.ai = Some(AiData {
+        aggression: AiData::AGGRESSIVE,
+        ..AiData::default()
+    });
+    loaded.creatures.insert(0x200, beast);
+    loaded.editor_ids.insert(0x200, "WastelandBeast".into());
+
+    let place = |form: u32, sig, base: Option<u32>, pos: [f32; 3], marker: bool| Placed {
+        form,
+        sig,
+        base,
+        cell: None,
+        world: Some(0x10),
+        position: pos,
+        teleport: None,
+        marker,
+        enable_parent: None,
+        disabled: false,
+        name: None,
+        lock: None,
+    };
+    loaded
+        .placed
+        .push(place(0x1000, sigs::REFR, None, [0.0, 0.0, 0.0], true));
+    for i in 0..3 {
+        loaded.placed.push(place(
+            0x1010 + i,
+            sigs::ACHR,
+            Some(0x100),
+            [150.0 * i as f32, 0.0, 0.0],
+            false,
+        ));
+    }
+    for i in 0..6 {
+        loaded.placed.push(place(
+            0x2000 + i,
+            sigs::ACRE,
+            Some(0x200),
+            [-24_000.0 + 40.0 * i as f32, 24_000.0, 0.0],
+            false,
+        ));
+    }
+
+    let placements = PlacementIndex {
+        placed: vec![PlacedRef {
+            map: "wilds".into(),
+            map_number: 150,
+            elevation: 0,
+            hex: 20100,
+            pid: Some(0x0100_01e4),
+            kind: PlacedKind::Critter,
+            critter: true,
+            base: Some(loaded.key(0x200).as_str().to_owned()),
+            base_kind: Some("CREA".into()),
+            hostile: true,
+            ..PlacedRef::default()
+        }],
+        ..PlacementIndex::default()
+    };
+
+    let maps_txt = concat!(
+        "[Map 000]\nmap_name=desert1\nlookup_name=Desert Encounter 1\n",
+        "[Map 001]\nmap_name=mountn1\nlookup_name=Mountain Encounter 1\n",
+        "[Map 002]\nmap_name=city1\nlookup_name=City Encounter 1\n",
+    );
+
+    let pal_bytes = quantize::fixture::synthetic_palette();
+    let palette = Palette::parse(&pal_bytes).unwrap();
+    let palette_map = quantize::PaletteMap::new(&palette);
+    let src = vec![128u8; 64 * 64 * 4];
+    let opts = HdWorldMapOptions {
+        mod_id: "test-hd-wm-full".into(),
+        mod_name: "Test Complete HD World Map".into(),
+        ..HdWorldMapOptions::default()
+    };
+    let enc = OptionalEncountersInput {
+        loaded: &loaded,
+        main_worldspace: "TestWorld",
+        placements: &placements,
+        maps_txt: maps_txt.as_bytes(),
+        palette_bytes: &pal_bytes,
+        grid_options: EncounterGridOptions::default(),
+        allow_family_fallback: true,
+        build_biome_arenas: true,
+    };
+
+    let built = build_complete_hd_worldmap_mod_from_rgba(
+        &src,
+        64,
+        64,
+        &palette,
+        &palette_map,
+        &opts,
+        None,
+        None,
+        Some(&enc),
+    )
+    .expect("complete optional HD world-map mod builds cleanly");
+
+    assert_eq!(built.report.tiles, 20);
+    assert_eq!(built.bound_actor_pids, 1);
+    assert_eq!(built.arena_count, 3);
+    assert!(built.encounter_stats.as_ref().unwrap().active_subtiles > 0);
+    assert!(built.layer.files().contains_key("data/worldmap.txt"));
+    assert!(built.layer.files().contains_key("data/maps.txt"));
+    for stem in ["mfencdes", "mfencmnt", "mfenccty"] {
+        assert!(
+            built
+                .layer
+                .files()
+                .contains_key(&format!("maps/{stem}.map"))
+        );
+        assert!(
+            built
+                .layer
+                .files()
+                .contains_key(&format!("maps/{stem}.bkd"))
+        );
+    }
+
+    let out_dir =
+        std::env::temp_dir().join(format!("mojave-complete-hd-wm-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out_dir);
+    built.layer.write(&out_dir).expect("layer writes cleanly");
+    assert!(out_dir.join("vault-mod.toml").is_file());
+    for i in 0..20 {
+        let frm_b = std::fs::read(out_dir.join(format!("art/intrface/wrldmp{i:02}.frm"))).unwrap();
+        let frm = FrmArchive::parse(&frm_b).unwrap();
+        let frame = frm.frame(0, 0).unwrap();
+        assert_eq!((frame.width, frame.height), (TILE_WIDTH, TILE_HEIGHT));
+        assert!(
+            frame
+                .pixels()
+                .iter()
+                .all(|&p| (1..=quantize::LAST_STATIC_INDEX).contains(&p))
+        );
+    }
+    let wm_b = std::fs::read(out_dir.join("data/worldmap.txt")).unwrap();
+    let maps_b = std::fs::read(out_dir.join("data/maps.txt")).unwrap();
+    let mut notes = Diagnostics::default();
+    let maps = MapsTable::parse(&maps_b, &mut notes).unwrap();
+    let table = WorldmapTable::parse(&wm_b, &maps, &mut notes).unwrap();
+    assert!(notes.0.is_empty(), "expected 0 diagnostics: {:?}", notes.0);
+    assert_eq!(table.world_size(), [1400, 1500]);
+    assert_eq!(table.subtile([14, 15]).frequency, [0, 0, 0]);
+    assert!((0..28).any(|c| (0..30).any(|r| table.subtile([c, r]).frequency[0] > 0)));
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+#[ignore = "real-install complete HD worldmap + regional encounters: set MOJAVE_FO2_DIR, MOJAVE_FO3_DATA, MOJAVE_BASE_WORLD_OUT, MOJAVE_HD_WORLDMAP_OUT"]
+fn real_install_complete_hd_worldmap_stacked_on_rendered_fo3() {
+    use mojave_convert::placements::PlacementIndex;
+    use mojave_convert::world::encounters::EncounterGridOptions;
+    use mojave_convert::world::hd_worldmap::{
+        HdWorldMapOptions, OptionalEncountersInput, build_complete_hd_worldmap_mod,
+    };
+    use vault_formats::{Palette, Vfs};
+
+    let f2_dir = std::path::PathBuf::from(std::env::var("MOJAVE_FO2_DIR").expect("MOJAVE_FO2_DIR"));
+    let fo3_data =
+        std::path::PathBuf::from(std::env::var("MOJAVE_FO3_DATA").expect("MOJAVE_FO3_DATA"));
+    let base_out = std::path::PathBuf::from(
+        std::env::var("MOJAVE_BASE_WORLD_OUT").expect("MOJAVE_BASE_WORLD_OUT"),
+    );
+    let out_dir = std::path::PathBuf::from(
+        std::env::var("MOJAVE_HD_WORLDMAP_OUT").expect("MOJAVE_HD_WORLDMAP_OUT"),
+    );
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let master = vault_formats::Dat2Archive::open(f2_dir.join("master.dat")).unwrap();
+    let pal_bytes = master.read("color.pal").unwrap();
+    let palette = Palette::parse(&pal_bytes).unwrap();
+    let palette_map = quantize::PaletteMap::new(&palette);
+
+    let esm_bytes = std::fs::read(fo3_data.join("Fallout3.esm")).unwrap();
+    let loaded = mojave_convert::audit_story::load::load(&esm_bytes, "Fallout3.esm", 2).unwrap();
+    let placements: PlacementIndex = serde_json::from_str(
+        &std::fs::read_to_string(base_out.join("map-placements.json")).unwrap(),
+    )
+    .unwrap();
+    let maps_txt = std::fs::read(base_out.join("mods/mojave/data/maps.txt")).unwrap();
+
+    let opts = HdWorldMapOptions {
+        mod_id: "fo3-hd-worldmap".into(),
+        mod_name: "Capital Wasteland HD World Map & Encounters".into(),
+        ..HdWorldMapOptions::default()
+    };
+    let enc = OptionalEncountersInput {
+        loaded: &loaded,
+        main_worldspace: "Wasteland",
+        placements: &placements,
+        maps_txt: &maps_txt,
+        palette_bytes: &pal_bytes,
+        grid_options: EncounterGridOptions::default(),
+        allow_family_fallback: true,
+        build_biome_arenas: true,
+    };
+    let built = build_complete_hd_worldmap_mod(
+        &fo3_data,
+        Some(r"Interface\Worldmap\Wasteland_1024_no_map.dds"),
+        &palette,
+        &palette_map,
+        &opts,
+        Some(&enc),
+    )
+    .expect("complete FO3 HD worldmap + encounters mod built");
+
+    let mod_dir = out_dir.join("mods/fo3-hd-worldmap");
+    built.layer.write(&mod_dir).unwrap();
+    let stats = built.encounter_stats.unwrap();
+    assert!(built.bound_actor_pids > 0);
+    assert_eq!(built.arena_count, 3);
+    assert!(stats.active_subtiles > 100);
+    eprintln!(
+        "Complete FO3 HD worldmap + encounters written to {}: tiles={} bound_pids={} active_subtiles={}/{} tables={}",
+        mod_dir.display(),
+        built.report.tiles,
+        built.bound_actor_pids,
+        stats.active_subtiles,
+        stats.total_subtiles,
+        stats.tables
+    );
+}
+
+#[test]
+#[ignore = "real-install manifest validation: set MOJAVE_SLIDES_MANIFEST and MOJAVE_GAME_DATA"]
+fn real_install_validate_slides_manifest() {
+    use mojave_convert::world::slides::{
+        PALETTE_BYTES, PAN_SLIDE_SIZE, SLIDE_SIZE, SlidesManifest, TextureSource,
+        build_slides_files,
+    };
+    use std::time::Instant;
+    use vault_formats::Palette;
+    use vault_formats::frm::FrmArchive;
+
+    let manifest_path = std::path::PathBuf::from(
+        std::env::var("MOJAVE_SLIDES_MANIFEST").expect("MOJAVE_SLIDES_MANIFEST"),
+    );
+    let data_dir =
+        std::path::PathBuf::from(std::env::var("MOJAVE_GAME_DATA").expect("MOJAVE_GAME_DATA"));
+
+    let t0 = Instant::now();
+    let json = std::fs::read_to_string(&manifest_path).unwrap();
+    let manifest = SlidesManifest::from_json_str(&json).expect("manifest parses cleanly");
+    let src = TextureSource::open(&data_dir).unwrap();
+    let (files, report) = build_slides_files(&src, &manifest).expect("slides build cleanly");
+
+    let distinct: std::collections::BTreeMap<&str, i8> = manifest
+        .slides
+        .iter()
+        .map(|s| (s.stem.as_str(), s.pan))
+        .collect();
+    assert_eq!(files.len(), distinct.len() * 2);
+    for (stem, pan) in &distinct {
+        let frm_b = files
+            .get(&format!("art/intrface/{stem}.frm"))
+            .expect("slide .frm present");
+        let pal_b = files
+            .get(&format!("art/intrface/{stem}.pal"))
+            .expect("slide .pal present");
+        assert_eq!(pal_b.len(), PALETTE_BYTES);
+        let _ = Palette::parse(pal_b).expect("slide .pal parses");
+        let frm = FrmArchive::parse(frm_b).expect("slide .frm parses");
+        let frame = frm.frame(0, 0).expect("frame 0 present");
+        let want = if *pan != 0 {
+            PAN_SLIDE_SIZE
+        } else {
+            SLIDE_SIZE
+        };
+        assert_eq!((frame.width, frame.height), (want[0], want[1]));
+    }
+    eprintln!(
+        "Slides manifest validation PASS ({}): entries={} distinct_stems={} from_texture={} from_video={} placeholders={} files={} in {:.2}s",
+        manifest_path.display(),
+        manifest.slides.len(),
+        distinct.len(),
+        report.from_texture,
+        report.from_video,
+        report.placeholders,
+        files.len(),
+        t0.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
+fn slides_populate_mod_dir_reads_sim_cache_manifest_and_writes_slides_and_portraits() {
+    use mojave_convert::world::slides::{
+        DEFAULT_PORTRAIT_SIZE, PALETTE_BYTES, PAN_SLIDE_SIZE, PORTRAIT_STEMS,
+        SIM_SLIDES_MANIFEST_REL, SLIDE_SIZE, populate_mod_dir_from_manifest,
+    };
+    use vault_formats::Palette;
+    use vault_formats::frm::FrmArchive;
+
+    let base = std::env::temp_dir().join(format!("mojave-slides-cli-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let data_dir = base.join("Data");
+    let out_dir = base.join("out");
+    let mod_dir = out_dir.join("mods/mojave");
+    let manifest_path = out_dir.join(SIM_SLIDES_MANIFEST_REL);
+    std::fs::create_dir_all(data_dir.join("textures/endgame")).unwrap();
+    std::fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
+
+    // Two synthetic DDS textures (normal 640x480 and wide pan 1280x480).
+    let mut rgba = Vec::with_capacity(64 * 32 * 4);
+    for y in 0..32u32 {
+        for x in 0..64u32 {
+            rgba.extend_from_slice(&[((x * 4) as u8), ((y * 8) as u8), 160, 255]);
+        }
+    }
+    let dds_bytes =
+        dds::fixture::encode_uncompressed(64, 32, &rgba, dds::fixture::UncompressedLayout::Rgba8);
+    std::fs::write(data_dir.join("textures/endgame/slide_a.dds"), &dds_bytes).unwrap();
+    std::fs::write(data_dir.join("textures/endgame/slide_pan.dds"), &dds_bytes).unwrap();
+
+    // Schema matching `<out>/cache/sim/endgame-slides.json` with extra writer fields.
+    let manifest_json = r#"{
+        "game": "fnv",
+        "note": "synthetic test manifest",
+        "slides": [
+            {
+                "stem": "nvs001",
+                "narration": "nvn001",
+                "source_texture": "textures/endgame/slide_a.dds",
+                "voice_files": ["sound/voice/test/line1.ogg"],
+                "pan": 0,
+                "slot": "slot_a",
+                "info": "0x001",
+                "conditions": [],
+                "global": "MF_END_A",
+                "order": 1
+            },
+            {
+                "stem": "nvs001",
+                "narration": "nvn001",
+                "source_texture": "textures/endgame/slide_a.dds",
+                "voice_files": ["sound/voice/test/line2.ogg"],
+                "pan": 0,
+                "slot": "slot_a_alt"
+            },
+            {
+                "stem": "nvs002",
+                "narration": "nvn002",
+                "source_texture": "textures/endgame/slide_pan.dds",
+                "voice_files": ["sound/voice/test/line3.ogg"],
+                "pan": 1
+            },
+            {
+                "stem": "nvsintro",
+                "narration": null,
+                "source_texture": null,
+                "voice_files": [],
+                "pan": 0
+            }
+        ]
+    }"#;
+    std::fs::write(&manifest_path, manifest_json).unwrap();
+
+    let pal_bytes = quantize::fixture::synthetic_palette();
+    let summary = populate_mod_dir_from_manifest(
+        &data_dir,
+        &manifest_path,
+        &mod_dir,
+        Some(&pal_bytes),
+        DEFAULT_PORTRAIT_SIZE,
+    )
+    .expect("populate_mod_dir_from_manifest succeeds");
+
+    assert_eq!(summary.manifest_entries, 4);
+    assert_eq!(summary.distinct_stems, 3);
+    assert_eq!(summary.slides_report.from_texture, 2);
+    assert_eq!(summary.slides_report.from_video, 0);
+    assert_eq!(summary.slides_report.placeholders, 1);
+    assert_eq!(summary.narration_stems_deferred, 2);
+    let portraits = summary.portraits_report.expect("portraits written");
+    assert_eq!(portraits.from_texture + portraits.fallback, 3);
+
+    for (stem, want_size) in [
+        ("nvs001", SLIDE_SIZE),
+        ("nvs002", PAN_SLIDE_SIZE),
+        ("nvsintro", SLIDE_SIZE),
+    ] {
+        let frm_b = std::fs::read(mod_dir.join(format!("art/intrface/{stem}.frm"))).unwrap();
+        let pal_b = std::fs::read(mod_dir.join(format!("art/intrface/{stem}.pal"))).unwrap();
+        assert_eq!(pal_b.len(), PALETTE_BYTES);
+        let _ = Palette::parse(&pal_b).unwrap();
+        let frm = FrmArchive::parse(&frm_b).unwrap();
+        let frame = frm.frame(0, 0).unwrap();
+        assert_eq!((frame.width, frame.height), (want_size[0], want_size[1]));
+    }
+    for stem in PORTRAIT_STEMS {
+        let frm_b = std::fs::read(mod_dir.join(format!("art/intrface/{stem}.frm"))).unwrap();
+        let frm = FrmArchive::parse(&frm_b).unwrap();
+        let frame = frm.frame(0, 0).unwrap();
+        assert_eq!(
+            (frame.width, frame.height),
+            (DEFAULT_PORTRAIT_SIZE[0], DEFAULT_PORTRAIT_SIZE[1])
+        );
+    }
+
+    // Without color.pal, portraits are skipped cleanly.
+    let mod_dir_no_p = out_dir.join("mods/mojave_no_portraits");
+    let summary_no_p = populate_mod_dir_from_manifest(
+        &data_dir,
+        &manifest_path,
+        &mod_dir_no_p,
+        None,
+        DEFAULT_PORTRAIT_SIZE,
+    )
+    .expect("slides without portraits succeed");
+    assert!(summary_no_p.portraits_report.is_none());
+    assert!(!mod_dir_no_p.join("art/intrface/combat.frm").exists());
+    assert!(mod_dir_no_p.join("art/intrface/nvs001.frm").is_file());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

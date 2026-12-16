@@ -882,7 +882,36 @@ pub fn table(name: &str, rows: &[Row]) -> String {
         if failed == 0 { "PASS" } else { "FAIL" },
         failed
     ));
+    out.push_str(&shortcut_line(rows));
     out
+}
+
+/// `shortcuts: <n> of <m> steps (<kind> <count>, ...)`, or `shortcuts:
+/// none (a played run)`: how much of the run stood in for play.
+fn shortcut_line(rows: &[Row]) -> String {
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut actions = 0;
+    for r in rows {
+        // Step rows only (the run's own rows have no `do` word).
+        if r.kind.starts_with("assert_") || !super::scenario::KINDS.contains(&r.kind.as_str()) {
+            continue;
+        }
+        actions += 1;
+        if super::scenario::is_shortcut(&r.kind) {
+            *counts.entry(r.kind.as_str()).or_default() += 1;
+        }
+    }
+    let total: usize = counts.values().sum();
+    if total == 0 {
+        return "shortcuts: none (a played run)\n".to_owned();
+    }
+    let mut by_count: Vec<_> = counts.into_iter().collect();
+    by_count.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let parts: Vec<String> = by_count.iter().map(|(k, n)| format!("{k} {n}")).collect();
+    format!(
+        "shortcuts: {total} of {actions} steps ({})\n",
+        parts.join(", ")
+    )
 }
 
 #[cfg(test)]
@@ -1346,5 +1375,9 @@ mod tests {
         );
         let text = table("t", &rows);
         assert!(text.contains("FAIL: 2 of 4 checks failed"), "{text}");
+        assert!(
+            text.ends_with("checks failed\n") || text.contains("\nshortcuts: "),
+            "{text}"
+        );
     }
 }

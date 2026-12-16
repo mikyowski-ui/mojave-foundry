@@ -748,6 +748,46 @@ impl Gen<'_, '_> {
                 });
                 compiled(self);
             }
+            "IsCurrentFurnitureRef" => {
+                // The sitting model (contracts 11.16, 11.21): an actor is
+                // in the furniture while it stands within one hex of it on
+                // its elevation; walking away is standing up.
+                match call.args.first() {
+                    Some(Expr::Ref(seat)) => {
+                        let a = p.temp();
+                        let b = p.temp();
+                        self.subject(p, &call.on);
+                        p.store_local(a);
+                        self.object(p, &seat.clone());
+                        p.store_local(b);
+                        let no = p.label();
+                        let end = p.label();
+                        p.branch_false(&no, |p| p.fetch_local(a));
+                        p.branch_false(&no, |p| p.fetch_local(b));
+                        p.branch_false(&no, |p| {
+                            p.fetch_local(a);
+                            p.host(hw::ELEVATION);
+                            p.fetch_local(b);
+                            p.host(hw::ELEVATION);
+                            p.binary("eq");
+                        });
+                        p.fetch_local(a);
+                        p.fetch_local(b);
+                        p.host(hw::TILE_DISTANCE_OBJS);
+                        p.push_i(1);
+                        p.binary("le");
+                        p.jump(&end);
+                        p.place(&no);
+                        p.push_i(0);
+                        p.place(&end);
+                        compiled(self);
+                    }
+                    _ => {
+                        self.fallback("IsCurrentFurnitureRef of something that is no reference");
+                        p.push_i(0);
+                    }
+                }
+            }
             "GetDistance" => {
                 let other = match call.args.first() {
                     Some(Expr::Ref(r)) => Some(r.clone()),
@@ -1435,6 +1475,7 @@ impl Gen<'_, '_> {
                 }
                 None => self.fallback("RewardKarma without the karma global; dropped"),
             },
+            menu if crate::chargen::is_menu(menu) => self.character_editor(p),
             "ShowBarterMenu" => {
                 if self.scope.dialogue {
                     p.push_i(0);
@@ -1608,7 +1649,10 @@ impl Gen<'_, '_> {
                 p.host(hw::GAME_UI_ENABLE);
                 compiled(self);
             }
+            "Say" | "SayTo" if self.ending_chain(p, call, name) => {}
             "Say" | "SayTo" => self.say_float(p, call),
+            "PlayBink" => self.play_bink(p, call),
+            "ExitGame" => self.exit_game(p),
             "ShowMessage" => {
                 let message = form_arg(call, 0)
                     .and_then(|f| {

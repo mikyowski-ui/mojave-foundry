@@ -1,6 +1,6 @@
 {
   "name": "fnv_branch_house_and_yesman_yesman",
-  "description": "Part 3 of 4 of the New Vegas act 3 House and Yes Man branches (whole-world layer, logic-only): the Yes Man branch, VMQYesMan01 to VMQYesMan03. A part of its own because Yes Man's takeover destroys Mr. House's terminal, which part 1 talks to throughout. Act-boundary state (acts 1 and 2 ended, set, not played): the Platinum Chip in the inventory, VMQTops at stage 80, Benny killed at the Tops (VStoryEventBennySeen 1, VStoryEventBennyKilledCasino 1), the Lucky 38 open (VDialogueLucky38Entrance at stage 10), the Lucky 38, The Strip and El Dorado Substation known on the world map (set_area_known). The game starts on Benny's floor of the Tops (2etopsbe), where Yes Man stands. Real player actions: Yes Man's first talk (what he is doing here, his name, the chip, Benny's plan, whether it can be done, taking over New Vegas, the plan's details: The Fort known by his ShowMap, VMQYesMan01's objective 50, kill or neutralize Mr. House); Yes Man again (topic 049: YesManL38 1, objectives 50 done, 60 shown); world map travel to the Lucky 38 and Yes Man in the penthouse (his greeting 1588da: the chip uploaded, VMQYesMan01 stage 70), and the El Dorado substation's reactor message box (Lucky38ReactorActiveMsg; button 1 needs the override chip). Preconditions and handoffs, each with its reason: (1) VStoryEventMrHouseNeutralized 1: the control-room terminal override, played in part _control (the control room, Lucky38ControlRoom, is an isolated map reached only by the private elevator's MoveTo, which a subset build leaves out; a scenario cannot name its references where it is not built); (3) VMQYesMan01a at stage 100 (the Fort bunker for Yes Man; part _fort plays the console, which a player reaches only past the guard's death, combat: wave N+4) and VMQYesMan02 at stage 100 (Side Bets: the outcomes of the Boomers', Khans', Omertas' and Brotherhood questlines, their own scenarios and mostly combat). (4) After the upload Yes Man speaks through his mainframe (YesManMainframeREF): it starts disabled, is placed hidden on the penthouse map, and the penthouse's code box (VLucky38DemoCodeBox, placed as a script holder) enables it; its first greeting, 158263, completes objective 70 and its follow-up 1588e8 sets VMQYesMan01 75 (the mainframe's script reads its own bTalkingDisabled, not the Securitron's, which the upload set). Its later greeting 1588e3 (the override chip, VMQYesMan03 objective 80) needs Side Bets (3), so its effect stays a handoff. VMQYesMan03 (Finishing Touches) also ends at the mainframe (topics 067/073), after the El Dorado substation; the run checks the substation's part of VMQYesMan03 (objective 90 shown). On the Strip Vulpes Inculta walks up and opens his dialogue (his force-greet once Benny is dealt with); the scenario answers [Continue], then Goodbye. After Yes Man's objective the penthouse's demonstration script moves the player to the basement, the Securitron demonstration plays (VStoryEventSecuritronsUpgraded 1, VMQYesMan01 stage 100), and its end moves the player back up to the Lucky 38's end-game marker, all as in the source.",
+  "description": "Part 3 of 4 of the New Vegas act 3 House and Yes Man branches (whole-world layer, logic-only): the Yes Man branch, VMQYesMan01 to VMQYesMan03. A part of its own because Yes Man's takeover destroys Mr. House's terminal, which part 1 talks to throughout. Act-boundary state (acts 1 and 2 ended, set, not played): the Platinum Chip in the inventory, VMQTops at stage 80, Benny killed at the Tops (VStoryEventBennySeen 1, VStoryEventBennyKilledCasino 1), the Lucky 38 open (VDialogueLucky38Entrance at stage 10), the Lucky 38, The Strip and El Dorado Substation known on the world map (set_area_known). The game starts on Benny's floor of the Tops (2etopsbe), where Yes Man stands. Real player actions: Yes Man's first talk (what he is doing here, his name, the chip, Benny's plan, whether it can be done, taking over New Vegas, the plan's details: The Fort known by his ShowMap, VMQYesMan01's objective 50, kill or neutralize Mr. House); Yes Man again (topic 049: YesManL38 1, objectives 50 done, 60 shown); world map travel to the Lucky 38 and Yes Man in the penthouse (his greeting 1588da: the chip uploaded, VMQYesMan01 stage 70), and the El Dorado substation's reactor message box (Lucky38ReactorActiveMsg; button 1 needs the override chip). Preconditions and handoffs, each with its reason: (1) VStoryEventMrHouseNeutralized 1: the control-room terminal override, played in part _control (the control room, Lucky38ControlRoom, is an isolated map reached only by the private elevator's MoveTo, which a subset build leaves out; a scenario cannot name its references where it is not built); (3) VMQYesMan01a at stage 100 (the Fort bunker for Yes Man; part _fort plays the console, which a player reaches only past the guard's death, combat: wave N+4) and VMQYesMan02 at stage 100 (Side Bets: the outcomes of the Boomers', Khans', Omertas' and Brotherhood questlines, their own scenarios and mostly combat). (4) After the upload Yes Man speaks through his mainframe (YesManMainframeREF): it starts disabled, is placed hidden on the penthouse map, and the penthouse's code box (VLucky38DemoCodeBox, placed as a script holder) enables it; its first greeting, 158263, completes objective 70 and its follow-up 1588e8 sets VMQYesMan01 75 (the mainframe's script reads its own bTalkingDisabled, not the Securitron's, which the upload set). After Side Bets (3) its greeting 17389c leads first to the Kimball news (1588e0), answered with topic 077; the next talk gives 1588de (the Securitron army, said once, which in play comes before Side Bets), the third 1588e4 and its follow-up 1588e6 (both said once), and the fourth 1588e3 (the override chip, VMQYesMan03 objective 80), both played. Precondition (3) also carries the Fort console's VStoryEventSecuritronsFort 1, without which the bunker note (1588e9) comes first. VMQYesMan03 (Finishing Touches) also ends at the mainframe (topics 067/073), after the El Dorado substation; the run checks the substation's part of VMQYesMan03 (objective 90 shown). On the Strip Vulpes Inculta walks up and opens his dialogue (his force-greet once Benny is dealt with); the scenario answers [Continue], then Goodbye. After Yes Man's objective the penthouse's demonstration script moves the player to the basement, the Securitron demonstration plays (VStoryEventSecuritronsUpgraded 1, VMQYesMan01 stage 100), and its end moves the player back up to the Lucky 38's end-game marker, all as in the source.",
   "game": "fnv",
   "start_map": "2etopsbe",
   "premade": 1,
@@ -380,15 +380,106 @@
       "stage": 100
     },
     {
-      "do": "give_item",
-      "name": "handoff (4): the override chip (the mainframe's greeting 1588e3 gives it)",
-      "item": "falloutnv.esm:1554ed"
+      "do": "set_global",
+      "name": "precondition (3): VStoryEventSecuritronsFort 1 (the Fort bunker console's effect, SVMainConsoleScript, played in part _fort)",
+      "global": "MF_GLOB_VSTORYEVENTSECURITRONSFORT",
+      "value": 1
     },
     {
-      "do": "set_global",
-      "name": "handoff (4): VMQYesMan03 objective 80 shown (the same greeting shows it)",
+      "do": "teleport",
+      "name": "beside Yes Man's mainframe again (setup)",
+      "near": "falloutnv.esm:16a21e"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Yes Man's mainframe after Side Bets (greeting 17389c: wrapping things up)",
+      "target": "falloutnv.esm:16a21e",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] to the first follow-up that holds, 1588e0 (the Kimball news, while VStoryEventKimballAssassination is 0)",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "option 3 (topic 077: I don't care what happens to Kimball; VMQ03a 200, VStoryEventKimballAssassination 3)",
+      "choice": 3,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "Kimball's news answered (VStoryEventKimballAssassination 3)",
+      "global": "MF_GLOB_VSTORYEVENTKIMBALLASSASSINATION",
+      "value": 3
+    },
+    {
+      "do": "talk",
+      "name": "talk to the mainframe again (its greeting 1588de, said once: the Securitron army at the Fort, while VStoryEventSecuritronsFort is 1; in play it comes after the Fort console, before Side Bets)",
+      "target": "falloutnv.esm:16a21e",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "talk",
+      "name": "talk to the mainframe a third time (its greeting 1588e4, said once: every Securitron upgraded)",
+      "target": "falloutnv.esm:16a21e",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] to its first follow-up that holds, 1588e6 (the Fort's Securitrons on standby, said once)",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "talk",
+      "name": "talk to the mainframe a fourth time (its greeting 1588e3: the override module, player.additem VHDOverrideChip, VMQYesMan03 objective 80)",
+      "target": "falloutnv.esm:16a21e",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Okay, I'll get it done)",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the override chip (1588e3)",
+      "item": "falloutnv.esm:1554ed",
+      "count": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQYesMan03 objective 80 shown (1588e3)",
       "global": "MF_QUEST_VMQYESMAN03_OBJ80",
-      "value": 1
+      "value": 1,
+      "compare": "ge"
     },
     {
       "do": "travel_area",

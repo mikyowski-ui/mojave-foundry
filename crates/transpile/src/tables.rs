@@ -390,8 +390,70 @@ pub fn build(
     out.files
         .insert("text/english/game/pipboy.msg".to_owned(), pipboy_msg);
 
+    endgame(&mut out, module, numbers, &mut changes);
+
     out.text_changes = changes;
     Ok(out)
+}
+
+/// `data/endgame.txt` and the slides' subtitles (contracts 11.18): one row
+/// per slide in show order (`global, value, art, narration`), and for a
+/// narrated line `text/english/cuts/<narration>.txt` with one `n:text`
+/// line per response, stage directions (`{...}`) left out. Nothing when
+/// the module shows no slide.
+fn endgame(out: &mut Tables, module: &Module, numbers: &Numbering, changes: &mut u32) {
+    let slides = module.endings.slides();
+    if slides.is_empty() {
+        return;
+    }
+    let mut table =
+        String::from("# The endgame slides (mojave-foundry): global, value, art, narration\n");
+    for slide in &slides {
+        let Some(global) = numbers.global(&slide.global) else {
+            continue;
+        };
+        table.push_str(&format!(
+            "{global}, {}, {}, {}\n",
+            slide.value, slide.art, slide.narration
+        ));
+        let Some(info) = slide.info.as_ref().and_then(|i| module.infos.get(i)) else {
+            continue;
+        };
+        let mut cut = Vec::new();
+        for (n, response) in info.responses.iter().enumerate() {
+            let Some(text) = module.texts.get(response.text.0 as usize) else {
+                continue;
+            };
+            let spoken = without_directions(&text.source);
+            if spoken.is_empty() {
+                continue;
+            }
+            cut.extend_from_slice(format!("{}:", n + 1).as_bytes());
+            cut.extend(msg_text(&spoken, changes));
+            cut.extend_from_slice(b"\n");
+        }
+        if !cut.is_empty() {
+            out.files
+                .insert(format!("text/english/cuts/{}.txt", slide.narration), cut);
+        }
+    }
+    out.files
+        .insert("data/endgame.txt".to_owned(), table.into_bytes());
+}
+
+/// A line's text without its stage directions (`{...}`), spaces folded.
+fn without_directions(text: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0u32;
+    for c in text.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -406,6 +468,14 @@ mod tests {
             b"a(b)c\x92?"
         );
         assert_eq!(changes, 3);
+    }
+
+    #[test]
+    fn stage_directions_are_left_out_of_subtitles() {
+        assert_eq!(
+            without_directions("{Narration}As the  battle {emph}ended, he left."),
+            "As the battle ended, he left."
+        );
     }
 
     #[test]

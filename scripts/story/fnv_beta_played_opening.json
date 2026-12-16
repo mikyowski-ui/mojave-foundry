@@ -1,0 +1,400 @@
+{
+  "name": "fnv_beta_played_opening",
+  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: the opening played with no shortcuts (no teleport, no story state, items or skills set by the probe). A new game in Doc Mitchell's house. VCG01 runs as the source made it: the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (contracts 11.20), where the player keeps the premade and presses Done (Enter); the player walks to and uses the vigor tester, sits on Doc's couch (contracts 11.21: in the furniture while beside it), answers Doc's psych test and his trait and farewell lines with option 1, and is let go at stage 110. The player only waits, presses keys, walks, uses, talks and answers.",
+  "game": "fnv",
+  "start_map": "gsdocmit",
+  "premade": 0,
+  "no_shortcuts": true,
+  "steps": [
+    {
+      "do": "assert_map",
+      "name": "the new game starts in Doc Mitchell's house",
+      "map": "gsdocmit"
+    },
+    {
+      "do": "wait",
+      "name": "the opening runs to the name step (VCG01's timer, Doc's lines; the editor opens at stage 10)",
+      "wait": 900
+    },
+    {
+      "do": "assert_gvar",
+      "name": "stage 0 done (the new-game hand-off ran)",
+      "global": "MF_QUEST_VCG01_DONE0",
+      "value": 1,
+      "mask": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "stage 0's script started the quest timer (bRunTimer)",
+      "global": "MF_QVAR_VCG01_BRUNTIMER",
+      "value": 1
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG01 at the name step (stage 10: GetPlayerName opens the editor)",
+      "quest": "VCG01",
+      "stage": 10,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal up to the editor"
+    },
+    {
+      "do": "key",
+      "name": "Done in the character editor (Enter), keeping the premade",
+      "key": "Enter",
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "character creation done (the editor returned Done)",
+      "global": "MF_ACTOR_CHARGEN_DONE",
+      "value": 1
+    },
+    {
+      "do": "wait",
+      "name": "the opening goes on (face menu step, mirror, Doc)",
+      "wait": 900
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG01 past the face menu (stage 40 or later: MenuMode 1036 ran)",
+      "quest": "VCG01",
+      "stage": 40,
+      "compare": "ge"
+    },
+    {
+      "do": "wait",
+      "name": "the opening goes on",
+      "wait": 900
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG01 lets the player walk (stage 55 or later)",
+      "quest": "VCG01",
+      "stage": 55,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through the opening"
+    },
+    {
+      "do": "assert_visible",
+      "name": "the vigor tester is shown",
+      "target": "editor:VCG01VigorTesterREF"
+    },
+    {
+      "do": "walk",
+      "name": "walk to the vigor tester (its trigger: OnTriggerEnter player sets stage 60)",
+      "near": "editor:VCG01VigorTesterREF",
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG01 60 (the vigor tester trigger)",
+      "quest": "VCG01",
+      "stage": 60,
+      "compare": "ge"
+    },
+    {
+      "do": "use",
+      "name": "use the vigor tester (its S.P.E.C.I.A.L. menu finds character creation done; stage 65)",
+      "target": "editor:VCG01VigorTesterREF",
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG01 65 or later (the tester used)",
+      "quest": "VCG01",
+      "stage": 65,
+      "compare": "ge"
+    },
+    {
+      "do": "wait",
+      "name": "Doc's reaction and the psych test's introduction (stages 70 to 80)",
+      "wait": 1200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG01 80 or later (sit on the couch shown)",
+      "quest": "VCG01",
+      "stage": 80,
+      "compare": "ge"
+    },
+    {
+      "do": "use",
+      "name": "sit on Doc's couch",
+      "target": "editor:DocMitchellCouchREF",
+      "wait": 600
+    },
+    {
+      "do": "assert_gvar",
+      "name": "objective 40 (sit on the couch) completed (2: completed)",
+      "global": "MF_QUEST_VCG01_OBJ40",
+      "value": 2
+    },
+    {
+      "do": "wait",
+      "name": "Doc sits down, the couch timer runs and Doc starts the psych test",
+      "wait": 1500
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 1",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 2",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 3",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 4",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 5",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 6",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 7",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 8",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 9",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 10",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 11",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 12",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 13",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 14",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 15",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 16",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 17",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 18",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 19",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 20",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 21",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 22",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 23",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 24",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 25",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 26",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 27",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 28",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 29",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 30",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the psych test (option 1), 31",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG01 85 or later (the psych test)",
+      "quest": "VCG01",
+      "stage": 85,
+      "compare": "ge"
+    },
+    {
+      "do": "wait",
+      "name": "tag skills (editor already done), traits, farewell",
+      "wait": 1200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG01 90 or later (the tag skills step)",
+      "quest": "VCG01",
+      "stage": 90,
+      "compare": "ge"
+    },
+    {
+      "do": "dialogue",
+      "name": "answer Doc's trait introduction (option 1)",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer again (option 1)",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "wait",
+      "name": "the trait step and the farewell",
+      "wait": 1200
+    },
+    {
+      "do": "dialogue",
+      "name": "answer Doc's farewell (option 1)",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer again (option 1)",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer again (option 1)",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "wait",
+      "name": "the player is let go",
+      "wait": 600
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG01 110 or later (the player can leave)",
+      "quest": "VCG01",
+      "stage": 110,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through the opening"
+    }
+  ]
+}

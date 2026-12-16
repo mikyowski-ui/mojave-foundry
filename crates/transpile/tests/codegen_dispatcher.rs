@@ -581,3 +581,114 @@ fn a_quest_bodys_seconds_passed_is_the_game_time_since_its_last_poll() {
         "the 2.5 s since the last poll, not the 0.01 s delay"
     );
 }
+
+/// The new-game hand-off (contracts 11.19): an intro quest that only its
+/// own code starts sets stage 0 of a start-enabled quest. The converted
+/// game never plays the intro, so the dispatcher sets that stage 0 once at
+/// a new game; a stage 0 set from code outside every quest, or by nothing,
+/// is left alone.
+#[test]
+fn a_new_game_sets_stage_0_that_only_a_skipped_intro_sets() {
+    let mut m = Module::default();
+    let flag = SimId::of(SimKind::Global, &key(0x2ff));
+    global(&mut m, flag.clone(), GlobalPurpose::Actor, 0);
+    let opening = key(0x201);
+    let outside = key(0x202);
+    let intro = key(0x200);
+    // The opening and the other start-enabled quest: one stage, index 0.
+    for (form, body) in [
+        (opening.clone(), vec![set_global(&flag, 1)]),
+        (outside.clone(), Vec::new()),
+    ] {
+        add_quest(&mut m, form.clone(), 1, 0, None, |_| Vec::new());
+        let quest = m.quests.get_mut(&SimId::of(SimKind::Quest, &form)).unwrap();
+        let stage = &mut quest.stages[0];
+        stage.index = 0;
+        stage.id = SimId::stage(&form, 0);
+        stage.entries[0].condition = Cond::True;
+        let script = stage.entries[0].script.clone().unwrap();
+        let s = m.scripts.get_mut(&script).unwrap();
+        s.kind = ScriptKind::Result(ResultOwner::Stage(SimId::stage(&form, 0)));
+        s.blocks[0].body = body;
+    }
+    // The intro: not start enabled, starts itself, and its stage 10 sets
+    // the opening's stage 0.
+    add_quest(
+        &mut m,
+        intro.clone(),
+        1,
+        0,
+        Some(vec![call(
+            "SetStage",
+            None,
+            vec![Expr::Form(intro.clone()), Expr::Int(10)],
+        )]),
+        |_| {
+            vec![call(
+                "SetStage",
+                None,
+                vec![Expr::Form(key(0x201)), Expr::Int(0)],
+            )]
+        },
+    );
+    m.quests
+        .get_mut(&SimId::of(SimKind::Quest, &intro))
+        .unwrap()
+        .start_enabled = false;
+    // An object script outside every quest sets the other one's stage 0.
+    let object = SimId::of(SimKind::Script, &key(0x203));
+    m.scripts.insert(
+        object.clone(),
+        Script {
+            id: object,
+            editor_id: "Lever".into(),
+            kind: ScriptKind::Object,
+            vars: Vec::new(),
+            blocks: vec![Block {
+                event: Event::OnActivate,
+                body: vec![call(
+                    "SetStage",
+                    None,
+                    vec![Expr::Form(outside.clone()), Expr::Int(0)],
+                )],
+            }],
+            diagnostics: Vec::new(),
+        },
+    );
+    assert_eq!(
+        transpile::quest::new_game_openings(&m),
+        vec![opening.clone()]
+    );
+
+    let bytes = dispatcher_bytes(&m, &LowerFacts::default());
+    assert_program_ok("mfquest.int", &bytes);
+    let order: Vec<SimId> = m
+        .globals_in_allocation_order()
+        .iter()
+        .map(|g| g.id.clone())
+        .collect();
+    let index = |id: &SimId| order.iter().position(|g| g == id).unwrap();
+    let mut world = World::new(order.len(), 0);
+    for (i, g) in m.globals_in_allocation_order().iter().enumerate() {
+        world.globals[i] = g.initial;
+    }
+    let mut dispatcher = Instance::load("mfquest.int", &bytes, &mut world);
+    dispatcher.call(&mut world, "start");
+    assert_eq!(world.globals[index(&flag)], 1, "the opening's stage 0 ran");
+    assert_eq!(
+        world.globals[index(&SimId::quest_state(&opening, quest_sub::DONE))],
+        1,
+        "stage 0 done"
+    );
+    assert_eq!(
+        world.globals[index(&SimId::quest_state(&outside, quest_sub::DONE))],
+        0,
+        "a stage 0 the game's own code sets is left alone"
+    );
+    // A reload starts the dispatcher afresh: the done bit keeps stage 0
+    // from running twice.
+    world.globals[index(&flag)] = 0;
+    let mut reloaded = Instance::load("mfquest.int", &bytes, &mut world);
+    reloaded.call(&mut world, "start");
+    assert_eq!(world.globals[index(&flag)], 0, "stage 0 runs once");
+}
