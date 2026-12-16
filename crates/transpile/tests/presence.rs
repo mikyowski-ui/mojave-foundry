@@ -753,6 +753,25 @@ fn watched_she_walks_to_the_door_then_hides_and_appears_by_the_other() {
 }
 
 #[test]
+fn left_while_she_was_leaving_she_returns_to_her_place_on_entry() {
+    // The morning on A: she starts her walk to the door, still shown.
+    let mut run = Run::at(20);
+    run.enter(MAP_A);
+    run.tick(DOC, MAP_A);
+    run.world.game_time = (24 + 9) * HOUR;
+    run.tick(DOC, MAP_A);
+    assert_eq!(run.moves(), vec![DOOR_AB as i32]);
+    // The player leaves before she reaches the door: her walk stops
+    // half-way. That evening the player is back on A, where she belongs:
+    // she is at her bed, not where her walk out stopped.
+    run.obj_mut(MAP_A, 1).hex = (BED_HEX + 2) as i32;
+    run.world.game_time = (24 + 20) * HOUR;
+    run.enter(MAP_A);
+    assert!(!run.hidden(MAP_A, 1));
+    assert_eq!(run.obj(MAP_A, 1).hex, BED_HEX as i32, "at her bed");
+}
+
+#[test]
 fn two_doors_away_the_farmer_leaves_by_the_first_door() {
     let mut run = Run::at(12);
     run.enter(MAP_A);

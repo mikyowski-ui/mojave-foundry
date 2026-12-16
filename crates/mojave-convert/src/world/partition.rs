@@ -76,6 +76,14 @@ pub struct OverrideLayer {
     pub interiors: Vec<(String, String, toml::Table)>,
     /// `hub = true` in the file.
     pub hub: bool,
+    /// `[hub_options]` in the file, when set.
+    pub hub_options: Option<toml::Table>,
+    /// Top-level `render_target` in the file, when set.
+    pub render_target: Option<toml::Value>,
+    /// Top-level `[backdrop]` in the file, when set.
+    pub backdrop: Option<toml::Table>,
+    /// Top-level `[routes]` in the file, when set.
+    pub routes: Option<toml::Table>,
     /// What of the file is not applied in a world layer.
     pub not_applied: Vec<String>,
     /// Its `[sim_options] team_factions`.

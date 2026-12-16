@@ -272,7 +272,7 @@ fn a_force_greet_walks_to_the_player_and_opens_the_dialogue_once() {
 #[test]
 fn a_force_greet_with_a_location_goes_there_before_it_greets() {
     // The package's location is the guard (four hexes off): the merchant
-    // walks there first, and only then to the player to greet.
+    // walks there first, and greets the player standing beside it there.
     let player = transpile::ir::FormKey::new(rt_support::PLUGIN, 0x14);
     let built = build("set s to 0\n", |s| {
         conversation_topic(s);
@@ -297,7 +297,7 @@ fn a_force_greet_with_a_location_goes_there_before_it_greets() {
     world
         .exports
         .insert(slot.as_bytes().to_vec(), object(f::R_GUARD) as i32);
-    world.objects.get_mut(&DUDE).unwrap().hex = 20_110;
+    world.objects.get_mut(&DUDE).unwrap().hex = 20_105;
     ticks(&built, &mut world, &mut merchant, 8);
     let merchant_obj = object(f::R_MERCHANT);
     let walks: Vec<i32> = world
@@ -307,8 +307,142 @@ fn a_force_greet_with_a_location_goes_there_before_it_greets() {
         .map(|(_, h)| *h)
         .collect();
     assert_eq!(walks.first(), Some(&20_104), "to the location first");
-    assert!(walks.contains(&20_110), "then to the player");
+    assert!(!walks.contains(&20_105), "not on to the player");
     assert_eq!(world.dialogue_requests, vec![merchant_obj]);
+}
+
+#[test]
+fn at_its_location_a_force_greet_waits_for_the_player_to_come_near() {
+    // The location is the guard again; the player stands far off (25 rows
+    // down): the merchant goes to the guard and waits there, greeting
+    // nobody, until the player comes within talk range.
+    let player = transpile::ir::FormKey::new(rt_support::PLUGIN, 0x14);
+    let built = build("set s to 0\n", |s| {
+        conversation_topic(s);
+        dialogue_package(s, player, false);
+        if let Some(p) = s.packages.get_mut(&key(PACKAGE)) {
+            p.location = Some(SourceLocation {
+                location_type: 0,
+                form: Some(key(f::R_GUARD)),
+                value: 0,
+                radius: 0,
+            });
+        }
+    });
+    let (mut world, mut merchant) = built.run_merchant();
+    let asm = built.asm(built.program("critter", f::MERCHANT));
+    let body = &asm[asm.find("\npk_tick:").expect("pk_tick")..];
+    let slot = body
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("push.n "))
+        .expect("the location's slot");
+    world
+        .exports
+        .insert(slot.as_bytes().to_vec(), object(f::R_GUARD) as i32);
+    world.objects.get_mut(&DUDE).unwrap().hex = 25_110;
+    ticks(&built, &mut world, &mut merchant, 8);
+    let merchant_obj = object(f::R_MERCHANT);
+    let walks = |world: &World| -> Vec<i32> {
+        world
+            .moves
+            .iter()
+            .filter(|(o, _)| *o == merchant_obj)
+            .map(|(_, h)| *h)
+            .collect()
+    };
+    assert_eq!(walks(&world).first(), Some(&20_104), "to the location");
+    assert!(!walks(&world).contains(&25_110), "not to the far player");
+    assert!(world.dialogue_requests.is_empty(), "no greeting from afar");
+    // Within talk range, but not beside it: still waiting.
+    world.objects.get_mut(&DUDE).unwrap().hex = 20_110;
+    ticks(&built, &mut world, &mut merchant, 8);
+    assert!(world.dialogue_requests.is_empty(), "not yet beside it");
+    // The player comes up beside it: the greeting starts.
+    world.objects.get_mut(&DUDE).unwrap().hex = 20_105;
+    ticks(&built, &mut world, &mut merchant, 8);
+    assert_eq!(world.dialogue_requests, vec![merchant_obj]);
+}
+
+#[test]
+fn a_player_who_walks_up_to_a_waiting_force_greet_and_talks_is_greeted_once() {
+    // The player arrives beside the merchant at the guard and talks before
+    // the greeting's dwell is over: that talk is the greeting, and no
+    // second dialogue is requested.
+    let player = transpile::ir::FormKey::new(rt_support::PLUGIN, 0x14);
+    let built = build("set s to 0\n", |s| {
+        conversation_topic(s);
+        dialogue_package(s, player, true);
+        if let Some(p) = s.packages.get_mut(&key(PACKAGE)) {
+            p.location = Some(SourceLocation {
+                location_type: 0,
+                form: Some(key(f::R_GUARD)),
+                value: 0,
+                radius: 0,
+            });
+        }
+    });
+    let (mut world, mut merchant) = built.run_merchant();
+    let asm = built.asm(built.program("critter", f::MERCHANT));
+    let body = &asm[asm.find("\npk_tick:").expect("pk_tick")..];
+    let slot = body
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("push.n "))
+        .expect("the location's slot");
+    world
+        .exports
+        .insert(slot.as_bytes().to_vec(), object(f::R_GUARD) as i32);
+    world.objects.get_mut(&DUDE).unwrap().hex = 25_110;
+    ticks(&built, &mut world, &mut merchant, 8);
+    // Arrives beside it: one tick (the dwell starts), then the talk.
+    world.objects.get_mut(&DUDE).unwrap().hex = 20_105;
+    ticks(&built, &mut world, &mut merchant, 1);
+    assert!(world.dialogue_requests.is_empty(), "the dwell is not over");
+    merchant.call(&mut world, "talk_p_proc");
+    ticks(&built, &mut world, &mut merchant, 8);
+    assert!(
+        world.dialogue_requests.is_empty(),
+        "no second dialogue after the player's own talk"
+    );
+}
+
+#[test]
+fn a_force_greet_waiting_at_its_location_is_answered_by_the_players_own_talk() {
+    // As above, but the player walks up and talks first, while the
+    // merchant waits at the guard: that talk is the force-greet's
+    // dialogue, and none opens afterwards.
+    let player = transpile::ir::FormKey::new(rt_support::PLUGIN, 0x14);
+    let built = build("set s to 0\n", |s| {
+        conversation_topic(s);
+        dialogue_package(s, player, true);
+        if let Some(p) = s.packages.get_mut(&key(PACKAGE)) {
+            p.location = Some(SourceLocation {
+                location_type: 0,
+                form: Some(key(f::R_GUARD)),
+                value: 0,
+                radius: 0,
+            });
+        }
+    });
+    let (mut world, mut merchant) = built.run_merchant();
+    let asm = built.asm(built.program("critter", f::MERCHANT));
+    let body = &asm[asm.find("\npk_tick:").expect("pk_tick")..];
+    let slot = body
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("push.n "))
+        .expect("the location's slot");
+    world
+        .exports
+        .insert(slot.as_bytes().to_vec(), object(f::R_GUARD) as i32);
+    world.objects.get_mut(&DUDE).unwrap().hex = 25_110;
+    ticks(&built, &mut world, &mut merchant, 8);
+    assert!(world.dialogue_requests.is_empty(), "waiting at the guard");
+    merchant.call(&mut world, "talk_p_proc");
+    world.objects.get_mut(&DUDE).unwrap().hex = 20_110;
+    ticks(&built, &mut world, &mut merchant, 8);
+    assert!(
+        world.dialogue_requests.is_empty(),
+        "no second dialogue after the player's own talk"
+    );
 }
 
 #[test]

@@ -63,7 +63,11 @@ const ANIMATED_STAGE_VERSION: &str = "critters-5";
 /// `creatures-3` (2026-11-30): a creature's strongly coloured pixels keep
 /// most of their rendered colour through the lift and the figure tone
 /// ([`creature_colour`]).
-const CREATURE_RULES: &str = "creatures-3";
+/// `creatures-4` (2026-12-15): bundled per-game creature rigs
+/// (`rigs/<game>.toml`) supply ground-foot and rigid-bone rules, and a
+/// creature whose generic ragdoll fails falls back to its death clip or a
+/// side roll instead of static placeholders.
+const CREATURE_RULES: &str = "creatures-4";
 /// The version of `set.json` written by the levels above minimal. A set
 /// written before has no `schema` field (it reads as 0).
 pub const SET_SCHEMA: u32 = 2;
@@ -949,7 +953,7 @@ fn baked(mut pose: nif::Pose) -> nif::Pose {
 
 /// The animations of one actor document and the body's skeleton.
 struct Sources<'a> {
-    mir: &'a Mir,
+    mir: Option<&'a Mir>,
     hashes: &'a BTreeMap<String, String>,
     cache: RefCell<BTreeMap<String, Option<Arc<nif::Animation>>>>,
 }
@@ -957,10 +961,11 @@ struct Sources<'a> {
 impl Sources<'_> {
     fn get(&self, slot: &str) -> Option<(Arc<nif::Animation>, String)> {
         let hash = self.hashes.get(slot)?;
+        let mir = self.mir?;
         let mut cache = self.cache.borrow_mut();
         let entry = cache
             .entry(slot.to_owned())
-            .or_insert_with(|| self.mir.animation(hash).ok().map(Arc::new));
+            .or_insert_with(|| mir.animation(hash).ok().map(Arc::new));
         entry.clone().map(|a| (a, hash.clone()))
     }
 }
@@ -1385,28 +1390,40 @@ impl ClipMaker<'_> {
             Fall::Back => "fall_back",
             Fall::Front => "fall_front",
         };
-        let (animation, hash) = self.sources.get(slot)?;
-        let times = once_times(animation.duration, ACTION_FPS);
-        let samples = times
-            .iter()
-            .map(|&t| Sample {
-                pose: baked(nif::pose(self.skeleton(), &animation, t)),
-                weapon: false,
-            })
-            .collect();
-        Some(Clip {
-            anim,
-            weapon: WeaponCode::Unarmed,
-            fps: ACTION_FPS,
-            motion: ClipMotion::Baked,
-            samples,
-            contact: None,
-            clamp_ground: true,
-            source: source_name(slot, &animation),
-            key: format!("fall {hash}"),
-            weapon_mesh: None,
-            cycle: [0.0; 2],
-        })
+        if let Some((animation, hash)) = self.sources.get(slot) {
+            let times = once_times(animation.duration, ACTION_FPS);
+            let samples = times
+                .iter()
+                .map(|&t| Sample {
+                    pose: baked(nif::pose(self.skeleton(), &animation, t)),
+                    weapon: false,
+                })
+                .collect();
+            return Some(Clip {
+                anim,
+                weapon: WeaponCode::Unarmed,
+                fps: ACTION_FPS,
+                motion: ClipMotion::Baked,
+                samples,
+                contact: None,
+                clamp_ground: true,
+                source: source_name(slot, &animation),
+                key: format!("fall {hash}"),
+                weapon_mesh: None,
+                cycle: [0.0; 2],
+            });
+        }
+        if self.body.creature {
+            return self
+                .baked_once(anim, "death")
+                .map(|clip| Clip {
+                    source: format!("{} (no knock-down)", clip.source),
+                    key: format!("{} {fall:?}", clip.key),
+                    ..clip
+                })
+                .or_else(|| Some(self.roll(anim, fall)));
+        }
+        None
     }
 }
 
@@ -2587,7 +2604,7 @@ impl Shared<'_> {
         let maker = ClipMaker {
             body: &body,
             sources: Sources {
-                mir: self.mir,
+                mir: Some(self.mir),
                 hashes: &animations.more,
                 cache: RefCell::new(BTreeMap::new()),
             },
@@ -2885,7 +2902,13 @@ impl CritterOptions {
     /// for.
     pub fn for_run(inputs: &Inputs) -> Result<Self, ConvertError> {
         let settings = inputs.critter_settings()?;
-        let level = settings.level.unwrap_or(AnimationLevel::Minimal);
+        let level = settings.level.unwrap_or_else(|| {
+            if inputs.layer_spec().is_some_and(|l| l.world.is_some()) {
+                AnimationLevel::Combat
+            } else {
+                AnimationLevel::Minimal
+            }
+        });
         let mut look = if settings.look == Some(true) {
             FigureLook::readable()
         } else {
@@ -2996,16 +3019,24 @@ pub fn load_rigs(inputs: &Inputs) -> Result<BTreeMap<String, nif::Rig>, ConvertE
         }
     };
     let name = rig_file_name(inputs.game);
-    let Some(path) = start
-        .ancestors()
-        .map(|dir| dir.join("rigs").join(&name))
-        .find(|path| path.is_file())
-    else {
+    let cwd = std::env::current_dir().ok();
+    let Some(path) = find_rig_file(&start, cwd.as_deref(), &name) else {
         return Ok(BTreeMap::new());
     };
     let text = std::fs::read_to_string(&path).map_err(io(&path))?;
     parse_rigs(&text)
         .map_err(|e| ConvertError::stage("critters", format!("{}: {e}", path.display())))
+}
+
+/// Finds `rigs/<name>` walking up from `start`, then `fallback` when `start`
+/// lies outside the repository tree.
+fn find_rig_file(start: &Path, fallback: Option<&Path>, name: &str) -> Option<PathBuf> {
+    let in_ancestors = |dir: &Path| {
+        dir.ancestors()
+            .map(|d| d.join("rigs").join(name))
+            .find(|path| path.is_file())
+    };
+    in_ancestors(start).or_else(|| fallback.and_then(in_ancestors))
 }
 
 /// Parses a rig file ([`load_rigs`]); keys are lowercased.
@@ -3630,5 +3661,154 @@ mod tests {
         for family in mir::ARMED_FAMILIES {
             assert!(family_weapon(family).is_some(), "{family}");
         }
+    }
+
+    #[test]
+    fn empty_feet_has_zero_foot_slide() {
+        let hover: Vec<Feet> = vec![Vec::new(); 4];
+        assert_eq!(foot_slide(&hover, &[[0, 0], [8, 0], [8, 0], [8, 0]]), 0.0);
+    }
+
+    #[test]
+    fn bundled_creature_rigs_parse_cleanly() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root");
+        for game in [
+            mir::GameVariant::Fallout3,
+            mir::GameVariant::FalloutNewVegas,
+        ] {
+            let path = root.join("rigs").join(rig_file_name(game));
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            let rigs =
+                parse_rigs(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+            assert!(!rigs.is_empty(), "{} has no rigs", path.display());
+            for (key, rig) in &rigs {
+                assert_eq!(
+                    rig.rigid,
+                    nif::RigidRule::NamedBone,
+                    "{} entry {key} must use named_bone rigid attachment",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn find_rig_file_falls_back_to_second_root_when_slice_is_outside_repo() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root");
+        let outside = std::env::temp_dir();
+        for game in [
+            mir::GameVariant::Fallout3,
+            mir::GameVariant::FalloutNewVegas,
+        ] {
+            let name = rig_file_name(game);
+            let found = find_rig_file(&outside, Some(root), &name);
+            assert_eq!(found, Some(root.join("rigs").join(&name)));
+        }
+    }
+
+    #[test]
+    fn creature_fall_falls_back_to_roll_when_ragdoll_fails() {
+        struct FailingSampler;
+        impl DeathSampler for FailingSampler {
+            fn fall(
+                &self,
+                _: &nif::Skeleton,
+                _: &nif::Pose,
+                _: Fall,
+                _: u64,
+                _: f32,
+            ) -> Result<Vec<nif::Pose>, String> {
+                Err("simulated ragdoll explosion".to_owned())
+            }
+            fn name(&self) -> String {
+                "failing".to_owned()
+            }
+        }
+        let skeleton = nif::Skeleton {
+            bones: vec![
+                nif::Bone {
+                    name: "Root".to_owned(),
+                    parent: None,
+                    local: nif::BoneTransform::default(),
+                },
+                nif::Bone {
+                    name: "Head".to_owned(),
+                    parent: Some(0),
+                    local: nif::BoneTransform {
+                        translation: [0.0, 0.0, 100.0],
+                        ..nif::BoneTransform::default()
+                    },
+                },
+            ],
+        };
+        let stand = nif::Animation {
+            name: "Idle".to_owned(),
+            duration: 1.0,
+            looping: true,
+            tracks: Vec::new(),
+            text_keys: Vec::new(),
+            accum_root: String::new(),
+        };
+        let rig = nif::Rig {
+            feet: Vec::new(),
+            weapon: Vec::new(),
+            hand: String::new(),
+            head: String::new(),
+            upper_body: String::new(),
+            rigid: nif::RigidRule::NamedBone,
+        };
+        let bones = rig.resolve(&skeleton);
+        let rest = nif::pose(&skeleton, &stand, 0.0);
+        let body = Body {
+            skeleton,
+            stand: stand.clone(),
+            walk: stand,
+            parts: Vec::new(),
+            head: None,
+            rest,
+            hair: None,
+            rig,
+            bones,
+            scale: 1.0,
+            creature: true,
+            dropped: Vec::new(),
+        };
+        let hashes = BTreeMap::new();
+        let options = CritterOptions {
+            deaths: DeathSource::Ragdoll,
+            sampler: Arc::new(FailingSampler),
+            ..CritterOptions::default()
+        };
+        let maker = ClipMaker {
+            body: &body,
+            sources: Sources {
+                mir: None,
+                hashes: &hashes,
+                cache: RefCell::new(BTreeMap::new()),
+            },
+            options: &options,
+            seed: 42,
+            notes: RefCell::new(Vec::new()),
+        };
+        let clip = maker
+            .fall(Fall::Back)
+            .expect("creature fall must fall back to roll when ragdoll fails");
+        assert_eq!(clip.anim, Anim::FallBack);
+        assert!(clip.samples.len() >= 2);
+        assert!(
+            maker
+                .notes
+                .borrow()
+                .iter()
+                .any(|n| n.contains("simulated ragdoll explosion")),
+            "ragdoll error note should still be recorded"
+        );
     }
 }

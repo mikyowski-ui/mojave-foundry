@@ -96,6 +96,7 @@ pub mod facts;
 pub mod partition;
 pub mod project;
 pub mod report;
+pub mod slides;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -263,27 +264,36 @@ fn json<T: Serialize>(value: &T) -> Result<String, ConvertError> {
 }
 
 /// Reads an override's layer file as raw tables: every map's slice keys
-/// (its slice file's, the top-level `[readability]` under them,
-/// `[all_maps]` and the entry over them), leaving out what a world layer
-/// does not take (the render target and its tables, the hub).
+/// (its slice file's, the top-level `[readability]`, `render_target`,
+/// `[backdrop]` and `[routes]` under them, `[all_maps]` and the entry over
+/// them), plus `hub` and `[hub_options]` for rendered whole-world hubs.
 pub fn override_layer(path: &Path, shown: &str) -> Result<partition::OverrideLayer, ConvertError> {
     let text = std::fs::read_to_string(path).map_err(io(path))?;
     let file: toml::Table = toml::from_str(&text).map_err(|e| fail(format!("{shown}: {e}")))?;
     let dir = path.parent().unwrap_or(Path::new("."));
+    let hub_options = file
+        .get("hub_options")
+        .and_then(toml::Value::as_table)
+        .cloned();
+    let render_target = file.get("render_target").cloned();
+    let backdrop = file
+        .get("backdrop")
+        .and_then(toml::Value::as_table)
+        .cloned();
+    let routes = file.get("routes").and_then(toml::Value::as_table).cloned();
     let mut out = partition::OverrideLayer {
         file: shown.to_owned(),
         hub: file
             .get("hub")
             .and_then(toml::Value::as_bool)
             .unwrap_or(false),
+        hub_options,
+        render_target: render_target.clone(),
+        backdrop: backdrop.clone(),
+        routes: routes.clone(),
         ..partition::OverrideLayer::default()
     };
     for key in [
-        "hub",
-        "hub_options",
-        "render_target",
-        "backdrop",
-        "routes",
         "start",
         "presence_copies",
         "with_interiors",
@@ -336,14 +346,24 @@ pub fn override_layer(path: &Path, shown: &str) -> Result<partition::OverrideLay
         if let Some(r) = &readability {
             table.entry("readability").or_insert_with(|| r.clone());
         }
+        if let Some(rt) = &render_target {
+            table.entry("render_target").or_insert_with(|| rt.clone());
+        }
+        if let Some(bd) = &backdrop {
+            table
+                .entry("backdrop")
+                .or_insert_with(|| toml::Value::Table(bd.clone()));
+        }
+        if let Some(rt) = &routes {
+            table
+                .entry("routes")
+                .or_insert_with(|| toml::Value::Table(rt.clone()));
+        }
         for (k, v) in &all_maps {
             table.insert(k.clone(), v.clone());
         }
         for (k, v) in &over {
             table.insert(k.clone(), v.clone());
-        }
-        for key in ["render_target", "backdrop", "routes"] {
-            table.remove(key);
         }
         let stem = table
             .get("map")
@@ -969,6 +989,24 @@ pub fn layer_text(
                 t.insert(k.clone(), v.clone());
             }
         }
+        if m.is_exterior()
+            && let Some(area) = m.area.and_then(|a| p.areas.get(a))
+            && area.kind == config::Kind::Hub
+            && let Some(over) = area.override_of.as_deref().and_then(|pat| {
+                config
+                    .overrides
+                    .iter()
+                    .enumerate()
+                    .find(|(_, o)| o.area == pat)
+                    .and_then(|(idx, _)| layers.get(&idx))
+            })
+            && over.hub
+        {
+            t.insert("hub".into(), toml::Value::Boolean(true));
+            if let Some(opts) = &over.hub_options {
+                t.insert("hub_options".into(), toml::Value::Table(opts.clone()));
+            }
+        }
         maps.push(toml::Value::Table(t));
     }
     top.insert("maps".into(), toml::Value::Array(maps));
@@ -1013,6 +1051,31 @@ pub fn layer_text(
 /// map's stem and its form key.
 pub type MarkerHex<'a> = dyn Fn(&str, &str) -> Option<(i32, i32)> + 'a;
 
+/// One town-map entrance of a rendered hub area inside a whole-world layer.
+#[derive(Debug, Clone)]
+pub struct WorldHubEntrance {
+    pub map_number: u32,
+    pub stem: String,
+    pub x: i32,
+    pub y: i32,
+    pub label: String,
+    pub elevation: i32,
+    pub hex: i32,
+    pub orientation: i32,
+}
+
+/// The built town picture and entrances of one rendered hub area inside a
+/// whole-world layer.
+#[derive(Debug, Clone)]
+pub struct WorldHubFinish {
+    pub exterior_stem: String,
+    pub picture_row: u32,
+    pub picture_path: String,
+    pub pocket_stems: Vec<String>,
+    pub entrances: Vec<WorldHubEntrance>,
+    pub lines: Vec<String>,
+}
+
 /// What [`finish`] did, for the map report.
 #[derive(Debug, Clone, Default)]
 pub struct Finished {
@@ -1032,6 +1095,7 @@ pub fn finish(
     plan_text: &str,
     built: &mut map_builder::BuiltLayer,
     marker_hex: &MarkerHex<'_>,
+    hubs: &[WorldHubFinish],
 ) -> Result<Finished, ConvertError> {
     let mut p: Partition =
         serde_json::from_str(plan_text).map_err(|e| fail(format!("{PLAN_FILE}: {e}")))?;
@@ -1071,10 +1135,66 @@ pub fn finish(
     if !outside.is_empty() {
         return Err(fail(outside.join("; ")));
     }
+    // Rendered hub areas inside this whole-world layer: update their area
+    // entrances and exterior map entries to their built pocket stems before
+    // `drop_unbuilt` prunes missing stems.
+    let mut hub_by_area: BTreeMap<usize, &WorldHubFinish> = BTreeMap::new();
+    for hub in hubs {
+        if let Some(a) = p.areas.iter().position(|area| {
+            area.entrances.iter().any(|s| s == &hub.exterior_stem)
+                || area.maps.iter().any(|s| s == &hub.exterior_stem)
+        }) {
+            hub_by_area.insert(a, hub);
+            let mut new_entrances: Vec<String> = Vec::new();
+            for e in &hub.entrances {
+                if !new_entrances.contains(&e.stem) {
+                    new_entrances.push(e.stem.clone());
+                }
+            }
+            if !new_entrances.is_empty() {
+                p.areas[a].entrances = new_entrances;
+            }
+            if let Some(pos) = p.areas[a].maps.iter().position(|s| s == &hub.exterior_stem) {
+                p.areas[a]
+                    .maps
+                    .splice(pos..=pos, hub.pocket_stems.iter().cloned());
+            }
+            if let Some(pos) = p.maps.iter().position(|m| m.stem == hub.exterior_stem) {
+                let template = p.maps[pos].clone();
+                let replacements: Vec<partition::PlannedMap> = hub
+                    .pocket_stems
+                    .iter()
+                    .map(|stem| partition::PlannedMap {
+                        stem: stem.clone(),
+                        ..template.clone()
+                    })
+                    .collect();
+                p.maps.splice(pos..=pos, replacements);
+            }
+            lines.extend(hub.lines.iter().cloned());
+        }
+    }
     let built_stems: BTreeSet<String> = by_stem.keys().cloned().collect();
     lines.extend(drop_unbuilt(&mut p, &built_stems));
+    // Re-match hub areas after any dropped areas shifted indices.
+    let mut hub_by_area_after: BTreeMap<usize, &WorldHubFinish> = BTreeMap::new();
+    for hub in hubs {
+        let first_stem = hub
+            .entrances
+            .first()
+            .map(|e| e.stem.as_str())
+            .or_else(|| hub.pocket_stems.first().map(String::as_str))
+            .unwrap_or(hub.exterior_stem.as_str());
+        if let Some(a) = p.areas.iter().position(|area| {
+            area.entrances.iter().any(|s| s == first_stem)
+                || area.maps.iter().any(|s| s == first_stem)
+        }) {
+            hub_by_area_after.insert(a, hub);
+        }
+    }
+    let hub_by_area = hub_by_area_after;
     // Lookup names: the area's name for its exterior entrances, the
-    // cell's label for an interior's.
+    // cell's label for an interior's (or the hub's planned labels).
     let maps_path = "data/maps.txt";
     let maps_txt = built
         .layer
@@ -1107,7 +1227,18 @@ pub fn finish(
         if t.is_empty() { "Map".to_owned() } else { t }
     };
     let mut wanted: BTreeMap<u32, String> = BTreeMap::new();
-    for area in &p.areas {
+    for (a, area) in p.areas.iter().enumerate() {
+        if let Some(hub) = hub_by_area.get(&a) {
+            for e in &hub.entrances {
+                let name = if emit::city::lookup_name_ok(&clean(&e.label)) {
+                    clean(&e.label)
+                } else {
+                    e.stem.clone()
+                };
+                wanted.insert(e.map_number, name);
+            }
+            continue;
+        }
         for stem in &area.entrances {
             let (number, _, _) = by_stem[stem];
             let label = label_of.get(stem.as_str()).copied().unwrap_or(stem);
@@ -1125,18 +1256,30 @@ pub fn finish(
         .layer
         .insert(maps_path, maps_txt.clone())
         .map_err(fail)?;
-    // One flat town picture for every area.
-    let base_list = inputs.f2_file(emit::townmap::INTERFACE_LIST)?;
-    let [w, h] = emit::townmap::VISIBLE_SIZE;
-    let fill = 1u8;
-    let image = vec![fill; (w * h) as usize];
-    let picture =
-        emit::townmap::add_town_picture(&mut built.layer, &base_list, PICTURE_CODE, &image, fill)
-            .map_err(fail)?;
-    lines.push(format!(
-        "town picture `{}` (flat, shared by every area), interface row {}",
-        picture.path, picture.row
-    ));
+    // One shared flat town picture for non-hub areas (skipped only when
+    // every area in the layer has its own rendered hub picture).
+    let needs_shared = (0..p.areas.len()).any(|a| !hub_by_area.contains_key(&a));
+    let shared_picture_row = if needs_shared {
+        let base_list = inputs.f2_file(emit::townmap::INTERFACE_LIST)?;
+        let [w, h] = emit::townmap::VISIBLE_SIZE;
+        let fill = 1u8;
+        let image = vec![fill; (w * h) as usize];
+        let picture = emit::townmap::add_town_picture(
+            &mut built.layer,
+            &base_list,
+            PICTURE_CODE,
+            &image,
+            fill,
+        )
+        .map_err(fail)?;
+        lines.push(format!(
+            "town picture `{}` (flat, shared by non-hub areas), interface row {}",
+            picture.path, picture.row
+        ));
+        Some(picture.row)
+    } else {
+        None
+    };
     // A marker's own area (a satellite) enters its window's map at the
     // marker: the walkable hex nearest it inside the view border.
     let mut at: BTreeMap<usize, (i32, i32)> = BTreeMap::new();
@@ -1166,33 +1309,55 @@ pub fn finish(
     let sizes = project::area_sizes(&points, world);
     let mut cities = Vec::new();
     for (a, area) in p.areas.iter().enumerate() {
-        let entrances: Vec<emit::city::HubEntrance> = area
-            .entrances
-            .iter()
-            .enumerate()
-            .map(|(k, stem)| {
-                let (number, _, _) = by_stem[stem];
-                // Markers in rows of four on the shared picture.
-                let col = (k % 4) as i32;
-                let row = (k / 4) as i32;
-                let (elevation, hex) = at.get(&a).copied().filter(|_| k == 0).unwrap_or((-1, -1));
-                emit::city::HubEntrance {
+        let (picture_row, entrances) = if let Some(hub) = hub_by_area.get(&a) {
+            let entrances = hub
+                .entrances
+                .iter()
+                .map(|e| emit::city::HubEntrance {
                     known: true,
-                    x: 40 + col * 100,
-                    y: 30 + row * 50,
-                    lookup_name: names.get(&number).cloned().unwrap_or_else(|| stem.clone()),
-                    elevation,
-                    hex,
-                    orientation: -1,
-                }
-            })
-            .collect();
+                    x: e.x,
+                    y: e.y,
+                    lookup_name: names
+                        .get(&e.map_number)
+                        .cloned()
+                        .unwrap_or_else(|| e.label.clone()),
+                    elevation: e.elevation,
+                    hex: e.hex,
+                    orientation: e.orientation,
+                })
+                .collect();
+            (Some(hub.picture_row), entrances)
+        } else {
+            let entrances: Vec<emit::city::HubEntrance> = area
+                .entrances
+                .iter()
+                .enumerate()
+                .map(|(k, stem)| {
+                    let (number, _, _) = by_stem[stem];
+                    // Markers in rows of four on the shared picture.
+                    let col = (k % 4) as i32;
+                    let row = (k / 4) as i32;
+                    let (elevation, hex) =
+                        at.get(&a).copied().filter(|_| k == 0).unwrap_or((-1, -1));
+                    emit::city::HubEntrance {
+                        known: true,
+                        x: 40 + col * 100,
+                        y: 30 + row * 50,
+                        lookup_name: names.get(&number).cloned().unwrap_or_else(|| stem.clone()),
+                        elevation,
+                        hex,
+                        orientation: -1,
+                    }
+                })
+                .collect();
+            (shared_picture_row, entrances)
+        };
         cities.push(emit::city::WorldCity {
             city: emit::city::HubCity {
                 name: clean(&area.name),
                 world_pos: Some(area.map_xy),
                 size: sizes[a],
-                picture_row: Some(picture.row),
+                picture_row,
                 entrances,
             },
             known: area.start_known,

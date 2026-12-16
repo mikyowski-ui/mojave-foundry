@@ -338,6 +338,24 @@
       "target": "falloutnv.esm:0e2882"
     },
     {
+      "do": "wait",
+      "name": "the ex-NCR deserters' force-greet (their dialogue package while VDialogueVickyVance.VVConvState is 0): they wait at their place, and the player, set down beside Johnson Nash, stands beside them for three seconds",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the deserters' greeting (its first line sets VVConvState 1; they go back to their sandbox package)",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the deserters' greeting ran (VVConvState at least 1)",
+      "global": "MF_QVAR_VDIALOGUEVICKYVANCE_VVCONVSTATE",
+      "value": 1,
+      "compare": "ge"
+    },
+    {
       "do": "talk",
       "name": "talk to Johnson Nash",
       "target": "falloutnv.esm:0e2882",
@@ -391,24 +409,6 @@
       "global": "MF_QUEST_VMQ01_OBJ34",
       "value": 1,
       "mask": 1
-    },
-    {
-      "do": "wait",
-      "name": "the ex-NCR deserters' force-greet (their dialogue package while VDialogueVickyVance.VVConvState is 0) walks up",
-      "wait": 300
-    },
-    {
-      "do": "dialogue",
-      "name": "leave the deserters' greeting (its first line sets VVConvState 1; they go back to their sandbox package)",
-      "end": true,
-      "wait": 120
-    },
-    {
-      "do": "assert_gvar",
-      "name": "the deserters' greeting ran (VVConvState at least 1)",
-      "global": "MF_QVAR_VDIALOGUEVICKYVANCE_VVCONVSTATE",
-      "value": 1,
-      "compare": "ge"
     },
     {
       "do": "exit",

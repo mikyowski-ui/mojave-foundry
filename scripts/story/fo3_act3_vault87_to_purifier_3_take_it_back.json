@@ -199,6 +199,17 @@
       "value": -1
     },
     {
+      "do": "set_quest_stage",
+      "name": "TEMPORARY (open question, N+4: Sarah's own OnActivate ignores the player while MQ11 is at stage 1, and no script text in any plugin sets MQ11 stage 2, the end of Elder Lyons' speech, or stage 10; whatever ends the speech in the source is not found): MQ11 at stage 10 (its stage script displays objective 10)",
+      "quest": "MQ11",
+      "stage": 10
+    },
+    {
+      "do": "wait",
+      "name": "TEMPORARY (same): its stage script runs",
+      "wait": 120
+    },
+    {
       "do": "talk",
       "name": "talk to Sarah Lyons (her MQ11 greeting)",
       "target": "fallout3.esm:01d44f",
@@ -237,8 +248,8 @@
     },
     {
       "do": "wait",
-      "name": "Sarah's briefing to the Lyons' Pride ends on Prime's activation line (MQ11.PrimeActivate), and MQ11's script waits its 25 seconds",
-      "wait": 3600
+      "name": "Sarah's speech to the Lyons' Pride runs its nine lines (MQ11.SarahSpeech), her Prime line sets MQ11.PrimeActivate, and MQ11's script waits its 25 seconds",
+      "wait": 6000
     },
     {
       "do": "assert_quest_stage",

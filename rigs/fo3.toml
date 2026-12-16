@@ -1,0 +1,209 @@
+# Creature skeleton rigs for Fallout 3: which bones play each role when the
+# critter stage poses, grounds, attaches rigid pieces to, and measures stride
+# on a non-human skeleton.
+#
+# Loaded automatically by `mojave_convert::critters::load_rigs` from `rigs/`
+# beside the slice file or above it. Every table states all six fields of
+# `nif::Rig` explicitly so omitted keys never inherit `Rig::human()` defaults.
+# Hovering, wheeled, tracked and stationary skeletons set `feet = []` so
+# floating limbs or wheels are never treated as ground contacts.
+
+['meshes\creatures\smspinebreaker\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\protectron\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine"
+rigid = "named_bone"
+
+['meshes\creatures\ghoul\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\deathclaw\skeleton.nif']
+feet = ["Bip01 L Toe0", "Bip01 R Toe0"]
+weapon = ["Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\smbehemoth\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\libertyprime\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\mirelurk\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\mirelurkking\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\mistergutsy\skeleton.nif']
+feet = []
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine"
+rigid = "named_bone"
+
+['meshes\creatures\eyebot\skeleton.nif']
+feet = []
+weapon = []
+hand = ""
+head = "Bip01 Head"
+upper_body = "Bip01 Spine Brain"
+rigid = "named_bone"
+
+['meshes\creatures\sentrybot\skeleton.nif']
+feet = []
+weapon = ["Weapon"]
+hand = ""
+head = "Bip01 Head"
+upper_body = "Bip01 Spine"
+rigid = "named_bone"
+
+['meshes\creatures\robobrain\skeleton.nif']
+feet = []
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine"
+rigid = "named_bone"
+
+['meshes\creatures\sentryturret\skeleton.nif']
+feet = []
+weapon = []
+hand = ""
+head = "Bip01 Brain"
+upper_body = ""
+rigid = "named_bone"
+
+['meshes\creatures\minisentryturret\skeleton.nif']
+feet = []
+weapon = []
+hand = ""
+head = "Bip01 Brain"
+upper_body = ""
+rigid = "named_bone"
+
+['meshes\creatures\zaxeye\skeleton.nif']
+feet = []
+weapon = []
+hand = ""
+head = "Bip01 Head"
+upper_body = ""
+rigid = "named_bone"
+
+['meshes\creatures\dog\skeleton.nif']
+feet = ["Bip01 L Toe01", "Bip01 R Toe01", "Bip01 L Finger01", "Bip01 R Finger01"]
+weapon = ["Bip01 Head1 Jaw"]
+hand = "Bip01 Head1 Jaw"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\brahmin\skeleton.nif']
+feet = ["Bip01 L Toe0", "Bip01 R Toe0", "Bip01 L Finger0", "Bip01 R Finger0"]
+weapon = ["Bip01 HeadRJaw"]
+hand = "Bip01 HeadRJaw"
+head = "Bip01 HeadR"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\molerat\skeleton.nif']
+feet = ["Bip01 L Toe0", "Bip01 R Toe0", "Bip01 L Hand", "Bip01 R Hand"]
+weapon = ["Bip01_Jaw"]
+hand = "Bip01_Jaw"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\yaoguai\skeleton.nif']
+feet = ["Bip01 L Toe0", "Bip01 R Toe0", "Bip01 L Finger01", "Bip01 R Finger01"]
+weapon = ["Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\centaur\skeleton.nif']
+feet = ["Bip01 L Finger0", "Bip01 R Finger0", "Bip01 L2 Foot", "Bip01 R2 Foot", "Bip01 L Toe0", "Bip01 R Toe0"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine"
+rigid = "named_bone"
+
+['meshes\creatures\radroach\skeleton.nif']
+feet = ["Bone16", "Bone17", "Bone18", "Bone22", "Bone26", "Bone30"]
+weapon = []
+hand = ""
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\radscorpion\skeleton.nif']
+feet = ["Bip01 L FootNub_1", "Bip01 L FootNub_2", "Bip01 L FootNub_3", "Bip01 L FootNub_4", "Bip01 R FootNub_1", "Bip01 R FootNub_2", "Bip01 R FootNub_3", "Bip01 R FootNub_4"]
+weapon = ["Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Spine"
+upper_body = "Bip01 Spine"
+rigid = "named_bone"
+
+['meshes\creatures\giantant\skeleton.nif']
+feet = ["Bip01 L Arm Nub", "Bip01 R Arm Nub", "Bip01 L Leg Mid Nub", "Bip01 R Leg Mid Nub", "Bip01 L Leg Rear Nub", "Bip01 R Leg Rear Nub"]
+weapon = []
+hand = ""
+head = "Bip01 Head"
+upper_body = "Bip01 Spine"
+rigid = "named_bone"
+
+['meshes\creatures\queenant\skeleton.nif']
+feet = ["Bip01 L Toe Front", "Bip01 R Toe Front", "Bip01 L Toe Mid", "Bip01 R Toe Mid", "Bip01 L Toe Rear", "Bip01 R Toe Rear"]
+weapon = []
+hand = ""
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\creatures\blowfly\skeleton.nif']
+feet = []
+weapon = []
+hand = ""
+head = "Bip01 Head"
+upper_body = "Bip01 Spine"
+rigid = "named_bone"

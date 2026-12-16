@@ -41,8 +41,10 @@
 //! hex or a reference) sends the actor there first: while its
 //! conversation is idle and the actor stands on the place's map farther
 //! than the place's radius from it, it walks there and the greeting waits
-//! ([`Gen::greet_place_first`]); once there, the greeting starts as
-//! before. A conversation with another actor still approaches that actor.
+//! ([`Gen::greet_place_first`]); once there, it waits until the player
+//! has stood within two hexes on its elevation for [`GREET_DWELL`], and
+//! the greeting then starts as before. A conversation with another actor still approaches
+//! that actor.
 
 use super::asm::Proc;
 use super::generator::{Gen, Section, locals};
@@ -575,11 +577,13 @@ impl Gen<'_, '_> {
     /// stands on the place's map (and, for a fixed hex, its elevation)
     /// farther than the place's radius (at least one hex) from its anchor,
     /// the actor walks there and `label` skips the start of the greeting;
-    /// the source's actor goes to the location first and greets the
-    /// player there. A place anchored on the player or on where the actor
+    /// there, `label` skips it too until the player has stood within
+    /// [`super::conversation::NEAR_HEXES`] on its elevation for
+    /// [`GREET_DWELL`] (the idle conversation's time local holds when). The source's actor goes to the
+    /// location first and greets the player who comes to it there. A place anchored on the player or on where the actor
     /// stands, or a patrol, adds nothing.
     fn greet_place_first(&mut self, p: &mut Proc, slot: &RunSlot, label: &str) {
-        let Some((state, _)) = self.cv_local else {
+        let Some((state, time)) = self.cv_local else {
             return;
         };
         let run = i32::from(slot.run);
@@ -625,7 +629,8 @@ impl Gen<'_, '_> {
                 p.binary("ge");
             });
             let radius = place.radius.max(1) as i32;
-            p.branch_false(&next, |p| {
+            let there = p.label();
+            p.branch_false(&there, |p| {
                 p.host(hw::SELF_OBJ);
                 p.host(hw::TILE_NUM);
                 p.fetch_local(goal);
@@ -634,6 +639,41 @@ impl Gen<'_, '_> {
                 p.binary("gt");
             });
             Self::walk_to(p, goal, run);
+            p.jump(label);
+            // At its place, it greets the player who comes up to it
+            // (within the two hexes its approach stops at); until then it
+            // waits there. Not the wider talk range: a talk the player
+            // starts from there must come first, or the greeting's
+            // dialogue request would open a second dialogue after it.
+            p.place(&there);
+            let beside = p.label();
+            Self::unless_player_beside(p, &beside);
+            self.set_local(p, time, 0);
+            p.jump(label);
+            p.place(&beside);
+            // Beside it: the greeting waits `GREET_DWELL` first, so that a
+            // player who walked up to talk starts that dialogue first (it
+            // is then the greeting); one who stays is greeted.
+            let armed = p.label();
+            p.branch_false(&armed, |p| {
+                p.push_i(time as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(0);
+                p.binary("eq");
+            });
+            self.set_local_with(p, time, |_, p| {
+                p.host(hw::GAME_TIME);
+                p.push_i(GREET_DWELL);
+                p.binary("add");
+            });
+            p.jump(label);
+            p.place(&armed);
+            p.branch_false(&next, |p| {
+                p.host(hw::GAME_TIME);
+                p.push_i(time as i32);
+                p.host(hw::LOCAL_VAR);
+                p.binary("lt");
+            });
             p.jump(label);
             p.place(&next);
         }
@@ -646,9 +686,19 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// Jumps to `label` while the player stands within
+    /// [`super::conversation::NEAR_HEXES`] of the actor on its elevation.
+    fn unless_player_beside(p: &mut Proc, label: &str) {
+        Self::unless_player_within(p, super::conversation::NEAR_HEXES, label);
+    }
+
     /// Jumps to `label` while the player stands within [`HOLD_HEXES`] of
     /// the actor on its elevation.
     fn unless_player_away(p: &mut Proc, label: &str) {
+        Self::unless_player_within(p, HOLD_HEXES, label);
+    }
+
+    fn unless_player_within(p: &mut Proc, hexes: i32, label: &str) {
         let away = p.label();
         p.branch_false(&away, |p| {
             p.host(hw::SELF_OBJ);
@@ -661,7 +711,7 @@ impl Gen<'_, '_> {
             p.host(hw::SELF_OBJ);
             p.host(hw::DUDE_OBJ);
             p.host(hw::TILE_DISTANCE_OBJS);
-            p.push_i(HOLD_HEXES);
+            p.push_i(hexes);
             p.binary("le");
         });
         p.jump(label);
@@ -1051,7 +1101,19 @@ impl Gen<'_, '_> {
     /// entry onto `row.enter`, while watched onto `row.arrive`.
     fn presence_here(&mut self, p: &mut Proc, row: &SlotPresence, entering: bool) {
         let shown = p.label();
+        let arrive = p.label();
+        if entering {
+            // Saved while it was leaving (the player left the map before
+            // it reached its door): it counts as away, so it arrives at
+            // its row's entry like any other returning instance instead
+            // of staying wherever its walk out stopped.
+            let check = p.label();
+            Self::unless_flag(p, locals::LEAVING, true, &check);
+            p.jump(&arrive);
+            p.place(&check);
+        }
         Self::unless_flag(p, locals::HERE, false, &shown);
+        p.place(&arrive);
         if let Some(at) = if entering { row.enter } else { row.arrive } {
             Self::move_self(p, at);
         }
@@ -1302,6 +1364,11 @@ const PICK: &str = "pk_pick";
 /// engine's talk distance (a talk from 9 hexes or more first walks to
 /// where the person stood when clicked, and fails when it has moved on).
 pub const HOLD_HEXES: i32 = 10;
+
+/// Game ticks (a tenth of a second each) a force-greet waiting at its
+/// location lets the player stand beside it before it greets (three
+/// seconds): a player who walked up to talk starts that dialogue first.
+pub const GREET_DWELL: i32 = 30;
 
 /// The walks toward its door after which a leaving instance hides where it
 /// stands (a door it cannot reach).

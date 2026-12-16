@@ -376,6 +376,9 @@ pub fn creature_animation_slots(
                 "forward.kf",
                 "*mtwalk*.kf",
                 "*forward.kf",
+                "locomotion\\mtfoward.kf",
+                "mtfoward.kf",
+                "*foward.kf",
             ],
             &["*fast*", "*hurt*", "specialanims\\*", "idleanims\\*"],
         ),
@@ -386,6 +389,9 @@ pub fn creature_animation_slots(
                 "mtfastforward.kf",
                 "*fastforward.kf",
                 "*mtrun*.kf",
+                "locomotion\\mtfastfoward.kf",
+                "mtfastfoward.kf",
+                "*fastfoward.kf",
             ],
             &["*hurt*", "specialanims\\*"],
         ),
@@ -538,6 +544,19 @@ fn creature_animations(doc: &mut ActorDoc, source: &DataSource, notes: &mut Note
     // A folder without any animation says nothing more than the missing
     // animations do; one with some names what it lacks.
     let some = files.iter().any(|f| f.ends_with(".kf"));
+    assign_creature_animations(doc, &folder, some, &mut slots, notes);
+}
+
+/// Applies the matched creature slots onto `doc`, falling back a missing
+/// forward walk onto `run`, or onto `stand` for a stationary creature, so
+/// its stand, attacks and deaths are not lost when the data lacks a walk.
+fn assign_creature_animations(
+    doc: &mut ActorDoc,
+    folder: &str,
+    some: bool,
+    slots: &mut BTreeMap<String, String>,
+    notes: &mut Notes,
+) {
     match slots.remove("stand") {
         Some(path) => doc.stand_path = Some(path),
         None if some => notes.add(format!("no standing idle among the animations in {folder}")),
@@ -545,10 +564,23 @@ fn creature_animations(doc: &mut ActorDoc, source: &DataSource, notes: &mut Note
     }
     match slots.remove("walk") {
         Some(path) => doc.walk_path = Some(path),
+        None if doc.stand_path.is_some() => {
+            if let Some(run) = slots.get("run").cloned() {
+                notes.add(format!(
+                    "no forward walk among the animations in {folder}; using run"
+                ));
+                doc.walk_path = Some(run);
+            } else {
+                notes.add(format!(
+                    "no forward walk among the animations in {folder}; stationary stand"
+                ));
+                doc.walk_path = doc.stand_path.clone();
+            }
+        }
         None if some => notes.add(format!("no forward walk among the animations in {folder}")),
         None => {}
     }
-    doc.animation_paths = slots;
+    doc.animation_paths = std::mem::take(slots);
 }
 
 /// Race body part indexes and the biped slot each one fills.
@@ -2094,5 +2126,92 @@ mod tests {
         assert!(!glob("*attack*.kf", "h2hattack.nif"));
         assert!(glob("exact.kf", "exact.kf") && !glob("exact.kf", "exact.kf2"));
         assert!(!glob("a*a", "a"));
+    }
+
+    #[test]
+    fn creature_animations_match_foward_spelling_and_fall_back_walk() {
+        let folder = "meshes\\beasts\\stalker";
+        let files: Vec<String> = [
+            "skeleton.nif",
+            "mtidle.kf",
+            "locomotion\\mtfoward.kf",
+            "locomotion\\mtfastfoward.kf",
+        ]
+        .iter()
+        .map(|f| format!("{folder}\\{f}"))
+        .collect();
+        let slots = creature_animation_slots(folder, &files, &[]);
+        assert_eq!(
+            slots.get("walk").map(String::as_str),
+            Some("meshes\\beasts\\stalker\\locomotion\\mtfoward.kf")
+        );
+        assert_eq!(
+            slots.get("run").map(String::as_str),
+            Some("meshes\\beasts\\stalker\\locomotion\\mtfastfoward.kf")
+        );
+
+        let blank = |id: u32| ActorDoc {
+            schema_version: SCHEMA_VERSION,
+            form: FormKey::new("test.esm", id),
+            editor_id: None,
+            name: None,
+            kind: ActorKind::Creature,
+            female: false,
+            race: None,
+            skeleton: None,
+            skeleton_path: None,
+            parts: Vec::new(),
+            animations: None,
+            stand_path: None,
+            walk_path: None,
+            animation_paths: BTreeMap::new(),
+            weapons: Vec::new(),
+            tint: ActorTint::default(),
+            appearance: String::new(),
+            health: 0,
+            level: 0,
+            template_chains: BTreeMap::new(),
+            notes: Vec::new(),
+            creature: None,
+        };
+
+        // Missing walk falls back to run when available.
+        let mut run_only = creature_animation_slots(
+            folder,
+            &[
+                format!("{folder}\\mtidle.kf"),
+                format!("{folder}\\mtfastforward.kf"),
+            ],
+            &[],
+        );
+        let mut doc = blank(1);
+        let mut notes = Notes::default();
+        assign_creature_animations(&mut doc, folder, true, &mut run_only, &mut notes);
+        assert_eq!(
+            doc.stand_path.as_deref(),
+            Some("meshes\\beasts\\stalker\\mtidle.kf")
+        );
+        assert_eq!(
+            doc.walk_path.as_deref(),
+            Some("meshes\\beasts\\stalker\\mtfastforward.kf")
+        );
+        assert!(doc.animation_paths.contains_key("run"));
+        assert!(notes.0.iter().any(|n| n.contains("using run")));
+
+        // Stationary creature with stand alone reuses stand for walk.
+        let mut stand_only =
+            creature_animation_slots(folder, &[format!("{folder}\\mtidle.kf")], &[]);
+        let mut doc = blank(2);
+        let mut notes = Notes::default();
+        assign_creature_animations(&mut doc, folder, true, &mut stand_only, &mut notes);
+        assert_eq!(
+            doc.stand_path.as_deref(),
+            Some("meshes\\beasts\\stalker\\mtidle.kf")
+        );
+        assert_eq!(
+            doc.walk_path.as_deref(),
+            Some("meshes\\beasts\\stalker\\mtidle.kf")
+        );
+        assert!(notes.0.iter().any(|n| n.contains("stationary stand")));
     }
 }

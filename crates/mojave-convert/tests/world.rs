@@ -1248,3 +1248,418 @@ fn anchor_nudge_keeps_exterior_door_in_camera_margin() {
         "door {door_at:?} pushed past camera margin of substation centre {c:?} (side {s})"
     );
 }
+
+#[test]
+fn override_hub_and_backdrop_propagate_into_world_layer_text_and_gate_off_in_logic_only() {
+    let mut f = facts();
+    // Give TownB (Beta Town) a second override with hub = true + render_target = "backdrop"
+    // and force its kind to Hub so world::layer_text emits per-map hub + hub_options.
+    let mut c = config();
+    c.overrides = vec![Override {
+        area: "TownBMarker".into(),
+        kind: Some(Kind::Hub),
+        layer: Some("beta-hub.layer.toml".into()),
+        ..Override::default()
+    }];
+    let mut ext_tbl = toml::Table::new();
+    ext_tbl.insert(
+        "render_target".into(),
+        toml::Value::String("backdrop".into()),
+    );
+    ext_tbl.insert("loot".into(), toml::Value::Boolean(true));
+    let mut int_tbl = ext_tbl.clone();
+    int_tbl.insert("wire".into(), toml::Value::Boolean(true));
+    let mut hub_opts = toml::Table::new();
+    hub_opts.insert("exterior".into(), toml::Value::String("vignette".into()));
+    let layer = OverrideLayer {
+        file: "beta-hub.layer.toml".into(),
+        hub: true,
+        hub_options: Some(hub_opts),
+        render_target: Some(toml::Value::String("backdrop".into())),
+        exteriors: vec![("betahub".into(), "Main".into(), [20500.0, 0.0], ext_tbl)],
+        interiors: vec![("hall".into(), "BetaHall".into(), int_tbl)],
+        ..OverrideLayer::default()
+    };
+    let layers: BTreeMap<usize, OverrideLayer> = [(0usize, layer)].into_iter().collect();
+    // Add an interior cell for BetaHall so the override interior is placed.
+    f.interiors.insert(
+        key(0x500),
+        InteriorRow {
+            form: key(0x500),
+            editor_id: Some("BetaHall".into()),
+            name: Some("Beta Hall".into()),
+            ..InteriorRow::default()
+        },
+    );
+    let p = run(&f, &c, &limits(), &layers, &[]).unwrap();
+    let text = world::layer_text(&p, &c, &layers).unwrap();
+    let parsed: toml::Table = toml::from_str(&text).unwrap();
+    let maps = parsed["maps"].as_array().unwrap();
+    let beta_ext = maps
+        .iter()
+        .find(|m| m.get("map").and_then(toml::Value::as_str) == Some("betahub"))
+        .expect("betahub exterior map");
+    assert_eq!(
+        beta_ext.get("hub").and_then(toml::Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        beta_ext
+            .get("hub_options")
+            .and_then(|v| v.get("exterior"))
+            .and_then(toml::Value::as_str),
+        Some("vignette")
+    );
+    assert_eq!(
+        beta_ext.get("render_target").and_then(toml::Value::as_str),
+        Some("backdrop")
+    );
+    // Open area (TownA) must NOT receive hub = true.
+    let alpha_ext = maps
+        .iter()
+        .find(|m| {
+            m.get("map").and_then(toml::Value::as_str) != Some("betahub")
+                && m.get("interior").is_none()
+        })
+        .expect("non-hub exterior map");
+    assert!(alpha_ext.get("hub").is_none());
+
+    // Write world-plan.json to a temp dir and parse through LayerSpec::from_toml_in:
+    // the base slice for `--logic-only` must strip render_target = "backdrop" while
+    // retaining `hub = true` on the parsed LayerMap for rendered mode.
+    let dir = std::env::temp_dir().join(format!("mf-world-hub-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(world::PLAN_FILE),
+        serde_json::to_string(&p).unwrap(),
+    )
+    .unwrap();
+    let spec = mojave_convert::layer::LayerSpec::from_toml(&text, &dir).unwrap();
+    let beta_map = spec
+        .maps
+        .iter()
+        .find(|m| m.slice.map_stem() == "betahub")
+        .expect("parsed betahub LayerMap");
+    assert!(beta_map.hub, "per-map hub = true should parse on LayerMap");
+    assert_eq!(
+        beta_map.slice.render_target, None,
+        "logic-only base slice of a world layer must not carry render_target = backdrop"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "real-install smoke check: set MF_FNV_DATA, MF_FO3_DATA, MF_F2_DIR, MF_SLIDES_SMOKE_OUT"]
+fn real_install_slides_and_portraits_smoke() {
+    use mojave_convert::world::slides::{
+        DEFAULT_PORTRAIT_SIZE, PORTRAIT_STEMS, SLIDE_SIZE, SlideEntry, SlidesManifest,
+        TextureSource, build_premade_portraits_into_layer, build_slides_into_layer,
+    };
+    use vault_formats::frm::FrmArchive;
+    use vault_formats::{Palette, Vfs};
+
+    let out = std::path::PathBuf::from(
+        std::env::var("MF_SLIDES_SMOKE_OUT").expect("MF_SLIDES_SMOKE_OUT"),
+    );
+    std::fs::create_dir_all(&out).unwrap();
+    let f2 = std::path::PathBuf::from(std::env::var("MF_F2_DIR").expect("MF_F2_DIR"));
+    let master = vault_formats::Dat2Archive::open(f2.join("master.dat")).unwrap();
+    let pal_bytes = master.read("color.pal").unwrap();
+    let f2_pal = Palette::parse(&pal_bytes).unwrap();
+    let f2_map = quantize::PaletteMap::new(&f2_pal);
+
+    if let Ok(fnv_data) = std::env::var("MF_FNV_DATA") {
+        let src = TextureSource::open(std::path::Path::new(&fnv_data)).unwrap();
+        let manifest = SlidesManifest {
+            slides: vec![
+                SlideEntry {
+                    stem: "nvs001".into(),
+                    narration: Some("nvn001".into()),
+                    source_texture: Some(r"textures\clutter\endslidestart\endscrn_gs01.dds".into()),
+                    source_video: None,
+                    voice_files: Vec::new(),
+                    pan: 0,
+                },
+                SlideEntry {
+                    stem: "nvs002".into(),
+                    narration: Some("nvn002".into()),
+                    source_texture: Some(r"textures\interface\endgame\endscrn_ar01.dds".into()),
+                    source_video: None,
+                    voice_files: Vec::new(),
+                    pan: 0,
+                },
+                SlideEntry {
+                    stem: "nvs003".into(),
+                    narration: Some("nvn003".into()),
+                    source_texture: Some(r"textures\interface\endgame\endscrn_cr01.dds".into()),
+                    source_video: None,
+                    voice_files: Vec::new(),
+                    pan: 0,
+                },
+            ],
+        };
+        let mut layer = emit::ModLayer::new("fnv-slides", "FNV Slides", "0.1.0").unwrap();
+        let srep = build_slides_into_layer(&src, &manifest, &mut layer).unwrap();
+        assert_eq!(
+            srep.from_texture, 3,
+            "expected 3 real FNV DDS slides: {srep:?}"
+        );
+        let prep = build_premade_portraits_into_layer(
+            Some(&src),
+            &f2_map,
+            DEFAULT_PORTRAIT_SIZE,
+            &mut layer,
+        )
+        .unwrap();
+        assert_eq!(
+            prep.from_texture, 3,
+            "expected 3 real FNV portraits: {prep:?}"
+        );
+        for stem in ["nvs001", "nvs002", "nvs003"] {
+            let frm_b = layer
+                .files()
+                .get(&format!("art/intrface/{stem}.frm"))
+                .unwrap();
+            let pal_b = layer
+                .files()
+                .get(&format!("art/intrface/{stem}.pal"))
+                .unwrap();
+            let frm = FrmArchive::parse(frm_b).unwrap();
+            let pal = Palette::parse(pal_b).unwrap();
+            let frame = frm.frame(0, 0).unwrap();
+            assert_eq!((frame.width, frame.height), (SLIDE_SIZE[0], SLIDE_SIZE[1]));
+            let rgba = quantize::to_rgba(frame.pixels(), &pal);
+            let png =
+                foundry_gallery::encode_png(&rgba, u32::from(frame.width), u32::from(frame.height))
+                    .unwrap();
+            std::fs::write(out.join(format!("{stem}.png")), png).unwrap();
+            std::fs::write(out.join(format!("{stem}.frm")), frm_b).unwrap();
+            std::fs::write(out.join(format!("{stem}.pal")), pal_b).unwrap();
+        }
+        for stem in PORTRAIT_STEMS {
+            let frm_b = layer
+                .files()
+                .get(&format!("art/intrface/{stem}.frm"))
+                .unwrap();
+            let frm = FrmArchive::parse(frm_b).unwrap();
+            let frame = frm.frame(0, 0).unwrap();
+            assert_eq!(
+                (frame.width, frame.height),
+                (DEFAULT_PORTRAIT_SIZE[0], DEFAULT_PORTRAIT_SIZE[1])
+            );
+            let rgba = quantize::to_rgba(frame.pixels(), &f2_pal);
+            let png =
+                foundry_gallery::encode_png(&rgba, u32::from(frame.width), u32::from(frame.height))
+                    .unwrap();
+            std::fs::write(out.join(format!("fnv-{stem}.png")), png).unwrap();
+        }
+    }
+
+    if let Ok(fo3_data) = std::env::var("MF_FO3_DATA") {
+        let src = TextureSource::open(std::path::Path::new(&fo3_data)).unwrap();
+        let manifest = SlidesManifest {
+            slides: vec![SlideEntry {
+                stem: "f3s001".into(),
+                narration: Some("f3n001".into()),
+                source_texture: None,
+                source_video: Some("Video/B01.bik".into()),
+                voice_files: Vec::new(),
+                pan: 0,
+            }],
+        };
+        let mut layer = emit::ModLayer::new("fo3-slides", "FO3 Slides", "0.1.0").unwrap();
+        let srep = build_slides_into_layer(&src, &manifest, &mut layer).unwrap();
+        assert_eq!(srep.from_video + srep.placeholders, 1);
+        let prep = build_premade_portraits_into_layer(
+            Some(&src),
+            &f2_map,
+            DEFAULT_PORTRAIT_SIZE,
+            &mut layer,
+        )
+        .unwrap();
+        assert_eq!(
+            prep.from_texture, 3,
+            "expected 3 real FO3 portraits: {prep:?}"
+        );
+        let frm_b = layer.files().get("art/intrface/f3s001.frm").unwrap();
+        let pal_b = layer.files().get("art/intrface/f3s001.pal").unwrap();
+        let frm = FrmArchive::parse(frm_b).unwrap();
+        let pal = Palette::parse(pal_b).unwrap();
+        let frame = frm.frame(0, 0).unwrap();
+        let rgba = quantize::to_rgba(frame.pixels(), &pal);
+        let png =
+            foundry_gallery::encode_png(&rgba, u32::from(frame.width), u32::from(frame.height))
+                .unwrap();
+        std::fs::write(out.join("f3s001.png"), png).unwrap();
+        for stem in PORTRAIT_STEMS {
+            let frm_b = layer
+                .files()
+                .get(&format!("art/intrface/{stem}.frm"))
+                .unwrap();
+            let frm = FrmArchive::parse(frm_b).unwrap();
+            let frame = frm.frame(0, 0).unwrap();
+            let rgba = quantize::to_rgba(frame.pixels(), &f2_pal);
+            let png =
+                foundry_gallery::encode_png(&rgba, u32::from(frame.width), u32::from(frame.height))
+                    .unwrap();
+            std::fs::write(out.join(format!("fo3-{stem}.png")), png).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "real-install 118-slide stress check: set MOJAVE_FNV_DATA (or MF_FNV_DATA) and MOJAVE_FO3_DATA (or MF_FO3_DATA)"]
+fn real_install_all_endgame_slides_stress() {
+    use mojave_convert::world::slides::{
+        PALETTE_BYTES, SLIDE_SIZE, SlideEntry, SlidesManifest, TextureSource, build_slides_files,
+    };
+    use std::time::Instant;
+    use vault_formats::Palette;
+    use vault_formats::frm::FrmArchive;
+
+    let env_or = |a: &str, b: &str| std::env::var(a).or_else(|_| std::env::var(b)).ok();
+
+    let mut checked_any = false;
+
+    if let Some(fnv_data) = env_or("MOJAVE_FNV_DATA", "MF_FNV_DATA") {
+        checked_any = true;
+        let t0 = Instant::now();
+        let src = TextureSource::open(std::path::Path::new(&fnv_data)).unwrap();
+        let paths = src.matching_archive_paths(|p| {
+            p.ends_with(".dds")
+                && p.rsplit('\\')
+                    .next()
+                    .is_some_and(|name| name.starts_with("endscrn_"))
+        });
+        assert!(
+            paths.len() >= 87,
+            "expected at least 87 FNV endscrn_*.dds textures, found {}",
+            paths.len()
+        );
+        let manifest = SlidesManifest {
+            slides: paths
+                .iter()
+                .enumerate()
+                .map(|(i, p)| SlideEntry {
+                    stem: format!("nvs{:05}", i + 1),
+                    narration: None,
+                    source_texture: Some(p.clone()),
+                    source_video: None,
+                    voice_files: Vec::new(),
+                    pan: 0,
+                })
+                .collect(),
+        };
+        let (files, report) = build_slides_files(&src, &manifest).unwrap();
+        assert_eq!(
+            report.placeholders, 0,
+            "unexpected FNV placeholders: {report:?}"
+        );
+        assert_eq!(report.from_texture, paths.len());
+        assert_eq!(files.len(), paths.len() * 2);
+        for entry in &manifest.slides {
+            let frm_b = files
+                .get(&format!("art/intrface/{}.frm", entry.stem))
+                .expect("FNV slide .frm present");
+            let pal_b = files
+                .get(&format!("art/intrface/{}.pal", entry.stem))
+                .expect("FNV slide .pal present");
+            assert_eq!(pal_b.len(), PALETTE_BYTES);
+            let _ = Palette::parse(pal_b).expect("FNV slide .pal parses");
+            let frm = FrmArchive::parse(frm_b).expect("FNV slide .frm parses");
+            let frame = frm.frame(0, 0).expect("frame 0 present");
+            assert_eq!((frame.width, frame.height), (SLIDE_SIZE[0], SLIDE_SIZE[1]));
+        }
+        eprintln!(
+            "FNV endgame slides stress PASS: {}/{} DDS slides encoded & validated in {:.2}s",
+            report.from_texture,
+            paths.len(),
+            t0.elapsed().as_secs_f64()
+        );
+    }
+
+    if let Some(fo3_data) = env_or("MOJAVE_FO3_DATA", "MF_FO3_DATA") {
+        checked_any = true;
+        let t0 = Instant::now();
+        let data_path = std::path::Path::new(&fo3_data);
+        let src = TextureSource::open(data_path).unwrap();
+        let video_dir = data_path.join("Video");
+        let mut videos: Vec<String> = std::fs::read_dir(&video_dir)
+            .expect("FO3 Data/Video readable")
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let lower = name.to_ascii_lowercase();
+                let stem = lower.strip_suffix(".bik")?;
+                if stem.len() == 3
+                    && stem.starts_with('b')
+                    && stem[1..].bytes().all(|b| b.is_ascii_digit())
+                {
+                    Some(format!("Video/{name}"))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        videos.sort();
+        assert_eq!(
+            videos.len(),
+            29,
+            "expected 29 FO3 B01..B29 .bik videos, found {}: {videos:?}",
+            videos.len()
+        );
+        let manifest = SlidesManifest {
+            slides: videos
+                .iter()
+                .enumerate()
+                .map(|(i, v)| SlideEntry {
+                    stem: format!("f3b{:05}", i + 1),
+                    narration: None,
+                    source_texture: None,
+                    source_video: Some(v.clone()),
+                    voice_files: Vec::new(),
+                    pan: 0,
+                })
+                .collect(),
+        };
+        let (files, report) = build_slides_files(&src, &manifest).unwrap();
+        let ffmpeg_available = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ffmpeg_available {
+            assert_eq!(
+                report.from_video, 29,
+                "expected 29 FO3 Bink frames decoded via ffmpeg: {report:?}"
+            );
+            assert_eq!(report.placeholders, 0);
+        } else {
+            assert_eq!(report.from_video + report.placeholders, 29);
+        }
+        assert_eq!(files.len(), videos.len() * 2);
+        for entry in &manifest.slides {
+            let frm_b = files
+                .get(&format!("art/intrface/{}.frm", entry.stem))
+                .expect("FO3 slide .frm present");
+            let pal_b = files
+                .get(&format!("art/intrface/{}.pal", entry.stem))
+                .expect("FO3 slide .pal present");
+            assert_eq!(pal_b.len(), PALETTE_BYTES);
+            let _ = Palette::parse(pal_b).expect("FO3 slide .pal parses");
+            let frm = FrmArchive::parse(frm_b).expect("FO3 slide .frm parses");
+            let frame = frm.frame(0, 0).expect("frame 0 present");
+            assert_eq!((frame.width, frame.height), (SLIDE_SIZE[0], SLIDE_SIZE[1]));
+        }
+        eprintln!(
+            "FO3 endgame slides stress PASS: {} video / {} placeholder slides encoded & validated in {:.2}s",
+            report.from_video,
+            report.placeholders,
+            t0.elapsed().as_secs_f64()
+        );
+    }
+
+    assert!(
+        checked_any,
+        "set MOJAVE_FNV_DATA and/or MOJAVE_FO3_DATA before running this stress test"
+    );
+}

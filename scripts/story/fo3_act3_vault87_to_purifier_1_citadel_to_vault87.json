@@ -320,7 +320,7 @@
     },
     {
       "do": "wait",
-      "name": "Rothchild walks to the laboratory's map table (MQ06RothchildGreetPlayerAtMap)",
+      "name": "Rothchild goes to the laboratory's map table and waits there for the player (MQ06RothchildGreetPlayerAtMap: a force-greet with a location)",
       "wait": 900
     },
     {
@@ -329,17 +329,53 @@
       "target": "fallout3.esm:01f0c7"
     },
     {
-      "do": "set_quest_stage",
-      "name": "TEMPORARY (open fault, deferred to N+4 with a VM trace: on `lab` Rothchild's selected package MQ06RothchildGreetPlayerAtMap never runs its behaviour; he stays on the stairs' door hex 18288 though the map marker at hex 22507 is reachable, so his map-table greeting cannot open): MQ06 at stage 40, which his MQ06RothThanksForHelp line sets",
-      "quest": "MQ06",
-      "stage": 40
+      "do": "teleport",
+      "name": "beside the map table (a walk from the stairs crosses their exit grid)",
+      "hex": 22508,
+      "elevation": 0,
+      "wait": 300
     },
     {
-      "do": "set_global",
-      "name": "TEMPORARY (same): stage 40 pending (its own script runs)",
-      "global": "MF_QUEST_MQ06_PEND0",
-      "value": 32,
-      "wait": 300
+      "do": "dialogue",
+      "name": "his map-table greeting (RothMap 2, ShowMap Vault87MapMarker and the other Vaults): why will entering be difficult?",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer 1",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer 1",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer 1",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer 1",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer 1, to his thanks (SetStage MQ06 40)",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
     },
     {
       "do": "assert_quest_stage",

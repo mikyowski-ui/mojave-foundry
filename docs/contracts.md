@@ -2687,7 +2687,12 @@ selection walk returning the slot ordinal; `pk_tick` calls it too), runs
 the rule in `map_enter_p_proc` after its group state and after every
 evaluation, and keeps `L_FLAGS` bits 64 (`HERE`, shown by the rule) and 128
 (`LEAVING`, walking to the door in `L_GOAL`, local 7, within
-`packages::DOOR_RADIUS` or after four walks it hides). Order: a dead
+`packages::DOOR_RADIUS` or after four walks it hides). An instance saved
+with `LEAVING` still set (the player left the map before it reached its
+door) counts as away at the next map entry: it arrives at its row's entry
+hex instead of staying where its walk out stopped (2026-12-15; before, it
+kept `HERE` and stood there, on Fallout 3's Citadel laboratory stairs'
+exit hex, running no package). Order: a dead
 instance stays as it lies; the shared dead global or a hiding group hides;
 a presence move decides alone (shown on its map, hidden elsewhere: a group
 state no longer shows an instance the move has hidden); then the rows. Its
@@ -3268,7 +3273,17 @@ wait and `StartConversation` was dropped.
   is idle and the actor stands on the place's map farther than its radius
   (at least one hex), it walks there and the greeting waits
   (`Gen::greet_place_first`, 2026-12-15; a guide's "greet the player at the
-  map table"). With another actor,
+  map table"). There it waits for the player: the greeting starts only
+  once the player has stood within `conversation::NEAR_HEXES` (2) on its
+  elevation, where its approach stops, for `packages::GREET_DWELL` (30
+  game ticks, three seconds; the idle conversation's time local holds the
+  moment) (2026-12-15; before, it walked off to
+  the player wherever the player was, and greeted with the lines its data
+  keeps for an actor away from its location). A player who walks up to
+  talk starts that dialogue within the dwell, and it is the greeting (the
+  engine keeps a dialogue request made just before a dialogue opens, and
+  would open it after that one: a greeting at once on arrival opened a
+  second dialogue after the player's own, on New Vegas' Sunny Smiles). With another actor,
   a conversation (`Runner::Converse`): the speaker walks to the target
   until within two hexes, then the two say the conversation's lines in
   turn, one every 40 ticks.
@@ -5294,3 +5309,61 @@ the layer is built as `all` builds a layer file, with the mode flags given.
   is a key part of the stage only when the file exists.
 - **Determinism**: sorted iteration everywhere, no path or time in any
   output; `--jobs` changes no byte.
+
+### 14.5 Wave N+4: creature rigs, multi-hub plazas, chargen portraits and endgame slides (2026-12-15)
+
+- **Creature rigs, animation fallbacks and death frames** (`rigs/<game>.toml`,
+  `critters.rs`, `mir::actors`, 2026-12-15): `rigs/fo3.toml` and `rigs/fnv.toml`
+  define per-skeleton `[rigs.<skeleton_stem>]` tables carrying all six
+  `nif::Rig` fields (`pelvis`, `chest`, `head`, `feet`, `hands`, `rigid`);
+  `feet = []` disables foot-slide measurement on hover, wheeled, flying and
+  stationary skeletons, and `rigid = "<bone>"` pins rigid-body hulls.
+  `critters::find_rig_file` walks the slice file's ancestors and then
+  `current_dir()`'s ancestors for `rigs/<game>.toml`; a missing rig file or an
+  unlisted skeleton falls back cleanly to `nif::Rig::biped()`.
+  `mir::actors::assign_creature_animations` accepts `*foward.kf` /
+  `*fastfoward.kf` locomotion clip names and falls back `walk -> run -> stand`
+  when a creature lacks a separate walk or run clip. `critters::fall` falls
+  back to a creature's native `death` clip or a side `roll` when generic
+  ragdoll fails, eliminating death/corpse placeholders (`CREATURE_RULES` is
+  `"creatures-4"`). Rendered whole-world runs (`layer.world.is_some()` without
+  `--logic-only`) default `CritterOptions::for_run` to `AnimationLevel::Combat`
+  when neither CLI nor slice sets `animations`.
+- **Multi-hub rendered world plazas** (`world::partition`, `world::mod`,
+  `layer::hub`, `layer.rs`, 2026-12-15): `world::override_layer` retains
+  top-level `hub`, `[hub_options]`, `render_target`, `[backdrop]` and
+  `[routes]` on override layers, and `world::layer_text` emits per-map
+  `hub = true` and `[hub_options]` on `Kind::Hub` override exteriors.
+  `layer::LayerSpec::resolve` strips `hub` and Target B keys on whole-world
+  layers under `--logic-only` (keeping `--logic-only` output unchanged) and
+  keeps them in rendered whole-world runs; rendered non-backdrop whole-world
+  maps also populate `CreatureSink`. `layer::hub::Plan` holds
+  `hubs: Vec<HubState>`: `plan_world_maps` splices each hub's pocket maps in
+  place scoped to its own area (falling back cleanly if the exterior has one
+  level), and `finish_world_hubs` hands `WorldHubFinish` records to
+  `world::finish`, which writes each hub's painted town picture
+  (`art/intrface/twn<code>.frm`) and exact marker pixel anchors into
+  `data/city.txt`, `world-areas.json` and `mfworld.int` while keeping non-hub
+  areas on the shared `twnworld.frm`.
+- **Chargen portraits and endgame slides** (`mojave_convert::world::slides`,
+  2026-12-15): **callable only, not hooked into `world::finish`** (invoked by
+  the `sim` stage writer alongside premade sheets, `endgame.txt` and
+  subtitles). `SlidesManifest::from_json_str` reads a JSON array or
+  `{"slides": [...]}` of `SlideEntry` (`stem` 1..=8 lowercase ASCII, optional
+  `narration`, `source_texture`, `source_video`, `voice_files`, `pan`).
+  `build_slides_files`, `build_slides_into_layer` and `build_slides_into_dir`
+  decode `.dds` stills from loose files or `*Textures*.bsa` (`TextureSource`),
+  extract a frame from `.bik` videos via host `ffmpeg` when on `PATH` (falling
+  back to a framed placeholder still otherwise), aspect-fit to `640 × 480`
+  (`SLIDE_SIZE`) or `1280 × 480` (`PAN_SLIDE_SIZE` when `pan != 0`), build a
+  deterministic Oklab median-cut `0x8300`-byte (`33,536`-byte, `768 + 32,768`
+  RGB555 LUT, checked with `vault_formats::Palette::parse`) `.pal` over static
+  indices `1..=228`, quantize with ordered dithering, deduplicate repeated
+  stems (upgrading a placeholder if a later entry decodes), and emit
+  `art/intrface/<stem>.frm` and `.pal`. `build_premade_portraits_files`,
+  `build_premade_portraits_into_layer` and `build_premade_portraits_into_dir`
+  emit `art/intrface/{combat,stealth,diplomat}.frm` at caller-chosen `[w, h]`
+  (default `DEFAULT_PORTRAIT_SIZE = [212, 187]`), amber-tinting monochrome
+  Pip-Boy perk icons from `*Textures*.bsa` (with procedural silhouette
+  fallback) over transparent index `0` quantized to `color.pal` static indices
+  `1..=228`.

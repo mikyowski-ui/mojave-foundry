@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-9";
+const LAYER_VERSION: &str = "layer-10";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -158,6 +158,14 @@ pub struct LayerMap {
     pub slice: SliceSpec,
     /// Added by `with_interiors`, not named in the file.
     pub automatic: bool,
+    /// Per-map `hub = true` (rendered whole-world hub area).
+    pub hub: bool,
+    /// Per-map `[maps.hub_options]`.
+    pub hub_options: hub::HubOptions,
+    /// Whole-world rendered slice (with `render_target = "backdrop"` and its
+    /// defaults applied); kept separate from `slice` so `--logic-only` world
+    /// builds remain pure Target A.
+    rendered_slice: Option<SliceSpec>,
 }
 
 /// A resolved layer file (module notes).
@@ -412,6 +420,19 @@ impl LayerSpec {
                     table = under;
                 }
             }
+            let map_hub = over
+                .remove("hub")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let map_hub_options = match over.remove("hub_options") {
+                Some(v) => {
+                    let parsed: hub::HubOptions = v
+                        .try_into()
+                        .map_err(|e: toml::de::Error| context(format!("hub_options: {e}")))?;
+                    hub::with_override(parsed).map_err(context)?
+                }
+                None => hub::HubOptions::default(),
+            };
             merge(&mut table, &file.all_maps);
             merge(&mut table, &over);
             if !table.contains_key("interior") && base.is_none() {
@@ -420,11 +441,27 @@ impl LayerSpec {
             if table.contains_key("interior") && !table.contains_key("storeys") {
                 table.insert("storeys".into(), toml::Value::String("auto".into()));
             }
-            backdrop_map_defaults(&mut table);
-            let slice = parse_slice(&table).map_err(context)?;
+            let (slice, rendered_slice) = if file.world.is_some()
+                && table.get("render_target").and_then(|v| v.as_str()) == Some("backdrop")
+            {
+                let mut rendered_table = table.clone();
+                backdrop_map_defaults(&mut rendered_table);
+                let rendered = parse_slice(&rendered_table).map_err(context)?;
+                for key in ["render_target", "backdrop", "routes"] {
+                    table.remove(key);
+                }
+                let logic = parse_slice(&table).map_err(context)?;
+                (logic, Some(rendered))
+            } else {
+                backdrop_map_defaults(&mut table);
+                (parse_slice(&table).map_err(context)?, None)
+            };
             maps.push(LayerMap {
                 slice,
                 automatic: false,
+                hub: map_hub,
+                hub_options: map_hub_options,
+                rendered_slice,
             });
         }
         if file.with_interiors && base.is_none() {
@@ -483,6 +520,9 @@ impl LayerSpec {
             maps: vec![LayerMap {
                 slice: slice.clone(),
                 automatic: false,
+                hub: false,
+                hub_options: hub::HubOptions::default(),
+                rendered_slice: None,
             }],
             world: None,
             base: Some(slice_table(slice)),
@@ -506,6 +546,9 @@ impl LayerSpec {
             maps: vec![LayerMap {
                 slice: slice.clone(),
                 automatic: false,
+                hub: false,
+                hub_options: hub::HubOptions::default(),
+                rendered_slice: None,
             }],
             world: None,
             base: None,
@@ -648,7 +691,24 @@ impl LayerSpec {
                 maps.push(LayerMap {
                     slice,
                     automatic: true,
+                    hub: false,
+                    hub_options: hub::HubOptions::default(),
+                    rendered_slice: None,
                 });
+            }
+        }
+        if self.world.is_some() {
+            if inputs.logic_only {
+                for m in &mut maps {
+                    m.hub = false;
+                    m.rendered_slice = None;
+                }
+            } else {
+                for m in &mut maps {
+                    if let Some(rs) = m.rendered_slice.take() {
+                        m.slice = rs;
+                    }
+                }
             }
         }
         if let Some(start) = &self.start {
@@ -977,9 +1037,9 @@ struct DistrictOf {
 struct Plan {
     maps: Vec<MapRun>,
     stairs: Vec<map_builder::StairLink>,
-    /// The town-map hub (`hub = true`): its plan and the facts its town
-    /// picture is drawn from.
-    hub: Option<hub::HubState>,
+    /// The town-map hubs (`hub = true`, either one for a standalone hub layer
+    /// or one per hub area in a rendered whole-world layer).
+    hubs: Vec<hub::HubState>,
     /// A whole-world layer (`world = ...`): its interiors take the world's
     /// storey rule ([`world_storeys`]).
     world: bool,
@@ -3109,13 +3169,13 @@ fn plan(
     mir: &Mir,
     maps: &[LayerMap],
     hub: Option<&hub::HubOptions>,
-    world: bool,
+    world_plan: Option<&str>,
 ) -> Result<Plan, ConvertError> {
     let mut plan = Plan {
         maps: Vec::new(),
         stairs: Vec::new(),
-        hub: None,
-        world,
+        hubs: Vec::new(),
+        world: world_plan.is_some(),
     };
     {
         let _t = crate::timings::span("plan the maps");
@@ -3123,23 +3183,28 @@ fn plan(
             // A town-map hub (contracts 12.6): the start exterior's pockets
             // first, then the layer's other maps.
             hub::plan_maps(inputs, mir, maps, options, &mut plan)?;
+        } else if let Some(world_text) = world_plan
+            && maps.iter().any(|m| m.hub)
+        {
+            hub::plan_world_maps(inputs, mir, maps, world_text, &mut plan)?;
         } else {
             for map in maps {
                 plan_one(inputs, mir, maps, map, &mut plan)?;
             }
         }
     }
+    let has_hubs = !plan.hubs.is_empty();
     {
         let _t = crate::timings::span("backdrop and routes");
         apply_backdrop(&mut plan, mir)?;
         apply_routes(&mut plan, mir)?;
         // A hub interior's storeys nothing arrives on go, then the routes
         // are planned again over what is left.
-        if hub.is_some() && hub::drop_all_dead_storeys(&mut plan) {
+        if has_hubs && hub::drop_all_dead_storeys(&mut plan) {
             apply_routes(&mut plan, mir)?;
         }
         apply_floorplate(&mut plan);
-        if hub.is_some() {
+        if has_hubs {
             hub::configure(&mut plan)?;
         }
     }
@@ -3147,7 +3212,7 @@ fn plan(
         let _t = crate::timings::span("dressing");
         apply_dressing(&mut plan, mir)?;
     }
-    if hub.is_some() {
+    if has_hubs {
         let _t = crate::timings::span("overhead, rigid and arrival cutaways");
         apply_overhead(&mut plan, mir)?;
         apply_rigid(&mut plan, mir)?;
@@ -3162,16 +3227,25 @@ fn plan(
 /// a way out of the town (a portal door) stays whole. Heights are measured
 /// from the run's own walkable surface. `map-report.md` gets the counts.
 fn apply_overhead(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
-    let portals: Vec<[f32; 3]> = plan
-        .hub
-        .as_ref()
+    let per_hub_portals: Vec<Vec<[f32; 3]>> = plan
+        .hubs
+        .iter()
         .map(|h| h.plan.portals.iter().map(|p| p.position).collect())
-        .unwrap_or_default();
+        .collect();
     let mut boxes: BTreeMap<String, Option<[[f32; 3]; 2]>> = BTreeMap::new();
     for map in plan.maps.iter_mut() {
-        if !map.hub.as_ref().is_some_and(|h| h.level.is_some()) {
+        let Some(hub_index) = map
+            .hub
+            .as_ref()
+            .filter(|h| h.level.is_some())
+            .map(|h| h.hub_index)
+        else {
             continue;
-        }
+        };
+        let portals = per_hub_portals
+            .get(hub_index)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let Some(cut) = map
             .backdrop
             .as_ref()
@@ -3418,12 +3492,18 @@ fn apply_dressing(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
         .iter()
         .map(ToString::to_string)
         .collect();
-    let picture = plan
-        .hub
-        .as_ref()
-        .is_some_and(|h| h.options.below_deck == hub::BelowDeck::Picture);
+    let below_picture: Vec<bool> = plan
+        .hubs
+        .iter()
+        .map(|h| h.options.below_deck == hub::BelowDeck::Picture)
+        .collect();
     let mut boxes: BTreeMap<String, Option<[[f32; 3]; 2]>> = BTreeMap::new();
     for map in plan.maps.iter_mut().filter(|m| flat(m)) {
+        let picture = map
+            .hub
+            .as_ref()
+            .and_then(|h| below_picture.get(h.hub_index).copied())
+            .unwrap_or(false);
         let mut own = anchors.clone();
         own.extend(
             map.references
@@ -4655,6 +4735,9 @@ fn layer_key(
         let key = map::cache_key(&one, palette_bytes, base)?;
         hasher.update(map.slice.map_stem().as_bytes());
         hasher.update(key.as_bytes());
+        if map.hub {
+            hasher.update(format!("map_hub={:?}", map.hub_options).as_bytes());
+        }
         per_map.push((map.slice.map_stem(), key));
     }
     let key = hasher
@@ -4676,7 +4759,7 @@ pub fn estimate_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<String, Conv
         &mir,
         &maps,
         layer.hub.then_some(&layer.hub_options),
-        layer.world.is_some(),
+        layer.world.as_deref(),
     )?;
     let assets = map_slicer::MirAssets::new(&mir, 0);
     estimate_runs(&assets, &mut plan, &budgets)?;
@@ -5311,7 +5394,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         &mir,
         &maps,
         layer.hub.then_some(&layer.hub_options),
-        layer.world.is_some(),
+        layer.world.as_deref(),
     )?;
     // A whole-world layer: an elevation nothing can stand on is not built,
     // nor a map with none (`prune_unwalkable`); other layers as before.
@@ -5757,17 +5840,13 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     // A hub of pockets: ladders up to the perches its pockets hold, and
     // people moved under the perches none reaches (contracts 12.6,
     // "Joins"). Option 2 has one pocket and no ladders.
-    if plan
-        .hub
-        .as_ref()
-        .is_some_and(|h| h.options.upper_levels == hub::UpperLevels::Pockets)
-    {
-        let joins = hub::joins(&plan)?;
-        plan.stairs.extend(joins.stairs);
-        hub::apply_moves(&mut plan, &joins.moved);
-        if let Some(h) = plan.hub.as_mut() {
-            h.lines.extend(joins.notes);
-            h.reached = joins.reached;
+    for hub_idx in 0..plan.hubs.len() {
+        if plan.hubs[hub_idx].options.upper_levels == hub::UpperLevels::Pockets {
+            let joins = hub::joins(&plan, hub_idx)?;
+            plan.stairs.extend(joins.stairs);
+            hub::apply_moves(&mut plan, hub_idx, &joins.moved);
+            plan.hubs[hub_idx].lines.extend(joins.notes);
+            plan.hubs[hub_idx].reached = joins.reached;
         }
     }
 
@@ -5788,17 +5867,18 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
 
     // People: one set of sprite sets for the layer.
     let people_time = crate::timings::span("people and catalogue");
-    let lowest_pocket = plan.hub.as_ref().map(|h| h.lowest);
     let mut sets: BTreeMap<String, usize> = BTreeMap::new();
     let mut critter_art: Vec<map_builder::CritterArt> = Vec::new();
     for map in &mut plan.maps {
-        // Target B places creatures too (contracts 12.4, "Creatures"):
-        // every creature reference with a rendered set, as a fighter.
+        // Target B and rendered whole-world maps place creatures too
+        // (contracts 12.4, "Creatures"): every creature reference with a
+        // rendered set, as a fighter. `--logic-only` keeps plain critters.
         let mut creatures = BTreeMap::new();
-        let sink = map.backdrop.is_some().then_some(map::CreatureSink {
-            mir: &mir,
-            creatures: &mut creatures,
-        });
+        let sink =
+            (map.backdrop.is_some() || (plan.world && !logic_only)).then_some(map::CreatureSink {
+                mir: &mir,
+                creatures: &mut creatures,
+            });
         let (mut critters, skipped) = map::critter_inputs_into(
             &map.inputs,
             &map.cells,
@@ -5825,8 +5905,8 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             critters.retain(|c| owner_of.get(&c.reference) == Some(&Some(d.index)));
         }
         // A hub pocket places the people its level owns.
-        if let (Some(h), Some(lowest)) = (&map.hub, lowest_pocket) {
-            critters.retain(|c| h.owns(&c.reference, lowest));
+        if let Some(h) = &map.hub {
+            critters.retain(|c| h.owns(&c.reference));
         }
         if let Some([lo, hi]) = map.critter_band {
             let z_of: BTreeMap<String, f32> = map
@@ -5932,7 +6012,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         // With any readability dial set, stairs into dead-end pockets go
         // (a turned or spread-out town breaks decks into such pockets).
         // A hub's ladders lead to perches, small by nature: none is pruned.
-        prune_dead_end_stairs: plan.hub.is_none()
+        prune_dead_end_stairs: plan.hubs.is_empty()
             && plan.maps.iter().any(|m| !m.readability.is_default()),
         // The layer's under-floor budget (`under_floor_budget`) is already
         // split over the runs; the writer's cap is the option, its nearest-
@@ -6073,10 +6153,11 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     let mut interaction: Vec<Option<crate::backdrop_stage::InteractionReport>> = Vec::new();
     // Per painted map, the pixels each elevation's exit grids stamped.
     let mut exit_stamps: Vec<Vec<(u8, u64)>> = Vec::new();
-    let plan_picture = plan
-        .hub
-        .as_ref()
-        .is_some_and(|h| h.options.below_deck == hub::BelowDeck::Picture);
+    let hub_picture: Vec<bool> = plan
+        .hubs
+        .iter()
+        .map(|h| h.options.below_deck == hub::BelowDeck::Picture)
+        .collect();
     {
         let _t = crate::timings::span("compose the backdrops");
         for (m, map) in plan.maps.iter_mut().enumerate() {
@@ -6166,7 +6247,12 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 }
             }
             // A hub pocket's context: the level below, composed alone.
-            let picture = plan_picture && map.context_run.is_some();
+            let picture = map
+                .hub
+                .as_ref()
+                .and_then(|h| hub_picture.get(h.hub_index).copied())
+                .unwrap_or(false)
+                && map.context_run.is_some();
             let context = match map.context_run.as_deref() {
                 Some(run) => crate::backdrop_stage::compose_alone(
                     &crate::backdrop_stage::Painted {
@@ -6275,10 +6361,19 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     };
 
     // A whole-world layer (`world = ...`, `crate::world`): the areas, the
-    // lookup names, the shared town picture and the city table.
-    let world_done = match &layer.world {
+    // lookup names, per-hub rendered town pictures (when `!logic_only`), the
+    // shared town picture and the city table.
+    let (world_done, world_town_pngs) = match &layer.world {
         Some(plan_text) => {
             let _t = crate::timings::span("world areas");
+            let hub::WorldHubsDone {
+                hubs: world_hubs,
+                previews,
+            } = if !plan.hubs.is_empty() && !logic_only {
+                hub::finish_world_hubs(inputs, &mir, &plan, &mut built, &palette_map)?
+            } else {
+                hub::WorldHubsDone::default()
+            };
             // A marker's place on a built map: its elevation, and the
             // walkable hex nearest it inside the engine's view border.
             let mut places: BTreeMap<(String, String), (i32, i32)> = BTreeMap::new();
@@ -6321,14 +6416,11 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             let marker_hex = |stem: &str, marker: &str| {
                 places.get(&(stem.to_owned(), marker.to_owned())).copied()
             };
-            Some(crate::world::finish(
-                inputs,
-                plan_text,
-                &mut built,
-                &marker_hex,
-            )?)
+            let done =
+                crate::world::finish(inputs, plan_text, &mut built, &marker_hex, &world_hubs)?;
+            (Some(done), previews)
         }
-        None => None,
+        None => (None, Vec::new()),
     };
 
     let write_time = crate::timings::span("write and verify the layer");
@@ -6390,13 +6482,26 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         }
     }
     if let Some((town, _)) = hub_done.as_ref().and_then(|d| d.picture.as_ref())
-        && let Some(state) = &plan.hub
+        && let Some(state) = plan.hubs.first()
         && !logic_only
     {
         let (one, three) = hub::picture_pngs(town, &palette)?;
         for (name, png) in [
             (format!("townmap-{}.png", state.stem), one),
             (format!("townmap-{}-3x.png", state.stem), three),
+        ] {
+            let path = gallery_dir.join(name);
+            std::fs::write(&path, png).map_err(io(&path))?;
+        }
+    }
+    for (town, stem) in &world_town_pngs {
+        if logic_only {
+            break;
+        }
+        let (one, three) = hub::picture_pngs(town, &palette)?;
+        for (name, png) in [
+            (format!("townmap-{stem}.png"), one),
+            (format!("townmap-{stem}-3x.png"), three),
         ] {
             let path = gallery_dir.join(name);
             std::fs::write(&path, png).map_err(io(&path))?;
@@ -6505,7 +6610,6 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         // A district lists the references its region owns: every other
         // district's are its own to list (placed, unplaced, markers,
         // triggers), so each is named on one map.
-        let lowest = plan.hub.as_ref().map_or(0, |h| h.lowest);
         let owned: Vec<Option<Vec<mir::Reference>>> = plan
             .maps
             .iter()
@@ -6515,7 +6619,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     return Some(
                         map.references
                             .iter()
-                            .filter(|r| h.owns(&r.form.to_string(), lowest))
+                            .filter(|r| h.owns(&r.form.to_string()))
                             .cloned()
                             .collect(),
                     );
@@ -6533,11 +6637,12 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             })
             .collect();
         // The town-map exits, for the sim's vanish at the exit.
-        let hub_exits = plan
-            .hub
-            .as_ref()
-            .map(|h| h.plan.sim_exits(&built.maps))
-            .unwrap_or_default();
+        let mut hub_exits: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        for h in &plan.hubs {
+            for (stem, exits) in h.plan.sim_exits(&built.maps) {
+                hub_exits.entry(stem).or_default().extend(exits);
+            }
+        }
         let stage_maps: Vec<crate::placements::StageMap<'_>> = plan
             .maps
             .iter()
@@ -6600,7 +6705,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                         && map
                             .hub
                             .as_ref()
-                            .is_none_or(|h| h.level.is_none_or(|l| l == lowest))
+                            .is_none_or(|h| h.level.is_none_or(|l| l == h.lowest))
                         && let Some(records) = &records
                         && let Some(worldspace) = worldspace_form(&map.cells)
                     {
@@ -7555,14 +7660,13 @@ fn add_presence_copies(
     // cell's map.
     let mut ref_at: BTreeMap<String, (usize, [f32; 3])> = BTreeMap::new();
     let mut cell_at: BTreeMap<String, usize> = BTreeMap::new();
-    let lowest = plan.hub.as_ref().map(|h| h.lowest);
     for (m, map) in plan.maps.iter().enumerate() {
         for cell in &map.cells {
             cell_at.entry(cell.form.to_string()).or_insert(m);
             for r in &cell.references {
                 // A hub's references are on the pocket owning their level.
-                if let (Some(h), Some(lowest)) = (&map.hub, lowest)
-                    && !h.owns(&r.form.to_string(), lowest)
+                if let Some(h) = &map.hub
+                    && !h.owns(&r.form.to_string())
                 {
                     continue;
                 }
@@ -7774,8 +7878,8 @@ fn add_presence_copies(
         for (m, map) in plan.maps.iter().enumerate() {
             for cell in &map.cells {
                 for r in &cell.references {
-                    if let (Some(h), Some(lowest)) = (&map.hub, lowest)
-                        && !h.owns(&r.form.to_string(), lowest)
+                    if let Some(h) = &map.hub
+                        && !h.owns(&r.form.to_string())
                     {
                         continue;
                     }
