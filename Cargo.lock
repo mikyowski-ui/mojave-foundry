@@ -1936,7 +1936,7 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 [[package]]
 name = "vault-formats"
 version = "0.1.0"
-source = "git+https://github.com/mikyowski-ui/vault-engine.git?rev=3b6bc25bf0f655cffa79a5907b34438f5e6c52a0#3b6bc25bf0f655cffa79a5907b34438f5e6c52a0"
+source = "git+https://github.com/mikyowski-ui/vault-engine.git?rev=49cf3d0e7c35f5a44e7978d2852fce1eefd090ed#49cf3d0e7c35f5a44e7978d2852fce1eefd090ed"
 dependencies = [
  "cap-std",
  "thiserror 2.0.21",
@@ -1945,7 +1945,7 @@ dependencies = [
 [[package]]
 name = "vault-vm"
 version = "0.1.0"
-source = "git+https://github.com/mikyowski-ui/vault-engine.git?rev=3b6bc25bf0f655cffa79a5907b34438f5e6c52a0#3b6bc25bf0f655cffa79a5907b34438f5e6c52a0"
+source = "git+https://github.com/mikyowski-ui/vault-engine.git?rev=49cf3d0e7c35f5a44e7978d2852fce1eefd090ed#49cf3d0e7c35f5a44e7978d2852fce1eefd090ed"
 dependencies = [
  "thiserror 2.0.21",
 ]

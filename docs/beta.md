@@ -83,9 +83,10 @@ gap, not a shortcut.
   and the Vault 87 capture trigger is still open.
 - **Fights.** 22 Fallout 3 fights are stood in by `kill` steps, for
   creatures without rigged art.
-- **Engine pin.** The converter is pinned to engine `3b6bc25` (the
-  replay `fight` command, 2026-12-16; before it `9f44336`, the
-  character-editor word); re-pinning needs the owner.
+- **Engine pin.** The converter is pinned to engine `49cf3d0` (the
+  `fight` command attacks only critters hostile to the player,
+  2026-12-16; before it `3b6bc25`, the replay `fight` command, and
+  `9f44336`, the character-editor word); re-pinning needs the owner.
 
 ## 6. Baseline (2026-12-15)
 
@@ -101,6 +102,7 @@ line.
 | 2026-12-16 | `fnv_beta_played_opening` v4 | on from v3 in Primm: down Vikki and Vance's stairs (`exit` `to_elevation`), Johnson Nash's own greeting first (`VMQ01` objective 34), then the ex-NCR deserters' greeting (`VVConvState` 1, left with Esc), up the stairs, out to Primm and into the Bison Steve hotel; 44 of 44 checks, 0 refusals, 0 engine errors | none (stops before Deputy Beagle's Speech check) |
 | 2026-12-16 | `fnv_beta_played_opening` v5 (engine `3b6bc25`) | on from v4: the convicts' attack in the Bison Steve hotel, fought by the played `fight` step (won, 6 rounds, HP 30, 5 killed); 46/46, no shortcuts | the walk on to Deputy Beagle: "You cannot get there" (work list 6) |
 | 2026-12-16 | `fnv_beta_played_opening` v6 | on from v5 to the hex beside Deputy Beagle: walks of 15 steps or fewer, the kitchen's east door opened from beside it, a second fight (won, 3 rounds); no shortcuts | two convicts still in combat; a third fight kills Beagle too (engine brief addendum 1) |
+| 2026-12-16 | `fnv_beta_played_opening` v7 (engine `49cf3d0`) | on from v6: a third fight (won, 6 rounds, HP 21, 1 killed) that leaves Deputy Beagle alive; Beagle freed without the Speech check ("I'll set you free now", then "Stick with me!"), then asked about the man in the checkered suit; Novac unknown before and known after; 56/56, 0 refusals, no shortcuts | none (stops after Beagle) |
 
 Work list from v0, in order:
 
@@ -162,16 +164,17 @@ Work list from v0, in order:
      hall, through the kitchen's east door (opened from beside it). The
      convicts fight in three groups: v6 fights twice (6 rounds, then 3)
      and reaches the hex beside Beagle with two convicts still in combat.
-   - **The tactician kills the hostage** (found 2026-12-16). A third
-     `fight` kills the last two convicts, then Deputy Beagle: the engine's
-     tactician attacks any combatant not on the player's team, hostile or
-     not. Engine request: `out/collab/engine-brief-replay-combat-addendum-1.md`
-     (target only critters hostile to the player; end the fight when none
-     is left), for the engine chat. Until then the run stops beside Beagle.
-   - **Beagle without the Speech check.** Freeing him ("I'll set you
-     free now", `BeagleHostageLetGo`) unlocks the line about the man in
-     the checkered suit, whose result reveals Novac. A played run takes
-     that route once combat works.
+   - **The tactician kills the hostage** (found and fixed 2026-12-16).
+     With engine `3b6bc25` a third `fight` killed the last convicts, then
+     Deputy Beagle: the tactician attacked any combatant not on the
+     player's team. Engine `49cf3d0` (from
+     `out/collab/engine-brief-replay-combat-addendum-1.md`) attacks only
+     critters hostile to the player; in v7 the third fight wins with
+     Beagle alive.
+   - **Beagle without the Speech check** (done 2026-12-16, v7). "I'll
+     set you free now" (`BeagleHostageLetGo`), then "Stick with me!" (no
+     check; the Speech 25 line fails at 23) frees him; talked to again,
+     the line about the man in the checkered suit reveals Novac.
    - **Skill checks.** Act 1 sets Speech 50 (Deputy Beagle) and Science 50
      (Manny's terminal). A played run needs another answer, or a character
      that has the skill (the editor's tag skills, or levels).

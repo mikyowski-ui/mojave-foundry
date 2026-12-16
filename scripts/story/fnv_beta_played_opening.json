@@ -1,6 +1,6 @@
 {
   "name": "fnv_beta_played_opening",
-  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to Primm. The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player keeps the premade and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. Two convicts are still in combat there; a third fight would kill Beagle too (the engine's tactician attacks any combatant not on the player's team; engine brief addendum 1).",
+  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to Primm. The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player keeps the premade and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac.",
   "game": "fnv",
   "start_map": "gsdocmit",
   "premade": 0,
@@ -905,6 +905,85 @@
     {
       "do": "assert_zero_refusals",
       "name": "no refusal to Beagle's side"
+    },
+    {
+      "do": "fight",
+      "name": "the last convicts attack: the tactician fights only hostiles (engine 49cf3d0)",
+      "wait_for_combat": 600,
+      "max_ticks": 12000
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through the third fight"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Deputy Beagle is still shown after the fight",
+      "target": "falloutnv.esm:0d7f59"
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Novac not yet known",
+      "area": "NovacMapMarker",
+      "known": false
+    },
+    {
+      "do": "talk",
+      "name": "talk to Deputy Beagle (he is alive)",
+      "target": "falloutnv.esm:0d7f59",
+      "wait": 900
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (You must be Deputy Beagle)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 3 (I'll set you free now: BeagleHostageLetGo)",
+      "choice": 3,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (Stick with me: no Speech check)",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue (Done)",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "talk",
+      "name": "talk to the freed Deputy Beagle",
+      "target": "falloutnv.esm:0d7f59",
+      "wait": 900
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (the man in the checkered suit)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue (Done)",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Novac known (Beagle, freed, told of the checkered suit)",
+      "area": "NovacMapMarker",
+      "known": true
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through Beagle"
     }
   ]
 }

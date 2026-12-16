@@ -894,9 +894,11 @@ cargo test --workspace
 ```
 
 `vault-formats` is a git dependency pinned by revision. The pin is now
-`3b6bc25` (Engine Wave 2B-5, 2026-12-16: the replay `fight` command,
-which hands combat to the autoplay tactician; before it `9f44336`, the
-character editor word; `.cargo/config.toml.example` names it). That commit was local and not yet
+`49cf3d0` (Engine Wave 2B-5a, 2026-12-16: the `fight` command attacks
+only critters hostile to the player; before it `3b6bc25`, the replay
+`fight` command, which hands combat to the autoplay tactician, and
+`9f44336`, the character editor word; `.cargo/config.toml.example`
+names it). That commit was local and not yet
 pushed when it was pinned, so it resolves only through the local-checkout
 override below. The scripts' engine is
 `target/engine-wave2b5/target/release/vault-platform`, an export of that
