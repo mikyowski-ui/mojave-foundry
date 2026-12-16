@@ -1376,25 +1376,19 @@ fn real_install_slides_and_portraits_smoke() {
                     stem: "nvs001".into(),
                     narration: Some("nvn001".into()),
                     source_texture: Some(r"textures\clutter\endslidestart\endscrn_gs01.dds".into()),
-                    source_video: None,
-                    voice_files: Vec::new(),
-                    pan: 0,
+                    ..SlideEntry::default()
                 },
                 SlideEntry {
                     stem: "nvs002".into(),
                     narration: Some("nvn002".into()),
                     source_texture: Some(r"textures\interface\endgame\endscrn_ar01.dds".into()),
-                    source_video: None,
-                    voice_files: Vec::new(),
-                    pan: 0,
+                    ..SlideEntry::default()
                 },
                 SlideEntry {
                     stem: "nvs003".into(),
                     narration: Some("nvn003".into()),
                     source_texture: Some(r"textures\interface\endgame\endscrn_cr01.dds".into()),
-                    source_video: None,
-                    voice_files: Vec::new(),
-                    pan: 0,
+                    ..SlideEntry::default()
                 },
             ],
         };
@@ -1461,10 +1455,8 @@ fn real_install_slides_and_portraits_smoke() {
             slides: vec![SlideEntry {
                 stem: "f3s001".into(),
                 narration: Some("f3n001".into()),
-                source_texture: None,
                 source_video: Some("Video/B01.bik".into()),
-                voice_files: Vec::new(),
-                pan: 0,
+                ..SlideEntry::default()
             }],
         };
         let mut layer = emit::ModLayer::new("fo3-slides", "FO3 Slides", "0.1.0").unwrap();
@@ -1542,11 +1534,8 @@ fn real_install_all_endgame_slides_stress() {
                 .enumerate()
                 .map(|(i, p)| SlideEntry {
                     stem: format!("nvs{:05}", i + 1),
-                    narration: None,
                     source_texture: Some(p.clone()),
-                    source_video: None,
-                    voice_files: Vec::new(),
-                    pan: 0,
+                    ..SlideEntry::default()
                 })
                 .collect(),
         };
@@ -1614,11 +1603,8 @@ fn real_install_all_endgame_slides_stress() {
                 .enumerate()
                 .map(|(i, v)| SlideEntry {
                     stem: format!("f3b{:05}", i + 1),
-                    narration: None,
-                    source_texture: None,
                     source_video: Some(v.clone()),
-                    voice_files: Vec::new(),
-                    pan: 0,
+                    ..SlideEntry::default()
                 })
                 .collect(),
         };
@@ -2117,4 +2103,81 @@ fn slides_populate_mod_dir_reads_sim_cache_manifest_and_writes_slides_and_portra
     assert!(mod_dir_no_p.join("art/intrface/nvs001.frm").is_file());
 
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+#[ignore = "real-install VoiceSource check: set MOJAVE_FNV_DATA, MOJAVE_FNV_SLIDES_MANIFEST, and/or MOJAVE_FO3_DATA"]
+fn real_install_voice_source_resolves_fnv_and_fo3() {
+    use mojave_convert::world::slides::{SlidesManifest, VoiceSource};
+
+    let mut checked = false;
+    if let (Ok(fnv_data), Ok(manifest_path)) = (
+        std::env::var("MOJAVE_FNV_DATA"),
+        std::env::var("MOJAVE_FNV_SLIDES_MANIFEST"),
+    ) {
+        checked = true;
+        let voice = VoiceSource::open(std::path::Path::new(&fnv_data)).unwrap();
+        assert!(voice.archive_count() >= 1);
+        assert!(voice.indexed_forms() > 10_000);
+        let text = std::fs::read_to_string(&manifest_path).unwrap();
+        let manifest = SlidesManifest::from_json_str(&text).unwrap();
+        let mut total_clips = 0usize;
+        let mut matched_rows = 0usize;
+        for entry in &manifest.slides {
+            let Some(info) = entry.info.as_deref() else {
+                continue;
+            };
+            let clips = voice.resolve_info(info, None, true);
+            assert!(
+                !clips.is_empty(),
+                "expected voice clips for {} ({info})",
+                entry.stem
+            );
+            if !entry.voice_files.is_empty() {
+                let mut got: Vec<String> = clips.iter().map(|c| c.ogg_path.clone()).collect();
+                let mut want: Vec<String> = entry
+                    .voice_files
+                    .iter()
+                    .map(|p| p.replace('\\', "/").to_ascii_lowercase())
+                    .collect();
+                got.sort();
+                want.sort();
+                assert_eq!(got, want, "mismatch for {} ({info})", entry.stem);
+            }
+            if matched_rows == 0 {
+                let bytes = voice.read_ogg(&clips[0]).unwrap();
+                assert!(bytes.starts_with(b"OggS"), "first voice clip must be OggS");
+            }
+            matched_rows += 1;
+            total_clips += clips.len();
+        }
+        eprintln!(
+            "FNV VoiceSource PASS: matched_rows={matched_rows} total_clips={total_clips} indexed_forms={}",
+            voice.indexed_forms()
+        );
+    }
+
+    if let Ok(fo3_data) = std::env::var("MOJAVE_FO3_DATA") {
+        checked = true;
+        let voice = VoiceSource::open(std::path::Path::new(&fo3_data)).unwrap();
+        assert!(
+            voice.archive_count() >= 2,
+            "FO3 should open both Voices.bsa and MenuVoices.bsa"
+        );
+        assert!(
+            voice.indexed_forms() > 20_000,
+            "FO3 should index >20,000 voice forms, got {}",
+            voice.indexed_forms()
+        );
+        eprintln!(
+            "FO3 VoiceSource PASS: archives={} indexed_forms={}",
+            voice.archive_count(),
+            voice.indexed_forms()
+        );
+    }
+
+    assert!(
+        checked,
+        "set MOJAVE_FNV_DATA + MOJAVE_FNV_SLIDES_MANIFEST and/or MOJAVE_FO3_DATA"
+    );
 }

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use emit::{ArtList, CRITTER_LIST_PATH, CritterList, FID_INDEX_CAP, RESERVED_TILE_ENTRIES};
-use vault_formats::fid::ART_DIRECTORIES;
+use vault_formats::fid::{ART_DIRECTORIES, MAX_EXTENDED_ROW};
 
 use crate::BuildError;
 
@@ -68,6 +68,16 @@ pub(crate) fn replaced(category: u8, standalone: bool) -> bool {
     standalone && emit::standalone_reserved(category).is_some()
 }
 
+/// Whether `category` can spill past 4,096 rows into manifest `[[art]]`
+/// entries using extended FIDs (floor/roof tiles store 16-bit indices and
+/// critters cannot use extended FIDs).
+pub(crate) fn can_spill(category: u8) -> bool {
+    matches!(
+        category,
+        ART_ITEMS | ART_SCENERY | ART_WALLS | ART_MISC | ART_INVENTORY
+    )
+}
+
 /// The list `category` starts as, and its base list's entry count.
 pub(crate) fn start_list(
     category: u8,
@@ -86,6 +96,24 @@ pub(crate) fn start_list(
     }
     let list = ArtList::standalone(category, bytes).map_err(|e| base_error(&path, e))?;
     Ok((list, base.len()))
+}
+
+/// Like [`start_list`], enabling [`ArtList::with_spill`] when `extended_art`
+/// is on and `category` supports extended FIDs.
+pub(crate) fn start_list_with(
+    category: u8,
+    base_files: &BTreeMap<String, Vec<u8>>,
+    standalone: bool,
+    extended_art: bool,
+) -> Result<(ArtList, usize), BuildError> {
+    let (list, entries) = start_list(category, base_files, standalone)?;
+    if extended_art && can_spill(category) {
+        let path = list_path(category);
+        let list = list.with_spill(true).map_err(|e| base_error(&path, e))?;
+        Ok((list, entries))
+    } else {
+        Ok((list, entries))
+    }
 }
 
 /// The most entries the builder adds to `category` for its own art when
@@ -109,17 +137,32 @@ pub fn art_budget(
     base_files: &BTreeMap<String, Vec<u8>>,
     standalone: bool,
 ) -> Result<BTreeMap<String, ArtListBudget>, BuildError> {
+    art_budget_with(base_files, standalone, false)
+}
+
+/// Like [`art_budget`], reporting extended-namespace headroom for spillable
+/// categories when `extended_art` is `true`.
+pub fn art_budget_with(
+    base_files: &BTreeMap<String, Vec<u8>>,
+    standalone: bool,
+    extended_art: bool,
+) -> Result<BTreeMap<String, ArtListBudget>, BuildError> {
     let mut out = BTreeMap::new();
     for category in BUILD_LISTS {
-        let (list, base_entries) = start_list(category, base_files, standalone)?;
+        let (list, base_entries) = start_list_with(category, base_files, standalone, extended_art)?;
         let kept = list.len();
+        let cap = if extended_art && can_spill(category) {
+            MAX_EXTENDED_ROW as usize + 1
+        } else {
+            FID_INDEX_CAP
+        };
         out.insert(
             ART_DIRECTORIES[usize::from(category)].to_owned(),
             ArtListBudget {
                 replaced: replaced(category, standalone),
                 base_entries,
                 kept,
-                free: FID_INDEX_CAP - kept,
+                free: cap.saturating_sub(kept),
                 builder: builder_entries(category, kept),
             },
         );

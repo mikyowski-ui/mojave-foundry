@@ -442,7 +442,7 @@ pub mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use budget::{ArtListBudget, art_budget};
+pub use budget::{ArtListBudget, art_budget, art_budget_with};
 pub use error::BuildError;
 pub use furniture::{FurnitureReport, FurnitureSuspect, SuspectKind};
 pub use loot::{
@@ -877,6 +877,11 @@ pub struct BuildOptions {
     /// the town map and from there the world map. Needs
     /// [`LayerOptions::link_doors`]. Default `false`: nothing changes.
     pub world_exit: bool,
+    /// Allow non-tile, non-critter art lists (`items`, `scenery`, `walls`,
+    /// `misc`, `inven`) to spill past 4,096 rows into manifest `[[art]]`
+    /// registrations with extended FIDs ([`emit::ArtList::with_spill`]).
+    /// Default `false`: every list stays capped at 4,096 plain rows.
+    pub extended_art: bool,
 }
 
 /// The engine's knocked-out bit of a critter's combat result word
@@ -1193,6 +1198,7 @@ impl Default for BuildOptions {
             entrance_in_main: false,
             hub: None,
             world_exit: false,
+            extended_art: false,
         }
     }
 }
@@ -2061,6 +2067,11 @@ pub struct LayerOptions {
     /// the player off screen). Default `false`: arrivals as before (a whole-
     /// world layer sets it).
     pub arrivals_in_view: bool,
+    /// Allow non-tile, non-critter art lists (`items`, `scenery`, `walls`,
+    /// `misc`, `inven`) to spill past 4,096 rows into manifest `[[art]]`
+    /// registrations with extended FIDs ([`emit::ArtList::with_spill`]).
+    /// Default `false`: every list stays capped at 4,096 plain rows.
+    pub extended_art: bool,
 }
 
 /// Object ids each map of [`LayerOptions::object_id_base`] may use.
@@ -2082,6 +2093,7 @@ impl Default for LayerOptions {
             under_floor_palette: None,
             object_id_base: None,
             arrivals_in_view: false,
+            extended_art: false,
         }
     }
 }

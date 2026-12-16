@@ -73,21 +73,26 @@ pub const PORTRAIT_TEXTURES: [(&str, &[&str]); 3] = [
 /// so portraits read clearly inside Fallout 2's selection monitor.
 const PORTRAIT_TINT: [u8; 3] = [232, 204, 136];
 
-/// One endgame slide entry in the shared manifest (`out/collab/n4-slides.json`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One endgame slide entry in the shared manifest (`cache/sim/endgame-slides.json`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlideEntry {
     /// Interface art stem (`1..=8` lowercase ASCII `a-z`, `0-9`, `_`, `-`).
     pub stem: String,
     /// Optional narration stem (`sound/speech/narrator/<narration>.acm`).
     #[serde(default)]
     pub narration: Option<String>,
+    /// Optional source `INFO` form key (e.g. `falloutnv.esm:15baff`) used to
+    /// resolve voice `.ogg` / `.lip` files from `*Voices*.bsa`.
+    #[serde(default)]
+    pub info: Option<String>,
     /// Optional source `.dds` path (relative to `Data/` or inside `*Textures*.bsa`).
     #[serde(default)]
     pub source_texture: Option<String>,
     /// Optional source video path (relative to `Data/`, e.g. `Video/B01.bik`).
     #[serde(default)]
     pub source_video: Option<String>,
-    /// Optional narrator voice file paths (for downstream audio conversion).
+    /// Optional explicit narrator voice file paths (when empty, resolved via
+    /// [`VoiceSource::resolve_info`] from `info`).
     #[serde(default)]
     pub voice_files: Vec<String>,
     /// `0`: still (`640 × 480`); non-zero (`1` or `-1`): wide pan (`1280 × 480`).
@@ -834,8 +839,9 @@ impl TextureSource {
         Ok(Some(image))
     }
 
-    /// Resolves a loose video path under `data_dir` (case-insensitive on the
-    /// final filename component when needed).
+    /// Resolves a loose video path under `data_dir`, matching every path
+    /// segment case-insensitively on disk (so `Video/b02.bik` and
+    /// `video/b02.bik` both find `Data/Video/B02.bik`).
     pub fn find_video(&self, rel_path: &str) -> Option<PathBuf> {
         let direct = self
             .data_dir
@@ -843,22 +849,7 @@ impl TextureSource {
         if direct.is_file() {
             return Some(direct);
         }
-        let normalized = rel_path.replace('\\', "/");
-        let (dir_part, file_part) = match normalized.rsplit_once('/') {
-            Some((d, f)) => (self.data_dir.join(d), f),
-            None => (self.data_dir.clone(), normalized.as_str()),
-        };
-        let entries = std::fs::read_dir(dir_part).ok()?;
-        for entry in entries.flatten() {
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|n| n.eq_ignore_ascii_case(file_part))
-            {
-                return Some(entry.path());
-            }
-        }
-        None
+        find_rel_path_ci(&self.data_dir, rel_path).filter(|p| p.is_file())
     }
 
     /// Returns sorted deduplicated BSA entry paths matching `predicate`.
@@ -873,6 +864,280 @@ impl TextureSource {
         }
         matches.into_iter().collect()
     }
+}
+
+/// One resolved dialogue voice clip under `sound/voice/<plugin>/<voice_type>/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceClip {
+    /// Lowercase voice-type folder name (e.g. `maleuniquenarrator`).
+    pub voice_type: String,
+    /// Numeric response index (`1`, `2`, ...) parsed from `..._<8hex>_<idx>.ogg`.
+    pub response_index: u32,
+    /// Canonical slash-separated relative path (`sound/voice/.../*.ogg`).
+    pub ogg_path: String,
+    /// Canonical slash-separated paired `.lip` path when present alongside `.ogg`.
+    pub lip_path: Option<String>,
+}
+
+/// Read-only index over loose `Data/Sound/Voice/` and `*Voices*.bsa` (plus
+/// `<DLC> - Main.bsa`) archives for resolving `INFO` form keys (`<plugin>:<hex>`)
+/// to voice `.ogg` and `.lip` files.
+pub struct VoiceSource {
+    data_dir: PathBuf,
+    archives: Vec<fnv_bsa::BsaArchive>,
+    index: BTreeMap<(String, u32), Vec<VoiceClip>>,
+}
+
+impl VoiceSource {
+    /// Opens every `*Voices*.bsa` and `* - Main.bsa` archive under `data_dir`
+    /// plus any loose `Sound/Voice/` tree, indexing all `.ogg` clips by
+    /// `(plugin_lower, local_form_id_24bit)`.
+    pub fn open(data_dir: &Path) -> Result<Self, ConvertError> {
+        let mut bsa_paths = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(data_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    let lower = name.to_ascii_lowercase();
+                    if lower.ends_with(".bsa")
+                        && (lower.contains("voices") || lower.ends_with(" - main.bsa"))
+                    {
+                        bsa_paths.push(path);
+                    }
+                }
+            }
+        }
+        bsa_paths.sort();
+
+        let mut archives = Vec::with_capacity(bsa_paths.len());
+        let mut ogg_paths: BTreeSet<String> = BTreeSet::new();
+        let mut lip_paths: BTreeSet<String> = BTreeSet::new();
+
+        for path in bsa_paths {
+            let archive = fnv_bsa::BsaArchive::open(&path)
+                .map_err(|e| fail(format!("open {}: {e}", path.display())))?;
+            for entry in archive.entries() {
+                let norm = entry.path.replace('\\', "/").to_ascii_lowercase();
+                if !norm.starts_with("sound/voice/") {
+                    continue;
+                }
+                if norm.ends_with(".ogg") {
+                    ogg_paths.insert(norm);
+                } else if norm.ends_with(".lip") {
+                    lip_paths.insert(norm);
+                }
+            }
+            archives.push(archive);
+        }
+
+        if let Some(voice_dir) = find_rel_path_ci(data_dir, "sound/voice")
+            && voice_dir.is_dir()
+        {
+            collect_loose_voice_paths(&voice_dir, "sound/voice", &mut ogg_paths, &mut lip_paths);
+        }
+
+        let mut index: BTreeMap<(String, u32), Vec<VoiceClip>> = BTreeMap::new();
+        for ogg_path in ogg_paths {
+            let Some((plugin, voice_type, form_id, response_index)) =
+                parse_voice_ogg_path(&ogg_path)
+            else {
+                continue;
+            };
+            let lip_candidate = format!("{}.lip", &ogg_path[..ogg_path.len() - 4]);
+            let lip_path = lip_paths.contains(&lip_candidate).then_some(lip_candidate);
+            index.entry((plugin, form_id)).or_default().push(VoiceClip {
+                voice_type,
+                response_index,
+                ogg_path,
+                lip_path,
+            });
+        }
+
+        Ok(Self {
+            data_dir: data_dir.to_path_buf(),
+            archives,
+            index,
+        })
+    }
+
+    /// Number of opened voice-bearing BSA archives.
+    pub fn archive_count(&self) -> usize {
+        self.archives.len()
+    }
+
+    /// Number of indexed `(plugin, form_id)` keys.
+    pub fn indexed_forms(&self) -> usize {
+        self.index.len()
+    }
+
+    /// Resolves an `INFO` form key (e.g. `falloutnv.esm:15baff`) to its ordered
+    /// `.ogg` response clips.
+    ///
+    /// Folder precedence when an `INFO` line exists under multiple voice types:
+    /// 1. `preferred_voice_type` (case-insensitive exact match),
+    /// 2. any folder whose name contains `"narrator"` when `prefer_narrator` is true,
+    /// 3. lexicographically first folder.
+    pub fn resolve_info(
+        &self,
+        info_form_key: &str,
+        preferred_voice_type: Option<&str>,
+        prefer_narrator: bool,
+    ) -> Vec<VoiceClip> {
+        let Some((plugin, hex)) = info_form_key.split_once(':') else {
+            return Vec::new();
+        };
+        let clean_hex = hex
+            .trim()
+            .strip_prefix("0x")
+            .or_else(|| hex.trim().strip_prefix("0X"))
+            .unwrap_or(hex.trim());
+        let Ok(raw_id) = u32::from_str_radix(clean_hex, 16) else {
+            return Vec::new();
+        };
+        let key = (plugin.trim().to_ascii_lowercase(), raw_id & 0x00ff_ffff);
+        let Some(cands) = self.index.get(&key) else {
+            return Vec::new();
+        };
+
+        let mut by_folder: BTreeMap<&str, Vec<&VoiceClip>> = BTreeMap::new();
+        for clip in cands {
+            by_folder
+                .entry(clip.voice_type.as_str())
+                .or_default()
+                .push(clip);
+        }
+
+        let preferred_lower = preferred_voice_type.map(str::to_ascii_lowercase);
+        let chosen_folder = preferred_lower
+            .as_deref()
+            .and_then(|want| by_folder.keys().copied().find(|k| *k == want))
+            .or_else(|| {
+                if prefer_narrator {
+                    by_folder.keys().copied().find(|k| k.contains("narrator"))
+                } else {
+                    None
+                }
+            })
+            .or_else(|| by_folder.keys().copied().next());
+
+        let Some(folder) = chosen_folder else {
+            return Vec::new();
+        };
+        let mut clips: Vec<VoiceClip> = by_folder[folder].iter().map(|c| (*c).clone()).collect();
+        clips.sort_by(|a, b| {
+            a.response_index
+                .cmp(&b.response_index)
+                .then_with(|| a.ogg_path.cmp(&b.ogg_path))
+        });
+        clips.dedup_by(|a, b| a.ogg_path == b.ogg_path);
+        clips
+    }
+
+    /// Reads raw `.ogg` bytes for `clip` from loose disk first, then from the
+    /// opened voice BSAs.
+    pub fn read_ogg(&self, clip: &VoiceClip) -> Result<Vec<u8>, ConvertError> {
+        self.read_voice_path(&clip.ogg_path)?
+            .ok_or_else(|| fail(format!("voice clip missing: {}", clip.ogg_path)))
+    }
+
+    /// Reads raw bytes for a voice path (`sound/voice/...`) from loose disk
+    /// first, then from the opened BSAs.
+    pub fn read_voice_path(&self, rel_path: &str) -> Result<Option<Vec<u8>>, ConvertError> {
+        if let Some(loose) = find_rel_path_ci(&self.data_dir, rel_path).filter(|p| p.is_file()) {
+            return std::fs::read(&loose)
+                .map(Some)
+                .map_err(|e| fail(format!("read {}: {e}", loose.display())));
+        }
+        let bsa_key = rel_path.replace('/', "\\").to_ascii_lowercase();
+        for archive in &self.archives {
+            if let Some(entry) = archive.find(&bsa_key) {
+                let bytes = archive
+                    .read(entry)
+                    .map_err(|e| fail(format!("read {bsa_key} from voice BSA: {e}")))?;
+                return Ok(Some(bytes));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn collect_loose_voice_paths(
+    dir: &Path,
+    prefix: &str,
+    ogg_paths: &mut BTreeSet<String>,
+    lip_paths: &mut BTreeSet<String>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        let rel = format!("{prefix}/{lower}");
+        if path.is_dir() {
+            collect_loose_voice_paths(&path, &rel, ogg_paths, lip_paths);
+        } else if lower.ends_with(".ogg") {
+            ogg_paths.insert(rel);
+        } else if lower.ends_with(".lip") {
+            lip_paths.insert(rel);
+        }
+    }
+}
+
+fn parse_voice_ogg_path(norm: &str) -> Option<(String, String, u32, u32)> {
+    let mut parts = norm.split('/');
+    if parts.next()? != "sound" || parts.next()? != "voice" {
+        return None;
+    }
+    let plugin = parts.next()?.to_owned();
+    let voice_type = parts.next()?.to_owned();
+    let file = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let stem = file.strip_suffix(".ogg")?;
+    let (before_idx, idx_str) = stem.rsplit_once('_')?;
+    let response_index = idx_str.parse::<u32>().ok()?;
+    let (_, hex_str) = before_idx.rsplit_once('_')?;
+    if hex_str.len() != 8 || !hex_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let form_id = u32::from_str_radix(hex_str, 16).ok()? & 0x00ff_ffff;
+    Some((plugin, voice_type, form_id, response_index))
+}
+
+fn find_rel_path_ci(base: &Path, rel_path: &str) -> Option<PathBuf> {
+    let mut cur = base.to_path_buf();
+    for seg in rel_path.replace('\\', "/").split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        let exact = cur.join(seg);
+        if exact.exists() {
+            cur = exact;
+            continue;
+        }
+        let mut found = None;
+        let entries = std::fs::read_dir(&cur).ok()?;
+        let mut matches: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(seg))
+            })
+            .map(|e| e.path())
+            .collect();
+        matches.sort();
+        if let Some(first) = matches.into_iter().next() {
+            found = Some(first);
+        }
+        cur = found?;
+    }
+    Some(cur)
 }
 
 /// Converts every slide in `manifest` into `art/intrface/<stem>.frm` and
@@ -1110,8 +1375,11 @@ pub struct SlidesCliSummary {
     pub distinct_stems: usize,
     pub slides_report: SlidesReport,
     pub portraits_report: Option<PortraitsReport>,
-    /// Distinct narration stems carrying voice `.ogg` paths or `.bik` video
-    /// audio whose `.acm` encoding is currently deferred.
+    /// Total `.ogg` voice clips resolved across the manifest (from explicit
+    /// `voice_files` or via [`VoiceSource::resolve_info`] on `info`).
+    pub resolved_voice_clips: usize,
+    /// Distinct narration stems carrying resolved voice `.ogg` clips or a
+    /// decodable `.bik` video whose `.acm` encoding is currently deferred.
     pub narration_stems_deferred: usize,
 }
 
@@ -1138,15 +1406,32 @@ pub fn populate_mod_dir_from_manifest(
         .map(|s| s.stem.as_str())
         .collect::<BTreeSet<_>>()
         .len();
-    let narration_stems_deferred = manifest
-        .slides
-        .iter()
-        .filter(|s| !s.voice_files.is_empty() || s.source_video.is_some())
-        .filter_map(|s| s.narration.as_deref())
-        .collect::<BTreeSet<_>>()
-        .len();
 
     let source = TextureSource::open(data_dir)?;
+    let voice_source = VoiceSource::open(data_dir)?;
+    let mut resolved_voice_clips = 0usize;
+    let mut deferred_stems: BTreeSet<&str> = BTreeSet::new();
+    for entry in &manifest.slides {
+        let clips = if !entry.voice_files.is_empty() {
+            entry.voice_files.len()
+        } else if let Some(info) = entry.info.as_deref() {
+            voice_source.resolve_info(info, None, true).len()
+        } else {
+            0
+        };
+        resolved_voice_clips += clips;
+        let has_video_audio = entry
+            .source_video
+            .as_deref()
+            .is_some_and(|v| source.find_video(v).is_some() || !v.is_empty());
+        if (clips > 0 || has_video_audio)
+            && let Some(narr) = entry.narration.as_deref()
+        {
+            deferred_stems.insert(narr);
+        }
+    }
+    let narration_stems_deferred = deferred_stems.len();
+
     let slides_report = build_slides_into_dir(&source, &manifest, mod_dir)?;
     let portraits_report = if let Some(pal_bytes) = color_pal_bytes {
         let palette = Palette::parse(pal_bytes).map_err(|e| fail(format!("color.pal: {e}")))?;
@@ -1169,6 +1454,7 @@ pub fn populate_mod_dir_from_manifest(
         distinct_stems,
         slides_report,
         portraits_report,
+        resolved_voice_clips,
         narration_stems_deferred,
     })
 }
@@ -1212,6 +1498,38 @@ pub fn run_cli(opts: &SlidesCliOptions) -> Result<SlidesCliSummary, ConvertError
         pal_bytes.as_deref(),
         opts.portrait_size,
     )
+}
+
+/// Writes only the three premade character-selection portraits
+/// (`art/intrface/{combat,stealth,diplomat}.frm`) into `<out>/mods/mojave/`
+/// when a build has no endgame slides manifest yet.
+pub fn run_portraits_only(
+    install: &crate::source::Install,
+    f2_dir: &Path,
+    out: &Path,
+    portrait_size: [u16; 2],
+) -> Result<PortraitsReport, ConvertError> {
+    let resolved = crate::source::resolve(install, None)?;
+    let master_path = find_file_ci(f2_dir, "master.dat").ok_or_else(|| {
+        fail(format!(
+            "no master.dat found under --f2 {}",
+            f2_dir.display()
+        ))
+    })?;
+    let master = Dat2Archive::open(&master_path)
+        .map_err(|e| fail(format!("open {}: {e}", master_path.display())))?;
+    let pal_bytes = master.read("color.pal").map_err(|e| {
+        fail(format!(
+            "read color.pal from {}: {e}",
+            master_path.display()
+        ))
+    })?;
+    let palette = Palette::parse(&pal_bytes).map_err(|e| fail(format!("color.pal: {e}")))?;
+    let palette_map =
+        PaletteMap::try_new(&palette).map_err(|e| fail(format!("palette map: {e}")))?;
+    let source = TextureSource::open(&resolved.data_dir)?;
+    let mod_dir = out.join("mods").join("mojave");
+    build_premade_portraits_into_dir(Some(&source), &palette_map, portrait_size, &mod_dir)
 }
 
 fn find_file_ci(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -1392,46 +1710,31 @@ mod tests {
                 // First entry for "s01" is missing -> placeholder.
                 SlideEntry {
                     stem: "s01".into(),
-                    narration: None,
                     source_texture: Some("textures/missing.dds".into()),
-                    source_video: None,
-                    voice_files: Vec::new(),
-                    pan: 0,
+                    ..SlideEntry::default()
                 },
                 // Second entry for "s01" provides a real DDS -> upgrades placeholder.
                 SlideEntry {
                     stem: "s01".into(),
-                    narration: None,
                     source_texture: Some("textures/real_slide.dds".into()),
-                    source_video: None,
-                    voice_files: Vec::new(),
-                    pan: 0,
+                    ..SlideEntry::default()
                 },
                 // Third entry for "s01" is skipped because "s01" already has a real source.
                 SlideEntry {
                     stem: "s01".into(),
-                    narration: None,
                     source_texture: Some("textures/real_slide.dds".into()),
-                    source_video: None,
-                    voice_files: Vec::new(),
-                    pan: 0,
+                    ..SlideEntry::default()
                 },
                 // Two missing entries for "s02" -> single placeholder.
                 SlideEntry {
                     stem: "s02".into(),
-                    narration: None,
                     source_texture: Some("textures/nope.dds".into()),
-                    source_video: None,
-                    voice_files: Vec::new(),
-                    pan: 0,
+                    ..SlideEntry::default()
                 },
                 SlideEntry {
                     stem: "s02".into(),
-                    narration: None,
                     source_texture: Some("textures/still_nope.dds".into()),
-                    source_video: None,
-                    voice_files: Vec::new(),
-                    pan: 0,
+                    ..SlideEntry::default()
                 },
             ],
         };
@@ -1470,6 +1773,59 @@ mod tests {
                 (DEFAULT_PORTRAIT_SIZE[0], DEFAULT_PORTRAIT_SIZE[1])
             );
         }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn voice_source_resolves_info_with_narrator_preference_and_case_insensitive_video() {
+        let base =
+            std::env::temp_dir().join(format!("mojave-voice-source-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let data_dir = base.join("Data");
+        let npc_dir = data_dir.join("Sound/Voice/TestGame.esm/AdultSpeaker");
+        let narr_dir = data_dir.join("Sound/Voice/TestGame.esm/UniqueNarrator");
+        let vid_dir = data_dir.join("Video");
+        std::fs::create_dir_all(&npc_dir).unwrap();
+        std::fs::create_dir_all(&narr_dir).unwrap();
+        std::fs::create_dir_all(&vid_dir).unwrap();
+
+        std::fs::write(npc_dir.join("q_topic_000123ab_1.ogg"), b"npc-1").unwrap();
+        std::fs::write(narr_dir.join("q_topic_000123ab_2.ogg"), b"narr-2").unwrap();
+        std::fs::write(narr_dir.join("q_topic_000123ab_1.ogg"), b"narr-1").unwrap();
+        std::fs::write(narr_dir.join("q_topic_000123ab_1.lip"), b"lip-1").unwrap();
+        std::fs::write(vid_dir.join("B02.bik"), b"bik").unwrap();
+
+        // Segment-by-segment case-insensitive video lookup.
+        let tex_src = TextureSource::open(&data_dir).unwrap();
+        assert_eq!(
+            tex_src.find_video("video/b02.bik"),
+            Some(vid_dir.join("B02.bik"))
+        );
+        assert_eq!(
+            tex_src.find_video("Video/b02.bik"),
+            Some(vid_dir.join("B02.bik"))
+        );
+
+        let voice = VoiceSource::open(&data_dir).unwrap();
+        assert_eq!(voice.indexed_forms(), 1);
+
+        // Narrator preference picks UniqueNarrator and orders _1 before _2.
+        let narr_clips = voice.resolve_info("testgame.esm:123ab", None, true);
+        assert_eq!(narr_clips.len(), 2);
+        assert_eq!(narr_clips[0].voice_type, "uniquenarrator");
+        assert_eq!(narr_clips[0].response_index, 1);
+        assert!(narr_clips[0].lip_path.is_some());
+        assert_eq!(narr_clips[1].response_index, 2);
+        assert!(narr_clips[1].lip_path.is_none());
+        assert_eq!(voice.read_ogg(&narr_clips[0]).unwrap(), b"narr-1");
+        assert_eq!(voice.read_ogg(&narr_clips[1]).unwrap(), b"narr-2");
+
+        // Explicit voice_type override selects the non-narrator speaker.
+        let npc_clips = voice.resolve_info("testgame.esm:000123ab", Some("AdultSpeaker"), true);
+        assert_eq!(npc_clips.len(), 1);
+        assert_eq!(npc_clips[0].voice_type, "adultspeaker");
+        assert_eq!(voice.read_ogg(&npc_clips[0]).unwrap(), b"npc-1");
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -90,6 +90,7 @@ pub(crate) struct Lists {
     pub(crate) touched_art: BTreeSet<u8>,
     pub(crate) touched_protos: BTreeSet<Category>,
     pub(crate) touched_messages: BTreeSet<Category>,
+    pub(crate) extended_art: bool,
 }
 
 pub(crate) fn base_error(file: &str, error: impl std::fmt::Display) -> BuildError {
@@ -103,12 +104,14 @@ impl Lists {
     pub(crate) fn load(
         base: &BTreeMap<String, Vec<u8>>,
         standalone: bool,
+        extended_art: bool,
     ) -> Result<Self, BuildError> {
         let mut art = BTreeMap::new();
         let mut art_base = BTreeMap::new();
         let mut art_base_entries = BTreeMap::new();
         for category in BUILD_LISTS {
-            let (list, entries) = crate::budget::start_list(category, base, standalone)?;
+            let (list, entries) =
+                crate::budget::start_list_with(category, base, standalone, extended_art)?;
             art_base.insert(category, list.len());
             art_base_entries.insert(category, entries);
             art.insert(category, list);
@@ -147,6 +150,7 @@ impl Lists {
             touched_art: BTreeSet::new(),
             touched_protos: BTreeSet::new(),
             touched_messages: BTreeSet::new(),
+            extended_art,
         })
     }
 
@@ -186,7 +190,8 @@ impl Lists {
         if self.art.contains_key(&ART_INVENTORY) {
             return Ok(());
         }
-        let (list, entries) = crate::budget::start_list(ART_INVENTORY, base, false)?;
+        let (list, entries) =
+            crate::budget::start_list_with(ART_INVENTORY, base, false, self.extended_art)?;
         self.art_base.insert(ART_INVENTORY, list.len());
         self.art_base_entries.insert(ART_INVENTORY, entries);
         self.art.insert(ART_INVENTORY, list);
@@ -253,10 +258,9 @@ impl Lists {
     ) -> Result<Fid, BuildError> {
         let list = self.art_list(category);
         let name = names.next(list)?;
-        let index = list
-            .push(&name)
+        let fid = list
+            .push_fid(&name)
             .map_err(|error| BuildError::emit(list.list_path(), error))?;
-        let fid = list.fid(index);
         let path = format!("art/{}/{name}", directory(category));
         layer
             .insert(&path, bytes)
@@ -371,6 +375,8 @@ impl Lists {
             let path = list.list_path();
             layer
                 .insert(&path, list.to_bytes())
+                .map_err(|e| BuildError::emit(path.clone(), e))?;
+            list.register_spilled(layer)
                 .map_err(|e| BuildError::emit(path, e))?;
         }
         for category in &self.touched_protos {
@@ -440,10 +446,11 @@ impl LayerBuilder {
         base: &BTreeMap<String, Vec<u8>>,
         standalone: bool,
         write_maps_txt: bool,
+        extended_art: bool,
     ) -> Result<Self, BuildError> {
         let layer = ModLayer::new(id, name, env!("CARGO_PKG_VERSION"))
             .map_err(|e| BuildError::emit("vault-mod.toml", e))?;
-        let lists = Lists::load(base, standalone)?;
+        let lists = Lists::load(base, standalone, extended_art)?;
         let maps_txt = base.get(MAPS_TXT).cloned();
         let record_count = match &maps_txt {
             Some(bytes) => MapsTable::parse(bytes, &mut Diagnostics::default())

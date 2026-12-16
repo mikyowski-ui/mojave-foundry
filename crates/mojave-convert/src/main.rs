@@ -469,6 +469,68 @@ enum Command {
     /// into `<out>/mods/mojave/` from `<out>/cache/sim/endgame-slides.json`
     /// (written by `sim`) or an explicit `--manifest`.
     Slides(SlidesArgs),
+    /// One-command install (beta B2.7): builds the whole world, runs the
+    /// simulation stage, populates endgame slides and premade portraits,
+    /// optionally builds the stacked HD world-map + encounters layer, and
+    /// writes `<out>/load_order.toml` ready for `vault-platform`.
+    Install(InstallArgs),
+}
+
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("source").required(true).args(["game_dir", "fnv", "fo3"])))]
+struct InstallArgs {
+    /// The source install directory (or its Data directory).
+    #[arg(long, value_name = "DIR")]
+    game_dir: Option<PathBuf>,
+    /// The source game, when the install should not decide it: fo3 or fnv.
+    #[arg(long, value_name = "GAME")]
+    game: Option<String>,
+    /// A Fallout: New Vegas install: --game-dir with --game fnv.
+    #[arg(long, value_name = "DIR")]
+    fnv: Option<PathBuf>,
+    /// A Fallout 3 install: --game-dir with --game fo3.
+    #[arg(long, value_name = "DIR")]
+    fo3: Option<PathBuf>,
+    /// The Fallout 2 install directory (holding master.dat).
+    #[arg(long, value_name = "DIR")]
+    f2: PathBuf,
+    /// Output directory. Keep it outside git.
+    #[arg(long, value_name = "DIR")]
+    out: PathBuf,
+    /// Optional world config TOML (`slices/world/<game>.toml` auto-discovered
+    /// by default).
+    #[arg(long, value_name = "FILE")]
+    world: Option<PathBuf>,
+    /// Build a fast logic-only layer (blank floor + placeholder art, full
+    /// quests/dialogue/scripts). Omit for a rendered build.
+    #[arg(long)]
+    logic_only: bool,
+    /// Render target for rendered builds: backdrop (default) or tiles.
+    #[arg(long, value_name = "tiles|backdrop")]
+    render_target: Option<String>,
+    /// Also build and mount the optional stacked HD world-map + regional
+    /// encounters + Target B biome arenas layer (`mods/<game>-hd-worldmap`).
+    #[arg(long)]
+    with_hd_worldmap: bool,
+    /// Skip writing endgame slides and premade character-selection portraits.
+    #[arg(long)]
+    skip_slides: bool,
+    /// Build only the areas matching this filter (repeatable; useful for fast
+    /// regional smoke tests).
+    #[arg(long = "areas", value_name = "FILTER")]
+    areas: Vec<String>,
+    /// Worker threads. Output never depends on this.
+    #[arg(long)]
+    jobs: Option<usize>,
+    /// Render path for rendered builds: cpu (default), gpu, or auto.
+    #[arg(long, default_value = "cpu")]
+    backend: String,
+    /// Shared map render/ground cache directory (default: `<out>/cache`).
+    #[arg(long, value_name = "DIR")]
+    cache_dir: Option<PathBuf>,
+    /// Print stage timings (always written to `<out>/timings.txt`).
+    #[arg(long)]
+    timings: bool,
 }
 
 #[derive(Args)]
@@ -1042,7 +1104,217 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::TestStory(args) => test_story_cli(&args),
         Command::HdWorldmap(args) => hd_worldmap_cli(&args),
         Command::Slides(args) => slides_cli(&args),
+        Command::Install(args) => install_cli(&args),
     }
+}
+
+fn find_default_world_file(game: GameVariant) -> Result<PathBuf, String> {
+    let rel = format!(
+        "slices/world/{}.toml",
+        mojave_convert::source::short_id(game)
+    );
+    let mut roots = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        roots.push(dir.to_path_buf());
+    }
+    for root in roots {
+        for ancestor in root.ancestors() {
+            let candidate = ancestor.join(&rel);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(format!(
+        "could not locate {rel}; pass --world <FILE> explicitly"
+    ))
+}
+
+fn install_cli(args: &InstallArgs) -> Result<(), String> {
+    use mojave_convert::world::hd_worldmap::{
+        HdWorldmapCliOptions, WorldMapStyle, run_cli as run_hd_worldmap,
+    };
+    use mojave_convert::world::slides::{
+        DEFAULT_PORTRAIT_SIZE, SIM_SLIDES_MANIFEST_REL, SlidesCliOptions, run_cli as run_slides,
+        run_portraits_only,
+    };
+
+    let started = std::time::Instant::now();
+    let asked = match &args.game {
+        Some(text) => Some(
+            text.parse::<GameVariant>()
+                .map_err(|_| format!("--game {text}: expected fo3 or fnv"))?,
+        ),
+        None => None,
+    };
+    let install = match (&args.game_dir, &args.fnv, &args.fo3) {
+        (Some(dir), None, None) => Install::any(dir, asked),
+        (None, Some(dir), None) => Install::new_vegas(dir),
+        (None, None, Some(dir)) => Install::fallout3(dir),
+        _ => return Err("give exactly one of --game-dir, --fnv and --fo3".to_owned()),
+    };
+    if let (Some(asked), Some(fixed)) = (asked, install.game)
+        && asked != fixed
+    {
+        return Err(format!(
+            "{} is a {} install, but --game asks for {}",
+            install.flag,
+            fixed.display_name(),
+            asked.display_name()
+        ));
+    }
+    let resolved = mojave_convert::source::resolve(&install, None).map_err(|e| e.to_string())?;
+    let world_file = match &args.world {
+        Some(path) => path.clone(),
+        None => find_default_world_file(resolved.game)?,
+    };
+
+    let common = Common {
+        game_dir: args.game_dir.clone(),
+        game: args.game.clone(),
+        fnv: args.fnv.clone(),
+        fo3: args.fo3.clone(),
+        f2: args.f2.clone(),
+        out: args.out.clone(),
+        slice: None,
+        jobs: args.jobs,
+        config: None,
+        backend: args.backend.clone(),
+        outline: false,
+        rebalance: None,
+        timings: args.timings,
+        cache_dir: args.cache_dir.clone(),
+    };
+    let mode = Mode {
+        standalone: true,
+        declutter: None,
+        loot: None,
+        with_interiors: false,
+        readability: Vec::new(),
+        render_target: if args.logic_only {
+            None
+        } else {
+            Some(
+                args.render_target
+                    .clone()
+                    .unwrap_or_else(|| "backdrop".to_owned()),
+            )
+        },
+        backdrop: Vec::new(),
+        logic_only: args.logic_only,
+    };
+
+    println!(
+        "install [1/3]: building {} world layer ({}) from {}",
+        resolved.game.display_name(),
+        if args.logic_only {
+            "logic-only"
+        } else {
+            mode.render_target.as_deref().unwrap_or("backdrop")
+        },
+        world_file.display()
+    );
+    world_cli(&common, &mode, &world_file, &args.areas, false)?;
+
+    if !args.skip_slides {
+        let manifest_path = args.out.join(SIM_SLIDES_MANIFEST_REL);
+        if manifest_path.is_file() {
+            println!("install [2/3]: populating endgame slides and premade portraits");
+            let summary = run_slides(&SlidesCliOptions {
+                install: install.clone(),
+                out: args.out.clone(),
+                f2: Some(args.f2.clone()),
+                manifest: Some(manifest_path),
+                portrait_size: DEFAULT_PORTRAIT_SIZE,
+                skip_portraits: false,
+            })
+            .map_err(|e| e.to_string())?;
+            println!(
+                "  slides: {} distinct stems ({} texture, {} video, {} placeholder); {} voice clips resolved",
+                summary.distinct_stems,
+                summary.slides_report.from_texture,
+                summary.slides_report.from_video,
+                summary.slides_report.placeholders,
+                summary.resolved_voice_clips
+            );
+            if let Some(p) = &summary.portraits_report {
+                println!(
+                    "  portraits: {} from texture, {} fallback (212x187)",
+                    p.from_texture, p.fallback
+                );
+            }
+        } else {
+            println!("install [2/3]: no endgame slides manifest; populating premade portraits");
+            let p = run_portraits_only(&install, &args.f2, &args.out, DEFAULT_PORTRAIT_SIZE)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "  portraits: {} from texture, {} fallback (212x187)",
+                p.from_texture, p.fallback
+            );
+        }
+    }
+
+    let mut layers = vec!["mods/mojave".to_owned()];
+    if args.with_hd_worldmap {
+        println!("install [3/3]: building optional HD world map and regional encounters");
+        let jobs = args
+            .jobs
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().min(8)));
+        let hd = run_hd_worldmap(&HdWorldmapCliOptions {
+            install,
+            f2: args.f2.clone(),
+            out: args.out.clone(),
+            world_out: Some(args.out.clone()),
+            style: WorldMapStyle::Parchment,
+            no_encounters: false,
+            stock_encounter_maps: false,
+            jobs,
+        })
+        .map_err(|e| e.to_string())?;
+        let dir_name = hd
+            .mod_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("invalid mod dir {}", hd.mod_dir.display()))?;
+        layers.push(format!("mods/{dir_name}"));
+        println!(
+            "  hd-worldmap: {} tiles, {} bound critter PIDs, {} Target B biome arenas -> {}",
+            hd.report.tiles,
+            hd.bound_actor_pids,
+            hd.arena_count,
+            hd.mod_dir.display()
+        );
+    } else {
+        println!("install [3/3]: writing load_order.toml");
+    }
+
+    let load_order_path = args.out.join("load_order.toml");
+    let listed = layers
+        .iter()
+        .map(|l| format!("\"{l}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let load_order_text = format!("# Generated by `mojave-convert install`\nlayers = [{listed}]\n");
+    std::fs::write(&load_order_path, load_order_text)
+        .map_err(|e| format!("write {}: {e}", load_order_path.display()))?;
+
+    println!("load_order: {}", load_order_path.display());
+    println!(
+        "play: vault-platform --game-profile fallout2 --master-dat \"{}\" --critter-dat \"{}\" --mod-list \"{}\"",
+        args.f2.join("master.dat").display(),
+        args.f2.join("critter.dat").display(),
+        load_order_path.display()
+    );
+    println!(
+        "install complete in {:.2} s",
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
 }
 
 fn slides_cli(args: &SlidesArgs) -> Result<(), String> {
@@ -1096,10 +1368,10 @@ fn slides_cli(args: &SlidesArgs) -> Result<(), String> {
             portraits.from_texture, portraits.fallback
         );
     }
-    if summary.narration_stems_deferred > 0 {
+    if summary.narration_stems_deferred > 0 || summary.resolved_voice_clips > 0 {
         println!(
-            "narration: {} stems deferred (engine reads .acm narration; slides display stills + subtitles)",
-            summary.narration_stems_deferred
+            "narration: {} voice clips resolved; {} stems deferred (engine reads .acm narration; slides display stills + subtitles)",
+            summary.resolved_voice_clips, summary.narration_stems_deferred
         );
     }
     println!("manifest: {}", summary.manifest_path.display());
@@ -1397,6 +1669,7 @@ impl Command {
             | Command::Gallery { common, .. }
             | Command::World { common, .. } => common,
             Command::Sim { out, timings, .. } => return Some((out.clone(), *timings)),
+            Command::Install(args) => return Some((args.out.clone(), args.timings)),
             _ => return None,
         };
         Some((common.out.clone(), common.timings))

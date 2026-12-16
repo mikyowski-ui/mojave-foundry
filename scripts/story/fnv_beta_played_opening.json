@@ -1,6 +1,6 @@
 {
   "name": "fnv_beta_played_opening",
-  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: the opening played with no shortcuts (no teleport, no story state, items or skills set by the probe). A new game in Doc Mitchell's house. VCG01 runs as the source made it: the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (contracts 11.20), where the player keeps the premade and presses Done (Enter); the player walks to and uses the vigor tester, sits on Doc's couch (contracts 11.21: in the furniture while beside it), answers Doc's psych test and his trait and farewell lines with option 1, and is let go at stage 110. The player only waits, presses keys, walks, uses, talks and answers.",
+  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: the opening played with no shortcuts (no teleport, no story state, items or skills set by the probe). A new game in Doc Mitchell's house. VCG01 runs as the source made it: the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (contracts 11.20), where the player keeps the premade and presses Done (Enter); the player walks to and uses the vigor tester, sits on Doc's couch (contracts 11.21: in the furniture while beside it), answers Doc's psych test and his trait and farewell lines with option 1, is let go at stage 110, walks through the house's exit trigger, walks up to Doc at his exit marker, who greets the player with his farewell (VCG01 200, VMQ01 10) and leaves by the front door's exit grid to Goodsprings. The player only waits, presses keys, walks, uses, talks and answers.",
   "game": "fnv",
   "start_map": "gsdocmit",
   "premade": 0,
@@ -395,6 +395,124 @@
     {
       "do": "assert_zero_refusals",
       "name": "no refusal through the opening"
+    },
+    {
+      "do": "walk",
+      "name": "walk to the front door, through the house's exit trigger (stage 110 to 115)",
+      "near": "editor:GSDocMitchellHouseIntDoorREF",
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG01 115 or later (the exit trigger)",
+      "quest": "VCG01",
+      "stage": 115,
+      "compare": "ge"
+    },
+    {
+      "do": "wait",
+      "name": "Doc walks to his exit marker by the door (his farewell package)",
+      "wait": 900
+    },
+    {
+      "do": "walk",
+      "name": "walk up to Doc at his exit marker (hex 19490, beside the door); he greets a player within two hexes for three seconds (the farewell)",
+      "hex": 19690,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "answer Doc's farewell (option 1), 1",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer Doc's farewell (option 1), 2",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer Doc's farewell (option 1), 3",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer Doc's farewell (option 1), 4",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer Doc's farewell (option 1), 5",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer Doc's farewell (option 1), 6",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer Doc's farewell (option 1), 7",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer Doc's farewell (option 1), 8",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer Doc's farewell (option 1), 9",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "dialogue",
+      "name": "answer Doc's farewell (option 1), 10",
+      "choice": 1,
+      "wait": 120
+    },
+    {
+      "do": "wait",
+      "name": "the farewell's result runs",
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG01 200 (the opening done)",
+      "quest": "VCG01",
+      "stage": 200,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQ01 at stage 10 (the main quest starts)",
+      "quest": "VMQ01",
+      "stage": 10,
+      "compare": "ge"
+    },
+    {
+      "do": "exit",
+      "name": "out to Goodsprings by the front door's exit grid (a played run is beside it already)",
+      "to": "goodspri",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "out in Goodsprings",
+      "map": "goodspri"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal leaving the house"
     }
   ]
 }

@@ -70,7 +70,17 @@ pub fn budgets(
     base: &BTreeMap<String, Vec<u8>>,
     standalone: bool,
 ) -> Result<Budgets, ConvertError> {
-    let lists = map_builder::art_budget(base, standalone).map_err(stage)?;
+    budgets_with(base, standalone, false)
+}
+
+/// Like [`budgets`], exposing extended-namespace headroom for spillable lists
+/// when `extended_art` is `true` (Target B backdrop layers).
+pub fn budgets_with(
+    base: &BTreeMap<String, Vec<u8>>,
+    standalone: bool,
+    extended_art: bool,
+) -> Result<Budgets, ConvertError> {
+    let lists = map_builder::art_budget_with(base, standalone, extended_art).map_err(stage)?;
     let list = |name: &str| {
         lists
             .get(name)
@@ -1818,7 +1828,10 @@ pub fn estimate(inputs: &Inputs) -> Result<EstimateSummary, ConvertError> {
     inputs.check_mode()?;
     let mir = Mir::open(&inputs.mir_dir()).map_err(stage)?;
     let base = base_files(inputs);
-    let budgets = budgets(&base, inputs.standalone)?;
+    let extended_art = !inputs.logic_only
+        && inputs.render_target()? == crate::target_b::RenderTarget::Backdrop
+        && inputs.backdrop()?.is_some_and(|b| b.extended_art);
+    let budgets = budgets_with(&base, inputs.standalone, extended_art)?;
     let mut scene = scene(inputs, &mir)?;
     apply_declutter(inputs, &mir, &mut scene)?;
     apply_enable_groups(inputs, &mir, &mut scene)?;
@@ -2219,7 +2232,10 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
         });
     }
 
-    let budgets = budgets(&base, inputs.standalone)?;
+    let extended_art = !inputs.logic_only
+        && inputs.render_target()? == crate::target_b::RenderTarget::Backdrop
+        && inputs.backdrop()?.is_some_and(|b| b.extended_art);
+    let budgets = budgets_with(&base, inputs.standalone, extended_art)?;
     let plan_time = crate::timings::span("plan the scene");
     let mut scene = scene(inputs, &mir)?;
     let declutter_choice = apply_declutter(inputs, &mir, &mut scene)?;
@@ -2496,6 +2512,9 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
                 wall_hexes: b.wall_hexes.clone(),
                 under_floor: under_floor.clone(),
             });
+        if settings.extended_art {
+            build_options.extended_art = true;
+        }
         if settings.clean_descriptions {
             build_options.clean_descriptions = true;
             build_options.display_names = crate::backdrop_stage::display_names(

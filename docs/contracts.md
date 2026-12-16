@@ -5536,3 +5536,36 @@ Lane B's text, as posted:
   portraits (`art/intrface/{combat,stealth,diplomat}.frm`) quantized to
   `color.pal`. Narration `.acm` encoding is reported as deferred (slides display
   stills and subtitles until an ACM encoder or engine `.ogg` support lands).
+
+### 14.7 Wave N+6: extended art spill, voice source lookup, one-command install (2026-12-15)
+
+- **Extended art spill in `map-builder`** (`BuildOptions::extended_art`,
+  `LayerOptions::extended_art`, `budget::art_budget_with`, `layer::Lists`,
+  `verify`, 2026-12-15): when `extended_art = true` (enabled by `mojave-convert`
+  only for non-`--logic-only` Target B backdrop builds with
+  `backdrop.extended_art = true`; `false` on Target A baselines and logic-only
+  layers), `map-builder` opens `items`, `scenery`, `walls`, `misc` and
+  `inven` lists with `emit::ArtList::with_spill` (keeping `tiles` and `critters`
+  capped at `4,096`), checks uniqueness across spilled rows via `find_row`,
+  allocates via `push_fid`, registers spilled rows `>= 4,096` into
+  `vault-mod.toml` `[[art]]` via `register_spilled`, and updates `verify` to
+  register `layer.manifest().art` onto `ArtCatalog` and treat extended FIDs
+  (`(fid.0 & 0x8000_0000) != 0`) as layer-added.
+- **Slide voice resolution and case-insensitive video lookup**
+  (`mojave_convert::world::slides::{VoiceSource, VoiceClip, run_portraits_only}`,
+  2026-12-15): `SlideEntry` gains optional `info` (`plugin:hex`), and
+  `VoiceSource::open(data_dir)` indexes every `*Voices*.bsa` archive and loose
+  `sound/voice/` `.ogg` file by 8-hex lowercase form id, resolving multi-part
+  dialogue clips in part order with narrator-folder preference (falling back to
+  explicit `voice_files` when present). `TextureSource::find_video` resolves
+  `source_video` paths segment-by-segment case-insensitively on disk so
+  lowercase manifest paths match mixed-case install files. `SlidesCliSummary`
+  reports `resolved_voice_clips`; `.acm` encoding remains deferred.
+- **One-command install (`mojave-convert install`, beta B2.7)** (`main.rs`,
+  2026-12-15): chains whole-world build (`slices/world/<game>.toml`
+  auto-discovered when `--world` is omitted; Target B `--render-target backdrop`
+  by default for rendered runs, or `--logic-only` for fast quest-logic builds),
+  `sim`, `slides` (automatically falling back to `run_portraits_only` when no
+  endgame slide manifest is present), and optional `--with-hd-worldmap`, then
+  writes `<out>/load_order.toml` and prints the exact `vault-platform` launch
+  command.

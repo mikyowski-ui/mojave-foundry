@@ -391,7 +391,11 @@ pub fn verify_layer(
     }
 
     // 6. Critter rows, then maps.
-    let art = ArtCatalog::load(&vfs).map_err(|e| BuildError::verify("art lists", e))?;
+    let mut art = ArtCatalog::load(&vfs).map_err(|e| BuildError::verify("art lists", e))?;
+    if !layer.manifest().art.is_empty() {
+        art.register(&layer.manifest().art)
+            .map_err(|e| BuildError::verify("vault-mod.toml [[art]]", e))?;
+    }
     if let Some(bytes) = layer.files().get(CRITTER_LIST) {
         let table = LstTable::parse(bytes, LstKind::Art)
             .map_err(|e| BuildError::verify(CRITTER_LIST, e))?;
@@ -423,7 +427,8 @@ pub fn verify_layer(
         let target = art
             .path(fid)
             .map_err(|e| BuildError::verify(at, format!("FID {:#010x}: {e}", fid.0)))?;
-        let added = fid.base() as usize >= base_len.get(&fid.category()).copied().unwrap_or(0);
+        let added = (fid.0 & 0x8000_0000) != 0
+            || fid.base() as usize >= base_len.get(&fid.category()).copied().unwrap_or(0);
         if added && !present.contains(&target) {
             let bytes = layer.files().get(&target).ok_or_else(|| {
                 BuildError::verify(

@@ -485,6 +485,7 @@ pub(crate) fn build(input: &BuildInput) -> Result<Built, BuildError> {
         catalogue: options.catalogue.clone(),
         close_unreached: options.close_unreached,
         prune_dead_end_stairs: false,
+        extended_art: options.extended_art,
         ..LayerOptions::default()
     };
     let layer = LayerInput {
@@ -640,6 +641,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         input.base_files,
         options.standalone,
         options.write_maps_txt,
+        options.extended_art,
     )?;
 
     // Map numbers: given ones honoured, the rest the next free ones.
@@ -1068,10 +1070,15 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     for (category, labels) in &new_labels {
         let base = builder.lists.art_base[category];
         let requested = base + labels.len();
-        if requested > FID_INDEX_CAP {
+        let cap = if builder.lists.art[category].spills() {
+            vault_formats::fid::MAX_EXTENDED_ROW as usize + 1
+        } else {
+            FID_INDEX_CAP
+        };
+        if requested > cap {
             return Err(BuildError::FidBudget {
                 category: directory(*category),
-                cap: FID_INDEX_CAP,
+                cap,
                 base,
                 requested,
                 largest: largest(labels.iter().cloned()),
@@ -1144,21 +1151,22 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     {
         let lists = &builder.lists;
         for category in &lists.touched_art {
-            let added = lists.art[category].len() - lists.art_base[category];
+            let added = lists.art[category].rows() - lists.art_base[category];
             art_entries.insert(directory(*category).into(), added);
         }
         for category in BUILD_LISTS {
             let kept = lists.art_base[&category];
             let len = lists.art[&category].len();
+            let rows = lists.art[&category].rows();
             art_lists.insert(
                 directory(category).into(),
                 ArtListReport {
                     replaced: crate::budget::replaced(category, options.standalone),
                     base_entries: lists.art_base_entries[&category],
                     kept,
-                    added: len - kept,
+                    added: rows - kept,
                     free_before: FID_INDEX_CAP - kept,
-                    free_after: FID_INDEX_CAP - len,
+                    free_after: FID_INDEX_CAP.saturating_sub(len),
                     shipped: lists.touched_art.contains(&category),
                 },
             );

@@ -95,6 +95,7 @@ line.
 |---|---|---|---|
 | 2026-12-15 | `fnv_beta_played_opening` v0 | the new game in Doc Mitchell's house: 0 refusals, 0 engine errors | step 3: `VCG01` stays at stage 0. The opening never starts |
 | 2026-12-15 | `fnv_beta_played_opening` v1 (engine `9f44336`) | the whole opening in Doc Mitchell's house: hand-off, the character editor (Done), the vigor tester, the couch, the psych test (31 answers), traits and farewell, to `VCG01` stage 110 (the player may leave); 19 of 19 checks, 0 refusals, 0 engine errors | none |
+| 2026-12-15 | `fnv_beta_played_opening` v2 | the opening to its end: through the exit trigger (115), Doc's farewell (he greets the player beside his exit marker; 10 answers), `VCG01` stage 200, `VMQ01` stage 10, out to Goodsprings by the front door's exit grid; 24 of 24 checks, 0 refusals, 0 engine errors | none |
 
 Work list from v0, in order:
 
@@ -127,6 +128,11 @@ Work list from v0, in order:
 3. **Sitting** (done 2026-12-15, contracts §11.21):
    `IsCurrentFurnitureRef` reads the sitting model, so the couch and
    Doc's chair start the psych test.
-4. Next: the rest of the opening as the act 1 scenario plays it today,
-   from Doc's exit trigger onwards (`VCG01` objective 50, leaving the
-   house, `VCG02`).
+4. **Leaving the house** (done 2026-12-15, v2). Doc's farewell is a
+   dialogue package at his exit marker by the door: he walks there and
+   greets the player once they stand within two hexes for three seconds
+   (contracts §11.16). A scenario's `walk` `near` an actor goes to the
+   actor's placed position, not where a package has taken him, so the run
+   walks to a hex beside the marker.
+5. Next: Goodsprings as the act 1 scenario plays it today, from the
+   saloon (`VMQ01`, `VCG02`) onwards, played.

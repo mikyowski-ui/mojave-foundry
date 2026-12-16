@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-11";
+const LAYER_VERSION: &str = "layer-12";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -4752,8 +4752,18 @@ fn layer_key(
 pub fn estimate_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<String, ConvertError> {
     let mir = Mir::open(&inputs.mir_dir()).map_err(stage)?;
     let base = map::base_files(inputs);
-    let budgets = map::budgets(&base, inputs.standalone)?;
     let maps = layer.resolve(inputs, &mir)?;
+    let extended_art = !inputs.logic_only
+        && maps.iter().any(|m| {
+            let for_m = inputs.for_map(&m.slice);
+            for_m
+                .render_target()
+                .is_ok_and(|t| t == crate::target_b::RenderTarget::Backdrop)
+                && for_m
+                    .backdrop()
+                    .is_ok_and(|b| b.is_some_and(|b| b.extended_art))
+        });
+    let budgets = map::budgets_with(&base, inputs.standalone, extended_art)?;
     let mut plan = plan(
         inputs,
         &mir,
@@ -5381,7 +5391,17 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         });
     }
 
-    let budgets = map::budgets(&base, inputs.standalone)?;
+    let extended_art = !logic_only
+        && maps.iter().any(|m| {
+            let for_m = inputs.for_map(&m.slice);
+            for_m
+                .render_target()
+                .is_ok_and(|t| t == crate::target_b::RenderTarget::Backdrop)
+                && for_m
+                    .backdrop()
+                    .is_ok_and(|b| b.is_some_and(|b| b.extended_art))
+        });
+    let budgets = map::budgets_with(&base, inputs.standalone, extended_art)?;
     // Every mesh is read and every texture decoded once for the estimate
     // and all the slicer runs (`crate::cache::SharedAssets`).
     let assets = crate::cache::SharedAssets::new(
@@ -6025,6 +6045,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         // A whole-world layer: every arrival inside the engine's view
         // border when one can be (other layers as before).
         arrivals_in_view: layer.world.is_some(),
+        extended_art,
         ..map_builder::LayerOptions::default()
     };
     let build_time = crate::timings::span("build the layer");

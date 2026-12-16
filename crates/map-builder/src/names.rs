@@ -29,7 +29,7 @@ impl ArtNames {
         while self.next <= 99_999 {
             let name = format!("{}{:05}.frm", self.prefix, self.next);
             self.next += 1;
-            if list.find(&name).is_none() {
+            if list.find_row(&name).is_none() {
                 return Ok(name);
             }
         }

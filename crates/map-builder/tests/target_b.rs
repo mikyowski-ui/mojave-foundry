@@ -675,3 +675,97 @@ fn the_under_floor_cap_is_layer_wide_and_merges_the_least_used_tiles() {
     let again = build_layer(&input(maps(), 2)).unwrap();
     assert_eq!(again.layer.files(), capped.layer.files());
 }
+
+#[test]
+fn extended_art_spills_scenery_past_4096_into_manifest_art_rows() {
+    let mut scene = town();
+    scene.base = base_files(10);
+    // Fill base art/scenery/scenery.lst to 4,094 rows so adding 6 distinct
+    // scenery sprites + the invisible blocker overflows plain 4,096 rows.
+    let base_scenery: Vec<u8> = (0..4094)
+        .flat_map(|row| format!("s{row:04}.frm\n").into_bytes())
+        .collect();
+    scene
+        .base
+        .insert("art/scenery/scenery.lst".into(), base_scenery);
+
+    scene.art.clear();
+    scene.placements.clear();
+    for i in 0..6u8 {
+        scene.art.push(map_builder::ArtImage {
+            category: map_builder::ArtCategory::Scenery,
+            width: 4,
+            height: 4,
+            pixels: vec![10 + i; 16],
+            shift: [0, 0],
+            source: format!("prop_{i}.nif"),
+        });
+        scene.placements.push(map_builder::Placement {
+            art: usize::from(i),
+            hex: 20_100 + i32::from(i) * 4,
+            displacement: [0, 0],
+            role: map_builder::Role::Scenery,
+            reference: format!("test.esm:{:06x}", 0x100 + u32::from(i)),
+            blocking: false,
+        });
+    }
+    scene.options.backdrop = Some(BackdropBuild {
+        wall_hexes: Vec::new(),
+        under_floor: None,
+    });
+
+    // With extended_art off, the 4,096 FID cap refuses the build.
+    scene.options.extended_art = false;
+    let err = build_map(&scene.input()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            map_builder::BuildError::FidBudget {
+                category: "scenery",
+                ..
+            }
+        ),
+        "expected scenery FidBudget error, got {err:?}"
+    );
+
+    // With extended_art on, rows 4096+ spill cleanly into [[art]] with extended FIDs.
+    scene.options.extended_art = true;
+    let built = build_map(&scene.input()).expect("extended_art spills scenery cleanly");
+    let scenery_lst = built
+        .layer
+        .files()
+        .get("art/scenery/scenery.lst")
+        .expect("scenery.lst shipped");
+    assert_eq!(
+        vault_formats::LstTable::parse(scenery_lst, vault_formats::LstKind::Art)
+            .unwrap()
+            .entries()
+            .len(),
+        4096
+    );
+    let spilled: Vec<_> = built
+        .layer
+        .manifest()
+        .art
+        .iter()
+        .filter(|a| a.category == 2)
+        .collect();
+    assert_eq!(
+        spilled.len(),
+        5,
+        "4094 base + 6 props + 1 blocker = 4101 rows -> 5 spilled [[art]] entries: {spilled:?}"
+    );
+    assert_eq!(spilled[0].index, 4096);
+    assert_eq!(spilled[4].index, 4100);
+
+    // Verify layer round-trip (ArtCatalog + extended FIDs + ModLayer::write).
+    map_builder::verify_layer(&built.layer, &scene.base)
+        .expect("verify_layer resolves extended FIDs");
+    let dir = std::env::temp_dir().join(format!("mb-extended-art-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    built
+        .layer
+        .write(&dir)
+        .expect("ModLayer::write validates spilled [[art]]");
+    let _ = std::fs::remove_dir_all(&dir);
+}
