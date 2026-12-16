@@ -762,10 +762,11 @@ fn plan_hub_at(
         .filter(|m| allowed_interiors.is_none_or(|a| a.contains(&m.stem)))
         .collect();
     let facts_time = crate::timings::span("hub facts");
-    let (mut input, mut levels) = facts(inputs, mir, &whole, &split, &scoped_others, all_stems)?;
+    let (mut input, mut levels, door_notes) =
+        facts(inputs, mir, &whole, &split, &scoped_others, all_stems)?;
     drop(facts_time);
     let mut options = *options;
-    let mut why = Vec::new();
+    let mut why: Vec<String> = door_notes.iter().map(|(_, n)| n.clone()).collect();
     // The exterior mode first (contracts 12.6, "Exterior").
     if options.exterior == ExteriorMode::Auto {
         let (choice, line) = choose_exterior(&input, input.spacing);
@@ -959,6 +960,12 @@ fn plan_hub_at(
         map.build_options.entrance_in_main = true;
         map.build_options.hub = hub_plan.pocket_build(pocket.level);
         map.split_lines.extend(fitted.lines);
+        map.split_lines.extend(
+            door_notes
+                .iter()
+                .filter(|(level, _)| *level == pocket.level)
+                .map(|(_, n)| n.clone()),
+        );
         map.split_lines.push(format!(
             "hub pocket: level {} of `{}` as `{}` (label \"{}\"), entrance sought near ({:.0}, \
              {:.0}) from {}{}",
@@ -1886,8 +1893,15 @@ fn display_name(
         })
 }
 
+/// A report note on a door's level (its level, the line).
+type DoorNote = (u8, String);
+
+/// What [`facts`] returns.
+type HubFacts = (HubInput, BTreeMap<String, u8>, Vec<DoorNote>);
+
 /// The facts [`map_builder::hub::plan_hub`] reads (module notes, step 1),
-/// and the level of every exterior reference the split places.
+/// the level of every exterior reference the split places, and one note per
+/// door whose level the height-bounded lookup changed.
 fn facts(
     inputs: &Inputs,
     mir: &Mir,
@@ -1895,7 +1909,7 @@ fn facts(
     split: &map_builder::levels::LevelSplit,
     others: &[&MapRun],
     all_stems: &BTreeSet<String>,
-) -> Result<(HubInput, BTreeMap<String, u8>), ConvertError> {
+) -> Result<HubFacts, ConvertError> {
     let frame = map_builder::walk::Frame::new(&whole.window, &whole.projection).map_err(stage)?;
     let count = usize::from(split.level_count());
     let mut masks = vec![vec![false; 40_000]; count];
@@ -1959,6 +1973,7 @@ fn facts(
     let mut doors = Vec::new();
     let mut content = Vec::new();
     let mut level_map: BTreeMap<String, u8> = BTreeMap::new();
+    let mut door_notes: Vec<DoorNote> = Vec::new();
     for r in &whole.references {
         let key = r.form.to_string();
         let p = r.transform.position;
@@ -1975,6 +1990,22 @@ fn facts(
             continue;
         }
         if let Some(t) = &r.teleport {
+            let legacy = split.legacy_level_of_point(p).unwrap_or(0);
+            if legacy != level {
+                let reason = if split.level_of_point(p).is_some() {
+                    "near-surface"
+                } else {
+                    "default"
+                };
+                door_notes.push((
+                    level,
+                    format!(
+                        "level assignment: door {key} placed on level {level} ({reason}; z={:.0}; \
+                         before on level {legacy})",
+                        p[2]
+                    ),
+                ));
+            }
             doors.push(HubDoor {
                 reference: key.clone(),
                 level,
@@ -2096,6 +2127,7 @@ fn facts(
             reserved_labels,
         },
         level_map,
+        door_notes,
     ))
 }
 

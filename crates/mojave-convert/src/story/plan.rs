@@ -155,6 +155,9 @@ pub struct StepPlan {
     pub set: Option<(u32, i32)>,
     /// For an item put on (`true`) or taken off: its PID.
     pub equip: Option<(u32, bool)>,
+    /// For a fight: the log record's `command_id`, and the result wanted
+    /// (`None`: the player comes out alive, `won` or `ended`).
+    pub fight: Option<(u64, Option<String>)>,
 }
 
 /// The compiled run.
@@ -369,6 +372,7 @@ pub fn compile(
             check: None,
             set: None,
             equip: None,
+            fight: None,
         };
         if step.action.is_assertion() {
             // One probe for a run of assertions.
@@ -800,6 +804,24 @@ fn compile_step(
             }
             log.ticks(wait(30));
             plan.sent = format!("Esc x{times}");
+        }
+        Action::Fight {
+            max_ticks,
+            wait_for_combat,
+            expect,
+        } => {
+            let mut action = json!({"op": "fight"});
+            if let Some(t) = max_ticks {
+                action["max_ticks"] = json!(t);
+            }
+            if let Some(t) = wait_for_combat {
+                action["wait_for_combat"] = json!(t);
+            }
+            log.bot(action);
+            // The engine shifts later ticks by the fight's own time.
+            plan.fight = Some((log.lines.len() as u64, expect.clone()));
+            log.ticks(wait(30));
+            plan.sent = "fight (the autoplay tactician plays the player's turns)".to_owned();
         }
         Action::Key(key) => {
             log.key(key);

@@ -790,6 +790,91 @@ pub(crate) fn pair_label(from: &str, from_elevation: u8, to: &str, to_elevation:
     format!("{from} elevation {from_elevation} -> {to} elevation {to_elevation}")
 }
 
+/// Parse `[[seamless_edges]]` registrations from a `vault-mod.toml` string:
+/// `(from_map, from_elevation, side, to_map, to_elevation)`.
+fn parse_seamless_edges(manifest_toml: &str) -> BTreeSet<(u32, u8, crate::CardinalSide, i32, u8)> {
+    let mut out = BTreeSet::new();
+    let mut in_edge = false;
+    let mut from_map: Option<u32> = None;
+    let mut from_elev: u8 = 0;
+    let mut side: Option<crate::CardinalSide> = None;
+    let mut to_map: Option<i32> = None;
+    let mut to_elev: u8 = 0;
+    let flush = |out: &mut BTreeSet<(u32, u8, crate::CardinalSide, i32, u8)>,
+                 fm: &mut Option<u32>,
+                 fe: &mut u8,
+                 s: &mut Option<crate::CardinalSide>,
+                 tm: &mut Option<i32>,
+                 te: &mut u8| {
+        if let (Some(fm_v), Some(s_v), Some(tm_v)) = (*fm, *s, *tm) {
+            out.insert((fm_v, *fe, s_v, tm_v, *te));
+        }
+        *fm = None;
+        *fe = 0;
+        *s = None;
+        *tm = None;
+        *te = 0;
+    };
+    for raw in manifest_toml.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            if in_edge {
+                flush(
+                    &mut out,
+                    &mut from_map,
+                    &mut from_elev,
+                    &mut side,
+                    &mut to_map,
+                    &mut to_elev,
+                );
+            }
+            in_edge = line == "[[seamless_edges]]";
+            continue;
+        }
+        if !in_edge {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "from_map" => from_map = val.parse().ok(),
+            "from_elevation" => {
+                if let Ok(n) = val.parse() {
+                    from_elev = n;
+                }
+            }
+            "side" => {
+                let unquoted = val.trim_matches('"').trim_matches('\'');
+                side = crate::CardinalSide::from_str_name(unquoted);
+            }
+            "to_map" => to_map = val.parse().ok(),
+            "to_elevation" => {
+                if let Ok(n) = val.parse() {
+                    to_elev = n;
+                }
+            }
+            _ => {}
+        }
+    }
+    if in_edge {
+        flush(
+            &mut out,
+            &mut from_map,
+            &mut from_elev,
+            &mut side,
+            &mut to_map,
+            &mut to_elev,
+        );
+    }
+    out
+}
+
 /// Every exit grid of every map of `layer` (mounted over `base_files`,
 /// parsed through `vault-formats`) followed to its destination:
 ///
@@ -808,6 +893,10 @@ pub fn verify_links(
     base_files: &BTreeMap<String, Vec<u8>>,
 ) -> Result<LinkCheck, BuildError> {
     let (by_number, maps) = parse_maps(layer, base_files)?;
+    let seamless_edges = layer
+        .manifest_text()
+        .map(|text| parse_seamless_edges(&text))
+        .unwrap_or_default();
     let number_of: BTreeMap<&str, u32> = by_number
         .iter()
         .map(|(number, file)| (file.as_str(), *number))
@@ -872,24 +961,35 @@ pub fn verify_links(
                     format!("{what} leads to {to_file} elevation {to_elevation}, which is omitted"),
                 ));
             }
-            if !(1..40_000).contains(hex) {
-                return Err(BuildError::verify(
-                    &place,
-                    format!("{what} leads to hex {hex}; 0 would keep the entrance"),
-                ));
-            }
-            let key = (to_file.clone(), to_elevation);
-            if grids[&key].contains_key(hex) {
-                return Err(BuildError::verify(
-                    &place,
-                    format!("{what} arrives on an exit grid of {to_file} (hex {hex})"),
-                ));
-            }
-            if blocked[&key][*hex as usize] {
-                return Err(BuildError::verify(
-                    &place,
-                    format!("{what} arrives on hex {hex} of {to_file}, which an object blocks"),
-                ));
+            let from_number = number_of[file.as_str()];
+            let is_seamless = *hex == 0
+                && seamless_edges.iter().any(|(fm, fe, side, tm, te)| {
+                    *fm == from_number
+                        && *fe == *e
+                        && *tm == *to
+                        && *te == to_elevation
+                        && side.contains_strip_hex(*at)
+                });
+            if !is_seamless {
+                if !(1..40_000).contains(hex) {
+                    return Err(BuildError::verify(
+                        &place,
+                        format!("{what} leads to hex {hex}; 0 would keep the entrance"),
+                    ));
+                }
+                let key = (to_file.clone(), to_elevation);
+                if grids[&key].contains_key(hex) {
+                    return Err(BuildError::verify(
+                        &place,
+                        format!("{what} arrives on an exit grid of {to_file} (hex {hex})"),
+                    ));
+                }
+                if blocked[&key][*hex as usize] {
+                    return Err(BuildError::verify(
+                        &place,
+                        format!("{what} arrives on hex {hex} of {to_file}, which an object blocks"),
+                    ));
+                }
             }
             check.grids += 1;
             pairs.insert((file.clone(), *e, to_file.clone(), to_elevation));
@@ -982,7 +1082,9 @@ pub fn verify_loot(
     use vault_formats::pro::{ItemData, ItemSubtype};
     let vfs = mount(layer, base_files)?;
     let catalog = LocalPrototypeCatalog::for_game(&vfs, GameProfile::Fallout2);
-    let art = ArtCatalog::load(&vfs).map_err(|e| BuildError::verify("art lists", e))?;
+    let mut art = ArtCatalog::load(&vfs).map_err(|e| BuildError::verify("art lists", e))?;
+    art.register(&layer.manifest().art)
+        .map_err(|e| BuildError::verify(MANIFEST, e))?;
     let mut check = LootCheck::default();
     let mut messages: BTreeMap<Category, MsgCatalog> = BTreeMap::new();
     let mut items: BTreeMap<u32, Prototype> = BTreeMap::new();

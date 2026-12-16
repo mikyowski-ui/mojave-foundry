@@ -882,6 +882,127 @@ pub struct BuildOptions {
     /// registrations with extended FIDs ([`emit::ArtList::with_spill`]).
     /// Default `false`: every list stays capped at 4,096 plain rows.
     pub extended_art: bool,
+    /// Cardinal seamless-edge borders (SPEC-025) stamped on elevation 0:
+    /// clips walkability to the camera box (`45..=155 × 45..=154`), opens
+    /// the 1-hex-outside exit-grid strip (`row 44`/`155`, `col 44`/`156`)
+    /// with `to_hex = 0` where adjacent to walkable ground, and blanks floor
+    /// squares beyond each joined border so the preloaded neighbor skirt
+    /// draws cleanly underneath. Default empty: nothing changes.
+    pub seamless_borders: Vec<SeamlessBorder>,
+}
+
+/// One of the four cardinal edges of a 200 × 200 Fallout 2 hex grid for
+/// `SPEC-025` seamless map crossings.
+///
+/// The engine's camera box (`plan::VIEW_BORDER_COLUMNS` /
+/// `plan::VIEW_BORDER_ROWS`) is `col ∈ 45..=155` and `row ∈ 45..=154`.
+/// Each side's exit-grid strip sits one hex outside that box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CardinalSide {
+    North,
+    South,
+    East,
+    West,
+}
+
+impl CardinalSide {
+    /// Canonical lowercase manifest string (`"north"`, `"south"`, `"east"`,
+    /// `"west"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::North => "north",
+            Self::South => "south",
+            Self::East => "east",
+            Self::West => "west",
+        }
+    }
+
+    /// Parse a manifest `side` string (ASCII case-insensitive).
+    pub fn from_str_name(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "north" => Some(Self::North),
+            "south" => Some(Self::South),
+            "east" => Some(Self::East),
+            "west" => Some(Self::West),
+            _ => None,
+        }
+    }
+
+    /// The opposite cardinal side.
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::North => Self::South,
+            Self::South => Self::North,
+            Self::East => Self::West,
+            Self::West => Self::East,
+        }
+    }
+
+    /// All hexes along this side's 1-hex-outside `SPEC-025` exit-grid strip.
+    pub fn strip_hexes(self) -> Vec<i32> {
+        match self {
+            Self::North => (45..=155).map(|col| col + 200 * 44).collect(),
+            Self::South => (45..=155).map(|col| col + 200 * 155).collect(),
+            Self::East => (45..=154).map(|row| 44 + 200 * row).collect(),
+            Self::West => (45..=154).map(|row| 156 + 200 * row).collect(),
+        }
+    }
+
+    /// Whether `hex` lies on this side's exit-grid strip.
+    pub const fn contains_strip_hex(self, hex: i32) -> bool {
+        if hex < 0 || hex >= 40_000 {
+            return false;
+        }
+        let col = hex % 200;
+        let row = hex / 200;
+        match self {
+            Self::North => row == 44 && col >= 45 && col <= 155,
+            Self::South => row == 155 && col >= 45 && col <= 155,
+            Self::East => col == 44 && row >= 45 && row <= 154,
+            Self::West => col == 156 && row >= 45 && row <= 154,
+        }
+    }
+
+    /// The inside-border hex directly adjacent to `strip_hex` on this side.
+    pub const fn inside_neighbor(self, strip_hex: i32) -> Option<i32> {
+        if !self.contains_strip_hex(strip_hex) {
+            return None;
+        }
+        let col = strip_hex % 200;
+        let row = strip_hex / 200;
+        Some(match self {
+            Self::North => col + 200 * 45,
+            Self::South => col + 200 * 154,
+            Self::East => 45 + 200 * row,
+            Self::West => 155 + 200 * row,
+        })
+    }
+
+    /// Whether 2 × 2 floor square `square` (`0..10_000`) lies strictly beyond
+    /// this side's active border (`sq_col`/`sq_row` outside `22..=77`) so
+    /// blanking it exposes the preloaded neighbor's `skirt_hexes` floor.
+    pub const fn is_outside_skirt_square(self, square: usize) -> bool {
+        if square >= 10_000 {
+            return false;
+        }
+        let sq_col = (square % 100) as i32;
+        let sq_row = (square / 100) as i32;
+        match self {
+            Self::North => sq_row < 22,
+            Self::South => sq_row > 77,
+            Self::East => sq_col < 22,
+            Self::West => sq_col > 77,
+        }
+    }
+}
+
+/// One joined `SPEC-025` cardinal border on a map's elevation 0
+/// ([`BuildOptions::seamless_borders`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeamlessBorder {
+    pub side: CardinalSide,
+    pub to_map: i32,
+    pub to_elevation: u8,
 }
 
 /// The engine's knocked-out bit of a critter's combat result word
@@ -1070,6 +1191,25 @@ pub const INTERIOR_BAND_ABOVE: f32 = 100.0;
 /// critter from another level is moved under [`InteriorBuild::clamp_levels`].
 pub const INTERIOR_CLAMP_RADIUS: i32 = 20;
 
+/// An XY-disjoint navmesh floor island merged onto an interior elevation
+/// with its own local `floor_z` (Wave N+6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InteriorIsland {
+    /// Minimum `[x, y]` of the island's ownership box in turned source space.
+    pub min: [f32; 2],
+    /// Maximum `[x, y]` of the island's ownership box in turned source space.
+    pub max: [f32; 2],
+    /// Local floor height of this merged island, source units.
+    pub floor_z: f32,
+}
+
+impl InteriorIsland {
+    /// Whether `(x, y)` lies inside this island's XY ownership box.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.min[0] && x <= self.max[0] && y >= self.min[1] && y <= self.max[1]
+    }
+}
+
 /// The settings of an interior demo build ([`BuildOptions::interior`]).
 ///
 /// The cell's own navmesh decides walkability: only triangles every corner
@@ -1100,6 +1240,9 @@ pub struct InteriorBuild {
     /// a stair head stays one floor. The band still assigns critters.
     /// Default `None`: the band, as every earlier build.
     pub triangles: Option<std::sync::Arc<BTreeSet<(String, u32)>>>,
+    /// XY-disjoint floor islands merged onto this elevation with their own
+    /// local `floor_z` (default empty).
+    pub islands: Vec<InteriorIsland>,
 }
 
 impl InteriorBuild {
@@ -1113,6 +1256,7 @@ impl InteriorBuild {
             clamp_levels: false,
             clamp_radius: INTERIOR_CLAMP_RADIUS,
             triangles: None,
+            islands: Vec::new(),
         }
     }
 
@@ -1124,6 +1268,27 @@ impl InteriorBuild {
     /// Whether a source height lies in the band (bounds included).
     pub fn in_band(&self, z: f32) -> bool {
         let [low, high] = self.band();
+        z >= low && z <= high
+    }
+
+    /// Local floor height at `(x, y)` in turned source space: the matching
+    /// merged island's `floor_z` when `(x, y)` falls in one, else `self.floor_z`.
+    pub fn floor_z_at(&self, x: f32, y: f32) -> f32 {
+        self.islands
+            .iter()
+            .find(|island| island.contains(x, y))
+            .map_or(self.floor_z, |island| island.floor_z)
+    }
+
+    /// Local band `[low, high]` around [`Self::floor_z_at`].
+    pub fn band_at(&self, x: f32, y: f32) -> [f32; 2] {
+        let z = self.floor_z_at(x, y);
+        [z - self.below, z + self.above]
+    }
+
+    /// Whether a source height lies in the local band at `(x, y)`.
+    pub fn in_band_at(&self, x: f32, y: f32, z: f32) -> bool {
+        let [low, high] = self.band_at(x, y);
         z >= low && z <= high
     }
 }
@@ -1199,6 +1364,7 @@ impl Default for BuildOptions {
             hub: None,
             world_exit: false,
             extended_art: false,
+            seamless_borders: Vec::new(),
         }
     }
 }

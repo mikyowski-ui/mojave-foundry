@@ -3329,6 +3329,13 @@ wait and `StartConversation` was dropped.
   place, or no line its speaker can say first; a `StartConversation` whose
   speaker or target the lowering cannot name, or whose request has no
   conversation.
+- **Elevations** (2026-12-16): a walk stays on the actor's elevation. When an
+  actor's run anchors places on more than one elevation of one map (fixed
+  hexes, or references that never move), a travel or guard to such a place
+  first checks the actor's elevation: on another one the actor is moved to
+  the place (`move_to`, as a hub exit's arrival), on the same one it walks
+  as before, and its completion also needs the place's elevation. An actor
+  whose places on a map share one elevation gets the same code as before.
 - **Completion** (2026-12-15): a dialogue package whose package has an End
   event completes, as a travel does: a force-greet when its dialogue
   closes, a conversation with another actor when its last line is said
@@ -3414,9 +3421,23 @@ map and never plays that intro, so the opening would never begin.
   stage 0 once, in its first `start`. The stage's done bit guards it, so
   a reload does not run it again. A stage 0 that code outside every
   quest sets, or that nothing sets, is left alone, as in the source.
+- **A quest only its own code starts** (2026-12-16): a quest that is not
+  start enabled, has a stage 0 that its own code sets, and that nothing
+  else starts from nothing (`StartQuest`, `SetStage <q> 0` or a log
+  entry's next quest; code outside it may set its later stages, which
+  needs it running). Its code can only run once the source's new-game
+  code has started it. When no opening above lists it among its setters,
+  the dispatcher sets its own stage 0 in the same way, but only when the
+  game starts on the layer's start map (`LowerFacts::start_map`, a
+  whole-world layer's plan `start`; the current map is read with
+  `cur_map_index`). Such a stage 0 may move the player, and a run that
+  starts on another map is a later point of the campaign (the act
+  scenarios). A layer with no known start map sets it on any map.
 - The rule is found from the data alone, with no quest ids in code. On
   the 2026-12-15 builds it picks one quest in New Vegas (the character
-  creation quest) and none in Fallout 3.
+  creation quest) and none in Fallout 3. With the 2026-12-16 addition it
+  also picks Fallout 3's birth quest; New Vegas's intro is not picked,
+  since its opening follows from it.
 - The intro's own effects, such as its cinematic and its stage scripts,
   are not replayed.
 
@@ -4729,6 +4750,7 @@ of range are errors naming the step.
 | `reader` | `entry` (1 to 9) and/or `label` | the agent's reader entry (its number key); a label resolves when one reader has it and no conditional entry stands before it |
 | `close` | `times` (default 1) | the agent's Esc |
 | `key` | `key` (winit name) | a key press |
+| `fight` | `expect` (`won`, `ended`, `died`, `timeout`, `no_combat`; optional), `max_ticks` (default 6000), `wait_for_combat` (default 300) | the engine's replay `fight` command (engine `3b6bc25`, SPEC-021 Revision 5): it waits for combat, then the autoplay tactician plays every player turn until combat ends. Played, not a shortcut. A check as well as an action: the engine's `fights` row for the record must have the `expect` result, or without `expect` show the player alive (`won` or `ended`). The row shows the rounds, ticks, player HP and the number killed |
 | `goto_map` | `map` [+ `near`/`hex`] | debug map transition (the pinned engine refuses map numbers of 65 and above, 13.7) |
 | `exit` | `to` (a stem, `town_map`, `world_map`), `via` (REF of a door, optional) | debug teleport two or three hexes from an exit grid of the current map that leads there (with `via`, a grid of that door's link when several lead to the same map), then the agent's walk onto it |
 | `town_entrance` | `label` | the agent's town map entrance (its slot in `data/city.txt`) |
@@ -5569,3 +5591,82 @@ Lane B's text, as posted:
   endgame slide manifest is present), and optional `--with-hd-worldmap`, then
   writes `<out>/load_order.toml` and prints the exact `vault-platform` launch
   command.
+
+### 14.8 Wave N+6 Mode 1: `SPEC-025` seamless borders and optional overland layer (2026-12-16)
+
+- **`map-builder` seamless borders (`BuildOptions::seamless_borders`):**
+  - Each `SeamlessBorder { side, to_map, to_elevation }` names a cardinal side (`North`, `South`, `East`, `West`) joined to an adjacent map on elevation 0.
+  - When `seamless_borders` is non-empty, elevation 0 clips walkability to the engine's `col 45..=155 × row 45..=154` view-border box while keeping walkable 1-hex-outside cardinal exit strips (`row 44` North, `row 155` South, `col 44` East, `col 156` West) adjacent to walkable inside hexes, blanks outer skirt floor squares (`sq_row < 22 | > 77`, `sq_col < 22 | > 77`) for seamless neighbor floor stitching, reserves strip hexes from actor placement, chains strip exits into `reach::close_unreached`, stamps `EXIT_GRID_PID` objects with `to_hex = 0`, and writes matching `[[seamless_edges]]` rows into `vault-mod.toml` validated by `ModManifest::parse`.
+  - `verify_links` accepts `to_hex == 0` on declared `[[seamless_edges]]` border strips while preserving two-way link checking. When `seamless_borders` is empty (the default), map output is unchanged.
+- **Optional stacked overland layer (`mods/<game>-overland`, `mojave-convert overland`):**
+  - Builds a contiguous `cols × rows` lattice of `ovXXYY.map` exterior tiles stepped by `112` hex columns × `110` hex rows (`7,840 × 7,700` source units at `70` units/hex), joined along reciprocal cardinal `[[seamless_edges]]` borders (`arrival_inset = 2`, `preload_margin = 18`, `skirt_hexes = 12`), with optional Target B landscape ground backdrops (`maps/ovXXYY.bkd`).
+  - Reads the highest-numbered `<world_out>/mods/*/data/maps.txt` (excluding `*-overland`) so map numbers stack cleanly above both `mods/mojave` and `mods/<game>-hd-worldmap`, links any base-world exterior map whose centre falls inside a tile via a radius-2 entrance exit-grid ring, and leaves `mods/mojave` untouched.
+
+### 14.9 Disjoint multi-storey merging, conditional interior view-box fitting, and rescaled-map marker nudging (Wave N+6)
+
+- **Disjoint storey merging (`layer.rs::world_storeys`):** When an interior cell
+  splits into more than three storeys, the three primary storeys keep elevations
+  0–2 as before. Each remaining navmesh floor island (door-holding islands first,
+  then largest area) is checked against the existing XY boxes on each kept
+  elevation with a clearance margin of 2 hexes (`DISJOINT_MARGIN_HEXES = 2.0`).
+  If at least one elevation clears the island by `>= 2` hexes in XY, the island
+  merges onto the clearing elevation whose primary `floor_z` is closest, carrying
+  its own local `floor_z` (`map_builder::InteriorIsland`) for ceiling cuts,
+  in-band object/critter placement, and trigger/reference elevation lookup.
+  Islands that overlap every kept elevation within 2 hexes stay left out and are
+  reported in `map-report.md`.
+- **Conditional interior view-box fit (`layer.rs::plan_interior_inner`):** Only
+  on whole-world interiors where at least one disjoint island merged, no explicit
+  `map_center` or `units_per_hex` override was given, and the combined kept +
+  merged navmesh corners fall outside the engine's view border, the interior
+  recentres `map_center` and raises `units_per_hex` (up to 280) to the smallest
+  integer scale that keeps all corners inside the view border. Non-default
+  per-map scales are written under `[units_per_hex_maps]` in `<out>/sim-options.toml`
+  for the simulation stage. Maps without merged disjoint islands (and all
+  default-scale slices) keep their exact `units_per_hex` and layout unchanged.
+- **Rescaled-map marker nudging (`layer.rs::nudge_rescaled_markers`):** On maps
+  built at `units_per_hex > 70.0`, active cell markers (matching the placement
+  index's marker eligibility) are checked in ascending reference-id order. Any
+  marker whose projected hex is unwalkable, holds an exit grid or a non-hidden
+  non-item placed object, or collides with an earlier marker is moved to the
+  nearest free, walkable hex on the same elevation (same-room walkable BFS first,
+  grid fallback if entombed, ties broken deterministically by exact source-space
+  distance to the hex centre and hex index). Every move is recorded under
+  `## Markers` in `map-report.md`. Maps at `<= 70.0` units per hex are never
+  modified.
+- **Far-doorstep outward and main-component preference** (`exits::main_doorstep_ground`, `exits::far_doorstep_fallback`, `plan::plan_map`, 2026-12-16): when a multi-map layer's door (`exclusive`) finds no walkable neighbour and no doorstep on its outer side within `door_reach` and extends its search to four times that reach over components of at least `exits::FAR_DOORSTEP_GROUND` (8) hexes, it searches the door's outward half-plane on the largest qualifying walkable component first, then the outward half-plane on any qualifying component, and drops `outward` only when neither holds walkable ground within that reach. Every door whose extended doorstep differs from an undirected search is reported in `map-report.md` (`door <ref>: far doorstep placed on <tier> ...`). Doors within `door_reach` and single-map baselines are unchanged.
+- **Layer version:** `layer-13` covers both.
+
+### 14.10 Gameplay objects on multi-level exteriors, and arrivals on ground that reaches a door (Wave N+6, `layer-14`)
+
+- **One level per gameplay object** (`levels.rs`, `layer.rs`): on an exterior
+  built with `levels = "auto"` that splits into more than one level, a point
+  belongs to a level's surface under it only when that surface lies within the
+  split's vertical clearance (120 units) of it. With no such surface, the level
+  is the nearest in height plus plan distance among surfaces under the point
+  or within 320 units of it (a surface under the point first, then the lower
+  level); with no surface near, the level of the markers of the object's own
+  cell (else of the window) that is nearest in height. Gameplay references
+  (doors, terminals, talking activators, containers, items, script holders,
+  and activators or furniture that have a script or that a script, quest,
+  terminal or package names) are placed on that one level only: one on a
+  level above 0 is no longer also placed on level 0, and leaves no blocking
+  hexes there. Scenery, and activators or furniture nothing uses, keep their
+  level-0 placement. Every gameplay object whose placement changed is
+  reported under `## Levels` in `map-report.md`, as is every critter, door
+  arrival and hub door whose level the height bound changed. One-level
+  exteriors and interiors are unchanged.
+- **Arrival on ground that reaches an exit** (`plan.rs`,
+  `entrance_in_exit_component`): on a whole-world exterior placed by its
+  entrance point (the `world_exit` option on, not a hub map), when the
+  walkable component of the default arrival reaches no exit on its elevation
+  (teleporting door grids, links, town exits other than the world-map exit;
+  components joined through an openable inner door count as one), the arrival
+  moves to the component of at least 8 hexes, inside the view border, that
+  reaches the most exits (ties: the larger, then the one nearest the centre),
+  at its clearest hex nearest the centre, and the world-map exit is placed
+  again beside it on that component (or the note says it stayed). Each move
+  is reported in `map-report.md` (`entrance component moved on elevation
+  ...`). Interiors, single maps, hubs and arrivals that already reach an exit
+  are unchanged.
+- **Layer version:** `layer-14`.

@@ -172,7 +172,8 @@ pub fn run(options: &StoryOptions) -> Result<StoryOutcome, String> {
         }
         let _ = std::fs::remove_file(&frame);
     }
-    let found = evidence::read(&ran.stderr, ran.exit_code, ran.timed_out);
+    let mut found = evidence::read(&ran.stderr, ran.exit_code, ran.timed_out);
+    found.fights = evidence::fights(&ran.stdout);
     let rows = evidence::evaluate(&plan, &index, &found);
     let table = evidence::table(&scenario.name, &rows);
     let failed = rows.iter().filter(|r| r.verdict.failed()).count();

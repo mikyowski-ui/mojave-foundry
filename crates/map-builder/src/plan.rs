@@ -75,6 +75,10 @@ pub(crate) struct PlannedTown {
     pub from: String,
     pub door_hex: Option<i32>,
     pub grid: Vec<i32>,
+    /// The world-map exit of a whole-world exterior (`links::world_exit`),
+    /// placed beside the entrance rather than by a door: it says nothing
+    /// about which ground reaches the map's doors.
+    pub world: bool,
 }
 
 /// One elevation's plan.
@@ -243,6 +247,9 @@ pub(crate) struct MapPlan<'a> {
     pub exterior_entrance: Option<[f64; 2]>,
     /// The level surfaces of an exterior map of levels.
     pub level_geometry: Option<crate::levels::LevelGeometry>,
+    /// The same surfaces matched the way they were before height bounds
+    /// ([`LegacyLevelGeometry`]): only to report what the bounds change.
+    pub legacy_level_geometry: Option<LegacyLevelGeometry>,
     /// A district map: its build, and its map-wide counts.
     pub district: Option<DistrictState>,
     /// Per critter: another district places it.
@@ -274,6 +281,124 @@ impl MapPlan<'_> {
         self.elevations[self.entrance_elevation]
             .entrance
             .map(|e| e.hex)
+    }
+
+    /// A whole-world layer's exterior placed by its entrance point: the
+    /// maps `links::world_exit` gives a world-map exit (not a hub map), with
+    /// an exterior entrance target.
+    pub(crate) fn whole_world_exterior(&self) -> bool {
+        self.input.options.world_exit
+            && self.input.options.hub.is_none()
+            && self.exterior_entrance.is_some()
+    }
+}
+
+/// The surface match of an exterior map of levels as it was before height
+/// bounds (the rule of [`crate::levels::LevelSplit::legacy_level_of_point`],
+/// per elevation): the height difference to a triangle under the point at
+/// any height, else plan distance plus height difference to one within
+/// [`crate::levels::NEAR_RADIUS`], after every surface under it. Kept only to
+/// report the critters and teleport arrivals whose elevation
+/// [`crate::levels::LevelGeometry`]'s bounded match changes.
+pub(crate) struct LegacyLevelGeometry {
+    /// Per elevation with a level: its triangles' corners.
+    per: Vec<(usize, Vec<[[f32; 3]; 3]>)>,
+    tolerance: f64,
+}
+
+impl LegacyLevelGeometry {
+    /// `None` when no elevation has a level.
+    pub(crate) fn new(
+        cells: &[mir::CellDoc],
+        levels: &[Option<&crate::ExteriorLevel>],
+    ) -> Option<Self> {
+        if levels.iter().all(Option::is_none) {
+            return None;
+        }
+        let tris = crate::storeys::read_triangles(cells, false);
+        let per = levels
+            .iter()
+            .enumerate()
+            .filter_map(|(e, level)| {
+                let level = (*level)?;
+                Some((
+                    e,
+                    tris.iter()
+                        .filter(|t| level.triangles.contains(&(t.navmesh.clone(), t.index)))
+                        .map(|t| t.corners)
+                        .collect(),
+                ))
+            })
+            .collect();
+        Some(Self {
+            per,
+            tolerance: f64::from(crate::levels::LevelOptions::default().tolerance),
+        })
+    }
+
+    fn score(&self, tris: &[[[f32; 3]; 3]], p: [f32; 3]) -> Option<f64> {
+        let q = [f64::from(p[0]), f64::from(p[1])];
+        let plan = |c: &[[f32; 3]; 3]| c.map(|v| [f64::from(v[0]), f64::from(v[1])]);
+        // The plane's height at the point, clamped to the corners' range
+        // (the mean height for a vertical triangle).
+        let clamped_z = |c: &[[f32; 3]; 3]| {
+            let [a, b, k] = *c;
+            let lo = c.iter().map(|v| v[2]).fold(f32::INFINITY, f32::min);
+            let hi = c.iter().map(|v| v[2]).fold(f32::NEG_INFINITY, f32::max);
+            let det = (b[1] - k[1]) * (a[0] - k[0]) + (k[0] - b[0]) * (a[1] - k[1]);
+            let z = if det.abs() <= f32::EPSILON {
+                (a[2] + b[2] + k[2]) / 3.0
+            } else {
+                let l1 = ((b[1] - k[1]) * (p[0] - k[0]) + (k[0] - b[0]) * (p[1] - k[1])) / det;
+                let l2 = ((k[1] - a[1]) * (p[0] - k[0]) + (a[0] - k[0]) * (p[1] - k[1])) / det;
+                l1 * a[2] + l2 * b[2] + (1.0 - l1 - l2) * k[2]
+            };
+            z.clamp(lo, hi)
+        };
+        let under = tris
+            .iter()
+            .filter(|c| walk::covers(q, plan(c), self.tolerance))
+            .map(|c| f64::from((clamped_z(c) - p[2]).abs()))
+            .min_by(f64::total_cmp);
+        if under.is_some() {
+            return under;
+        }
+        let segment = |a: [f64; 2], b: [f64; 2]| {
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let length = d[0] * d[0] + d[1] * d[1];
+            let u = if length > 0.0 {
+                (((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (a[0] + u * d[0] - q[0]).hypot(a[1] + u * d[1] - q[1])
+        };
+        tris.iter()
+            .filter_map(|c| {
+                let [a, b, k] = plan(c);
+                let d = [(a, b), (b, k), (k, a)]
+                    .into_iter()
+                    .map(|(u, v)| segment(u, v))
+                    .fold(f64::INFINITY, f64::min);
+                (d <= f64::from(crate::levels::NEAR_RADIUS)).then(|| {
+                    let z = c.iter().map(|v| v[2]).sum::<f32>() / 3.0;
+                    1e6 + d + f64::from((z - p[2]).abs())
+                })
+            })
+            .min_by(f64::total_cmp)
+    }
+
+    /// The elevation the match before height bounds put `p` on; `None`
+    /// when no level surface is under or near it.
+    pub(crate) fn elevation_of(&self, p: [f32; 3]) -> Option<usize> {
+        if !p.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        self.per
+            .iter()
+            .filter_map(|(e, tris)| self.score(tris, p).map(|s| (s, *e)))
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(|(_, e)| e)
     }
 }
 
@@ -1082,6 +1207,35 @@ pub(crate) fn plan_map<'a>(
                 }
             ));
         }
+        // SPEC-025 seamless borders on elevation 0: clip walkability to the
+        // camera box except the 1-hex-outside exit-grid strip along each
+        // joined cardinal edge where its inside neighbour walks and nothing
+        // blocks the strip hex.
+        if e == 0 && !input.options.seamless_borders.is_empty() {
+            let mut keep_strip: BTreeSet<i32> = BTreeSet::new();
+            for border in &input.options.seamless_borders {
+                for strip_hex in border.side.strip_hexes() {
+                    if let Some(inside) = border.side.inside_neighbor(strip_hex)
+                        && verdicts[inside as usize] == Verdict::Walkable
+                        && !blocked[strip_hex as usize]
+                    {
+                        keep_strip.insert(strip_hex);
+                    }
+                }
+            }
+            for (h, verdict) in verdicts.iter_mut().enumerate() {
+                let hex = h as i32;
+                if keep_strip.contains(&hex) {
+                    *verdict = Verdict::Walkable;
+                } else if !inside_view_border(hex) {
+                    *verdict = Verdict::OffGrid;
+                }
+            }
+            stats.walkable = verdicts.iter().filter(|v| **v == Verdict::Walkable).count();
+            options.protected_hexes.extend(
+                (0..HEXES as i32).filter(|h| !inside_view_border(*h) && !keep_strip.contains(h)),
+            );
+        }
         // Target B: every interactive object gets a walkable neighbour in
         // the elevation's main walkable component, opening wall hexes (and
         // only those) on the shortest way to it (crate notes, "Target B").
@@ -1625,6 +1779,11 @@ pub(crate) fn plan_map<'a>(
                  around it)"
             ));
         }
+        for door in &doors {
+            if let Some(note) = &door.fallback_note {
+                notes.push(format!("{prefix}{note}"));
+            }
+        }
         if unknown_doors > 0 {
             notes.push(format!(
                 "{prefix}{unknown_doors} door placements name references the cells do not hold; \
@@ -1706,10 +1865,26 @@ pub(crate) fn plan_map<'a>(
             reached_elsewhere: Vec::new(),
             seam_grids,
             owned: masks.as_ref().map(|m| m.owned.clone()),
-            blank_squares: if elevation.backdrop.is_some() {
-                None
-            } else {
-                blank_squares.clone()
+            blank_squares: {
+                let mut squares = if elevation.backdrop.is_some() {
+                    None
+                } else {
+                    blank_squares.clone()
+                };
+                if e == 0 && !input.options.seamless_borders.is_empty() {
+                    let sq = squares.get_or_insert_with(|| vec![false; 10_000]);
+                    for (square, slot) in sq.iter_mut().enumerate() {
+                        if input
+                            .options
+                            .seamless_borders
+                            .iter()
+                            .any(|b| b.side.is_outside_skirt_square(square))
+                        {
+                            *slot = true;
+                        }
+                    }
+                }
+                squares
             },
             context_refs,
             district_counts: counts,
@@ -1782,16 +1957,20 @@ pub(crate) fn plan_map<'a>(
         .filter(|p| p.iter().all(|v| v.is_finite()))
         .filter(|_| input.elevations[entrance_elevation].interior.is_none())
         .map(|p| [f64::from(p[0]), f64::from(p[1])]);
-    let level_geometry = crate::levels::LevelGeometry::new(
-        input.cells,
-        &input
-            .elevations
-            .iter()
-            .map(|e| e.level.as_ref())
-            .collect::<Vec<_>>(),
+    let exterior_levels: Vec<Option<&crate::ExteriorLevel>> =
+        input.elevations.iter().map(|e| e.level.as_ref()).collect();
+    let level_geometry = crate::levels::LevelGeometry::new(input.cells, &exterior_levels);
+    let legacy_level_geometry = level_geometry
+        .as_ref()
+        .and_then(|_| LegacyLevelGeometry::new(input.cells, &exterior_levels));
+    let (critter_elevation, mut critter_radius, levels) = assign_critters(
+        input,
+        entrance_elevation,
+        level_geometry
+            .as_ref()
+            .map(|g| (g, legacy_level_geometry.as_ref())),
+        &mut notes,
     );
-    let (critter_elevation, mut critter_radius, levels) =
-        assign_critters(input, entrance_elevation, level_geometry.as_ref());
     // A district places only the critters standing on its ground.
     let mut critter_foreign = vec![false; input.critters.len()];
     // A hub pocket places only the critters of its own level.
@@ -1854,6 +2033,7 @@ pub(crate) fn plan_map<'a>(
         entrance_near,
         exterior_entrance,
         level_geometry,
+        legacy_level_geometry,
         district,
         critter_foreign,
         routes: None,
@@ -1889,13 +2069,16 @@ fn classify(
 }
 
 /// Per critter: the elevation whose pass places (or skips) it, its search
-/// radius or why it is skipped, and its level (crate notes, "Layers").
+/// radius or why it is skipped, and its level (crate notes, "Layers"). On an
+/// exterior map of levels, every critter the match before height bounds
+/// ([`LegacyLevelGeometry`]) put on another elevation is noted.
 fn assign_critters(
     input: &MapInput,
     entrance_elevation: usize,
-    geometry: Option<&crate::levels::LevelGeometry>,
+    geometry: Option<(&crate::levels::LevelGeometry, Option<&LegacyLevelGeometry>)>,
+    notes: &mut Vec<String>,
 ) -> (Vec<usize>, Vec<Result<i32, String>>, Vec<CritterLevel>) {
-    if let Some(geometry) = geometry {
+    if let Some((geometry, legacy)) = geometry {
         // An exterior map of levels: the elevation whose surface the
         // reference stands on.
         let positions: BTreeMap<String, [f32; 3]> = input
@@ -1909,16 +2092,24 @@ fn assign_critters(
         let mut radius = Vec::new();
         let mut levels = Vec::new();
         for critter in input.critters {
-            let at = positions
-                .get(&critter.reference)
-                .copied()
-                .or_else(|| {
-                    critter
-                        .z
-                        .map(|z| [critter.position[0], critter.position[1], z])
-                })
-                .and_then(|p| geometry.elevation_of(p));
-            elevation_of.push(at.unwrap_or(entrance_elevation));
+            let point = positions.get(&critter.reference).copied().or_else(|| {
+                critter
+                    .z
+                    .map(|z| [critter.position[0], critter.position[1], z])
+            });
+            let at = point.and_then(|p| geometry.elevation_of(p));
+            let chosen = at.unwrap_or(entrance_elevation);
+            if let (Some(legacy), Some(p)) = (legacy, point) {
+                let old = legacy.elevation_of(p).unwrap_or(entrance_elevation);
+                if old != chosen {
+                    notes.push(format!(
+                        "level assignment: critter {} (z {:.0}) moved from elevation {old} to \
+                         elevation {chosen} (height-bounded surface match)",
+                        critter.reference, p[2]
+                    ));
+                }
+            }
+            elevation_of.push(chosen);
             radius.push(Ok(critters::CRITTER_RADIUS));
             levels.push(if at.is_some() {
                 CritterLevel::Floor
@@ -1944,30 +2135,35 @@ fn assign_critters(
         }
         return (elevation_of, radius, levels);
     }
-    let heights: BTreeMap<String, f32> = input
+    let positions: BTreeMap<String, [f32; 3]> = input
         .cells
         .iter()
         .filter(|cell| cell.is_interior())
         .flat_map(|cell| cell.references.iter())
-        .map(|r| (r.form.to_string(), r.transform.position[2]))
+        .map(|r| (r.form.to_string(), r.transform.position))
         .collect();
     for critter in input.critters {
-        match heights.get(&critter.reference).or(critter.z.as_ref()) {
+        let pos = positions.get(&critter.reference).copied().or_else(|| {
+            critter
+                .z
+                .map(|z| [critter.position[0], critter.position[1], z])
+        });
+        match pos {
             None => {
                 elevation_of.push(entrance_elevation);
                 radius.push(Ok(critters::CRITTER_RADIUS));
                 levels.push(CritterLevel::Unknown);
             }
-            Some(z) => {
-                if let Some((e, _)) = bands.iter().find(|(_, band)| band.in_band(*z)) {
+            Some([x, y, z]) => {
+                if let Some((e, _)) = bands.iter().find(|(_, band)| band.in_band_at(x, y, z)) {
                     elevation_of.push(*e);
                     radius.push(Ok(critters::CRITTER_RADIUS));
                     levels.push(CritterLevel::Floor);
                     continue;
                 }
                 let distance = |band: &InteriorBuild| {
-                    let [low, high] = band.band();
-                    if *z < low { low - z } else { z - high }
+                    let [low, high] = band.band_at(x, y);
+                    if z < low { low - z } else { z - high }
                 };
                 let (e, band) = bands
                     .iter()
@@ -1975,11 +2171,11 @@ fn assign_critters(
                     .copied()
                     .expect("a band");
                 elevation_of.push(e);
-                levels.push(CritterLevel::Other(*z));
+                levels.push(CritterLevel::Other(z));
                 if band.clamp_levels {
                     radius.push(Ok(band.clamp_radius));
                 } else {
-                    let [low, high] = band.band();
+                    let [low, high] = band.band_at(x, y);
                     radius.push(Err(if bands.len() == 1 {
                         format!(
                             "on another level: it stands at z {z:.0}, the floor level is z \
@@ -2228,12 +2424,12 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
         .or(target)
         .unwrap_or(plan.window_centre);
     let centre = plan.frame.tile_of_source(target[0], target[1]);
-    let find = |e: usize| {
+    let find = |e: usize| -> Option<(EntranceReport, Option<String>)> {
         let elevation = &plan.elevations[e];
         let grids = elevation.grid_hexes();
         let mut avoid = grids.clone();
         avoid.extend(elevation.arrival_hexes());
-        entrance(
+        let initial = entrance(
             &plan.frame,
             &elevation.walkable,
             centre,
@@ -2243,7 +2439,45 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
             elevation.options.entrance_box,
             elevation.options.entrance_sight,
             plan.exterior_entrance.is_some() && !elevation.options.entrance_in_main,
-        )
+        )?;
+        let exit_groups = door_exit_groups(
+            &elevation.door_exits,
+            &elevation.links,
+            &elevation.town_exits,
+        );
+        let teleport_doors: BTreeSet<i32> = elevation.doors.iter().map(|d| d.door_hex).collect();
+        let inner_doors: BTreeSet<i32> = elevation
+            .door_hexes
+            .iter()
+            .copied()
+            .filter(|h| !teleport_doors.contains(h))
+            .collect();
+        // Only on a whole-world layer's exterior (the maps with a world-map
+        // exit, `MapPlan::whole_world_exterior`): a hub map's, an interior's
+        // or a single map's arrival stays where it was, even with an
+        // entrance target.
+        let redirected = if plan.whole_world_exterior() {
+            entrance_in_exit_component(
+                &plan.frame,
+                &elevation.walkable,
+                centre,
+                &grids,
+                &avoid,
+                &elevation.cover,
+                elevation.options.entrance_box,
+                elevation.options.entrance_sight,
+                &initial,
+                e,
+                &exit_groups,
+                &inner_doors,
+            )
+        } else {
+            None
+        };
+        match redirected {
+            Some((moved, note)) => Some((moved, Some(note))),
+            None => Some((initial, None)),
+        }
     };
     // The entrance elevation's own entrance when it lies inside the
     // engine's view border (every map that loaded before keeps it); else
@@ -2260,18 +2494,18 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
     });
     let own = find(e);
     let chosen = match own {
-        Some(found) if inside_view_border(found.hex) => Some((e, found)),
+        Some((found, note)) if inside_view_border(found.hex) => Some((e, (found, note))),
         _ => others
             .iter()
             .find_map(|o| {
                 find(*o)
-                    .filter(|f| inside_view_border(f.hex))
+                    .filter(|(f, _)| inside_view_border(f.hex))
                     .map(|f| (*o, f))
             })
             .or_else(|| own.map(|f| (e, f)))
             .or_else(|| others.iter().find_map(|o| find(*o).map(|f| (*o, f)))),
     };
-    let (e, entrance) = chosen.ok_or(BuildError::NoWalkableHex)?;
+    let (e, (entrance, moved_note)) = chosen.ok_or(BuildError::NoWalkableHex)?;
     if e != plan.entrance_elevation {
         plan.notes.push(format!(
             "entrance moved from elevation {} to elevation {e}: the first holds no walkable hex \
@@ -2281,7 +2515,47 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
         plan.entrance_elevation = e;
     }
     plan.elevations[e].entrance = Some(entrance);
+    if let Some(mut note) = moved_note {
+        // The world-map exit was put beside the old arrival
+        // (`links::world_exit`, phase B): it follows the arrival to its new
+        // component.
+        match crate::links::follow_world_exit(plan, e) {
+            Ok(Some(grid)) => note.push_str(&format!(
+                "; the world-map exit follows it to hexes {}",
+                grid.iter()
+                    .map(i32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            Ok(None) => {}
+            Err(why) => note.push_str(&format!("; the world-map exit stays where it was: {why}")),
+        }
+        plan.notes.push(note);
+    }
     Ok(())
+}
+
+/// The exit grids that tell which ground reaches a way out of the map
+/// (`entrance_in_exit_component`): stub exits, links and town-map exits,
+/// without the world-map exit, which `links::world_exit` puts beside the
+/// arrival whatever ground it stands on.
+fn door_exit_groups<'g>(
+    door_exits: &'g [DoorExit],
+    links: &'g [PlannedLink],
+    town_exits: &'g [PlannedTown],
+) -> Vec<&'g [i32]> {
+    door_exits
+        .iter()
+        .map(|x| x.grid_hexes.as_slice())
+        .chain(links.iter().map(|l| l.grid.as_slice()))
+        .chain(
+            town_exits
+                .iter()
+                .filter(|t| !t.world)
+                .map(|t| t.grid.as_slice()),
+        )
+        .filter(|g| !g.is_empty())
+        .collect()
 }
 
 /// Phase C, second half: every critter on its elevation, clear of exits,
@@ -2312,6 +2586,11 @@ fn critter_reserved(plan: &MapPlan, e: usize) -> BTreeSet<i32> {
     reserved.extend(&elevation.door_hexes);
     reserved.extend(&elevation.opened);
     reserved.extend(crate::clearance::elevation_keep_clear(elevation));
+    if e == 0 {
+        for border in &plan.input.options.seamless_borders {
+            reserved.extend(border.side.strip_hexes());
+        }
+    }
     reserved
 }
 
@@ -2484,6 +2763,181 @@ pub(crate) fn entrance(
         in_main: comps.of(nearest) == Some(sought),
         steps_from_centre: 0,
     })
+}
+
+/// If `initial` sits on a walkable component whose inner-door-joined group
+/// reaches zero link exits (`exit_groups`), redirects the entrance to the
+/// qualifying in-view component (`>= FAR_DOORSTEP_GROUND` hexes, off border
+/// and `avoid`) whose group reaches the most link exits (ties broken by
+/// largest component size, nearest hex to `centre`, lower component id).
+#[allow(clippy::too_many_arguments)]
+fn entrance_in_exit_component(
+    frame: &Frame,
+    walkable: &[bool],
+    centre: [f64; 2],
+    grids: &BTreeSet<i32>,
+    avoid: &BTreeSet<i32>,
+    cover: &Cover,
+    figure: [u32; 2],
+    rule: crate::cover::SightRule,
+    initial: &EntranceReport,
+    elevation_idx: usize,
+    exit_groups: &[&[i32]],
+    inner_door_hexes: &BTreeSet<i32>,
+) -> Option<(EntranceReport, String)> {
+    if exit_groups.is_empty() {
+        return None;
+    }
+    let comps = islands::components(|h| walkable[h as usize]);
+    if comps.len() <= 1 {
+        return None;
+    }
+    let init_c = comps.of(initial.hex)?;
+    let mut parent: Vec<usize> = (0..comps.len()).collect();
+    fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let uf_union = |parent: &mut [usize], a: usize, b: usize| {
+        let ra = uf_find(parent, a);
+        let rb = uf_find(parent, b);
+        if ra != rb {
+            parent[rb] = ra;
+        }
+    };
+    for &door_hex in inner_door_hexes {
+        let mut first: Option<usize> = None;
+        for n in walk::neighbours(door_hex) {
+            if let Some(c) = comps.of(n) {
+                match first {
+                    None => first = Some(c),
+                    Some(f) => uf_union(&mut parent, f, c),
+                }
+            }
+        }
+    }
+    let mut group_exits = vec![0usize; comps.len()];
+    for grid in exit_groups {
+        let mut touched = BTreeSet::new();
+        for &h in *grid {
+            if let Some(c) = comps.of(h) {
+                touched.insert(uf_find(&mut parent, c));
+            }
+        }
+        for root in touched {
+            group_exits[root] += 1;
+        }
+    }
+    let init_root = uf_find(&mut parent, init_c);
+    if group_exits[init_root] > 0 {
+        return None;
+    }
+    let distance = |hex: i32| {
+        frame.hex_centre_tile(hex).map_or(f64::INFINITY, |c| {
+            (c[0] - centre[0]).powi(2) + (c[1] - centre[1]).powi(2)
+        })
+    };
+    let sizes = comps.sizes();
+    struct BestComponent {
+        exits: usize,
+        size: usize,
+        min_dist: f64,
+        id: usize,
+        candidates: Vec<(f64, i32)>,
+    }
+    let mut best: Option<BestComponent> = None;
+    for c in 0..comps.len() {
+        if sizes[c] < crate::exits::FAR_DOORSTEP_GROUND {
+            continue;
+        }
+        let exits = group_exits[uf_find(&mut parent, c)];
+        if exits == 0 {
+            continue;
+        }
+        let mut candidates: Vec<(f64, i32)> = comps
+            .members(c)
+            .filter(|hex| {
+                inside_view_border(*hex) && !islands::on_border(*hex) && !avoid.contains(hex)
+            })
+            .map(|hex| (distance(hex), hex))
+            .collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let min_d = candidates[0].0;
+        let better = match &best {
+            None => true,
+            Some(prev) => {
+                exits
+                    .cmp(&prev.exits)
+                    .then(sizes[c].cmp(&prev.size))
+                    .then_with(|| prev.min_dist.total_cmp(&min_d))
+                    .then(prev.id.cmp(&c))
+                    == std::cmp::Ordering::Greater
+            }
+        };
+        if better {
+            best = Some(BestComponent {
+                exits,
+                size: sizes[c],
+                min_dist: min_d,
+                id: c,
+                candidates,
+            });
+        }
+    }
+    let BestComponent {
+        exits: best_exits,
+        size: best_size,
+        id: best_c,
+        candidates,
+        ..
+    } = best?;
+    let nearest = walk::nearest_walkable(frame, walkable, centre, grids).unwrap_or(initial.hex);
+    let steps = |hex: i32| HexGrid::lattice_distance(nearest, hex).unwrap_or(0);
+    let mut fallback: [Option<i32>; 2] = [None, None];
+    let mut chosen: Option<EntranceReport> = None;
+    for (_, hex) in candidates {
+        match cover.sight_by(hex, figure, rule) {
+            Sight::Clear => {
+                chosen = Some(EntranceReport {
+                    hex,
+                    sight: Sight::Clear,
+                    in_main: best_c == 0,
+                    steps_from_centre: steps(hex),
+                });
+                break;
+            }
+            Sight::Behind => {
+                fallback[0].get_or_insert(hex);
+            }
+            Sight::Covered => {
+                fallback[1].get_or_insert(hex);
+            }
+        }
+    }
+    let report = chosen.or_else(|| {
+        [(fallback[0], Sight::Behind), (fallback[1], Sight::Covered)]
+            .into_iter()
+            .find_map(|(slot, sight)| {
+                slot.map(|hex| EntranceReport {
+                    hex,
+                    sight,
+                    in_main: best_c == 0,
+                    steps_from_centre: steps(hex),
+                })
+            })
+    })?;
+    let note = format!(
+        "entrance component moved on elevation {elevation_idx}: component {init_c} ({} hexes, 0 \
+         exits) -> component {best_c} ({best_size} hexes, {best_exits} exits) at hex {}",
+        sizes[init_c], report.hex
+    );
+    Some((report, note))
 }
 
 /// Whether a placement is an interactive object of Target B's guarantee
@@ -3037,6 +3491,240 @@ mod entrance_tests {
         )
         .expect("an entrance");
         assert!(inside_view_border(found.hex) && found.in_main, "{found:?}");
+    }
+
+    #[test]
+    fn entrance_redirects_from_doorless_component_to_component_with_most_exits() {
+        let frame = frame();
+        let mut walkable = vec![false; HEXES];
+        // Large outer component (rows 60..85, cols 60..80 -> 500 hexes): 0 exits.
+        for row in 60..85 {
+            for col in 60..80 {
+                walkable[row * 200 + col] = true;
+            }
+        }
+        // Medium courtyard (rows 95..105, cols 95..105 -> 100 hexes): 2 exits.
+        for row in 95..105 {
+            for col in 95..105 {
+                walkable[row * 200 + col] = true;
+            }
+        }
+        // Larger side courtyard (rows 115..125, cols 90..110 -> 200 hexes): 1 exit.
+        for row in 115..125 {
+            for col in 90..110 {
+                walkable[row * 200 + col] = true;
+            }
+        }
+        // Tiny pocket (rows 95..97, cols 130..132 -> 4 hexes < FAR_DOORSTEP_GROUND): 3 exits.
+        for row in 95..97 {
+            for col in 130..132 {
+                walkable[row * 200 + col] = true;
+            }
+        }
+        let exit_a = [96 * 200 + 96];
+        let exit_b = [103 * 200 + 103];
+        let exit_c = [120 * 200 + 100];
+        let pocket_1 = [95 * 200 + 130];
+        let pocket_2 = [95 * 200 + 131];
+        let pocket_3 = [96 * 200 + 130];
+        let exit_groups: Vec<&[i32]> =
+            vec![&exit_a, &exit_b, &exit_c, &pocket_1, &pocket_2, &pocket_3];
+        let grids: BTreeSet<i32> = exit_groups.iter().flat_map(|g| g.iter().copied()).collect();
+        let cover = Cover::new(&[], &[]);
+        let centre = frame.hex_centre_tile(72 * 200 + 70).expect("centre");
+        let initial = entrance(
+            &frame,
+            &walkable,
+            centre,
+            &grids,
+            &grids,
+            &cover,
+            [1, 1],
+            crate::cover::SightRule::AnyPixel,
+            true,
+        )
+        .expect("initial entrance");
+        // Initial lands in the 500-hex doorless component.
+        assert_eq!(initial.hex / 200, 72);
+
+        let (moved, note) = entrance_in_exit_component(
+            &frame,
+            &walkable,
+            centre,
+            &grids,
+            &grids,
+            &cover,
+            [1, 1],
+            crate::cover::SightRule::AnyPixel,
+            &initial,
+            0,
+            &exit_groups,
+            &BTreeSet::new(),
+        )
+        .expect("must redirect off doorless component");
+        let row = moved.hex / 200;
+        let col = moved.hex % 200;
+        assert!(
+            (95..105).contains(&row) && (95..105).contains(&col),
+            "must choose the 2-exit courtyard over the 1-exit larger courtyard and 4-hex pocket: {moved:?} ({note})"
+        );
+        assert!(
+            note.contains("entrance component moved on elevation 0") && note.contains("2 exits"),
+            "{note}"
+        );
+
+        // Joining the outer component to the 1-exit courtyard via an openable inner door
+        // keeps the original entrance put.
+        walkable[85 * 200 + 70] = true;
+        // Bridge row 86..114 is non-walkable except a single inner door at (85, 70)'s side:
+        // test directly with a 1-hex-separated adjacent room joined by an inner door hex.
+        let mut door_walkable = vec![false; HEXES];
+        for row in 70..80 {
+            for col in 70..80 {
+                door_walkable[row * 200 + col] = true;
+            }
+        }
+        // Leave row 80 blocked except an inner door at (80, 75) separating rows 70..80 and 81..91.
+        for row in 81..91 {
+            for col in 70..80 {
+                door_walkable[row * 200 + col] = true;
+            }
+        }
+        let inner_door = 80 * 200 + 75;
+        let room_exit = [85 * 200 + 75];
+        let room_grids = BTreeSet::from([room_exit[0]]);
+        let room_centre = frame.hex_centre_tile(75 * 200 + 75).expect("room centre");
+        let room_init = entrance(
+            &frame,
+            &door_walkable,
+            room_centre,
+            &room_grids,
+            &room_grids,
+            &cover,
+            [1, 1],
+            crate::cover::SightRule::AnyPixel,
+            true,
+        )
+        .expect("room initial");
+        assert!(
+            entrance_in_exit_component(
+                &frame,
+                &door_walkable,
+                room_centre,
+                &room_grids,
+                &room_grids,
+                &cover,
+                [1, 1],
+                crate::cover::SightRule::AnyPixel,
+                &room_init,
+                0,
+                &[&room_exit],
+                &BTreeSet::from([inner_door]),
+            )
+            .is_none(),
+            "component connected to an exit through an openable inner door must stay put"
+        );
+    }
+
+    #[test]
+    fn world_map_exit_beside_a_doorless_arrival_does_not_keep_it_there_and_follows_it() {
+        let frame = frame();
+        let mut walkable = vec![false; HEXES];
+        // Doorless outer ground (rows 60..85, columns 60..80).
+        for row in 60..85 {
+            for col in 60..80 {
+                walkable[row * 200 + col] = true;
+            }
+        }
+        // A courtyard with one door link (rows 95..105, columns 95..105).
+        for row in 95..105 {
+            for col in 95..105 {
+                walkable[row * 200 + col] = true;
+            }
+        }
+        let comps = islands::components(|h| walkable[h as usize]);
+        let centre = frame.hex_centre_tile(72 * 200 + 70).expect("centre");
+        // The world-map exit beside the walkable hex nearest the entrance
+        // point, as phase B puts it.
+        let world_grid = vec![74 * 200 + 70, 74 * 200 + 71];
+        let town_exits = vec![PlannedTown {
+            kind: crate::hub::TownExitKind::Door,
+            from: "world map exit".into(),
+            door_hex: None,
+            grid: world_grid.clone(),
+            world: true,
+        }];
+        let links = vec![PlannedLink {
+            kind: LinkKind::Door,
+            from: "door".into(),
+            door_hex: Some(100 * 200 + 104),
+            grid: vec![100 * 200 + 103],
+            steps: 1,
+            to: (1, 0, 0, 0),
+            to_entrance: false,
+        }];
+        let grids: BTreeSet<i32> = world_grid
+            .iter()
+            .chain(links[0].grid.iter())
+            .copied()
+            .collect();
+        let cover = Cover::new(&[], &[]);
+        let initial = entrance(
+            &frame,
+            &walkable,
+            centre,
+            &grids,
+            &grids,
+            &cover,
+            [1, 1],
+            crate::cover::SightRule::AnyPixel,
+            true,
+        )
+        .expect("initial entrance");
+        let outer = comps.of(initial.hex).expect("on ground");
+        assert_eq!(comps.of(world_grid[0]), Some(outer));
+        let redirect = |groups: &[&[i32]]| {
+            entrance_in_exit_component(
+                &frame,
+                &walkable,
+                centre,
+                &grids,
+                &grids,
+                &cover,
+                [1, 1],
+                crate::cover::SightRule::AnyPixel,
+                &initial,
+                0,
+                groups,
+                &BTreeSet::new(),
+            )
+        };
+        // Counted as a way out, the world-map exit would keep the arrival
+        // on the doorless ground.
+        let with_world: Vec<&[i32]> = links
+            .iter()
+            .map(|l| l.grid.as_slice())
+            .chain(town_exits.iter().map(|t| t.grid.as_slice()))
+            .collect();
+        assert!(redirect(&with_world).is_none());
+        // Without it, the arrival moves to the courtyard with the door.
+        let groups = door_exit_groups(&[], &links, &town_exits);
+        assert_eq!(groups, vec![links[0].grid.as_slice()]);
+        let (moved, note) = redirect(&groups).expect("moves off the doorless ground");
+        let courtyard = comps.of(links[0].grid[0]).expect("door ground");
+        assert_eq!(comps.of(moved.hex), Some(courtyard), "{note}");
+        assert!(note.contains("1 exits"), "{note}");
+        // The world-map exit follows: beside the new arrival, on its
+        // ground, off it, its ring and the door's grid.
+        let grid = crate::links::world_exit_beside(&frame, &walkable, moved.hex, &grids, 2)
+            .expect("a world-map exit beside the new arrival");
+        assert!(!grid.is_empty());
+        for hex in &grid {
+            assert_eq!(comps.of(*hex), Some(courtyard), "{grid:?}");
+            assert!(*hex != moved.hex && !walk::neighbours(moved.hex).any(|n| n == *hex));
+            assert!(!grids.contains(hex));
+            assert!(HexGrid::lattice_distance(moved.hex, *hex).unwrap_or(99) <= 2);
+        }
     }
 }
 

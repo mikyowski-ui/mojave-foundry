@@ -72,7 +72,7 @@ pub const SIM_VERSION: &str = "sim-1";
 
 /// The transpiler revision the key names. `transpile` exposes no version
 /// of its own; this constant moves with every change of its output.
-pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix15 (2026-12-15): dialogue packages and StartConversation, dialogue packages completing (force-greets also when the player talks first, on the package topic; conversations with another actor at their last line, kept to it across a change of package), dialogue packages keeping their actor present, karma in its shadow global, RemoveAllTypedItems by item prototype, floated lines in every program kind, Fallout 3 act 3 and New Vegas NCR and Legion fixes, door grids, cells per hex; no word of the sfall overlap; package bus, cross-map MoveTo, groups of one, presence rows across doors, sandbox holds near the player; runtime state (reputations, factions, perks, markers, spawns, actor values); item events (OnEquip, OnUnequip, OnAdd watcher); the value stack bound (compact code, programs falling back alone); objective targets mark only areas with a source map marker; force-greets go to their package's location first; trigger volumes test the mover's elevation and time their GameMode by game time; a presence instance saved while leaving arrives at its entry on map entry; a force-greet at its location waits there until the player has stood beside it for three seconds; endgame slides: a narrated SayToDone chain picks each slot line into its global, PlayBink flags and ExitGame, endgame.txt, subtitles and the art manifest; the new-game hand-off sets stage 0 of an opening only a skipped intro sets; character creation's menus open the engine's character editor (mod_character_editor, engine 9f44336); IsCurrentFurnitureRef reads the sitting model";
+pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix15 (2026-12-15): dialogue packages and StartConversation, dialogue packages completing (force-greets also when the player talks first, on the package topic; conversations with another actor at their last line, kept to it across a change of package), dialogue packages keeping their actor present, karma in its shadow global, RemoveAllTypedItems by item prototype, floated lines in every program kind, Fallout 3 act 3 and New Vegas NCR and Legion fixes, door grids, cells per hex; no word of the sfall overlap; package bus, cross-map MoveTo, groups of one, presence rows across doors, sandbox holds near the player; runtime state (reputations, factions, perks, markers, spawns, actor values); item events (OnEquip, OnUnequip, OnAdd watcher); the value stack bound (compact code, programs falling back alone); objective targets mark only areas with a source map marker; force-greets go to their package's location first; trigger volumes test the mover's elevation and time their GameMode by game time; a presence instance saved while leaving arrives at its entry on map entry; a force-greet at its location waits there until the player has stood beside it for three seconds; endgame slides: a narrated SayToDone chain picks each slot line into its global, PlayBink flags and ExitGame, endgame.txt, subtitles and the art manifest; the new-game hand-off sets stage 0 of an opening only a skipped intro sets; character creation's menus open the engine's character editor (mod_character_editor, engine 9f44336); IsCurrentFurnitureRef reads the sitting model; a quest only its own code starts from nothing (StartQuest or stage 0), with no opening after it, has its own stage 0 set at a new game on the layer's start map; a travel or guard to a fixed place on another elevation of the map, for an actor whose run uses more than one elevation there, moves the actor there and completes only on that elevation";
 
 /// The report's name, beside `map-report.md`.
 pub const REPORT_FILE: &str = "sim-report.md";
@@ -372,6 +372,22 @@ pub struct SimInputs {
     /// A whole-world layer's maps and the area owning each
     /// ([`world_map_areas`]); empty for any other layer.
     pub map_areas: BTreeMap<String, u32>,
+    /// A whole-world layer's start map number (its plan's `start`), where
+    /// a new game begins ([`world_start_map`]); `None` for other layers.
+    pub start_map: Option<u32>,
+}
+
+/// The number of a whole-world layer's start map: `world-plan.json`'s
+/// `start` stem, numbered by the placement index. `None` without a plan.
+pub fn world_start_map(out: &Path, index: &PlacementIndex) -> Option<u32> {
+    let text = std::fs::read_to_string(out.join("world-plan.json")).ok()?;
+    let plan: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let start = plan.get("start")?.as_str()?;
+    index
+        .maps
+        .iter()
+        .find(|m| m.stem == start)
+        .map(|m| m.number)
 }
 
 /// The area owning each map of a built whole-world layer's
@@ -793,6 +809,10 @@ impl SimInputs {
         ));
         let world_areas = crate::world::marker_areas(out);
         let map_areas = world_map_areas(out);
+        let start_map = world_start_map(out, &index);
+        if let Some(n) = start_map {
+            key_parts.push(("start map".into(), n.to_string()));
+        }
         if !map_areas.is_empty() {
             let text: Vec<String> = map_areas.iter().map(|(m, a)| format!("{m}={a}")).collect();
             key_parts.push(("world map areas".into(), hash(text.join("\n").as_bytes())));
@@ -823,6 +843,7 @@ impl SimInputs {
             hub_area,
             world_areas,
             map_areas,
+            start_map,
         })
     }
 
@@ -871,6 +892,7 @@ impl SimInputs {
         facts.script_rows = transpile::lowered::ScriptRows::Manifest {
             key: Some(self.layer.clone()),
         };
+        facts.start_map = self.start_map;
         // A map marker standing in a cell of the layer's maps is in the
         // hub's area: `ShowMap` of it marks the area known.
         if let Some(area) = self.hub_area {

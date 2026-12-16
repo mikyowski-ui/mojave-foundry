@@ -199,6 +199,7 @@ pub struct LevelSplit {
     region_of: Vec<usize>,
     tolerance: f32,
     step_z: f32,
+    clearance: f32,
 }
 
 /// The area-weighted mean centroid height of `members`.
@@ -248,6 +249,11 @@ fn clamped_z(t: &Tri, x: f32, y: f32) -> f32 {
 /// How far (units, in plan) [`LevelSplit::level_of_point`] looks for a
 /// surface beside a point with none under it.
 pub const NEAR_RADIUS: f32 = 160.0;
+
+/// How far (units, in plan and height) height-bounded surface matching looks
+/// for an adjacent level surface when no surface lies directly under a point
+/// within [`LevelOptions::clearance`].
+pub const OBJECT_NEAR_RADIUS: f32 = 320.0;
 
 fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let d = [b[0] - a[0], b[1] - a[1]];
@@ -839,6 +845,7 @@ pub fn split_levels(
         region_of,
         tolerance: options.tolerance,
         step_z: options.step_z,
+        clearance: options.clearance,
     }
 }
 
@@ -892,11 +899,62 @@ impl LevelSplit {
     }
 
     /// The level of the surface nearest a point in height among those under
-    /// it (a critter, a teleport's arrival point); with none under `(x, y)`
-    /// (a door standing in its wall), the placed triangle within
-    /// [`NEAR_RADIUS`] units in plan nearest it, plan distance plus height
-    /// difference. `None` when there is neither.
+    /// it within [`LevelOptions::clearance`] (a critter, a teleport's arrival
+    /// point); when no surface lies directly under `(x, y)` within clearance,
+    /// the placed triangle within [`OBJECT_NEAR_RADIUS`] units in both plan
+    /// and height nearest it (plan distance plus height difference, breaking
+    /// ties toward surfaces under the point, then lower level). `None` when
+    /// no surface lies within that neighbourhood.
     pub fn level_of_point(&self, p: [f32; 3]) -> Option<u8> {
+        let clearance = if self.clearance > 0.0 {
+            self.clearance
+        } else {
+            LevelOptions::default().clearance
+        };
+        let under = self
+            .under(p[0], p[1])
+            .filter(|(_, z)| (*z - p[2]).abs() <= clearance)
+            .filter_map(|(i, z)| self.regions[self.region_of[i]].level.map(|l| (l, z)))
+            .min_by(|a, b| {
+                (a.1 - p[2])
+                    .abs()
+                    .total_cmp(&(b.1 - p[2]).abs())
+                    .then(a.0.cmp(&b.0))
+            })
+            .map(|(l, _)| l);
+        if under.is_some() {
+            return under;
+        }
+        let q = [f64::from(p[0]), f64::from(p[1])];
+        let tol = f64::from(self.tolerance.max(0.0));
+        let radius = f64::from(OBJECT_NEAR_RADIUS);
+        self.tris
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let level = self.regions[self.region_of[i]].level?;
+                let poly = plan(t);
+                let (beside, d, z) = if covers(q, poly, tol) {
+                    (false, 0.0, clamped_z(t, p[0], p[1]))
+                } else {
+                    let [a, b, c] = poly;
+                    let d = [(a, b), (b, c), (c, a)]
+                        .into_iter()
+                        .map(|(u, v)| segment_distance(q, u, v))
+                        .fold(f64::INFINITY, f64::min);
+                    let z = t.corners.iter().map(|c| c[2]).sum::<f32>() / 3.0;
+                    (true, d, z)
+                };
+                let dz = f64::from((z - p[2]).abs());
+                (d <= radius && dz <= radius).then_some((d + dz, beside, level))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)))
+            .map(|(_, _, l)| l)
+    }
+
+    /// Previous unbounded-`under` lookup kept for reporting when height-bounded
+    /// surface matching changes a reference's assigned level.
+    pub fn legacy_level_of_point(&self, p: [f32; 3]) -> Option<u8> {
         let under = self
             .under(p[0], p[1])
             .filter_map(|(i, z)| self.regions[self.region_of[i]].level.map(|l| (l, z)))
@@ -1018,6 +1076,7 @@ pub(crate) struct LevelGeometry {
     /// Per elevation with a level: its triangles.
     per: Vec<(usize, Vec<Tri>)>,
     tolerance: f64,
+    clearance: f32,
 }
 
 impl LevelGeometry {
@@ -1041,39 +1100,51 @@ impl LevelGeometry {
                 ))
             })
             .collect();
+        let defaults = LevelOptions::default();
         Some(Self {
             per,
-            tolerance: f64::from(LevelOptions::default().tolerance),
+            tolerance: f64::from(defaults.tolerance),
+            clearance: defaults.clearance,
         })
     }
 
-    /// How far `p` is from elevation `tris`'s surface: the height
-    /// difference to a triangle under it, else plan distance plus height
-    /// difference to one within [`NEAR_RADIUS`].
-    fn score(&self, tris: &[Tri], p: [f32; 3]) -> Option<f64> {
+    /// How far `p` is from elevation `tris`'s surface: tier `0` for a
+    /// triangle directly under `p` within `clearance` (scored by height
+    /// difference), else tier `1` for a triangle within
+    /// [`OBJECT_NEAR_RADIUS`] in both plan and height (scored by plan
+    /// distance plus height difference, breaking ties toward surfaces under
+    /// `p`).
+    fn score(&self, tris: &[Tri], p: [f32; 3]) -> Option<(u8, f64, bool)> {
         let q = [f64::from(p[0]), f64::from(p[1])];
         let under = tris
             .iter()
             .filter(|t| covers(q, plan(t), self.tolerance))
-            .map(|t| f64::from((clamped_z(t, p[0], p[1]) - p[2]).abs()))
+            .map(|t| (clamped_z(t, p[0], p[1]) - p[2]).abs())
+            .filter(|dz| *dz <= self.clearance)
+            .map(f64::from)
             .min_by(f64::total_cmp);
-        if under.is_some() {
-            return under;
+        if let Some(dz) = under {
+            return Some((0, dz, false));
         }
+        let radius = f64::from(OBJECT_NEAR_RADIUS);
         tris.iter()
             .filter_map(|t| {
-                let [a, b, c] = plan(t);
-                let d = [(a, b), (b, c), (c, a)]
-                    .into_iter()
-                    .map(|(u, v)| segment_distance(q, u, v))
-                    .fold(f64::INFINITY, f64::min);
-                (d <= f64::from(NEAR_RADIUS)).then(|| {
+                let poly = plan(t);
+                let (beside, d, z) = if covers(q, poly, self.tolerance) {
+                    (false, 0.0, clamped_z(t, p[0], p[1]))
+                } else {
+                    let [a, b, c] = poly;
+                    let d = [(a, b), (b, c), (c, a)]
+                        .into_iter()
+                        .map(|(u, v)| segment_distance(q, u, v))
+                        .fold(f64::INFINITY, f64::min);
                     let z = t.corners.iter().map(|c| c[2]).sum::<f32>() / 3.0;
-                    // Beside a surface counts after every surface under it.
-                    1e6 + d + f64::from((z - p[2]).abs())
-                })
+                    (true, d, z)
+                };
+                let dz = f64::from((z - p[2]).abs());
+                (d <= radius && dz <= radius).then_some((1u8, d + dz, beside))
             })
-            .min_by(f64::total_cmp)
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)))
     }
 
     /// The elevation whose level surface `p` stands on (module notes);
@@ -1085,7 +1156,13 @@ impl LevelGeometry {
         self.per
             .iter()
             .filter_map(|(e, tris)| self.score(tris, p).map(|s| (s, *e)))
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .min_by(|a, b| {
+                a.0.0
+                    .cmp(&b.0.0)
+                    .then_with(|| a.0.1.total_cmp(&b.0.1))
+                    .then(a.0.2.cmp(&b.0.2))
+                    .then(a.1.cmp(&b.1))
+            })
             .map(|(_, e)| e)
     }
 }
@@ -1185,5 +1262,41 @@ mod tests {
         assert_eq!(split.level_of_point([1300.0, 1300.0, 310.0]), Some(1));
         assert_eq!(split.reference_level([1300.0, 1300.0, 650.0]), Some(2));
         assert_eq!(split.level_of_point([5000.0, 5000.0, 0.0]), None);
+    }
+
+    #[test]
+    fn surface_match_prefers_same_height_adjacent_level_over_distant_lower_level() {
+        let frame = frame();
+        let sampler = GroundSampler::default();
+        // Wide lower floor at z = 0, narrower upper floor at z = 2000 over part of it.
+        let tris: Vec<_> = square(900.0, 1900.0, 0.0)
+            .into_iter()
+            .chain(square(1000.0, 1400.0, 2000.0))
+            .collect();
+        let cells = [cell(&tris)];
+        let split = split_levels(&cells, &frame, &sampler, &LevelOptions::default());
+        assert_eq!(split.level_count(), 2);
+
+        let e0 = split.exterior_level(0);
+        let e1 = split.exterior_level(1);
+        let geom = LevelGeometry::new(&cells, &[Some(&e0), Some(&e1)]).expect("geometry");
+
+        // Recessed alcove 80 units past the upper floor's edge, directly above level 0
+        // (2000 units below): must match level 1, not the distant lower floor.
+        let alcove = [1480.0, 1300.0, 2020.0];
+        assert_eq!(split.level_of_point(alcove), Some(1));
+        assert_eq!(geom.elevation_of(alcove), Some(1));
+        assert_eq!(split.legacy_level_of_point(alcove), Some(0));
+
+        // Point 400 units past the upper floor's edge (beyond OBJECT_NEAR_RADIUS) at
+        // z = 2020 over level 0 at z = 0: must return None rather than falling to level 0.
+        let far_alcove = [1800.0, 1300.0, 2020.0];
+        assert_eq!(split.level_of_point(far_alcove), None);
+        assert_eq!(geom.elevation_of(far_alcove), None);
+
+        // Point standing directly on the lower floor still matches level 0.
+        let lower = [1480.0, 1300.0, 10.0];
+        assert_eq!(split.level_of_point(lower), Some(0));
+        assert_eq!(geom.elevation_of(lower), Some(0));
     }
 }

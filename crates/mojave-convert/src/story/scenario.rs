@@ -195,6 +195,15 @@ pub enum Action {
         via: Option<Ref>,
         to_elevation: Option<u8>,
     },
+    /// Hand the player's turns to the engine's autoplay tactician until
+    /// combat ends (the replay `fight` command, engine `3b6bc25`). Played,
+    /// not a shortcut. `expect` is the result wanted ([`FIGHT_RESULTS`]);
+    /// without it the player must come out alive (`won` or `ended`).
+    Fight {
+        max_ticks: Option<u32>,
+        wait_for_combat: Option<u32>,
+        expect: Option<String>,
+    },
     /// On the town map: take the entrance labelled `label`.
     TownEntrance {
         label: String,
@@ -308,6 +317,7 @@ impl Action {
             Self::Key(_) => "key",
             Self::GotoMap { .. } => "goto_map",
             Self::Exit { .. } => "exit",
+            Self::Fight { .. } => "fight",
             Self::TownEntrance { .. } => "town_entrance",
             Self::TravelArea { .. } => "travel_area",
             Self::SetSkill { .. } => "set_skill",
@@ -345,6 +355,9 @@ impl Action {
 /// a world map area set by the probe, an item given, put on or taken off,
 /// a skill raised, a critter killed by script. Each stands in for play;
 /// test-story counts them, and a `no_shortcuts` scenario refuses them.
+/// The results a `fight` step can end with (the engine's `fights` rows).
+pub const FIGHT_RESULTS: &[&str] = &["won", "ended", "died", "timeout", "no_combat"];
+
 pub const SHORTCUTS: &[&str] = &[
     "teleport",
     "goto_map",
@@ -766,6 +779,22 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
                 .int("to_elevation", 0, 2)?
                 .and_then(|e| u8::try_from(e).ok()),
         },
+        "fight" => {
+            let expect = f.string("expect")?;
+            if let Some(e) = &expect
+                && !FIGHT_RESULTS.contains(&e.as_str())
+            {
+                return Err(f.err(format!(
+                    "`expect` `{e}` is none of {}",
+                    FIGHT_RESULTS.join(", ")
+                )));
+            }
+            Action::Fight {
+                max_ticks: f.int("max_ticks", 1, 216_000)?.map(|v| v as u32),
+                wait_for_combat: f.int("wait_for_combat", 0, 216_000)?.map(|v| v as u32),
+                expect,
+            }
+        }
         "town_entrance" => Action::TownEntrance {
             label: f.need_string("label")?,
         },
@@ -900,6 +929,29 @@ mod tests {
                 .expect("shortcuts are allowed by default");
         assert!(!setup.no_shortcuts && setup.steps[0].action.is_shortcut());
         assert!(SHORTCUTS.iter().all(|k| KINDS.contains(k)));
+    }
+
+    #[test]
+    fn a_fight_step_is_played_and_checks_its_expectation() {
+        let s = parse(
+            r#"{"name": "t", "no_shortcuts": true, "steps": [
+                {"do": "fight"},
+                {"do": "fight", "max_ticks": 9000, "wait_for_combat": 600, "expect": "won"}
+            ]}"#,
+        )
+        .expect("fights are play, not shortcuts");
+        assert_eq!(
+            s.steps[1].action,
+            Action::Fight {
+                max_ticks: Some(9000),
+                wait_for_combat: Some(600),
+                expect: Some("won".to_owned()),
+            }
+        );
+        assert!(!s.steps[0].action.is_shortcut() && !s.steps[0].action.is_assertion());
+        let err = parse(r#"{"name": "t", "steps": [{"do": "fight", "expect": "fled"}]}"#)
+            .expect_err("an unknown result is refused");
+        assert!(err.contains("fled") && err.contains("no_combat"), "{err}");
     }
 
     #[test]

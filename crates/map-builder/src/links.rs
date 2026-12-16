@@ -255,15 +255,30 @@ type DoorAt = (usize, usize, i32);
 /// elevations hold every height. `None` when the map's frame does not
 /// cover the point.
 fn elevation_for(plan: &MapPlan, point: [f32; 3]) -> Option<(usize, f32)> {
+    elevation_by(plan, point, |p| {
+        plan.level_geometry.as_ref().and_then(|g| g.elevation_of(p))
+    })
+}
+
+/// As [`elevation_for`], with the surface match before height bounds
+/// ([`crate::plan::LegacyLevelGeometry`]); `None` too on a map without
+/// levels. Only to report what the bounds change.
+fn legacy_elevation_for(plan: &MapPlan, point: [f32; 3]) -> Option<usize> {
+    let legacy = plan.legacy_level_geometry.as_ref()?;
+    elevation_by(plan, point, |p| legacy.elevation_of(p)).map(|(e, _)| e)
+}
+
+/// [`elevation_for`] with the level surface match `surface`.
+fn elevation_by(
+    plan: &MapPlan,
+    point: [f32; 3],
+    surface: impl Fn([f32; 3]) -> Option<usize>,
+) -> Option<(usize, f32)> {
     plan.frame
         .hex_of_source(f64::from(point[0]), f64::from(point[1]))?;
     // An exterior map of levels: the elevation whose surface the point is
     // on.
-    if let Some(e) = plan
-        .level_geometry
-        .as_ref()
-        .and_then(|g| g.elevation_of(point))
-    {
+    if let Some(e) = surface(point) {
         return Some((e, 0.0));
     }
     plan.elevations
@@ -564,6 +579,7 @@ pub(crate) fn resolve(
     };
     // Door links.
     let mut results: Vec<(usize, usize, Result<PlannedLink, SkippedTeleport>)> = Vec::new();
+    let mut level_notes: Vec<(usize, String)> = Vec::new();
     for (m, plan) in plans.iter().enumerate() {
         for (e, elevation) in plan.elevations.iter().enumerate() {
             for door in elevation.doors.iter().filter(|d| d.kind == DoorKind::Link) {
@@ -602,6 +618,23 @@ pub(crate) fn resolve(
                         .min_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))))
                         .map(|(_, om, oe)| (om, oe)),
                 };
+                // An arrival elevation chosen by its point on a map of
+                // levels: noted when the match before height bounds chose
+                // another.
+                if partner.is_none()
+                    && let Some((dm, de)) = destination
+                    && let Some(old) = legacy_elevation_for(&plans[dm], point)
+                    && old != de
+                {
+                    level_notes.push((
+                        dm,
+                        format!(
+                            "level assignment: arrival of {} (z {:.0}) moved from elevation \
+                             {old} to elevation {de} (height-bounded surface match)",
+                            door.door, point[2]
+                        ),
+                    ));
+                }
                 let Some((dm, de)) = destination else {
                     results.push((
                         m,
@@ -816,6 +849,9 @@ pub(crate) fn resolve(
             }
             Err(skip) => plans[m].elevations[e].skipped.push(skip),
         }
+    }
+    for (m, note) in level_notes {
+        plans[m].notes.push(note);
     }
     Ok(())
 }
@@ -1282,6 +1318,7 @@ fn town_exits(plan: &mut MapPlan) {
                 from: d.door.clone(),
                 door_hex: Some(d.door_hex),
                 grid: d.grid.clone(),
+                world: false,
             })
             .collect();
         elevation.town_exits = town;
@@ -1394,6 +1431,7 @@ fn town_exits(plan: &mut MapPlan) {
                 from,
                 door_hex: None,
                 grid,
+                world: false,
             }),
             None => elevation.skipped.push(SkippedTeleport {
                 door: match kind {
@@ -1472,6 +1510,7 @@ fn world_exit(plan: &mut MapPlan) {
             from: "world map exit".to_owned(),
             door_hex: None,
             grid,
+            world: true,
         }),
         None => elevation.skipped.push(SkippedTeleport {
             door: "world map exit".into(),
@@ -1480,6 +1519,102 @@ fn world_exit(plan: &mut MapPlan) {
                 point[0], point[1]
             ),
         }),
+    }
+}
+
+/// The grid of a world-map exit beside an arrival hex `entrance` (as
+/// [`world_exit`] places it once the entrance is chosen): the landing grids
+/// around the entrance, off it, its ring and `exclude`, kept to the
+/// entrance's own walkable component so that the exit is reached from
+/// where the traveller arrives. `None` when no such hex lies within
+/// `reach` steps.
+pub(crate) fn world_exit_beside(
+    frame: &Frame,
+    walkable: &[bool],
+    entrance: i32,
+    exclude: &BTreeSet<i32>,
+    reach: i32,
+) -> Option<Vec<i32>> {
+    let comps = islands::components(|h| walkable[h as usize]);
+    let own = comps.of(entrance)?;
+    let ground: Vec<bool> = (0..HEXES as i32)
+        .map(|h| comps.of(h) == Some(own))
+        .collect();
+    let mut exclude = exclude.clone();
+    exclude.insert(entrance);
+    exclude.extend(crate::walk::neighbours(entrance));
+    let p = frame
+        .hex_centre_tile(entrance)
+        .map(|t| frame.source_of_tile(t))?;
+    let point = [p[0] as f32, p[1] as f32, 0.0];
+    landing_grids(frame, &ground, point, point, &exclude, reach).map(|(grid, _)| grid)
+}
+
+/// After `plan::reconnect` moved a whole-world exterior's arrival on
+/// elevation `e` to another walkable component, its world-map exit (put
+/// beside the old arrival in phase B) is put again beside the new one
+/// ([`world_exit_beside`], off every other grid and arrival hex of the
+/// elevation). `Ok(Some(grid))`: moved; `Ok(None)`: the map has no
+/// world-map exit; `Err(why)`: it stays where it was.
+pub(crate) fn follow_world_exit(plan: &mut MapPlan, e: usize) -> Result<Option<Vec<i32>>, String> {
+    let Some(elevation) = plan.elevations.get(e) else {
+        return Err(format!("no elevation {e}"));
+    };
+    let Some(i) = elevation.town_exits.iter().position(|t| t.world) else {
+        return match plan
+            .elevations
+            .iter()
+            .position(|el| el.town_exits.iter().any(|t| t.world))
+        {
+            Some(o) => Err(format!(
+                "it stands on elevation {o}, not on the arrival's elevation {e}"
+            )),
+            None => Ok(None),
+        };
+    };
+    let Some(entrance) = elevation.entrance.map(|r| r.hex) else {
+        return Err("the elevation has no entrance".into());
+    };
+    // Every other grid and arrival of the elevation: what `world_exit`
+    // kept off, and what phase B has put down since.
+    let mut exclude: BTreeSet<i32> = elevation
+        .doors
+        .iter()
+        .flat_map(|d| d.grid.iter().copied())
+        .chain(
+            elevation
+                .stair_grids
+                .iter()
+                .flat_map(|s| s.1.iter().copied()),
+        )
+        .chain(elevation.seam_grids.iter().map(|(hex, _)| *hex))
+        .chain(
+            elevation
+                .town_exits
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .flat_map(|(_, t)| t.grid.iter().copied()),
+        )
+        .chain(
+            elevation
+                .door_exits
+                .iter()
+                .flat_map(|x| x.grid_hexes.iter().copied()),
+        )
+        .chain(elevation.links.iter().flat_map(|l| l.grid.iter().copied()))
+        .collect();
+    exclude.extend(elevation.arrival_hexes());
+    let reach = plan.input.options.door_reach.max(2);
+    match world_exit_beside(&plan.frame, &elevation.walkable, entrance, &exclude, reach) {
+        Some(grid) => {
+            plan.elevations[e].town_exits[i].grid = grid.clone();
+            Ok(Some(grid))
+        }
+        None => Err(format!(
+            "no walkable hex of the new arrival's component within {reach} steps of hex \
+             {entrance}"
+        )),
     }
 }
 

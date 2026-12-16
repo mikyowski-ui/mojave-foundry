@@ -45,6 +45,14 @@
 //! has stood within two hexes on its elevation for [`GREET_DWELL`], and
 //! the greeting then starts as before. A conversation with another actor still approaches
 //! that actor.
+//!
+//! **Elevations.** A walk stays on the actor's elevation. When an actor's
+//! run anchors places on more than one elevation of one map (fixed hexes
+//! or references that never move), a travel or guard to such a place
+//! first checks the actor's elevation: on another one, the actor is moved
+//! to the place (`move_to`, as a hub exit's arrival); on the same one it
+//! walks as before. Its completion also needs the place's elevation. An
+//! actor whose places on a map share one elevation gets no extra code.
 
 use super::asm::Proc;
 use super::generator::{Gen, Section, locals};
@@ -280,6 +288,14 @@ impl Gen<'_, '_> {
             p.binary("ge");
         });
         let radius = place.radius.max(1) as i32;
+        if let Some(elevation) = self.cross_elevation(place) {
+            p.branch_false(&skip, |p| {
+                p.host(hw::SELF_OBJ);
+                p.host(hw::ELEVATION);
+                p.push_i(i32::from(elevation));
+                p.binary("eq");
+            });
+        }
         p.branch_false(&skip, |p| {
             p.host(hw::SELF_OBJ);
             p.host(hw::TILE_NUM);
@@ -340,6 +356,40 @@ impl Gen<'_, '_> {
         p.push_i(run);
         p.host(hw::ANIMATE_MOVE_OBJ_TO_TILE);
         p.place(&skip);
+    }
+
+    /// The elevation of a fixed anchor: a hex, or a reference that never
+    /// moves. `None` for anchors that move or have no place.
+    fn anchor_elevation(&self, anchor: &Anchor) -> Option<u8> {
+        match anchor {
+            Anchor::Hex(at) => Some(at.elevation),
+            Anchor::Ref(r) => self
+                .ctx
+                .numbers
+                .slots
+                .get(r)
+                .filter(|s| !s.mobile)
+                .and_then(|s| s.placed.as_ref())
+                .map(|o| o.elevation),
+            _ => None,
+        }
+    }
+
+    /// The elevation a place's fixed anchor stands on, when the actor's
+    /// run uses more than one elevation of that map (module notes,
+    /// "Elevations"); `None` otherwise, and the place keeps its plain
+    /// same-elevation walk and test.
+    fn cross_elevation(&self, place: &Place) -> Option<u8> {
+        let elevation = self.anchor_elevation(&place.anchor)?;
+        let spans = self.run_slots().iter().any(|slot| {
+            slot.places.iter().any(|other| {
+                other.map == place.map
+                    && self
+                        .anchor_elevation(&other.anchor)
+                        .is_some_and(|e| e != elevation)
+            })
+        });
+        spans.then_some(elevation)
     }
 
     /// Pushes the anchor's hex, or -1 when it has none (stand).
@@ -491,6 +541,23 @@ impl Gen<'_, '_> {
                     p.push_i(0);
                     p.binary("ge");
                 });
+                if let Some(elevation) = self.cross_elevation(place) {
+                    // On another elevation of the map: no walk reaches it
+                    // (module notes, "Elevations"), so the actor is moved.
+                    let same = p.label();
+                    p.branch_false(&same, |p| {
+                        p.host(hw::SELF_OBJ);
+                        p.host(hw::ELEVATION);
+                        p.push_i(i32::from(elevation));
+                        p.binary("ne");
+                    });
+                    p.host(hw::SELF_OBJ);
+                    p.fetch_local(goal);
+                    p.push_i(i32::from(elevation));
+                    p.host_stmt(hw::MOVE_TO);
+                    p.jump(&skip);
+                    p.place(&same);
+                }
                 Self::walk_to(p, goal, run);
                 p.place(&skip);
             }

@@ -65,6 +65,11 @@ pub struct LowerFacts {
     /// areas of the objective's targets known, as the source's world map
     /// shows a displayed objective's target. Empty: nothing is marked.
     pub reference_areas: BTreeMap<FormKey, u32>,
+    /// The number of the layer's start map, where a new game begins (a
+    /// whole-world layer's plan `start`). The new-game hand-off sets the
+    /// stage 0 of a quest only its own code starts only on this map
+    /// (contracts 11.19). `None`: on whatever map the game starts.
+    pub start_map: Option<u32>,
 }
 
 /// How a layer gives its programs script rows (the engine's script index,

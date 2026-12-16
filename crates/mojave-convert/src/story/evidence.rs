@@ -74,6 +74,86 @@ pub struct Evidence {
     pub maps_loaded: Vec<String>,
     /// Other mod log lines (the layers' own).
     pub mod_log: Vec<String>,
+    /// The engine's `fights` rows, by the fight record's `command_id`.
+    pub fights: BTreeMap<u64, Fight>,
+}
+
+/// One `fights` row of the replay's summary line (engine `3b6bc25`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Fight {
+    pub result: String,
+    pub ticks: u64,
+    pub rounds: u64,
+    pub player_hp: i64,
+    pub killed: Vec<u64>,
+}
+
+/// Reads the `fights` rows from the engine's stdout (the replay's JSON
+/// summary line; a log without a fight prints none).
+pub fn fights(stdout: &str) -> BTreeMap<u64, Fight> {
+    let mut out = BTreeMap::new();
+    for line in stdout.lines() {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let Some(rows) = record.get("fights").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for row in rows {
+            let Some(id) = row.get("command_id").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let number = |k: &str| row.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+            out.insert(
+                id,
+                Fight {
+                    result: row
+                        .get("result")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    ticks: number("ticks"),
+                    rounds: number("rounds"),
+                    player_hp: row.get("player_hp").and_then(|v| v.as_i64()).unwrap_or(0),
+                    killed: row
+                        .get("killed")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|v| v.as_u64()).collect())
+                        .unwrap_or_default(),
+                },
+            );
+        }
+    }
+    out
+}
+
+/// A fight step's row: the result wanted (or alive: `won` or `ended`).
+fn fight_row(id: u64, expect: Option<&str>, evidence: &Evidence) -> (Verdict, String) {
+    let Some(f) = evidence.fights.get(&id) else {
+        return (
+            Verdict::Fail,
+            format!("no `fights` row for record {id} (the replay did not reach it)"),
+        );
+    };
+    let ok = match expect {
+        Some(want) => f.result == want,
+        None => matches!(f.result.as_str(), "won" | "ended"),
+    };
+    let want = expect.map_or("won or ended (alive)".to_owned(), str::to_owned);
+    let detail = format!(
+        "{}: {} rounds, {} ticks, player HP {}, {} killed{}",
+        f.result,
+        f.rounds,
+        f.ticks,
+        f.player_hp,
+        f.killed.len(),
+        if ok {
+            String::new()
+        } else {
+            format!("; wanted {want}")
+        }
+    );
+    (if ok { Verdict::Pass } else { Verdict::Fail }, detail)
 }
 
 fn field<'a>(record: &'a serde_json::Value, key: &str) -> Option<&'a str> {
@@ -318,6 +398,8 @@ pub fn evaluate(plan: &RunPlan, index: &super::index::StoryIndex, evidence: &Evi
                         Verdict::Fail,
                         format!("{}; {}", step.sent, refused.join("; ")),
                     )
+                } else if let Some((id, expect)) = &step.fight {
+                    fight_row(*id, expect.as_deref(), evidence)
                 } else if let Some((pid, on)) = step.equip {
                     equip_row(pid, on, step, evidence)
                 } else if let Some((skill, value)) = step.set {
@@ -924,6 +1006,35 @@ mod tests {
     }
 
     #[test]
+    fn fight_rows_are_read_and_judged() {
+        let stdout = concat!(
+            "not json\n",
+            r#"{"commands":9,"fights":[{"command_id":4,"result":"won","ticks":812,"rounds":3,"player_hp":31,"killed":[17,18]},"#,
+            r#"{"command_id":7,"result":"died","ticks":90,"rounds":1,"player_hp":0,"killed":[]}]}"#,
+            "\n"
+        );
+        let mut e = Evidence {
+            fights: fights(stdout),
+            ..Evidence::default()
+        };
+        assert_eq!(e.fights.len(), 2);
+        assert_eq!(e.fights[&4].killed, vec![17, 18]);
+        let (v, detail) = fight_row(4, None, &e);
+        assert_eq!(v, Verdict::Pass, "{detail}");
+        assert!(
+            detail.contains("player HP 31") && detail.contains("2 killed"),
+            "{detail}"
+        );
+        assert_eq!(fight_row(7, None, &e).0, Verdict::Fail, "a death fails");
+        assert_eq!(fight_row(7, Some("died"), &e).0, Verdict::Pass);
+        assert_eq!(fight_row(4, Some("no_combat"), &e).0, Verdict::Fail);
+        e.fights.clear();
+        let (v, detail) = fight_row(4, None, &e);
+        assert_eq!(v, Verdict::Fail);
+        assert!(detail.contains("no `fights` row"), "{detail}");
+    }
+
+    #[test]
     fn probe_lines_and_outcomes_are_read() {
         let text = [
             r#"{"level":"INFO","fields":{"message":"interactive map preview loaded","map":"maps/town.map","objects":3},"target":"x"}"#.to_owned(),
@@ -976,6 +1087,7 @@ mod tests {
             check,
             set: None,
             equip: None,
+            fight: None,
         }
     }
 

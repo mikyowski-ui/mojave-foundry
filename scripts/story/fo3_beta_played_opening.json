@@ -1,0 +1,30 @@
+{
+  "name": "fo3_beta_played_opening",
+  "game": "fo3",
+  "no_shortcuts": true,
+  "premade": 0,
+  "description": "Beta playthrough (docs/beta.md, B2.1), Fallout 3, part 1: a new game played with no shortcuts. The new game starts on the layer's start map (vault101), where the birth scene (CG00) plays in the source game: its stages call GetPlayerName and ShowRaceMenu (the engine's character editor, contracts 11.20). The new-game hand-off sets CG00's stage 0 (contracts 11.19, the quest only its own code starts). Everything after the first failed check is the work list.",
+  "steps": [
+    {
+      "do": "assert_map",
+      "name": "CG00's stage 0 moves the player to the birth room (vault115)",
+      "map": "vault115"
+    },
+    {
+      "do": "wait",
+      "name": "the birth scene runs (CG00's timers)",
+      "wait": 900
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG00 has started (stage 5 or later)",
+      "quest": "CG00",
+      "stage": 5,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal at the start"
+    }
+  ]
+}

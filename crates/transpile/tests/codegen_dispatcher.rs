@@ -692,3 +692,130 @@ fn a_new_game_sets_stage_0_that_only_a_skipped_intro_sets() {
     reloaded.call(&mut world, "start");
     assert_eq!(world.globals[index(&flag)], 0, "stage 0 runs once");
 }
+
+/// The new-game hand-off (contracts 11.19), second case: an intro whose
+/// own quest script sets its stage 0 runs only once the source's new-game
+/// code has started it. When no opening follows from it, the dispatcher
+/// sets the intro's own stage 0 at a new game, once.
+#[test]
+fn a_new_game_starts_an_intro_that_starts_itself_when_no_opening_follows() {
+    let mut m = Module::default();
+    let flag = SimId::of(SimKind::Global, &key(0x2ff));
+    global(&mut m, flag.clone(), GlobalPurpose::Actor, 0);
+    let intro = key(0x300);
+    let idle = key(0x301);
+    for form in [intro.clone(), idle.clone()] {
+        // The quest script sets the quest's own stage 0.
+        add_quest(
+            &mut m,
+            form.clone(),
+            1,
+            0,
+            Some(vec![call(
+                "SetStage",
+                None,
+                vec![Expr::Form(form.clone()), Expr::Int(0)],
+            )]),
+            |_| Vec::new(),
+        );
+        // Not start enabled: not running at a new game.
+        m.globals
+            .get_mut(&SimId::quest_state(&form, quest_sub::FLAGS))
+            .unwrap()
+            .initial = 0;
+        let quest = m.quests.get_mut(&SimId::of(SimKind::Quest, &form)).unwrap();
+        quest.start_enabled = false;
+        let stage = &mut quest.stages[0];
+        stage.index = 0;
+        stage.id = SimId::stage(&form, 0);
+        stage.entries[0].condition = Cond::True;
+        let script = stage.entries[0].script.clone().unwrap();
+        let s = m.scripts.get_mut(&script).unwrap();
+        s.kind = ScriptKind::Result(ResultOwner::Stage(SimId::stage(&form, 0)));
+        if form == intro {
+            s.blocks[0].body = vec![set_global(&flag, 1)];
+        }
+    }
+    // Code outside the intro sets a later stage of it, which needs it
+    // running already: it still starts itself.
+    let dad = SimId::of(SimKind::Script, &key(0x303));
+    m.scripts.insert(
+        dad.clone(),
+        Script {
+            id: dad,
+            editor_id: "Parent".into(),
+            kind: ScriptKind::Object,
+            vars: Vec::new(),
+            blocks: vec![Block {
+                event: Event::OnActivate,
+                body: vec![call(
+                    "SetStage",
+                    None,
+                    vec![Expr::Form(intro.clone()), Expr::Int(10)],
+                )],
+            }],
+            diagnostics: Vec::new(),
+        },
+    );
+    // Code outside every quest also starts the second one: not an intro.
+    let object = SimId::of(SimKind::Script, &key(0x302));
+    m.scripts.insert(
+        object.clone(),
+        Script {
+            id: object,
+            editor_id: "Lever".into(),
+            kind: ScriptKind::Object,
+            vars: Vec::new(),
+            blocks: vec![Block {
+                event: Event::OnActivate,
+                body: vec![call("StartQuest", None, vec![Expr::Form(idle.clone())])],
+            }],
+            diagnostics: Vec::new(),
+        },
+    );
+    assert_eq!(
+        transpile::quest::new_game_openings(&m),
+        Vec::<FormKey>::new()
+    );
+    assert_eq!(
+        transpile::quest::new_game_own_starts(&m),
+        vec![intro.clone()]
+    );
+
+    // The layer's start map is 7: a game that starts on map 9 (a later
+    // point of the campaign) leaves the intro alone.
+    let facts = LowerFacts {
+        start_map: Some(7),
+        ..LowerFacts::default()
+    };
+    let bytes = dispatcher_bytes(&m, &facts);
+    assert_program_ok("mfquest.int", &bytes);
+    let order: Vec<SimId> = m
+        .globals_in_allocation_order()
+        .iter()
+        .map(|g| g.id.clone())
+        .collect();
+    let index = |id: &SimId| order.iter().position(|g| g == id).unwrap();
+    let fresh = || {
+        let mut world = World::new(order.len(), 0);
+        for (i, g) in m.globals_in_allocation_order().iter().enumerate() {
+            world.globals[i] = g.initial;
+        }
+        world
+    };
+    let mut world = fresh();
+    world.map_index = 9;
+    let mut dispatcher = Instance::load("mfquest.int", &bytes, &mut world);
+    dispatcher.call(&mut world, "start");
+    assert_eq!(world.globals[index(&flag)], 0, "not on the start map");
+    let mut world = fresh();
+    world.map_index = 7;
+    let mut dispatcher = Instance::load("mfquest.int", &bytes, &mut world);
+    dispatcher.call(&mut world, "start");
+    assert_eq!(world.globals[index(&flag)], 1, "the intro's stage 0 ran");
+    assert_eq!(
+        world.globals[index(&SimId::quest_state(&idle, quest_sub::DONE))],
+        0,
+        "a quest outside code starts is left alone"
+    );
+}

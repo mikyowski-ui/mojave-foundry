@@ -391,6 +391,11 @@ pub(crate) fn close_unreached(plans: &mut [MapPlan]) -> usize {
     for (m, plan) in plans.iter_mut().enumerate() {
         for e in 0..plan.elevations.len() {
             let holds = holdings(plan, e);
+            let seamless_borders = if e == 0 {
+                plan.input.options.seamless_borders.clone()
+            } else {
+                Vec::new()
+            };
             let before = crate::plan::would_place(plan, e);
             let names: Vec<(i32, String)> = before
                 .iter()
@@ -432,6 +437,14 @@ pub(crate) fn close_unreached(plans: &mut [MapPlan]) -> usize {
                 .chain(elevation.town_exits.iter().flat_map(|t| {
                     let label = format!("town map {}", t.from);
                     t.grid.iter().map(move |hex| (*hex, label.clone()))
+                }))
+                .chain(seamless_borders.iter().flat_map(|b| {
+                    let label = format!("seamless {}", b.side.as_str());
+                    b.side
+                        .strip_hexes()
+                        .into_iter()
+                        .filter(|&h| elevation.walkable[h as usize])
+                        .map(move |hex| (hex, label.clone()))
                 }))
                 .collect();
             for id in 0..comps.len() {

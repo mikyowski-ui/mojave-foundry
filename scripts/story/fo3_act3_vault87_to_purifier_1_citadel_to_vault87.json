@@ -497,8 +497,8 @@
     },
     {
       "do": "teleport",
-      "name": "beside Joseph where he stands (setup)",
-      "hex": 3096,
+      "name": "beside Joseph where he stands, at his package's marker (setup)",
+      "hex": 10903,
       "elevation": 1
     },
     {
@@ -555,14 +555,14 @@
       "value": 2
     },
     {
-      "do": "assert_visible",
-      "name": "Joseph stands at the computer marker",
-      "target": "fallout3.esm:003a13"
-    },
-    {
       "do": "teleport",
       "name": "TEMPORARY (map-stage fault: no ramp joins the Great Chamber's floors to its top level, elevation 2): beside the bridge terminal",
       "near": "fallout3.esm:0a1c1b"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Joseph stands at the computer marker (seen from the top level)",
+      "target": "fallout3.esm:003a13"
     },
     {
       "do": "set_skill",

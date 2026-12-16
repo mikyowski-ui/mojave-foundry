@@ -621,3 +621,87 @@ fn the_raider_attacks_on_sight_and_the_mayor_walks_her_package() {
         world.transcript
     );
 }
+
+#[test]
+fn a_travel_to_another_elevation_moves_the_actor_and_a_one_elevation_run_walks() {
+    use transpile::ir::{Anchor, Cond, HexAt};
+    const UPSTAIRS: u32 = 10_210;
+    const DOWNSTAIRS: u32 = 10_230;
+    // The guard's travel, always selected, to a hex on elevation 1; with
+    // `second`, its run also anchors a place on elevation 0 of the map.
+    let guard_ticks = |second: bool| -> (World, (i32, i32)) {
+        let mut module = testkit::town();
+        let run = module
+            .runs
+            .get_mut(&testkit::key(forms::GUARD))
+            .expect("the guard's run");
+        let slot = &mut run.slots[0];
+        slot.condition = Cond::True;
+        slot.places.truncate(1);
+        slot.places[0].anchor = Anchor::Hex(HexAt {
+            elevation: 1,
+            hex: UPSTAIRS,
+        });
+        if second {
+            let mut other = run.slots[0].clone();
+            other.places[0].anchor = Anchor::Hex(HexAt {
+                elevation: 0,
+                hex: DOWNSTAIRS,
+            });
+            run.slots.push(other);
+        }
+        let out = lower_layer(
+            &module,
+            &town_facts(false),
+            &BaseFiles::default(),
+            &SimConfig::default(),
+        )
+        .expect("the town lowers");
+        let find = |kind: &str, owner: Option<u32>| {
+            out.plan
+                .programs
+                .iter()
+                .find(|p| {
+                    p.kind == kind && owner.is_none_or(|o| p.owner == testkit::key(o).to_string())
+                })
+                .unwrap_or_else(|| panic!("no {kind} program"))
+                .clone()
+        };
+        let plan = find("critter", Some(forms::GUARD));
+        let map = find("map", None);
+        let mut world = World::new(module.globals.len(), plan.local_vars as usize);
+        for (i, g) in module.globals_in_allocation_order().iter().enumerate() {
+            world.globals[i] = g.initial;
+        }
+        town_objects(&mut world, &town_facts(false));
+        world.self_obj = 0;
+        let bytes = &out.lowered.files[&format!("scripts/{}.int", map.stem)];
+        Instance::load(&map.stem, bytes, &mut world).call(&mut world, "map_enter_p_proc");
+        let guard = object_of(forms::R_GUARD);
+        world.self_obj = guard;
+        world.objects.get_mut(&guard).expect("the guard").elevation = 0;
+        let bytes = &out.lowered.files[&format!("scripts/{}.int", plan.stem)];
+        let mut program = Instance::load(&plan.stem, bytes, &mut world);
+        program.call(&mut world, "critter_p_proc");
+        let o = &world.objects[&guard];
+        let at = (o.elevation, o.hex);
+        (world, at)
+    };
+    // Places on two elevations: on the other one, the guard is moved there.
+    let (world, at) = guard_ticks(true);
+    assert_eq!(at, (1, UPSTAIRS as i32), "{:?}", world.transcript);
+    assert!(
+        !world.transcript.iter().any(|e| matches!(e, Event::Move(_))),
+        "{:?}",
+        world.transcript
+    );
+    // Its places on one elevation: the plain walk, and the guard stays on
+    // its own elevation.
+    let (world, at) = guard_ticks(false);
+    assert_eq!(at.0, 0);
+    assert!(
+        world.transcript.contains(&Event::Move(UPSTAIRS as i32)),
+        "{:?}",
+        world.transcript
+    );
+}

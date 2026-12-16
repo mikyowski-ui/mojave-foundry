@@ -870,6 +870,23 @@ areas: a door into an area left out becomes a stub map, never a dangling
 map number. Its map numbers are its own (a subset is numbered from 151 as
 the whole world is).
 
+### Optional seamless overland layer (`mojave-convert overland`, 2026-12-16)
+
+To add a contiguous `SPEC-025` seamless walking grid stacked above an
+existing build, without changing `mods/mojave`:
+
+```
+mojave-convert overland --fnv <dir> --f2 <dir> --world-out <out> \
+  --out <out>/mods/fnv-overland --around Goodsprings --grid 2x2 \
+  --update-load-order
+```
+
+Use `--fo3 <dir>` for Fallout 3, `--grid <COLSxROWS>` (for example `4x4`)
+to size the tile lattice, and `--logic-only` to leave out the Target B
+ground backdrops. `--update-load-order` appends `mods/<game>-overland` to
+`<world-out>/load_order.toml` after `mods/mojave` and any
+`mods/<game>-hd-worldmap` layer. Contracts 14.8 has the rules.
+
 ## Building
 
 ```
@@ -877,12 +894,13 @@ cargo test --workspace
 ```
 
 `vault-formats` is a git dependency pinned by revision. The pin is now
-`9f44336` (Engine Wave 2B-4, 2026-12-15: the character editor word;
-`.cargo/config.toml.example` names it). That commit was local and not yet
+`3b6bc25` (Engine Wave 2B-5, 2026-12-16: the replay `fight` command,
+which hands combat to the autoplay tactician; before it `9f44336`, the
+character editor word; `.cargo/config.toml.example` names it). That commit was local and not yet
 pushed when it was pinned, so it resolves only through the local-checkout
 override below. The scripts' engine is
-`target/engine-wave2b4/target/release/vault-platform`, an export of that
-commit (`target/engine-wave2b4/REV`). To resolve it from a local `vault-engine` checkout instead
+`target/engine-wave2b5/target/release/vault-platform`, an export of that
+commit (`target/engine-wave2b5/REV`). To resolve it from a local `vault-engine` checkout instead
 of the network, copy `.cargo/config.toml.example` to `.cargo/config.toml` and
 set the path.
 

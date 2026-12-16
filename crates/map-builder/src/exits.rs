@@ -90,6 +90,61 @@ pub(crate) fn doorstep_ground(walkable: &[bool]) -> Vec<bool> {
         .collect()
 }
 
+/// The walkable hexes of the largest component when it holds at least
+/// [`FAR_DOORSTEP_GROUND`] hexes (else all `false`): preferred by the
+/// extended far-doorstep fallback before smaller islands.
+pub(crate) fn main_doorstep_ground(walkable: &[bool]) -> Vec<bool> {
+    let comps = crate::islands::components(|h| walkable.get(h as usize).copied().unwrap_or(false));
+    let has_main = comps
+        .sizes()
+        .first()
+        .copied()
+        .is_some_and(|n| n >= FAR_DOORSTEP_GROUND);
+    (0..walkable.len() as i32)
+        .map(|h| has_main && comps.of(h) == Some(0))
+        .collect()
+}
+
+/// Extended far-doorstep fallback beyond `reach` (up to `far_reach`,
+/// `exclusive` layers): prefers ground in the door's `outward` direction
+/// on the largest walkable component first, then `outward` on any
+/// component of at least [`FAR_DOORSTEP_GROUND`] hexes, and only then
+/// drops `outward`. When this picks different grids from an undirected
+/// search over `doorstep_ground`, returns a report note describing the
+/// change.
+fn far_doorstep_fallback(
+    frame: &Frame,
+    door_hex: i32,
+    outward: Option<[f64; 2]>,
+    free: &[bool],
+    far_reach: i32,
+    door_ref: &str,
+) -> Option<(Vec<i32>, i32, Option<String>)> {
+    let ground = doorstep_ground(free);
+    let any_side = far_doorstep(frame, door_hex, None, &ground, far_reach);
+    let (chosen, tier) = if outward.is_some() {
+        let main = main_doorstep_ground(free);
+        if let Some(hit) = far_doorstep(frame, door_hex, outward, &main, far_reach) {
+            (Some(hit), "outward main component")
+        } else if let Some(hit) = far_doorstep(frame, door_hex, outward, &ground, far_reach) {
+            (Some(hit), "outward ground")
+        } else {
+            (any_side.clone(), "any ground")
+        }
+    } else {
+        (any_side.clone(), "any ground")
+    };
+    let (far, at) = chosen?;
+    let note = match any_side {
+        Some((old_far, old_at)) if old_far != far => Some(format!(
+            "door {door_ref}: far doorstep placed on {tier} {far:?} ({at} steps out; \
+             nearest any-side ground was {old_far:?} at {old_at} steps)"
+        )),
+        _ => None,
+    };
+    Some((far, at, note))
+}
+
 /// The doorstep of a door on `door_hex` with no walkable neighbour (module
 /// notes): its hexes, sorted, and their distance from the door.
 fn far_doorstep(
@@ -239,6 +294,10 @@ pub(crate) struct DoorGrid {
     /// door's own teleport position, in this map's source coordinates.
     pub back: Option<[f32; 3]>,
     pub kind: DoorKind,
+    /// Note emitted to the map report when the extended far-doorstep
+    /// fallback placed grids on outward/main ground instead of a closer
+    /// undirected island.
+    pub fallback_note: Option<String>,
 }
 
 /// Largest angle between a door's outward ray and the direction to one of
@@ -375,8 +434,10 @@ fn splits(walkable: &[bool], grid: &[i32]) -> bool {
 /// and its doorstep further out avoids them too, so that every door's exit
 /// is written (the writer places one grid per hex, and a door whose every
 /// hex another door holds would lead nowhere); and a door with no doorstep
-/// on its outer side within `reach` takes the nearest walkable ground on any
-/// side within four times the reach (at least 16 steps).
+/// on its outer side within `reach` searches up to four times the reach
+/// (at least 16 steps), preferring ground in its outward direction on the
+/// largest walkable component first, then outward on any qualifying
+/// component, and only then dropping `outward`.
 /// Skips come in placement order; the count of door placements whose
 /// reference the cells do not hold is returned too.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -466,6 +527,7 @@ pub(crate) fn door_grids(
                 through.push(placement.reference.clone());
             }
         }
+        let mut fallback_note = None;
         if grid.is_empty() {
             let free: std::borrow::Cow<'_, [bool]> = if taken.is_empty() {
                 std::borrow::Cow::Borrowed(&walkable)
@@ -479,24 +541,33 @@ pub(crate) fn door_grids(
                 std::borrow::Cow::Owned(w)
             };
             // A layer of several maps: a door with no doorstep on its outer
-            // side takes the nearest walkable ground on any side, up to
-            // four times the reach (its link would else be lost, and its
-            // partner's left one way).
-            // That far out, only ground a walker can stand on beside the
-            // grid counts: a component of at least `FAR_DOORSTEP_GROUND`
-            // hexes (a one-hex island took the Lucky 38's front door).
-            let found = far_doorstep(frame, placement.hex, outward, &free, reach).or_else(|| {
-                exclusive
-                    .then(|| {
-                        let ground = doorstep_ground(&free);
-                        far_doorstep(frame, placement.hex, None, &ground, reach.max(4) * 4)
-                    })
-                    .flatten()
-            });
+            // side within `reach` searches up to four times the reach
+            // (its link would else be lost, and its partner's left one way).
+            // That far out, only components of at least `FAR_DOORSTEP_GROUND`
+            // hexes count, preferring the door's outward direction on the
+            // largest walkable component first, then outward on any qualifying
+            // component, and only then dropping `outward`.
+            let found = far_doorstep(frame, placement.hex, outward, &free, reach)
+                .map(|(far, at)| (far, at, None))
+                .or_else(|| {
+                    exclusive
+                        .then(|| {
+                            far_doorstep_fallback(
+                                frame,
+                                placement.hex,
+                                outward,
+                                &free,
+                                reach.max(4) * 4,
+                                &placement.reference,
+                            )
+                        })
+                        .flatten()
+                });
             match found {
-                Some((far, at)) => {
+                Some((far, at, note)) => {
                     grid = far;
                     steps = at;
+                    fallback_note = note;
                 }
                 None => {
                     skipped.push(SkippedTeleport {
@@ -554,6 +625,7 @@ pub(crate) fn door_grids(
             steps,
             back,
             kind,
+            fallback_note,
         });
     }
     (doors, skipped, unknown, through)
@@ -1199,5 +1271,63 @@ mod tests {
             assert_eq!(orientation_towards(STUB_ENTRY, next), o);
             assert_eq!(orientation_towards(STUB_ENTRY, far), o);
         }
+    }
+
+    #[test]
+    fn far_doorstep_fallback_prefers_outward_main_component_before_dropping_outward() {
+        let frame = frame();
+        let door = STUB_ENTRY;
+        // Outward points along direction 1; opposite (behind the door) is direction 4.
+        let ahead = HexGrid::step(door, 1, 9).unwrap();
+        let behind = HexGrid::step(door, 4, 6).unwrap();
+        let c = frame.hex_centre_tile(door).unwrap();
+        let a = frame.hex_centre_tile(ahead).unwrap();
+        let d = [a[0] - c[0], a[1] - c[1]];
+        let length = d[0].hypot(d[1]);
+        let outward = Some([d[0] / length, d[1] / length]);
+
+        // Disconnected 19-hex island behind the door (6 steps away) and a
+        // larger 37-hex main component in front of the door (9 steps away).
+        let mut walkable = vec![false; HEXES];
+        for h in hexes_around(behind, 2, false) {
+            walkable[h as usize] = true;
+        }
+        let main_centre = HexGrid::step(door, 1, 12).unwrap();
+        let main_hexes = hexes_around(main_centre, 3, false);
+        for &h in &main_hexes {
+            walkable[h as usize] = true;
+        }
+        assert!(
+            HexGrid::lattice_distance(door, behind).unwrap()
+                < main_hexes
+                    .iter()
+                    .map(|&h| HexGrid::lattice_distance(door, h).unwrap())
+                    .min()
+                    .unwrap()
+        );
+
+        let (grid, steps, note) =
+            far_doorstep_fallback(&frame, door, outward, &walkable, 16, "test.esm:000001")
+                .expect("fallback finds main outward ground");
+        assert!(
+            grid.iter().all(|h| main_hexes.contains(h)),
+            "expected grids on outward main component, got {grid:?}"
+        );
+        assert_eq!(steps, 9);
+        let note = note.expect("report note emitted when grids move off closer island");
+        assert!(note.contains("outward main component"), "{note}");
+
+        // Without any ground in the outward half-plane within reach, the
+        // fallback drops `outward` and falls back to the island behind.
+        let mut behind_only = vec![false; HEXES];
+        for h in hexes_around(behind, 2, false) {
+            behind_only[h as usize] = true;
+        }
+        let (grid, steps, note) =
+            far_doorstep_fallback(&frame, door, outward, &behind_only, 16, "test.esm:000002")
+                .expect("drops outward when none exists ahead");
+        assert_eq!(steps, 4);
+        assert!(note.is_none(), "unchanged from any-side search: {note:?}");
+        assert!(!grid.is_empty());
     }
 }

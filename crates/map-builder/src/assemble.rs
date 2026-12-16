@@ -1053,9 +1053,10 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             .push("backdrop wall blocker".into());
     }
     let any_grid = plans.iter().any(|p| {
-        p.elevations
-            .iter()
-            .any(|e| !e.door_exits.is_empty() || !e.links.is_empty() || !e.town_exits.is_empty())
+        !p.input.options.seamless_borders.is_empty()
+            || p.elevations.iter().any(|e| {
+                !e.door_exits.is_empty() || !e.links.is_empty() || !e.town_exits.is_empty()
+            })
     });
     if any_grid {
         new_labels
@@ -1811,6 +1812,27 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                         }
                     }
                 }
+                // SPEC-025 seamless cardinal border exit strips (`to_hex = 0`
+                // aligned crossing sentinel) on elevation 0.
+                if e == 0 {
+                    for border in &plan.input.options.seamless_borders {
+                        for hex in border.side.strip_hexes() {
+                            if elevation.walkable[hex as usize] && placed_grids.insert(hex) {
+                                objects.push(exit_object(
+                                    take_id(),
+                                    exit_fid,
+                                    hex,
+                                    level,
+                                    exit_flags,
+                                    border.to_map,
+                                    0,
+                                    border.to_elevation,
+                                    0,
+                                ));
+                            }
+                        }
+                    }
+                }
             }
             let mut here = Vec::new();
             for (spot, key) in elevation
@@ -2355,6 +2377,40 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     let (maps_txt, maps_note) = builder.register_maps()?;
     let maps = builder.maps();
     builder.lists.finish(&mut builder.layer)?;
+    if plans
+        .iter()
+        .any(|p| !p.input.options.seamless_borders.is_empty())
+    {
+        let mut toml = builder
+            .layer
+            .manifest_text()
+            .map_err(|e| BuildError::emit("vault-mod.toml", e))?;
+        for plan in &plans {
+            for border in &plan.input.options.seamless_borders {
+                toml.push_str(&format!(
+                    "\n[[seamless_edges]]\nfrom_map = {}\nfrom_elevation = 0\nside = \"{}\"\nto_map = {}\nto_elevation = {}\n",
+                    plan.number,
+                    border.side.as_str(),
+                    border.to_map,
+                    border.to_elevation
+                ));
+            }
+        }
+        let manifest = vault_formats::mod_manifest::ModManifest::parse(&toml).map_err(|e| {
+            BuildError::emit("vault-mod.toml", emit::EmitError::Manifest(e.to_string()))
+        })?;
+        let mut updated = emit::ModLayer::from_manifest(manifest)
+            .map_err(|e| BuildError::emit("vault-mod.toml", e))?;
+        if let Some((area, world)) = builder.layer.hub() {
+            updated.set_hub(area, world);
+        }
+        for (path, bytes) in builder.layer.files() {
+            updated
+                .insert(path, bytes.clone())
+                .map_err(|e| BuildError::emit(path, e))?;
+        }
+        builder.layer = updated;
+    }
     let mut prototype_counts: BTreeMap<String, usize> = BTreeMap::new();
     for category in &builder.lists.touched_protos {
         let base = input

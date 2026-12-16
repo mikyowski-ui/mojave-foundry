@@ -83,7 +83,8 @@ gap, not a shortcut.
   and the Vault 87 capture trigger is still open.
 - **Fights.** 22 Fallout 3 fights are stood in by `kill` steps, for
   creatures without rigged art.
-- **Engine pin.** The converter is pinned to engine `9f44336` (the
+- **Engine pin.** The converter is pinned to engine `3b6bc25` (the
+  replay `fight` command, 2026-12-16; before it `9f44336`, the
   character-editor word); re-pinning needs the owner.
 
 ## 6. Baseline (2026-12-15)
@@ -96,6 +97,10 @@ line.
 | 2026-12-15 | `fnv_beta_played_opening` v0 | the new game in Doc Mitchell's house: 0 refusals, 0 engine errors | step 3: `VCG01` stays at stage 0. The opening never starts |
 | 2026-12-15 | `fnv_beta_played_opening` v1 (engine `9f44336`) | the whole opening in Doc Mitchell's house: hand-off, the character editor (Done), the vigor tester, the couch, the psych test (31 answers), traits and farewell, to `VCG01` stage 110 (the player may leave); 19 of 19 checks, 0 refusals, 0 engine errors | none |
 | 2026-12-15 | `fnv_beta_played_opening` v2 | the opening to its end: through the exit trigger (115), Doc's farewell (he greets the player beside his exit marker; 10 answers), `VCG01` stage 200, `VMQ01` stage 10, out to Goodsprings by the front door's exit grid; 24 of 24 checks, 0 refusals, 0 engine errors | none |
+| 2026-12-16 | `fnv_beta_played_opening` v3 | on from v2 through Goodsprings and to Primm, as the act 1 scenario plays it with its shortcuts taken out: Sunny Smiles (`VCG02` 10, 20, the rifle ammunition), world map travel to Primm, into Vikki and Vance; each exit walked to first; 40 of 40 checks, 0 refusals, 0 engine errors | none (the run stops where the next gap starts) |
+| 2026-12-16 | `fnv_beta_played_opening` v4 | on from v3 in Primm: down Vikki and Vance's stairs (`exit` `to_elevation`), Johnson Nash's own greeting first (`VMQ01` objective 34), then the ex-NCR deserters' greeting (`VVConvState` 1, left with Esc), up the stairs, out to Primm and into the Bison Steve hotel; 44 of 44 checks, 0 refusals, 0 engine errors | none (stops before Deputy Beagle's Speech check) |
+| 2026-12-16 | `fnv_beta_played_opening` v5 (engine `3b6bc25`) | on from v4: the convicts' attack in the Bison Steve hotel, fought by the played `fight` step (won, 6 rounds, HP 30, 5 killed); 46/46, no shortcuts | the walk on to Deputy Beagle: "You cannot get there" (work list 6) |
+| 2026-12-16 | `fnv_beta_played_opening` v6 | on from v5 to the hex beside Deputy Beagle: walks of 15 steps or fewer, the kitchen's east door opened from beside it, a second fight (won, 3 rounds); no shortcuts | two convicts still in combat; a third fight kills Beagle too (engine brief addendum 1) |
 
 Work list from v0, in order:
 
@@ -134,5 +139,60 @@ Work list from v0, in order:
    (contracts §11.16). A scenario's `walk` `near` an actor goes to the
    actor's placed position, not where a package has taken him, so the run
    walks to a hex beside the marker.
-5. Next: Goodsprings as the act 1 scenario plays it today, from the
-   saloon (`VMQ01`, `VCG02`) onwards, played.
+5. **Goodsprings to Primm** (done 2026-12-16, v3).
+6. Next, the act 1 scenario's own shortcuts past Primm, each a gap for
+   the played run:
+   - **Floors within a map** (done 2026-12-16, v4). Vikki and Vance's
+     stairs are exit grids between elevations 0 and 1, and a scenario
+     `exit` with `to_elevation` takes them. In the played run Johnson
+     Nash's own greeting opens before the deserters'; the run answers his,
+     then theirs. Open: a walk across Bison Steve's lobby to Deputy Beagle
+     stops short (hex 14104 of 23276); he is shown, and a `talk` walks the
+     rest.
+   - **Combat** (done 2026-12-16, v5). Bison Steve's convicts attack
+     once the player walks in; the game goes to turn-based combat. Owner
+     decision: the engine's own tactician, not planned attack records.
+     Engine `3b6bc25` added the replay `fight` command, and scenarios have
+     a played `fight` step (contracts, the step table) that checks the
+     player comes out alive. In v5 the tactician wins in 6 rounds: player
+     HP 30, 5 of the 8 convicts killed.
+   - **The route to Beagle** (done 2026-12-16, v6). The walk search has
+     a step cap, so long walks stop short ("You cannot get there"); the
+     route is walked in hops of 15 steps or fewer down the east dining
+     hall, through the kitchen's east door (opened from beside it). The
+     convicts fight in three groups: v6 fights twice (6 rounds, then 3)
+     and reaches the hex beside Beagle with two convicts still in combat.
+   - **The tactician kills the hostage** (found 2026-12-16). A third
+     `fight` kills the last two convicts, then Deputy Beagle: the engine's
+     tactician attacks any combatant not on the player's team, hostile or
+     not. Engine request: `out/collab/engine-brief-replay-combat-addendum-1.md`
+     (target only critters hostile to the player; end the fight when none
+     is left), for the engine chat. Until then the run stops beside Beagle.
+   - **Beagle without the Speech check.** Freeing him ("I'll set you
+     free now", `BeagleHostageLetGo`) unlocks the line about the man in
+     the checkered suit, whose result reveals Novac. A played run takes
+     that route once combat works.
+   - **Skill checks.** Act 1 sets Speech 50 (Deputy Beagle) and Science 50
+     (Manny's terminal). A played run needs another answer, or a character
+     that has the skill (the editor's tag skills, or levels).
+   - **Caps.** Act 1 gives 2,000 caps for the Strip gate's credit check.
+     A played run earns them, or takes the gate's other way.
+   - **Teleports beside people** (Beagle, Manny's terminal, Jessup, the
+     Strip gate, Benny, the Tops): each becomes a walk, with stairs taken by
+     `exit` `to_elevation` where a floor differs.
+
+### Fallout 3 (B2.1), started 2026-12-16
+
+`scripts/story/fo3_beta_played_opening.json`, no shortcuts. v0 stopped
+at once: the birth quest `CG00` stayed at stage 0. The source starts it
+from its own new-game code, and no start-enabled opening follows from
+it, so §11.19's rule found nothing. The rule now also takes a quest that
+only its own code starts from nothing, when no opening follows (contracts
+§11.19). With it, a new game sets `CG00`'s stage 0. That stage moves the
+player from the layer's start map `vault101` to the birth room's map
+`vault115`, and the quest reaches stage 5. A game that starts on another
+map (the act scenarios start mid-campaign, in Megaton or Vault 101's
+later rooms) does not run it: the hand-off is limited to the layer's
+start map. Next: the birth scene's
+timers, the sex and race menus (the character editor) and `CG01`.
+Lane B is checking whether the layer's start should be the birth cell.

@@ -104,6 +104,44 @@ impl Gen<'_, '_> {
             );
             p.place(&set);
         }
+        // A quest only its own code starts (contracts 11.19): its own
+        // stage 0, once, and only when the game starts on the layer's
+        // start map (a run that starts elsewhere is later in the campaign).
+        for quest in crate::quest::new_game_own_starts(module) {
+            let Some((word, mask)) = self.stage_bit(&quest, 0) else {
+                continue;
+            };
+            let Some(done) = self
+                .ctx
+                .numbers
+                .global(&SimId::quest_state(&quest, quest_sub::DONE + word))
+            else {
+                continue;
+            };
+            let set = p.label();
+            if let Some(start) = self.ctx.facts.start_map {
+                p.branch_false(&set, |p| {
+                    p.host(hw::CUR_MAP_INDEX);
+                    p.push_i(start as i32);
+                    p.binary("eq");
+                });
+            }
+            p.branch_false(&set, |p| {
+                p.push_i(done as i32);
+                p.host(hw::GLOBAL_VAR);
+                p.push_i(mask);
+                p.binary("band");
+                p.push_i(0);
+                p.binary("eq");
+            });
+            self.set_stage(&mut p, &quest, &crate::ir::Expr::Int(0));
+            self.count_in(
+                Section::Quests,
+                Outcome::Compiled,
+                "new-game hand-off: stage 0 of a quest only its own code starts, on the start map",
+            );
+            p.place(&set);
+        }
         p.place(&ready);
         for (b, due) in dues.iter().enumerate() {
             let members: Vec<&(&Quest, Vec<Vec<crate::ir::Stmt>>)> =

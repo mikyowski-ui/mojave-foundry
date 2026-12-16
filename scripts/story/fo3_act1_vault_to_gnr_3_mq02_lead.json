@@ -26,7 +26,7 @@
     {"do": "assert_map", "name": "on the Museum of Technology exterior", "map": "mustech"},
     {"do": "exit", "name": "through the museum's front door into its first hall", "to": "museumte", "wait": 300},
     {"do": "assert_map", "name": "in the museum's first hall", "map": "museumte"},
-    {"do": "walk", "name": "back toward the front door, where MQ02MuseumMarker stands (the arrival lies inside the view border, further in)", "near": "fallout3.esm:04b3fa", "wait": 600},
+    {"do": "walk", "name": "back toward MQ02MuseumMarker, one hex in from the front door's exit grid", "hex": 28496, "wait": 600},
     {"do": "wait", "name": "MQ02's quest script polls", "wait": 120},
     {"do": "assert_quest_stage", "name": "MQ02 at stage 20 (MQ02's quest script: within 400 units of MQ02MuseumMarker)", "quest": "MQ02", "stage": 20, "done": true},
     {"do": "exit", "name": "into the museum's second hall", "to": "museum05", "wait": 300},

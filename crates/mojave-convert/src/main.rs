@@ -474,6 +474,10 @@ enum Command {
     /// optionally builds the stacked HD world-map + encounters layer, and
     /// writes `<out>/load_order.toml` ready for `vault-platform`.
     Install(InstallArgs),
+    /// Build an additive optional `SPEC-025` seamless overland mod layer
+    /// (`mods/<game>-overland`) with reciprocal cardinal `[[seamless_edges]]`
+    /// tiles, Target B ground backdrops, and linked base-world entrances.
+    Overland(OverlandArgs),
 }
 
 #[derive(Args)]
@@ -607,6 +611,54 @@ struct HdWorldmapArgs {
     /// Worker threads for reading the master plugin.
     #[arg(long)]
     jobs: Option<usize>,
+}
+
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("source").required(true).args(["game_dir", "fnv", "fo3"])))]
+struct OverlandArgs {
+    /// The source install directory (or its Data directory).
+    #[arg(long, value_name = "DIR")]
+    game_dir: Option<PathBuf>,
+    /// The source game, when the install should not decide it: fo3 or fnv.
+    #[arg(long, value_name = "GAME")]
+    game: Option<String>,
+    /// A Fallout: New Vegas install: --game-dir with --game fnv.
+    #[arg(long, value_name = "DIR")]
+    fnv: Option<PathBuf>,
+    /// A Fallout 3 install: --game-dir with --game fo3.
+    #[arg(long, value_name = "DIR")]
+    fo3: Option<PathBuf>,
+    /// The Fallout 2 install directory (holding master.dat).
+    #[arg(long, value_name = "DIR")]
+    f2: PathBuf,
+    /// Output mod layer directory (e.g. `<world-out>/mods/<game>-overland`).
+    /// Keep it outside git.
+    #[arg(long, value_name = "DIR")]
+    out: PathBuf,
+    /// Optional built base world directory (holding `world-plan.json` and
+    /// `mods/*/data/maps.txt`) to allocate non-overlapping map numbers and
+    /// link exterior locations onto overland tiles.
+    #[arg(long, value_name = "DIR")]
+    world_out: Option<PathBuf>,
+    /// Optional area, label, or map stem filter in `world-plan.json` to
+    /// centre the overland tile grid around.
+    #[arg(long, value_name = "NAME")]
+    around: Option<String>,
+    /// Overland tile grid dimensions `<cols>x<rows>` (default `2x2`).
+    #[arg(long, default_value = "2x2", value_name = "COLSxROWS")]
+    grid: String,
+    /// Skip Target B ground backdrops (blank-floor logic-only overland tiles).
+    #[arg(long)]
+    logic_only: bool,
+    /// Append this overland layer to `<world-out>/load_order.toml`.
+    #[arg(long)]
+    update_load_order: bool,
+    /// Override manifest `id` (default `<game>-overland`).
+    #[arg(long, value_name = "ID")]
+    mod_id: Option<String>,
+    /// Override human-readable manifest `name`.
+    #[arg(long, value_name = "NAME")]
+    mod_name: Option<String>,
 }
 
 #[derive(Args)]
@@ -1105,6 +1157,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::HdWorldmap(args) => hd_worldmap_cli(&args),
         Command::Slides(args) => slides_cli(&args),
         Command::Install(args) => install_cli(&args),
+        Command::Overland(args) => overland_cli(&args),
     }
 }
 
@@ -1444,6 +1497,68 @@ fn hd_worldmap_cli(args: &HdWorldmapArgs) -> Result<(), String> {
         );
     }
     println!("preview: {}", summary.preview_png.display());
+    println!("time: {:.2} s", started.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn overland_cli(args: &OverlandArgs) -> Result<(), String> {
+    use mojave_convert::world::overland::{OverlandCliOptions, parse_grid, run_cli};
+
+    let asked = match &args.game {
+        Some(text) => Some(
+            text.parse::<GameVariant>()
+                .map_err(|_| format!("--game {text}: expected fo3 or fnv"))?,
+        ),
+        None => None,
+    };
+    let install = match (&args.game_dir, &args.fnv, &args.fo3) {
+        (Some(dir), None, None) => Install::any(dir, asked),
+        (None, Some(dir), None) => Install::new_vegas(dir),
+        (None, None, Some(dir)) => Install::fallout3(dir),
+        _ => return Err("give exactly one of --game-dir, --fnv and --fo3".to_owned()),
+    };
+    if let (Some(asked), Some(fixed)) = (asked, install.game)
+        && asked != fixed
+    {
+        return Err(format!(
+            "{} is a {} install, but --game asks for {}",
+            install.flag,
+            fixed.display_name(),
+            asked.display_name()
+        ));
+    }
+    let grid = parse_grid(&args.grid)?;
+    let started = std::time::Instant::now();
+    let summary = run_cli(&OverlandCliOptions {
+        install,
+        f2: args.f2.clone(),
+        out: args.out.clone(),
+        world_out: args.world_out.clone(),
+        around: args.around.clone(),
+        grid,
+        logic_only: args.logic_only,
+        update_load_order: args.update_load_order,
+        mod_id: args.mod_id.clone(),
+        mod_name: args.mod_name.clone(),
+    })
+    .map_err(|e| e.to_string())?;
+    let r = &summary.report;
+    let last_map = r.first_map_number + r.tiles.len().saturating_sub(1) as u32;
+    println!(
+        "overland: {}x{} grid ({} tiles, maps {}..={}), {} seamless edges, {} linked locations, {} painted backdrops -> {}",
+        r.grid[0],
+        r.grid[1],
+        r.tiles.len(),
+        r.first_map_number,
+        last_map,
+        r.seamless_edges,
+        r.linked_locations,
+        r.painted_backdrops,
+        summary.mod_dir.display()
+    );
+    if let Some(path) = &summary.load_order_path {
+        println!("load_order: {}", path.display());
+    }
     println!("time: {:.2} s", started.elapsed().as_secs_f64());
     Ok(())
 }

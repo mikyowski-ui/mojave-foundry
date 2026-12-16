@@ -725,3 +725,32 @@ fn furniture_footprints_block_the_counter_and_the_table() {
     assert_eq!(fixed.maps[0].furniture.footprints_given, 0);
     assert_eq!(fixed.maps[0].walkable, plain.maps[0].walkable);
 }
+
+#[test]
+fn extended_art_verify_loot_resolves_spilled_items_and_inventory_fids() {
+    let mut mart = mart();
+    let padded_items: Vec<u8> = (0..4095)
+        .flat_map(|row| format!("i{row:04}.frm\n").into_bytes())
+        .collect();
+    let padded_inven: Vec<u8> = (0..4095)
+        .flat_map(|row| format!("v{row:04}.frm\n").into_bytes())
+        .collect();
+    mart.base.insert("art/items/items.lst".into(), padded_items);
+    mart.base.insert("art/inven/inven.lst".into(), padded_inven);
+
+    let mut input = layer(&mart, Some(Arc::new(catalogue())));
+    input.options.extended_art = true;
+    // `build_layer` runs both `verify` and `verify_loot` on the built layer.
+    let built = build_layer(&input).expect("extended_art spills items and inventory cleanly");
+    let art = &built.layer.manifest().art;
+    assert!(
+        art.iter().any(|row| row.category == 0 && row.index >= 4096),
+        "expected spilled ART_ITEMS rows in manifest [[art]]: {art:?}"
+    );
+    assert!(
+        art.iter().any(|row| row.category == 7 && row.index >= 4096),
+        "expected spilled ART_INVENTORY rows in manifest [[art]]: {art:?}"
+    );
+    let loot = built.loot.as_ref().expect("loot report present");
+    assert!(loot.inventory_art > 0);
+}

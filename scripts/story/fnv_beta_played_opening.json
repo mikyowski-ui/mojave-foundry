@@ -1,6 +1,6 @@
 {
   "name": "fnv_beta_played_opening",
-  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: the opening played with no shortcuts (no teleport, no story state, items or skills set by the probe). A new game in Doc Mitchell's house. VCG01 runs as the source made it: the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (contracts 11.20), where the player keeps the premade and presses Done (Enter); the player walks to and uses the vigor tester, sits on Doc's couch (contracts 11.21: in the furniture while beside it), answers Doc's psych test and his trait and farewell lines with option 1, is let go at stage 110, walks through the house's exit trigger, walks up to Doc at his exit marker, who greets the player with his farewell (VCG01 200, VMQ01 10) and leaves by the front door's exit grid to Goodsprings. The player only waits, presses keys, walks, uses, talks and answers.",
+  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to Primm. The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player keeps the premade and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. Two convicts are still in combat there; a third fight would kill Beagle too (the engine's tactician attacks any combatant not on the player's team; engine brief addendum 1).",
   "game": "fnv",
   "start_map": "gsdocmit",
   "premade": 0,
@@ -500,6 +500,12 @@
       "compare": "ge"
     },
     {
+      "do": "walk",
+      "name": "walk to the exit grid (out to Goodsprings by the front door's exit grid (a played run is beside it already))",
+      "hex": 19489,
+      "wait": 300
+    },
+    {
       "do": "exit",
       "name": "out to Goodsprings by the front door's exit grid (a played run is beside it already)",
       "to": "goodspri",
@@ -513,6 +519,392 @@
     {
       "do": "assert_zero_refusals",
       "name": "no refusal leaving the house"
+    },
+    {
+      "do": "walk",
+      "name": "onto the trigger outside Doc's door (DocHouseTriggerREF: OnTriggerEnter player runs StopQuest VCG02)",
+      "hex": 22119,
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG02 still at stage 5",
+      "quest": "VCG02",
+      "stage": 5
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VCG02 not running after the trigger (StopQuest)",
+      "global": "MF_QUEST_VCG02_FLAGS",
+      "value": 0,
+      "mask": 1
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Primm already known (VMQ01 stage 10 shows the delivery objective, whose target, Johnson Nash, stands in Primm: an objective shown marks its target's area known)",
+      "area": "PrimmMapMarker",
+      "known": true
+    },
+    {
+      "do": "walk",
+      "name": "walk to the exit grid (into the Prospector Saloon)",
+      "hex": 11238,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "into the Prospector Saloon",
+      "to": "saloon",
+      "wait": 300
+    },
+    {
+      "do": "assert_visible",
+      "name": "Sunny Smiles is shown",
+      "target": "falloutnv.esm:104e85"
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VCG02 still not running in the saloon",
+      "global": "MF_QUEST_VCG02_FLAGS",
+      "value": 0,
+      "mask": 1
+    },
+    {
+      "do": "talk",
+      "name": "talk to Sunny (first-meeting GREETING 104e7e)",
+      "target": "falloutnv.esm:104e85",
+      "wait": 900
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (topic016: ShowMap PrimmMapMarker)",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Primm known",
+      "area": "PrimmMapMarker",
+      "known": true
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (topic019: StartQuest VCG02, stage 10)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG02 10 (Sunny goes outside)",
+      "quest": "VCG02",
+      "stage": 10
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VCG02 running again (topic019: StartQuest VCG02)",
+      "global": "MF_QUEST_VCG02_FLAGS",
+      "value": 1,
+      "mask": 1
+    },
+    {
+      "do": "walk",
+      "name": "walk to the exit grid (out to Goodsprings ahead of Sunny)",
+      "hex": 17894,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "out to Goodsprings ahead of Sunny",
+      "to": "goodspri",
+      "wait": 60
+    },
+    {
+      "do": "walk",
+      "name": "behind the saloon, into the patrol trigger",
+      "hex": 9051,
+      "wait": 1200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VCG02 20 (OnTrigger SunnyREF)",
+      "quest": "VCG02",
+      "stage": 20
+    },
+    {
+      "do": "walk",
+      "name": "step out of the patrol trigger",
+      "hex": 9851,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "step back in (OnTriggerEnter player: Sunny's bark)",
+      "hex": 9051,
+      "wait": 400
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VCG02 objective 10 shown (the bark ran)",
+      "global": "MF_QUEST_VCG02_OBJ10",
+      "value": 1,
+      "mask": 1
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the bark's rifle ammunition",
+      "item": "falloutnv.esm:004240",
+      "count": 30
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through VCG02 (to the engine blocker)"
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to Primm",
+      "area": "PrimmMapMarker",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "on the Primm exterior",
+      "map": "primm"
+    },
+    {
+      "do": "walk",
+      "name": "walk to the exit grid (into Vikki and Vance, where Johnson Nash stands)",
+      "hex": 14068,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "into Vikki and Vance, where Johnson Nash stands",
+      "to": "vikkiand",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in Vikki and Vance",
+      "map": "vikkiand"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal to Primm"
+    },
+    {
+      "do": "exit",
+      "name": "down the stairs to Johnson Nash's floor (elevation 0)",
+      "to": "vikkiand",
+      "to_elevation": 0,
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "walk to the ex-NCR deserter whose dialogue package greets the player (beside Johnson Nash)",
+      "near": "falloutnv.esm:0e8d1e",
+      "wait": 1200
+    },
+    {
+      "do": "assert_visible",
+      "name": "Johnson Nash is shown",
+      "target": "falloutnv.esm:0e2882"
+    },
+    {
+      "do": "wait",
+      "name": "Johnson Nash's own greeting (PrimmNashDialogueGreeting) opens first",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Who are you?)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (I'm a courier)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (I lost a package)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (PrimmNashDeliveryTopic)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (topic010)",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (topic014)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQ01 objective 34 shown (topic014)",
+      "global": "MF_QUEST_VMQ01_OBJ34",
+      "value": 1,
+      "mask": 1
+    },
+    {
+      "do": "wait",
+      "name": "then the ex-NCR deserters' force-greet (their dialogue package while VVConvState is 0)",
+      "wait": 900
+    },
+    {
+      "do": "dialogue",
+      "name": "answer the deserters' greeting with option 1 (just checking the place out; its first line set VVConvState 1)",
+      "wait": 200,
+      "choice": 1
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the deserters' fine demand (Esc), as act 1 leaves their greeting",
+      "end": true,
+      "wait": 200
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the deserters' greeting ran (VVConvState at least 1)",
+      "global": "MF_QVAR_VDIALOGUEVICKYVANCE_VVCONVSTATE",
+      "value": 1,
+      "compare": "ge"
+    },
+    {
+      "do": "exit",
+      "name": "up the stairs to the door's floor (elevation 1)",
+      "to": "vikkiand",
+      "to_elevation": 1,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "back out to Primm",
+      "to": "primm",
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "into the Bison Steve hotel",
+      "to": "bisons02",
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "walk to Deputy Beagle",
+      "near": "falloutnv.esm:0d7f59",
+      "wait": 1200
+    },
+    {
+      "do": "assert_visible",
+      "name": "Deputy Beagle is shown",
+      "target": "falloutnv.esm:0d7f59"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal to Bison Steve"
+    },
+    {
+      "do": "fight",
+      "name": "the convicts attack: the autoplay tactician fights them",
+      "wait_for_combat": 600,
+      "max_ticks": 12000
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through the fight"
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 18090",
+      "hex": 18090,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 20704",
+      "hex": 20704,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "the other convicts attack: the tactician fights again",
+      "wait_for_combat": 600,
+      "max_ticks": 12000
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 20704",
+      "hex": 20704,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 23490",
+      "hex": 23490,
+      "wait": 400
+    },
+    {
+      "do": "use",
+      "name": "open the kitchen's east door",
+      "target": "falloutnv.esm:0d7b77",
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "to Deputy Beagle",
+      "near": "falloutnv.esm:0d7f59",
+      "wait": 600
+    },
+    {
+      "do": "use",
+      "name": "open the kitchen's east door (from beside it)",
+      "target": "falloutnv.esm:0d7b77",
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "to Deputy Beagle",
+      "near": "falloutnv.esm:0d7f59",
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "beside Beagle's live position (hex 23278)",
+      "hex": 23278,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "beside Deputy Beagle (hex 23278; his live hex is 23277)",
+      "map": "bisons02"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal to Beagle's side"
     }
   ]
 }

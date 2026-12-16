@@ -3,8 +3,11 @@
   "description": "The whole-world Fallout 3 layer (mojave-convert world, slices/world/fo3.toml), logic-only. Discovery: arriving on an exterior map makes its own areas and every area within the world file's discovery_radius known (the layer's global script mfworld.int, its map_enter_p_proc). A new game starts on the Vault 101 exterior, Vault 101 the one area known at the start; Megaton stands within the radius. The player leaves by the exterior's world exit, finds Megaton known, and travels there on the world map. No script of the game marks Megaton on this path.",
   "game": "fo3",
   "premade": 1,
+  "start_map": "vault114",
   "steps": [
-    {"do": "assert_map", "name": "the new game starts on the Vault 101 exterior", "map": "vault101"},
+    {"do": "assert_map", "name": "the run starts in Vault 101's exit tunnel (not the layer's start map, so no new-game birth scene, contracts 11.19)", "map": "vault114"},
+    {"do": "exit", "name": "out by the tunnel's exit grid to the Vault 101 exterior", "to": "vault101", "wait": 300},
+    {"do": "assert_map", "name": "on the Vault 101 exterior", "map": "vault101"},
     {"do": "assert_area_known", "name": "Vault 101 is known", "area": "Vault101Marker", "known": true},
     {"do": "exit", "name": "leave by the exterior's world exit (the town map)", "to": "town_map", "wait": 300},
     {"do": "assert_area_known", "name": "Megaton is known (discovered from the Vault 101 exterior)", "area": "MegatonMapMarkerREF", "known": true},

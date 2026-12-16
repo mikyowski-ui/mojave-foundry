@@ -769,3 +769,125 @@ fn extended_art_spills_scenery_past_4096_into_manifest_art_rows() {
         .expect("ModLayer::write validates spilled [[art]]");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn seamless_borders_stamp_spec025_cardinal_strips_blank_skirts_and_pass_verify_links() {
+    let mut scene = town();
+    scene.base = base_files(10);
+    // Clear the small central 40..60 navmesh so flat slope walkability covers
+    // the full 45..=155 × 45..=154 camera box right up to the border strips.
+    for cell in &mut scene.cells {
+        cell.navmeshes.clear();
+    }
+    // Two maps stacked North (151) / South (152), joined along map 151's South
+    // edge (row 155) and map 152's North edge (row 44) (base_files has [Map 150]).
+    let mut north = layer_map(&scene, "ovnorth", None);
+    north.options.seamless_borders = vec![map_builder::SeamlessBorder {
+        side: map_builder::CardinalSide::South,
+        to_map: 152,
+        to_elevation: 0,
+    }];
+    let mut south = layer_map(&scene, "ovsouth", None);
+    south.options.seamless_borders = vec![map_builder::SeamlessBorder {
+        side: map_builder::CardinalSide::North,
+        to_map: 151,
+        to_elevation: 0,
+    }];
+    let input = LayerInput {
+        layer_id: "seamless-test",
+        layer_name: "Seamless test",
+        base_files: &scene.base,
+        critter_art: &scene.critter_art,
+        maps: vec![north, south],
+        stairs: Vec::new(),
+        options: LayerOptions {
+            link_doors: false,
+            write_maps_txt: true,
+            ..LayerOptions::default()
+        },
+    };
+    let built = build_layer(&input).expect("seamless 2-map layer builds and passes verify_links");
+    assert_eq!(built.links.links, 2);
+    assert!(
+        built.links.one_way.is_empty(),
+        "expected reciprocal seamless links, got {:?}",
+        built.links.one_way
+    );
+    assert!(built.links.grids >= 2);
+    for map in &built.maps {
+        assert_eq!(
+            map.elevations[0].components.leaked, 0,
+            "sealing border leaked on {}",
+            map.file
+        );
+    }
+
+    // Verify [[seamless_edges]] round-trips through vault-formats ModManifest::parse.
+    let toml = built.layer.manifest_text().unwrap();
+    assert!(
+        toml.contains("[[seamless_edges]]")
+            && toml.contains("side = \"south\"")
+            && toml.contains("side = \"north\""),
+        "expected [[seamless_edges]] in manifest:\n{toml}"
+    );
+    let parsed_manifest = vault_formats::mod_manifest::ModManifest::parse(&toml)
+        .expect("ModManifest::parse accepts [[seamless_edges]]");
+    assert_eq!(parsed_manifest.maps.len(), 2);
+
+    // Inspect both maps' exit strips (`to_hex == 0`) and blank outer skirts.
+    let vfs = mounted(&built.layer, &scene.base);
+    let catalog = LocalPrototypeCatalog::for_game(&vfs, GameProfile::Fallout2);
+    let map0 = MapFile::parse_for(
+        &vfs.read(&built.maps[0].file).unwrap(),
+        &catalog,
+        GameProfile::Fallout2,
+    )
+    .unwrap();
+    let map1 = MapFile::parse_for(
+        &vfs.read(&built.maps[1].file).unwrap(),
+        &catalog,
+        GameProfile::Fallout2,
+    )
+    .unwrap();
+
+    let count_strip = |map: &MapFile, side: map_builder::CardinalSide, dest: i32| {
+        map.objects.elevations[0]
+            .iter()
+            .filter(|o| {
+                o.hex.is_some_and(|h| side.contains_strip_hex(h))
+                    && matches!(
+                        o.state,
+                        vault_formats::map::ObjectState::Other {
+                            detail: vault_formats::map::ObjectDetail::ExitGrid {
+                                map: m,
+                                hex: 0,
+                                elevation: 0,
+                                ..
+                            },
+                            ..
+                        } if m == dest
+                    )
+            })
+            .count()
+    };
+    assert!(
+        count_strip(&map0, map_builder::CardinalSide::South, 152) > 0,
+        "expected South row-155 to_hex=0 strip on map 151"
+    );
+    assert!(
+        count_strip(&map1, map_builder::CardinalSide::North, 151) > 0,
+        "expected North row-44 to_hex=0 strip on map 152"
+    );
+
+    // Outer skirt floor squares beyond the joined borders are TilePair::BLANK.
+    let tiles0 = map0.tiles[0].as_ref().unwrap();
+    let tiles1 = map1.tiles[0].as_ref().unwrap();
+    for sq in 0..10_000usize {
+        if map_builder::CardinalSide::South.is_outside_skirt_square(sq) {
+            assert_eq!(tiles0[sq], vault_formats::map::TilePair::BLANK);
+        }
+        if map_builder::CardinalSide::North.is_outside_skirt_square(sq) {
+            assert_eq!(tiles1[sq], vault_formats::map::TilePair::BLANK);
+        }
+    }
+}

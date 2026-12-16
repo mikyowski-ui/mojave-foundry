@@ -2181,3 +2181,163 @@ fn real_install_voice_source_resolves_fnv_and_fo3() {
         "set MOJAVE_FNV_DATA + MOJAVE_FNV_SLIDES_MANIFEST and/or MOJAVE_FO3_DATA"
     );
 }
+
+#[test]
+fn overland_2x2_grid_registers_reciprocal_spec025_seamless_edges_and_valid_maps_txt() {
+    use mojave_convert::world::overland::{
+        OverlandOptions, build_overland_layer, parse_grid, tile_stem, update_load_order,
+    };
+    use vault_formats::fallout2::maps::MapsTable;
+    use vault_formats::fallout2::text::Diagnostics;
+    use vault_formats::map::{MapFile, ObjectDetail, ObjectState};
+    use vault_formats::mod_manifest::ModManifest;
+    use vault_formats::{GameProfile, Palette};
+
+    assert_eq!(parse_grid("2x2").unwrap(), [2, 2]);
+    assert!(parse_grid("0x2").is_err());
+
+    let pal_bytes = quantize::fixture::synthetic_palette();
+    let palette = Palette::parse(&pal_bytes).unwrap();
+    let palette_map = quantize::PaletteMap::new(&palette);
+
+    let f2_maps_txt = b"[Map 000]\n\
+lookup_name=Desert Encounter 1\n\
+map_name=desert1\n\
+music=07desert\n\
+ambient_sfx=desert:100\n\
+saved=No\n\
+dead_bodies_age=No\n";
+
+    let base = std::env::temp_dir().join(format!("mojave-overland-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let world_out = base.join("world");
+    std::fs::create_dir_all(world_out.join("mods/mojave/data")).unwrap();
+    std::fs::create_dir_all(world_out.join("mods/mojave/maps")).unwrap();
+
+    // Base world defines [Map 066] and a real Partition-schema world-plan.json
+    // (where PlannedMap::area is an integer index into Partition::areas).
+    let base_layer_maps = format!(
+        "{}\n[Map 066]\nlookup_name=Test Hub\nmap_name=testhub\nmusic=07desert\nambient_sfx=desert:100\nsaved=Yes\ndead_bodies_age=Yes\n",
+        std::str::from_utf8(f2_maps_txt).unwrap()
+    );
+    std::fs::write(
+        world_out.join("mods/mojave/data/maps.txt"),
+        &base_layer_maps,
+    )
+    .unwrap();
+    let plan_json = serde_json::json!({
+        "areas": [
+            { "name": "Test Hub Area", "editor_id": "TestHubMarker" }
+        ],
+        "maps": [
+            {
+                "stem": "testhub",
+                "area": 0,
+                "worldspace": "WastelandNV",
+                "centre": [1200.0, -800.0],
+                "label": "Test Hub"
+            }
+        ]
+    });
+    std::fs::write(
+        world_out.join("world-plan.json"),
+        serde_json::to_string_pretty(&plan_json).unwrap(),
+    )
+    .unwrap();
+
+    let opts = OverlandOptions {
+        grid: [2, 2],
+        around_area: Some("Test Hub".into()),
+        logic_only: false,
+        world_out: Some(world_out.clone()),
+        mod_id: "fnv-overland".into(),
+        mod_name: "Test Seamless Overland".into(),
+        ..OverlandOptions::default()
+    };
+
+    let built = build_overland_layer(
+        mir::GameVariant::FalloutNewVegas,
+        None,
+        &pal_bytes,
+        &palette_map,
+        f2_maps_txt,
+        &opts,
+    )
+    .expect("build_overland_layer succeeds");
+
+    assert_eq!(built.report.grid, [2, 2]);
+    assert_eq!(built.report.tiles.len(), 4);
+    assert_eq!(built.report.first_map_number, 67);
+    assert_eq!(built.report.seamless_edges, 8);
+    assert_eq!(built.report.linked_locations, 1);
+    assert_eq!(built.report.painted_backdrops, 4);
+
+    let out_mod = world_out.join("mods/fnv-overland");
+    built.layer.write(&out_mod).expect("write overland layer");
+
+    // Manifest parses via vault_formats with 8 reciprocal [[seamless_edges]] rows.
+    let manifest_text = std::fs::read_to_string(out_mod.join("vault-mod.toml")).unwrap();
+    let manifest = ModManifest::parse(&manifest_text).expect("manifest parses");
+    assert_eq!(manifest.seamless_edges.len(), 8);
+
+    // data/maps.txt parses with zero diagnostics and preserves base map 66 plus 67..=70.
+    let maps_bytes = std::fs::read(out_mod.join("data/maps.txt")).unwrap();
+    let mut notes = Diagnostics::default();
+    let table = MapsTable::parse(&maps_bytes, &mut notes).expect("maps.txt parses");
+    assert!(notes.0.is_empty(), "expected zero maps.txt diagnostics");
+    let numbers: BTreeSet<u32> = table.records().map(|r| r.number).collect();
+    for want in 66..=70 {
+        assert!(numbers.contains(&want), "missing map {want} in maps.txt");
+    }
+
+    // Each tile has valid .map, .bkd, SPEC-025 to_hex==0 exit strips, and one tile links map 66.
+    let mut total_location_exits = 0usize;
+    for gy in 0..2 {
+        for gx in 0..2 {
+            let stem = tile_stem(gx, gy);
+            assert!(
+                out_mod.join(format!("maps/{stem}.bkd")).is_file(),
+                "missing backdrop maps/{stem}.bkd"
+            );
+            let bytes = std::fs::read(out_mod.join(format!("maps/{stem}.map"))).unwrap();
+            let parsed =
+                MapFile::parse_for(&bytes, &emit::ProtoSet::new(), GameProfile::Fallout2).unwrap();
+            let mut seamless_exits = 0usize;
+            for obj in &parsed.objects.elevations[0] {
+                if let ObjectState::Other {
+                    detail: ObjectDetail::ExitGrid { map, hex, .. },
+                    ..
+                } = &obj.state
+                {
+                    if *hex == 0 && (67..=70).contains(map) {
+                        seamless_exits += 1;
+                    } else if *map == 66 {
+                        total_location_exits += 1;
+                    }
+                }
+            }
+            assert!(
+                seamless_exits >= 200,
+                "tile {stem} should stamp two joined cardinal exit strips, got {seamless_exits}"
+            );
+        }
+    }
+    assert!(
+        total_location_exits >= 1,
+        "expected at least one exit grid linking testhub (map 66)"
+    );
+
+    // load_order.toml appends without duplicating existing layers.
+    std::fs::write(
+        world_out.join("load_order.toml"),
+        "layers = [\"mods/mojave\", \"mods/fnv-hd-worldmap\"]\n",
+    )
+    .unwrap();
+    let lo_path = update_load_order(&world_out, "mods/fnv-overland").unwrap();
+    let lo_path2 = update_load_order(&world_out, "mods/fnv-overland").unwrap();
+    assert_eq!(lo_path, lo_path2);
+    let lo_text = std::fs::read_to_string(&lo_path).unwrap();
+    assert!(lo_text.contains("\"mods/mojave\", \"mods/fnv-hd-worldmap\", \"mods/fnv-overland\""));
+
+    let _ = std::fs::remove_dir_all(&base);
+}

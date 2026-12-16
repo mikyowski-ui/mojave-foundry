@@ -51,7 +51,7 @@ pub fn stage_bit(quest: &Quest, index: i16) -> Option<(u32, u32)> {
 /// scripts, its INFOs' result scripts): the source engine starts it from
 /// its own new-game code, which is not in the data, and the converted game
 /// never plays it. A stage 0 nothing sets stays unset, as in the source.
-pub fn new_game_openings(module: &Module) -> Vec<FormKey> {
+fn new_game_hand_off(module: &Module) -> (Vec<FormKey>, Vec<FormKey>) {
     use crate::ir::{ResultOwner, ScriptKind};
     // The quest whose code each script is.
     let mut owner: BTreeMap<&SimId, &FormKey> = BTreeMap::new();
@@ -87,6 +87,9 @@ pub fn new_game_openings(module: &Module) -> Vec<FormKey> {
     // code outside every quest).
     let mut starters: BTreeMap<&FormKey, Vec<Option<&FormKey>>> = BTreeMap::new();
     let mut zero_setters: BTreeMap<&FormKey, Vec<Option<&FormKey>>> = BTreeMap::new();
+    // Who starts each quest from nothing: `StartQuest`, a stage 0 or a log
+    // entry's next quest (a later stage is set once the quest runs).
+    let mut zero_starters: BTreeMap<&FormKey, Vec<Option<&FormKey>>> = BTreeMap::new();
     for (script, body) in visit::module_bodies(module) {
         let from = owner.get(script).copied();
         for call in visit::calls_in_stmts(body) {
@@ -97,7 +100,10 @@ pub fn new_game_openings(module: &Module) -> Vec<FormKey> {
                 continue;
             };
             match id.name() {
-                "StartQuest" => starters.entry(quest).or_default().push(from),
+                "StartQuest" => {
+                    starters.entry(quest).or_default().push(from);
+                    zero_starters.entry(quest).or_default().push(from);
+                }
                 "SetStage" => {
                     starters.entry(quest).or_default().push(from);
                     let zero = match call.args.get(1) {
@@ -107,6 +113,7 @@ pub fn new_game_openings(module: &Module) -> Vec<FormKey> {
                     };
                     if zero {
                         zero_setters.entry(quest).or_default().push(from);
+                        zero_starters.entry(quest).or_default().push(from);
                     }
                 }
                 _ => {}
@@ -121,6 +128,10 @@ pub fn new_game_openings(module: &Module) -> Vec<FormKey> {
                         .entry(&next.form)
                         .or_default()
                         .push(Some(&quest.id.form));
+                    zero_starters
+                        .entry(&next.form)
+                        .or_default()
+                        .push(Some(&quest.id.form));
                 }
             }
         }
@@ -132,10 +143,11 @@ pub fn new_game_openings(module: &Module) -> Vec<FormKey> {
                 .get(form)
                 .is_none_or(|s| s.iter().all(|from| *from == Some(form)))
     };
-    module
+    let has_zero = |q: &Quest| q.stages.iter().any(|s| s.index == 0);
+    let mut openings: Vec<FormKey> = module
         .quests
         .values()
-        .filter(|q| q.start_enabled && q.stages.iter().any(|s| s.index == 0))
+        .filter(|q| q.start_enabled && has_zero(q))
         .filter(|q| {
             zero_setters.get(&q.id.form).is_some_and(|setters| {
                 setters
@@ -144,7 +156,51 @@ pub fn new_game_openings(module: &Module) -> Vec<FormKey> {
             })
         })
         .map(|q| q.id.form.clone())
-        .collect()
+        .collect();
+    // A quest whose only starter is its own code (it sets its own stage 0
+    // and nothing else starts it from nothing) can only run once the
+    // source's new-game code has started it. When no opening follows from
+    // it, it is itself the opening: its stage 0 is set (contracts 11.19).
+    // Code outside it may set its later stages, which needs it running.
+    let led: BTreeSet<&FormKey> = openings
+        .iter()
+        .filter_map(|o| zero_setters.get(o))
+        .flatten()
+        .flatten()
+        .copied()
+        .collect();
+    let mut own_starts: Vec<FormKey> = module
+        .quests
+        .values()
+        .filter(|q| !q.start_enabled && has_zero(q) && !led.contains(&q.id.form))
+        .filter(|q| {
+            zero_starters.get(&q.id.form).is_some_and(|from| {
+                from.iter().all(|f| *f == Some(&q.id.form))
+                    && zero_setters
+                        .get(&q.id.form)
+                        .is_some_and(|setters| setters.contains(&Some(&q.id.form)))
+            })
+        })
+        .map(|q| q.id.form.clone())
+        .collect();
+    openings.sort();
+    own_starts.sort();
+    (openings, own_starts)
+}
+
+/// The quests whose stage 0 the dispatcher sets at a new game (contracts
+/// 11.19): start-enabled openings that only a skipped intro sets.
+pub fn new_game_openings(module: &Module) -> Vec<FormKey> {
+    new_game_hand_off(module).0
+}
+
+/// The quests only their own code starts from nothing, with no opening
+/// after them (contracts 11.19): the dispatcher sets their own stage 0 at
+/// a new game on the layer's start map only, since their stage 0 may move
+/// the player (a run that starts elsewhere is a later point of the
+/// campaign).
+pub fn new_game_own_starts(module: &Module) -> Vec<FormKey> {
+    new_game_hand_off(module).1
 }
 
 /// The quest a condition needs running: one of its `All` terms is
