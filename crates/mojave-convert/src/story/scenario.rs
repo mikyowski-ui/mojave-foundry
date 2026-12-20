@@ -179,6 +179,13 @@ pub enum Action {
     },
     /// A key press (winit key name, such as `Escape` or `Digit1`).
     Key(String),
+    /// A left-button press and release at a point of the 640x480 screen
+    /// (the run's surface), as on a screen's buttons: the character
+    /// editor's tag and trait buttons, for instance.
+    Click {
+        x: u32,
+        y: u32,
+    },
     /// A map transition by debug teleport: to `map`, near an object or on
     /// a hex, else at its default entrance.
     GotoMap {
@@ -315,6 +322,7 @@ impl Action {
             Self::Reader { .. } => "reader",
             Self::Close { .. } => "close",
             Self::Key(_) => "key",
+            Self::Click { .. } => "click",
             Self::GotoMap { .. } => "goto_map",
             Self::Exit { .. } => "exit",
             Self::Fight { .. } => "fight",
@@ -762,6 +770,10 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
             }
             Action::Key(key)
         }
+        "click" => Action::Click {
+            x: f.need_int("x", 0, 639)? as u32,
+            y: f.need_int("y", 0, 479)? as u32,
+        },
         "goto_map" => Action::GotoMap {
             map: f.need_string("map")?,
             place: f.place()?,

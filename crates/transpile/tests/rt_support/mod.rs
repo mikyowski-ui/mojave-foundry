@@ -540,6 +540,9 @@ pub struct World {
     pub map_index: i32,
     /// `animate_move_obj_to_tile`: (object, hex); the object moves at once.
     pub moves: Vec<(u32, i32)>,
+    /// Objects `animate_move_obj_to_tile` finds no route for: they stay
+    /// where they stand (a critter fills the only aisle).
+    pub no_route: std::collections::BTreeSet<u32>,
     /// `float_msg`: the objects a line floated over, in order.
     pub floats: Vec<u32>,
     /// `dialogue_system_enter`: the objects that asked, in order.
@@ -673,10 +676,19 @@ impl VmHost for World {
             }
             "animate_move_obj_to_tile" => {
                 self.moves.push((obj(0), ops[1]));
-                if let Some(o) = self.objects.get_mut(&obj(0)) {
+                if !self.no_route.contains(&obj(0))
+                    && let Some(o) = self.objects.get_mut(&obj(0))
+                {
                     o.hex = ops[1];
                 }
                 None
+            }
+            "move_to" => {
+                if let Some(o) = self.objects.get_mut(&obj(0)) {
+                    o.hex = ops[1];
+                    o.elevation = ops[2];
+                }
+                Some(0)
             }
             "tile_distance_objs" => {
                 let (a, b) = (self.objects.get(&obj(0)), self.objects.get(&obj(1)));

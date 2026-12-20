@@ -54,6 +54,35 @@ fn a_character_creation_menu_opens_the_engine_editor_until_done() {
     );
 }
 
+/// Fallout 3's S.P.E.C.I.A.L. book (`ShowSPECIALBookMenu`, short form
+/// `ssbmp`, with the number the source passes) is a character creation
+/// menu too: the editor, until it is done.
+#[test]
+fn the_special_book_menu_opens_the_engine_editor() {
+    let script = "scn RtMerchantScript\n\
+begin GameMode\n\
+if RtResult2 == 7\n\
+ssbmp 40\n\
+set RtResult2 to 0\n\
+endif\n\
+end\n";
+    let built = rt_support::build(script);
+    let done = built.global(&transpile::chargen::done_global());
+    let result2 = built.global(&SimId::of(SimKind::Global, &key(f::RESULT2)));
+    let (mut world, mut merchant) = built.run_merchant();
+    world.globals[result2] = 7;
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.calls_of("mod_character_editor"), vec![vec![0]]);
+    assert_eq!(world.globals[done], 1);
+    world.globals[result2] = 7;
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(
+        world.calls_of("mod_character_editor").len(),
+        1,
+        "no editor once character creation is done"
+    );
+}
+
 /// `IsCurrentFurnitureRef` (contracts 11.21): an actor is in the furniture
 /// while it stands within one hex of it on its elevation, as the sitting
 /// model reads `GetSitting`; walking away is standing up. The guard

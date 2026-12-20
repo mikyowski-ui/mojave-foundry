@@ -3,7 +3,7 @@
   "game": "fo3",
   "no_shortcuts": true,
   "premade": 0,
-  "description": "Beta playthrough (docs/beta.md, B2.1), Fallout 3, part 1: a new game played with no shortcuts. The new game starts on the layer's start map (vault101), where the birth scene (CG00) plays in the source game: its stages call GetPlayerName and ShowRaceMenu (the engine's character editor, contracts 11.20). The new-game hand-off sets CG00's stage 0 (contracts 11.19, the quest only its own code starts). Everything after the first failed check is the work list.",
+  "description": "Beta playthrough (docs/beta.md, B2.1), Fallout 3, part 1, v3: a new game played with no shortcuts. The birth (CG00: the message box, the engine's character editor), the toddler scene (CG01: Dad's OnPackageDone blocks, the playpen gate, the S.P.E.C.I.A.L. book) and the birthday party (CG02: Dad, Amata's and Palmer's presents, the cake, whose robot's once-per-day package gives way, the failsafe timer to the intercom, stage 35, Dad's walk to the intercom past the player standing in the diner's one-hex aisle, stage 36, Jonas's answer and Dad's goodbye, stage 38, and Dad's greeting that sends the player after him to the present, stage 40). Stanley's present is not reachable (he stands behind the diner counter), so the party moves on by its timer. The run ends outside the diner: the stairwell door's exit grid leads to a closed pocket, so Jonas on the reactor level (stage 42) is not reachable on foot. Everything after the first failed check is the work list.",
   "steps": [
     {
       "do": "assert_map",
@@ -13,18 +13,304 @@
     {
       "do": "wait",
       "name": "the birth scene runs (CG00's timers)",
+      "wait": 2400
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "the doctor asks the player's sex (CG00 stage 20)",
+      "quest": "CG00",
+      "stage": 20,
+      "compare": "ge"
+    },
+    {
+      "do": "reader",
+      "name": "answer the message box: Boy",
+      "entry": 1,
+      "wait": 120
+    },
+    {
+      "do": "wait",
+      "name": "the face scan opens the character editor",
+      "wait": 1200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG00 reaches the race menu (stage 40)",
+      "quest": "CG00",
+      "stage": 40,
+      "compare": "ge"
+    },
+    {
+      "do": "key",
+      "name": "Done in the engine's character editor",
+      "key": "Enter",
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "character creation is done",
+      "global": "MF_ACTOR_CHARGEN_DONE",
+      "value": 1
+    },
+    {
+      "do": "wait",
+      "name": "the birth ends and the toddler scene starts",
+      "wait": 1500
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG00 is finished (stage 100)",
+      "quest": "CG00",
+      "stage": 100,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG01 has started (stage 10)",
+      "quest": "CG01",
+      "stage": 10,
+      "compare": "ge"
+    },
+    {
+      "do": "walk",
+      "name": "walk up to Dad in the playpen",
+      "near": "editor:CG01DadREF",
+      "wait": 200
+    },
+    {
+      "do": "wait",
+      "name": "Dad talks and leaves the playpen (OnPackageDone closes its gate)",
+      "wait": 2400
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG01: the playpen gate is shut behind Dad (stage 20)",
+      "quest": "CG01",
+      "stage": 20,
+      "compare": "ge"
+    },
+    {
+      "do": "use",
+      "name": "open the playpen gate",
+      "target": "editor:CG01PlaypenGateREF",
+      "wait": 200
+    },
+    {
+      "do": "wait",
+      "name": "out of the playpen",
       "wait": 900
     },
     {
       "do": "assert_quest_stage",
-      "name": "CG00 has started (stage 5 or later)",
-      "quest": "CG00",
-      "stage": 5,
+      "name": "CG01: the player is out of the playpen (stage 30)",
+      "quest": "CG01",
+      "stage": 30,
       "compare": "ge"
     },
     {
+      "do": "walk",
+      "name": "walk to the book",
+      "hex": 19122,
+      "wait": 200
+    },
+    {
+      "do": "use",
+      "name": "read the S.P.E.C.I.A.L. book (ShowSPECIALBookMenu)",
+      "target": "editor:CG01SpecialBookREF",
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG01: the book is read (stage 50)",
+      "quest": "CG01",
+      "stage": 50,
+      "compare": "ge"
+    },
+    {
+      "do": "wait",
+      "name": "Dad comes back and asks the player to follow (OnPackageDone)",
+      "wait": 3000
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG01: Dad says follow me (stage 80)",
+      "quest": "CG01",
+      "stage": 80,
+      "compare": "ge"
+    },
+    {
+      "do": "walk",
+      "name": "follow Dad",
+      "hex": 19126,
+      "wait": 200
+    },
+    {
+      "do": "wait",
+      "name": "the birthday party starts",
+      "wait": 2100
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG01 is finished (stage 100)",
+      "quest": "CG01",
+      "stage": 100,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG02, the birthday party, has started (stage 10)",
+      "quest": "CG02",
+      "stage": 10,
+      "compare": "ge"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Dad",
+      "target": "editor:CG02DadREF",
+      "wait": 300
+    },
+    {
+      "do": "close",
+      "name": "close the talk",
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "Dad: enjoy your party (CG02 stage 12)",
+      "quest": "CG02",
+      "stage": 12,
+      "compare": "ge"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Amata",
+      "target": "editor:CG02AmataREF",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "Amata: first answer",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "Amata: first answer again (her present)",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close the talk",
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "Amata's present (CG02 stage 21)",
+      "quest": "CG02",
+      "stage": 21,
+      "compare": "ge",
+      "done": true
+    },
+    {
+      "do": "talk",
+      "name": "talk to Old Lady Palmer",
+      "target": "editor:CG02OldLadyPalmerREF",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "Palmer: first answer (her present)",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close the talk",
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "Palmer's present (CG02 stage 20 done)",
+      "quest": "CG02",
+      "stage": 20,
+      "compare": "ge",
+      "done": true
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "Palmer's greeting starts the cake (CG02 stage 15 done)",
+      "quest": "CG02",
+      "stage": 15,
+      "compare": "ge",
+      "done": true
+    },
+    {
+      "do": "wait",
+      "name": "Andy cuts the cake; the failsafe timer runs out",
+      "wait": 9000
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "the cake scene is over: Andy's once-per-day package gave way (CG02 stage 16 done)",
+      "quest": "CG02",
+      "stage": 16,
+      "compare": "ge",
+      "done": true
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "the intercom beeps (CG02 stage 35)",
+      "quest": "CG02",
+      "stage": 35,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "Dad walks to the intercom past the player in the aisle and calls Jonas (CG02 stage 36)",
+      "quest": "CG02",
+      "stage": 36,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "Jonas answers; Dad's goodbye is his quest's line, not a shared one (CG02 stage 38)",
+      "quest": "CG02",
+      "stage": 38,
+      "compare": "ge"
+    },
+    {
+      "do": "close",
+      "name": "close Dad's greeting (\"Hey, that was Jonas on the intercom\")",
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "Dad's greeting ends: follow Dad to the present (CG02 stage 40)",
+      "quest": "CG02",
+      "stage": 40,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Dad is still in the vault",
+      "target": "editor:CG02DadREF"
+    },
+    {
+      "do": "walk",
+      "name": "to the diner door",
+      "hex": 26684,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "out of the diner, after Dad",
+      "hex": 26885,
+      "wait": 200
+    },
+    {
       "do": "assert_zero_refusals",
-      "name": "no refusal at the start"
+      "name": "no refusal on the way"
     }
   ]
 }

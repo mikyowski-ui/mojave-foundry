@@ -212,6 +212,8 @@ pub static TABLE: &[Signature] = &[
     co("SetTagSkills", &[Int, Int], 0),
     c("ShowTraitMenu", &[]),
     c("ShowTraitSelectMenu", &[]),
+    // Fallout 3's S.P.E.C.I.A.L. book (the source passes a number).
+    co("ShowSPECIALBookMenu", &[Int], 0).alias(&["ssbmp"]),
     co("Lock", &[Int, Int], 0),
     co("Unlock", &[Int], 0),
     c("GetLocked", &[]).cond(5),

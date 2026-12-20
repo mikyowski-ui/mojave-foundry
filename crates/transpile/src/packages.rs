@@ -109,6 +109,24 @@ use crate::ir::{
 /// hurry or follow; plausible.
 pub const ALWAYS_RUN: u32 = 0x0000_2000;
 
+/// `PKDT` general flag "once per day": a package that has completed is not
+/// selected again until the next game day, so the actor moves on to its
+/// next package (a switch, which runs the change event scenes chain on: a
+/// robot's walk to the cake completes, the next package takes over, and
+/// its change event moves the quest on). Measured on the Fallout 3 master:
+/// set on 286 of 3,266 packages, mostly dialogue (172) and travel (52).
+pub const ONCE_PER_DAY: u32 = 0x0000_0400;
+
+/// The global of an actor base's once-per-day slot `slot`
+/// ([`actor_sub::ONCE_A_DAY`]).
+pub fn once_a_day_global(base: &FormKey, slot: usize) -> SimId {
+    SimId::new(
+        SimKind::Actor,
+        base.clone(),
+        actor_sub::ONCE_A_DAY + slot as u32,
+    )
+}
+
 /// `PKDT` general flag "must reach location": recorded, not used (the
 /// runner always walks to its goal).
 pub const MUST_REACH_LOCATION: u32 = 0x0000_0002;
@@ -431,6 +449,20 @@ pub fn compile(pass: &mut Pass<'_>) {
                     id,
                     purpose: GlobalPurpose::Actor,
                     name: global_name(&format!("{name}_DEAD")),
+                    ty: VarTy::Int,
+                    initial: 0,
+                });
+            }
+        }
+        // The day a once-per-day slot last completed.
+        for (i, slot) in slots.iter().enumerate() {
+            if slot.once_a_day && slot.fallback.is_none() && !slot.script_only {
+                let id = once_a_day_global(&base, i);
+                let label = actor.editor_id.clone().unwrap_or_else(|| base.to_string());
+                pass.module.globals.entry(id.clone()).or_insert(Global {
+                    id,
+                    purpose: GlobalPurpose::Runtime,
+                    name: global_name(&format!("{label}_DAY{i}")),
                     ty: VarTy::Int,
                     initial: 0,
                 });
@@ -785,6 +817,7 @@ fn slot(
         target,
         fallback,
         script_only: false,
+        once_a_day: package.flags & ONCE_PER_DAY != 0,
         presence: Vec::new(),
     }
 }

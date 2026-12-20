@@ -22,7 +22,12 @@
 //! INFOs said by the speaker; an INFO's next beat is said by the other
 //! party: its follow-up INFOs (`TCFU`) when it has them, else the INFOs of
 //! its choice topics (`TCLT`), in order; a goodbye INFO, or one with
-//! neither, ends the conversation. Each line's condition is rewritten for
+//! neither, ends the conversation. A beat's lines are checked as the
+//! player's dialogue checks a topic's (spec 4.1): quest by quest, higher
+//! quest priority first, and each only while its quest runs (the INFO's
+//! quest term, [`crate::dialogue::quest_terms`]); so on a shared topic such
+//! as `GOODBYE` the scene's own line comes before a generic quest's. Each
+//! line's condition is rewritten for
 //! the side that says it, as the speaker's program reads it: the terms
 //! run on the subject are the sayer's and the terms run on the target
 //! (`RefExpr::Player` in a dialogue condition) are the other party's; the
@@ -30,6 +35,13 @@
 //! are folded for each party by its record, and a line that folds to false
 //! for its side is left out. At most [`MAX_BEATS`] beats a conversation (a
 //! longer chain ends there, counted).
+//!
+//! **Talking activators.** The other party of a conversation may be a
+//! placed object that is no actor, such as an intercom: the source makes
+//! it speak as an actor with `intercom.SetTalkingActivatorActor actor` in
+//! a script. Its lines' identity terms are folded for that actor's record
+//! when the scripts give the reference exactly one actor; its lines are
+//! said at the object.
 //!
 //! **What falls back** (a diagnostic each, the slot waits): a dialogue
 //! package with no target, or with an actor target the slice does not
@@ -152,8 +164,10 @@ pub fn side_cond(
 }
 
 /// The beats of a conversation opening on `start` (module notes).
+#[allow(clippy::too_many_arguments)]
 fn beats(
     pass: &Pass<'_>,
+    quest_terms: &BTreeMap<SimId, Cond>,
     start: Vec<SimId>,
     speaker: &Facts,
     target: &Facts,
@@ -173,11 +187,17 @@ fn beats(
     while at < queue.len() {
         let (candidates, side) = queue[at].clone();
         let mut lines = Vec::new();
-        for id in &candidates {
+        for id in &by_quest_priority(pass, &candidates) {
             let Some(info) = module.infos.get(id) else {
                 continue;
             };
-            let cond = side_cond(&info.condition, side, speaker, target, target_ref);
+            // An INFO is said only while its quest runs (spec 4.1), as in
+            // the player's dialogue.
+            let whole = match quest_terms.get(&info.quest) {
+                Some(Cond::True) | None => info.condition.clone(),
+                Some(term) => Cond::All(vec![info.condition.clone(), term.clone()]),
+            };
+            let cond = side_cond(&whole, side, speaker, target, target_ref);
             if cond == Cond::False {
                 continue;
             }
@@ -226,6 +246,26 @@ fn beats(
     out
 }
 
+/// A beat's candidate INFOs in the order the source checks them: quest by
+/// quest, higher quest priority first, each quest's in their own order (a
+/// stable sort; spec 4.1, as the player's dialogue picks them). A shared
+/// topic such as `GOODBYE` holds lines of many quests: the scene's own
+/// quest, of a higher priority than the generic dialogue quests, is
+/// checked first.
+fn by_quest_priority(pass: &Pass<'_>, candidates: &[SimId]) -> Vec<SimId> {
+    let module = &*pass.module;
+    let priority = |info: &SimId| {
+        module
+            .infos
+            .get(info)
+            .and_then(|i| module.quests.get(&i.quest))
+            .map_or(0, |q| q.priority)
+    };
+    let mut ordered = candidates.to_vec();
+    ordered.sort_by_key(|info| std::cmp::Reverse(priority(info)));
+    ordered
+}
+
 /// The opening INFOs of a conversation: its topic's, else the greeting's.
 fn opening(pass: &Pass<'_>, topic: Option<&SimId>) -> Vec<SimId> {
     let module = &*pass.module;
@@ -252,6 +292,7 @@ enum Built {
 fn build(
     pass: &Pass<'_>,
     dynamic: &BTreeMap<FormKey, BTreeSet<FormKey>>,
+    quest_terms: &BTreeMap<SimId, Cond>,
     id: SimId,
     speaker: &FormKey,
     target: Option<&FormKey>,
@@ -282,11 +323,18 @@ fn build(
     };
     let target_facts = match base_of(pass, target) {
         Some(b) if pass.module.actors.contains_key(&b) => crate::dialogue::facts(pass, &b, dynamic),
-        _ => Facts::default(),
+        // A talking activator answers as the actor scripts give it.
+        _ => match talking_actor(pass, target) {
+            Some(b) if pass.module.actors.contains_key(&b) => {
+                crate::dialogue::facts(pass, &b, dynamic)
+            }
+            _ => Facts::default(),
+        },
     };
     let start = opening(pass, topic.as_ref());
     let beats = beats(
         pass,
+        quest_terms,
         start,
         &speaker_facts,
         &target_facts,
@@ -306,6 +354,38 @@ fn build(
         beats,
         by_script,
     })
+}
+
+/// The actor a talking activator speaks as (module notes, "Talking
+/// activators"): the one actor base that the source's scripts give the
+/// placed reference with `reference.SetTalkingActivatorActor actor`; none
+/// when they give none or several.
+fn talking_actor(pass: &Pass<'_>, reference: &FormKey) -> Option<FormKey> {
+    let on = Some(RefExpr::Placed(reference.clone()));
+    let mut bases = BTreeSet::new();
+    for script in pass.module.scripts.values() {
+        for block in &script.blocks {
+            for call in crate::ir::visit::calls_in_stmts(&block.body) {
+                let name = match &call.func {
+                    Func::Known(id) => id.name(),
+                    Func::Unsupported { name } => name.as_str(),
+                };
+                if !name.eq_ignore_ascii_case("SetTalkingActivatorActor") || call.on != on {
+                    continue;
+                }
+                if let Some(Expr::Ref(RefExpr::Placed(actor))) = call.args.first()
+                    && let Some(base) = base_of(pass, actor)
+                {
+                    bases.insert(base);
+                }
+            }
+        }
+    }
+    let mut bases = bases.into_iter();
+    match (bases.next(), bases.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    }
 }
 
 /// The speaker bases a script's `SelfRef` stands for: the actors running
@@ -365,6 +445,7 @@ fn calls_named<'a>(stmts: &'a [Stmt], name: &str) -> Vec<&'a Call> {
 /// The pass (module notes).
 pub fn compile(pass: &mut Pass<'_>) {
     let dynamic = crate::dialogue::dynamic_factions(pass);
+    let quest_terms = crate::dialogue::quest_terms(pass);
     let mut out: BTreeMap<FormKey, Vec<Conversation>> = BTreeMap::new();
     let mut diags: Vec<Diag> = Vec::new();
     let mut truncated: BTreeSet<SimId> = BTreeSet::new();
@@ -393,6 +474,7 @@ pub fn compile(pass: &mut Pass<'_>) {
             match build(
                 pass,
                 &dynamic,
+                &quest_terms,
                 package.id.clone(),
                 base,
                 target.as_ref(),
@@ -515,6 +597,7 @@ pub fn compile(pass: &mut Pass<'_>) {
         match build(
             pass,
             &dynamic,
+            &quest_terms,
             id.clone(),
             &speaker,
             Some(&target),

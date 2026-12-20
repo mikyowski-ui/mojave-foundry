@@ -178,7 +178,7 @@ fn missing_topics(pass: &mut Pass<'_>) {
 /// quest that is not start enabled and that nothing starts (`StartQuest`,
 /// `SetStage`, a log entry's next quest) never runs, so its dialogue is
 /// folded away.
-fn quest_terms(pass: &Pass<'_>) -> BTreeMap<SimId, Cond> {
+pub(crate) fn quest_terms(pass: &Pass<'_>) -> BTreeMap<SimId, Cond> {
     let mut started: BTreeSet<FormKey> = BTreeSet::new();
     let mut stopped: BTreeSet<FormKey> = BTreeSet::new();
     for (_, body) in visit::module_bodies(pass.module) {

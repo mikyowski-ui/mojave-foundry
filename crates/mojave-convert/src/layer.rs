@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-14";
+const LAYER_VERSION: &str = "layer-17";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -1952,6 +1952,7 @@ fn plan_exterior_with(
             &scene.references,
             is_gameplay_ref,
             |r| markers.near(&r.form),
+            &connected_levels,
             clearance,
         );
         split_lines.extend(level_moves);
@@ -2574,11 +2575,19 @@ fn plan_interior_inner(
                 .filter(|r| r.teleport.is_some())
                 .map(|r| r.form.to_string())
                 .collect();
-            let moved = doors_onto_floor(&mut run.references, &doors, cut);
+            let (moved, by_mesh) = doors_onto_floor(&mut run.references, &doors, cut, |r| {
+                placed_bounds_z(mir, r)
+            });
             if moved > 0 {
                 lines.push(format!(
                     "{moved} doors stand outside the slice's height band (on a joined landing); \
                      handed to the slicer on its floor"
+                ));
+            }
+            if by_mesh > 0 {
+                lines.push(format!(
+                    "{by_mesh} doors stand in the slice's height band but the height cut skips \
+                     their mesh; handed to the slicer with their mesh on its floor"
                 ));
             }
         }
@@ -2825,11 +2834,20 @@ fn plan_interior_inner(
             }
         }
         if world_rule.is_some() {
-            let moved = doors_onto_floor(&mut run.references, &doors, &cut);
+            let (moved, by_mesh) = doors_onto_floor(&mut run.references, &doors, &cut, |r| {
+                placed_bounds_z(mir, r)
+            });
             if moved > 0 {
                 lines.push(format!(
                     "elevation {e}: {moved} doors of the storey stand outside its slice's height \
                      band (on a joined landing); handed to the slicer on its floor"
+                ));
+            }
+            if by_mesh > 0 {
+                lines.push(format!(
+                    "elevation {e}: {by_mesh} doors of the storey stand in its slice's height \
+                     band but the height cut skips their mesh; handed to the slicer with their \
+                     mesh on its floor"
                 ));
             }
         }
@@ -3285,6 +3303,9 @@ trait LevelLookup {
     /// reference had one level (level 0 drew every reference too); 0 when
     /// only level 0 drew it.
     fn previous(&self, p: [f32; 3], teleport: bool) -> u8;
+    /// The level of the highest surface under a point, at or below it (at
+    /// any height under it): the deck it stands over.
+    fn over(&self, p: [f32; 3]) -> Option<u8>;
     /// The levels' totals.
     fn summaries(&self) -> &[map_builder::levels::LevelSummary];
 }
@@ -3300,6 +3321,10 @@ impl LevelLookup for map_builder::levels::LevelSplit {
         } else {
             self.reference_level(p).unwrap_or(0)
         }
+    }
+
+    fn over(&self, p: [f32; 3]) -> Option<u8> {
+        self.reference_level(p)
     }
 
     fn summaries(&self) -> &[map_builder::levels::LevelSummary] {
@@ -3319,20 +3344,33 @@ struct GameplayLevels {
 
 /// The one level of each gameplay reference (`is_gameplay`) of a
 /// multi-level exterior: the height-bounded surface near it, else the
-/// level nearest its height (within `clearance` of the level's height
-/// range) among the levels that hold markers of its cell (`markers`), else
-/// level 0. A line reports each one whose placement changed: before, level 0
-/// drew it and so did the level above it stood on, if any.
+/// upper level (above 0) whose surface is the highest under it, at any
+/// height below it, when its cell's markers stand on that level (it stands
+/// on something on that deck: `over-deck`, Wave N+7), else the level nearest
+/// its height (within `clearance` of the level's height range) among the
+/// levels that hold markers of its cell (`markers`), else level 0.
+///
+/// A level no transition joins to the entrance's (`linked`) and that holds
+/// no teleport door is reached by no walker (a deck the source reaches by a
+/// jump, or by stairs outside the window): a gameplay reference that would
+/// stand there takes the linked level nearest its height instead (ties: the
+/// lower), as it was drawn on level 0 before each gameplay reference had one
+/// level (`unlinked level k`, Wave N+7).
+///
+/// A line reports each one whose placement changed: before, level 0 drew it
+/// and so did the level above it stood on, if any.
 fn assign_gameplay_levels<'m>(
     split: &impl LevelLookup,
     references: &[mir::Reference],
     is_gameplay: impl Fn(&mir::Reference, &str) -> bool,
     markers: impl Fn(&mir::Reference) -> &'m BTreeSet<u8>,
+    linked: &BTreeSet<u8>,
     clearance: f32,
 ) -> GameplayLevels {
-    let mut levels = BTreeMap::new();
-    let mut lines = Vec::new();
-    let mut off_ground = 0usize;
+    let gap = |s: &map_builder::levels::LevelSummary, z: f32| {
+        (s.z_range[0] - z).max(z - s.z_range[1]).max(0.0)
+    };
+    let mut chosen: Vec<(&mir::Reference, String, u8, String)> = Vec::new();
     for r in references {
         let key = r.form.to_string();
         if !is_gameplay(r, &key) {
@@ -3341,22 +3379,58 @@ fn assign_gameplay_levels<'m>(
         let pos = r.transform.position;
         let (target, reason) = if let Some(level) = split.near_surface(pos) {
             (level, "near-surface")
+        } else if let Some(level) = split
+            .over(pos)
+            .filter(|&k| k > 0 && markers(r).contains(&k))
+        {
+            (level, "over-deck")
         } else {
             let near = markers(r);
-            let gap = |s: &map_builder::levels::LevelSummary| {
-                (s.z_range[0] - pos[2]).max(pos[2] - s.z_range[1]).max(0.0)
-            };
             let fallback = split
                 .summaries()
                 .iter()
-                .filter(|s| near.contains(&s.level) && gap(s) <= clearance)
-                .min_by(|a, b| gap(a).total_cmp(&gap(b)).then(a.level.cmp(&b.level)))
+                .filter(|s| near.contains(&s.level) && gap(s, pos[2]) <= clearance)
+                .min_by(|a, b| {
+                    gap(a, pos[2])
+                        .total_cmp(&gap(b, pos[2]))
+                        .then(a.level.cmp(&b.level))
+                })
                 .map(|s| s.level);
             match fallback {
                 Some(level) => (level, "marker-connected"),
                 None => (0, "default"),
             }
         };
+        chosen.push((r, key, target, reason.to_owned()));
+    }
+    // Levels a walker reaches: joined to the entrance's, or holding a door.
+    let mut reached = linked.clone();
+    reached.extend(
+        chosen
+            .iter()
+            .filter(|(r, ..)| r.teleport.is_some())
+            .map(|(_, _, level, _)| *level),
+    );
+    let mut levels = BTreeMap::new();
+    let mut lines = Vec::new();
+    let mut off_ground = 0usize;
+    for (r, key, mut target, mut reason) in chosen {
+        let pos = r.transform.position;
+        if !reached.contains(&target)
+            && let Some(level) = split
+                .summaries()
+                .iter()
+                .filter(|s| linked.contains(&s.level))
+                .min_by(|a, b| {
+                    gap(a, pos[2])
+                        .total_cmp(&gap(b, pos[2]))
+                        .then(a.level.cmp(&b.level))
+                })
+                .map(|s| s.level)
+        {
+            reason = format!("unlinked level {target}, {reason} there");
+            target = level;
+        }
         levels.insert(key.clone(), target);
         if target != 0 {
             off_ground += 1;
@@ -3519,15 +3593,22 @@ fn script_holder(source: &str) -> bool {
 /// standing outside the slice's height band (on a landing joined to the
 /// storey, above its cut or under its floor) is handed to the slicer on the
 /// storey's floor, at `z`, so that it is placed and linked; the source's
-/// own height stays in every other use. How many were moved.
+/// own height stays in every other use. A door whose origin stands in the
+/// band but whose placed mesh (`bounds_z`: its lowest and highest point)
+/// the slice's height cut skips (wholly above the cut, hanging from it, or
+/// wholly under the floor band: an invisible load door whose effect mesh
+/// floats over its origin) is handed over too, its mesh's lowest point on
+/// the floor (Wave N+7, `layer-16`). How many were moved: by their origin,
+/// and by their mesh.
 fn doors_onto_floor(
     references: &mut [mir::Reference],
     doors: &BTreeSet<String>,
     cut: &map_slicer::InteriorSlice,
-) -> usize {
+    bounds_z: impl Fn(&mir::Reference) -> Option<[f32; 2]>,
+) -> (usize, usize) {
     let lo = cut.floor_z + cut.floor_band[0];
     let hi = cut.floor_z + cut.cut_height;
-    let mut moved = 0;
+    let (mut moved, mut by_mesh) = (0, 0);
     for r in references
         .iter_mut()
         .filter(|r| r.teleport.is_some() && doors.contains(&r.form.to_string()))
@@ -3536,9 +3617,35 @@ fn doors_onto_floor(
         if z < lo || z >= hi {
             r.transform.position[2] = cut.floor_z;
             moved += 1;
+        } else if let Some([b_lo, b_hi]) = bounds_z(r)
+            && b_lo.is_finite()
+            && b_hi.is_finite()
+            && cut_skips(cut, [b_lo, b_hi])
+        {
+            r.transform.position[2] = cut.floor_z + (z - b_lo);
+            by_mesh += 1;
         }
     }
-    moved
+    (moved, by_mesh)
+}
+
+/// Whether the interior height cut skips a reference whose placed bounds
+/// span `z` (source heights): the slicer's rule (`map_slicer`, interior
+/// slicing) of a reference wholly above the cut, hanging from it, or wholly
+/// below the floor band.
+fn cut_skips(cut: &map_slicer::InteriorSlice, z: [f32; 2]) -> bool {
+    let [lo, hi] = z.map(|v| v - cut.floor_z);
+    lo >= cut.cut_height
+        || hi < cut.floor_band[0]
+        || (hi > cut.cut_height && lo > cut.hang_clearance)
+}
+
+/// The lowest and highest point of a reference's mesh as placed; `None`
+/// without a converted mesh or its geometry.
+fn placed_bounds_z(mir: &Mir, r: &mir::Reference) -> Option<[f32; 2]> {
+    let mesh = mir.mesh(r.mesh.as_deref()?).ok()?;
+    let bounds = map_slicer::MeshFacts::of(&mesh).bounds?;
+    Some(map_slicer::Footprint::of(&r.transform, bounds).z)
 }
 
 /// How far above a floor a door's origin may stand and still be that
@@ -6707,8 +6814,9 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     ..p.clone()
                 }));
             }
-            // Hidden people are bare critters: no kit, no side.
-            critters.extend(map.critters.iter().filter(|c| !c.hidden).cloned());
+            // Hidden people too: one a script enables later carries its
+            // kit, side and inventory (a quest item a condition counts).
+            critters.extend(map.critters.iter().cloned());
         }
         let built = crate::catalogue::build(&crate::catalogue::CatalogueInput {
             inputs,
@@ -9431,6 +9539,15 @@ mod tests {
             u8::from(p[2] > 900.0 && p[0] >= 500.0)
         }
 
+        /// The ground under everything; the deck under x >= 500 and under
+        /// x <= -500 (a deck with no surface near, the test's way).
+        fn over(&self, p: [f32; 3]) -> Option<u8> {
+            if p[2] < 0.0 {
+                return None;
+            }
+            Some(u8::from(p[2] >= 1000.0 && p[0].abs() >= 500.0))
+        }
+
         fn summaries(&self) -> &[map_builder::levels::LevelSummary] {
             &self.levels
         }
@@ -9480,6 +9597,157 @@ mod tests {
     }
 
     #[test]
+    fn a_door_whose_mesh_the_height_cut_skips_is_handed_over_with_its_mesh_on_the_floor() {
+        let teleport = |r: &mut mir::Reference| {
+            r.teleport = Some(mir::TeleportDoc {
+                door: r.base.clone(),
+                cell: None,
+                position: [0.0; 3],
+                rotation: [0.0; 3],
+            });
+        };
+        // Floor at 1000, cut 210 above it, hanging from 160 up.
+        let cut = map_slicer::InteriorSlice::at(1000.0);
+        // An invisible load door: origin 200 above the floor (in the band),
+        // its effect mesh from 20 to 300 above its origin (above the cut).
+        let mut floating = placed(0x20, "DOOR", [0.0, 0.0, 1200.0]);
+        // An ordinary door: origin on the floor, mesh 0 to 220 above it.
+        let mut ordinary = placed(0x21, "DOOR", [100.0, 0.0, 1000.0]);
+        // A door on a joined landing above the cut: by its origin, as before.
+        let mut landing = placed(0x22, "DOOR", [200.0, 0.0, 1300.0]);
+        // A container whose mesh hangs: not a door, left as it is.
+        let hanging = placed(0x23, "CONT", [300.0, 0.0, 1200.0]);
+        for r in [&mut floating, &mut ordinary, &mut landing] {
+            teleport(r);
+        }
+        let mut references = vec![floating, ordinary, landing, hanging];
+        let doors: BTreeSet<String> = references.iter().map(|r| r.form.to_string()).collect();
+        let bounds = |r: &mir::Reference| {
+            let z = r.transform.position[2];
+            Some(match r.form.local_id {
+                0x20 => [z + 20.0, z + 300.0],
+                0x23 => [z + 10.0, z + 100.0],
+                _ => [z, z + 220.0],
+            })
+        };
+        assert!(cut_skips(&cut, [1220.0, 1500.0]));
+        assert!(!cut_skips(&cut, [1000.0, 1220.0]));
+        let got = doors_onto_floor(&mut references, &doors, &cut, bounds);
+        assert_eq!(got, (1, 1));
+        let z: Vec<f32> = references.iter().map(|r| r.transform.position[2]).collect();
+        // The floating door's mesh now starts on the floor (origin 20 under it).
+        assert_eq!(z, vec![980.0, 1000.0, 1000.0, 1200.0]);
+        let [lo, hi] = bounds(&references[0]).unwrap();
+        assert!(!cut_skips(&cut, [lo, hi]));
+        // Without mesh bounds only the origin rule applies.
+        let mut again = vec![placed(0x24, "DOOR", [0.0, 0.0, 1200.0])];
+        teleport(&mut again[0]);
+        let doors: BTreeSet<String> = [again[0].form.to_string()].into();
+        assert_eq!(doors_onto_floor(&mut again, &doors, &cut, |_| None), (0, 0));
+        assert_eq!(again[0].transform.position[2], 1200.0);
+    }
+
+    #[test]
+    fn a_deck_no_transition_or_door_reaches_leaves_its_objects_on_a_linked_level() {
+        let split = two_decks();
+        let chest = placed(0x40, "CONT", [10.0, 0.0, 1010.0]);
+        let item = placed(0x41, "MISC", [20.0, 0.0, 1010.0]);
+        let ground = placed(0x42, "CONT", [30.0, 0.0, 10.0]);
+        let references = vec![chest, item, ground.clone()];
+        let plain: BTreeSet<&str> = ["DOOR", "CONT", "MISC"].into_iter().collect();
+        let none = BTreeSet::new();
+        let markers: BTreeSet<u8> = [0, 1].into();
+        let assign = |references: &[mir::Reference], linked: &BTreeSet<u8>| {
+            assign_gameplay_levels(
+                &split,
+                references,
+                |r, key| is_level_gameplay_ref(r, key, &plain, &none, &none, &none),
+                |_| &markers,
+                linked,
+                120.0,
+            )
+        };
+        // No transition joins the deck to the ground: both go to the ground.
+        let got = assign(&references, &BTreeSet::from([0]));
+        assert_eq!(got.levels["test.esm:000040"], 0);
+        assert_eq!(got.levels["test.esm:000041"], 0);
+        assert_eq!(got.levels["test.esm:000042"], 0);
+        assert_eq!(got.off_ground, 0);
+        assert!(got.lines.is_empty(), "{:?}", got.lines);
+        // A teleport door on the deck: a walker arrives there through it.
+        let mut door = placed(0x43, "DOOR", [40.0, 0.0, 1010.0]);
+        door.teleport = Some(mir::TeleportDoc {
+            door: ground.form.clone(),
+            cell: None,
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+        });
+        let mut with_door = references.clone();
+        with_door.push(door);
+        let got = assign(&with_door, &BTreeSet::from([0]));
+        assert_eq!(got.levels["test.esm:000040"], 1);
+        assert_eq!(got.levels["test.esm:000043"], 1);
+        // An entrance on the deck with the ground unlinked: the ground's
+        // objects go up to the deck.
+        let got = assign(&references, &BTreeSet::from([1]));
+        assert_eq!(got.levels["test.esm:000040"], 1);
+        assert_eq!(got.levels["test.esm:000042"], 1);
+        assert!(
+            got.lines.contains(
+                &"level assignment: test.esm:000042 placed on level 1 (unlinked level 0, \
+                  near-surface there; z=10; CONT; before on level 0)"
+                    .to_owned()
+            ),
+            "{:?}",
+            got.lines
+        );
+    }
+
+    #[test]
+    fn an_object_high_over_an_upper_deck_with_no_surface_near_takes_the_deck() {
+        let split = two_decks();
+        // At z 1,600 over the deck (x <= -500), far from every surface: no
+        // level's height range holds it within the clearance, so the rule of
+        // the markers' levels alone would leave it on level 0.
+        let high = placed(0x30, "CONT", [-600.0, 0.0, 1600.0]);
+        // Wall-mounted beside the deck, only the ground under it: as before.
+        let mounted = placed(0x31, "CONT", [-10.0, 0.0, 1150.0]);
+        // Over the deck, but its cell's markers are on the ground only.
+        let markers_below = placed(0x32, "CONT", [-700.0, 0.0, 1600.0]);
+        let references = vec![high, mounted, markers_below];
+        let plain: BTreeSet<&str> = ["CONT"].into_iter().collect();
+        let none = BTreeSet::new();
+        let both: BTreeSet<u8> = [0, 1].into();
+        let ground: BTreeSet<u8> = [0].into();
+        let got = assign_gameplay_levels(
+            &split,
+            &references,
+            |r, key| is_level_gameplay_ref(r, key, &plain, &none, &none, &none),
+            |r| {
+                if r.form.local_id == 0x32 {
+                    &ground
+                } else {
+                    &both
+                }
+            },
+            &BTreeSet::from([0, 1]),
+            120.0,
+        );
+        assert_eq!(got.levels["test.esm:000030"], 1);
+        assert_eq!(got.levels["test.esm:000031"], 1);
+        assert_eq!(got.levels["test.esm:000032"], 0);
+        assert_eq!(
+            got.lines,
+            [
+                "level assignment: test.esm:000030 placed on level 1 (over-deck; z=1600; CONT; \
+                 before on level 0)",
+                "level assignment: test.esm:000031 placed on level 1 (marker-connected; \
+                 z=1150; CONT; before on level 0)",
+            ]
+        );
+    }
+
+    #[test]
     fn only_usable_activators_leave_level_zero_for_an_upper_level() {
         let split = two_decks();
         let decorative = placed(0x10, "ACTI", [10.0, 0.0, 1010.0]);
@@ -9509,6 +9777,7 @@ mod tests {
             &references,
             |r, key| is_level_gameplay_ref(r, key, &plain, &none, &none, &usable),
             |_| &markers,
+            &BTreeSet::from([0, 1]),
             120.0,
         );
         // Decorative activator and furniture are scenery: unchanged.
@@ -9540,6 +9809,7 @@ mod tests {
             &references[5..6],
             |r, key| is_level_gameplay_ref(r, key, &plain, &none, &none, &usable),
             |_| &ground_only,
+            &BTreeSet::from([0, 1]),
             120.0,
         );
         assert_eq!(got.levels["test.esm:000015"], 0);

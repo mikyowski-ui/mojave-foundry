@@ -1443,11 +1443,12 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 let name = message_text(&critter.name, 128);
                 let description = critter_description(&critter.description, &name);
                 let creature = creature_of(&plan.input.options, critter);
+                // A hidden person (a copy, or one a script enables later)
+                // takes its catalogue entry too: the same kit, side and
+                // inventory as when shown.
                 let kit = match &loot {
-                    Some(loot) if !critter.hidden => {
-                        loot.critter_proto(critter, creature, critter_ai, ai_table)?
-                    }
-                    _ => None,
+                    Some(loot) => loot.critter_proto(critter, creature, critter_ai, ai_table)?,
+                    None => None,
                 };
                 // A creature the catalogue does not name (crate notes,
                 // "Creatures").
@@ -1852,7 +1853,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 )
                 .map_err(|e| BuildError::emit(format!("critter {}", critter.reference), e))?;
                 let kitted = match loot.as_mut() {
-                    Some(loot) if !critter.hidden => loot.critter_object(
+                    Some(loot) => loot.critter_object(
                         &record,
                         &critter.reference,
                         &critter_files[&critter.art],

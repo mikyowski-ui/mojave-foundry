@@ -554,6 +554,37 @@ fn a_weapon_the_sprite_set_cannot_show_is_carried() {
 }
 
 #[test]
+fn a_hidden_person_carries_its_kit() {
+    // The second raider starts hidden (a script enables it later): it keeps
+    // its catalogue entry, the rifle in hand and the caps it carries, so a
+    // condition counting its items sees them.
+    let mut mart = mart();
+    let raider = form(RAIDERS[1].0);
+    let critter = mart
+        .mart
+        .critters
+        .iter_mut()
+        .find(|c| c.reference == raider)
+        .unwrap();
+    critter.hidden = true;
+    let built = build(&mart, Some(catalogue())).unwrap();
+    let map = parsed(&built, &mart.base, "maps/mart.map");
+    let (caps, rifle) = (pid_of(&built, CAPS), pid_of(&built, RIFLE));
+    let hidden: Vec<&MapObject> = objects(&map)
+        .into_iter()
+        .filter(|o| o.pid >> 24 == 1 && o.flags.contains(BasicFlags::HIDDEN))
+        .collect();
+    assert_eq!(hidden.len(), 1);
+    let carried: Vec<(u32, u32)> = hidden[0]
+        .inventory
+        .iter()
+        .map(|e| (e.object.pid, e.quantity))
+        .collect();
+    assert!(carried.contains(&(caps, 12)), "{carried:?}");
+    assert!(carried.iter().any(|(pid, _)| *pid == rifle), "{carried:?}");
+}
+
+#[test]
 fn without_a_catalogue_nothing_changes() {
     let mart = mart();
     let plain = build(&mart, None).unwrap();

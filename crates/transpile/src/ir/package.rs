@@ -289,6 +289,11 @@ pub struct RunSlot {
     /// the schedule walk (`crate::package_bus`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub script_only: bool,
+    /// General flag "once per day": once the package completes, the
+    /// selection walk skips the slot until the next game day
+    /// ([`crate::packages::ONCE_PER_DAY`]).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub once_a_day: bool,
     /// Where an actor with presence copies (spec 7.6) is while this slot
     /// runs: one row per map of [`ActorRun::presence`], in its order.
     /// Empty for an actor with no copies.

@@ -2558,9 +2558,8 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     // Items, loot, armed and sided people (`crate::catalogue`), when on.
     let catalogue = if inputs.loot_on() {
         let rebalance = inputs.rebalance()?;
-        // Hidden people are bare critters: no kit, no side.
-        let visible: Vec<map_builder::CritterPlacement> =
-            critters.iter().filter(|c| !c.hidden).cloned().collect();
+        // Every person, hidden ones too: one a script enables later
+        // carries its kit, side and inventory.
         let built = crate::catalogue::build(&crate::catalogue::CatalogueInput {
             inputs,
             mir: &mir,
@@ -2568,7 +2567,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
             references: &references,
             art: &sliced.art,
             placements: &sliced.placements,
-            critters: &visible,
+            critters: &critters,
             base: &base,
             palette_map: &palette_map,
             palette_bytes: &palette_bytes,

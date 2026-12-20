@@ -109,6 +109,7 @@ impl Resolver<'_> {
             "onpackagestart" => Event::OnPackageStart(self.event_form(args)),
             "onpackageend" => Event::OnPackageEnd(self.event_form(args)),
             "onpackagechange" => Event::OnPackageChange(self.event_form(args)),
+            "onpackagedone" => Event::OnPackageDone(self.event_form(args)),
             "onadd" => Event::OnAdd {
                 to: self.event_ref(args),
             },

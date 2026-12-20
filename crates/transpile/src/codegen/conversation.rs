@@ -341,11 +341,11 @@ impl Gen<'_, '_> {
     /// later switch away from running it again. Nothing for a conversation
     /// a script asked for.
     fn package_conversation_completed(&mut self, p: &mut Proc, c: &Conversation) {
-        if c.by_script || !self.has_package_event(&c.id, crate::ir::PackageEvent::End) {
+        if c.by_script || !self.has_completion_event(&c.id) {
             return;
         }
         self.flag_bit(p, locals::DONE, true);
-        self.package_event(p, &c.id, crate::ir::PackageEvent::End);
+        self.package_completed(p, &c.id);
         self.set_local(p, locals::EVP, 1);
     }
 

@@ -1,6 +1,6 @@
 {
   "name": "fnv_beta_played_opening",
-  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to Primm. The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player keeps the premade and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac.",
+  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to the Strip and Benny's flight from the Tops (v9). The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player reshapes premade 0 by clicks (v9: Gifted traded for Skilled, Agility 8 and Luck 3, tags Melee Weapons, Speech and Barter in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points) and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac. v8 (2026-12-20, layer-16): Novac and Manny's terminal, Boulder City (Lieutenant Monroe's greeting), the ruins and Jessup (VMQ01 100, VMQTops 10), Freeside and the Strip's North Gate, to the gate's Securitron. v9 (2026-12-20, layer-17, whose hidden people carry their kit): the character is made in the editor by `click` steps; with it the Bison Steve convicts are beaten in two fights. The gate's 2,000-cap credit check is passed with a passport, played: Francine Garret's Debt Collector job ([Barter 35] for a 50/50 cut), Grecks' 138 caps (his debt lines show while he carries his bag), Santiago's 256 ([Speech 50]), then Ralph's counterfeit passport ([Speech 50], [Barter 50] for 375 caps). Areas are entered as the engine does: a first entry loads the area's first map, a later one shows its town map. Then through the gate onto the Strip, into the Tops, Benny (VMQTops 20, the Presidential Suite key) and the inner door (Benny flees, VMQTops objective 40).",
   "game": "fnv",
   "start_map": "gsdocmit",
   "premade": 0,
@@ -41,8 +41,64 @@
       "name": "no refusal up to the editor"
     },
     {
+      "do": "click",
+      "name": "character editor: untag Small Guns (the tag button of skill row 0)",
+      "x": 355,
+      "y": 31,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "character editor: untag Throwing (skill row 5)",
+      "x": 355,
+      "y": 86,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "character editor: tag Speech (skill row 14)",
+      "x": 355,
+      "y": 185,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "character editor: tag Barter (skill row 15)",
+      "x": 355,
+      "y": 196,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "character editor: drop the trait Gifted (trait 15, right column, row 7)",
+      "x": 306,
+      "y": 448,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "character editor: take the trait Skilled (trait 14, right column, row 6)",
+      "x": 306,
+      "y": 435,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "character editor: Luck minus (a character point back)",
+      "x": 157,
+      "y": 252,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "character editor: Agility plus (9 action points, as Narg's Gifted gave)",
+      "x": 157,
+      "y": 208,
+      "wait": 20
+    },
+    {
       "do": "key",
-      "name": "Done in the character editor (Enter), keeping the premade",
+      "name": "Done in the character editor (Enter): Narg's S.P.E.C.I.A.L. with Agility 8 and Luck 3, tags Melee Weapons, Speech and Barter, traits Heavy Handed and Skilled",
       "key": "Enter",
       "wait": 120
     },
@@ -908,13 +964,14 @@
     },
     {
       "do": "fight",
-      "name": "the last convicts attack: the tactician fights only hostiles (engine 49cf3d0)",
+      "name": "no convict is left to attack beside Beagle: this character's first two fights already won (Narg needed a third here); the tactician waits for combat and none starts",
       "wait_for_combat": 600,
-      "max_ticks": 12000
+      "max_ticks": 12000,
+      "expect": "no_combat"
     },
     {
       "do": "assert_zero_refusals",
-      "name": "no refusal through the third fight"
+      "name": "no refusal beside Beagle"
     },
     {
       "do": "assert_visible",
@@ -984,6 +1041,1313 @@
     {
       "do": "assert_zero_refusals",
       "name": "no refusal through Beagle"
+    },
+    {
+      "do": "walk",
+      "name": "back through the kitchen (hex 23490)",
+      "hex": 23490,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 20704",
+      "hex": 20704,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 18090",
+      "hex": 18090,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 14104, by the hotel's door",
+      "hex": 14104,
+      "wait": 400
+    },
+    {
+      "do": "exit",
+      "name": "out to Primm",
+      "to": "primm",
+      "wait": 300
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to Novac (Beagle's lead)",
+      "area": "NovacMapMarker",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "on the Novac exterior",
+      "map": "novac"
+    },
+    {
+      "do": "walk",
+      "name": "one step off the arrival hex, away from the town-map grids (20099, 19900)",
+      "hex": 20299,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 19086 (15 steps)",
+      "hex": 19086,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 16086 (15 steps)",
+      "hex": 16086,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 15086, two steps south of the door grid 14686 (5 steps)",
+      "hex": 15086,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "still on the Novac exterior (no grid crossed)",
+      "map": "novac"
+    },
+    {
+      "do": "exit",
+      "name": "into Manny's room",
+      "to": "novacvar",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in Manny's room",
+      "map": "novacvar"
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 20301",
+      "hex": 20301,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "beside Manny's terminal (hex 20095; terminal at 20094)",
+      "hex": 20095,
+      "wait": 300
+    },
+    {
+      "do": "assert_visible",
+      "name": "Manny's terminal is shown",
+      "target": "falloutnv.esm:0ccfd4"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQ01 below 50 before the terminal",
+      "quest": "VMQ01",
+      "stage": 50,
+      "compare": "lt"
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Boulder City not yet known",
+      "area": "BoulderCityMapMarker",
+      "known": false
+    },
+    {
+      "do": "use",
+      "name": "use Manny's terminal (unlocked: no Science check)",
+      "target": "falloutnv.esm:0ccfd4",
+      "wait": 150
+    },
+    {
+      "do": "reader",
+      "name": "Message: Khan Hospitality (item 0: SetStage VMQ01 50)",
+      "label": "Message: Khan Hospitality",
+      "wait": 120
+    },
+    {
+      "do": "close",
+      "name": "close McMurphy's letter and the terminal",
+      "times": 2
+    },
+    {
+      "do": "wait",
+      "name": "the stage script runs",
+      "wait": 120
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQ01 50",
+      "quest": "VMQ01",
+      "stage": 50,
+      "done": true
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VStoryEventKnowsKhansInvolved",
+      "global": "MF_GLOB_VSTORYEVENTKNOWSKHANSINVOLVED",
+      "value": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQ01.bPrimmClosed",
+      "global": "MF_QVAR_VMQ01_BPRIMMCLOSED",
+      "value": 1
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Boulder City known (stage 50: ShowMap)",
+      "area": "BoulderCityMapMarker",
+      "known": true
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through Novac"
+    },
+    {
+      "do": "walk",
+      "name": "toward the room's exit grid (hex 20101, 6 steps)",
+      "hex": 20101,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "out to Novac",
+      "to": "novac",
+      "wait": 300
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to Boulder City (Manny's terminal)",
+      "area": "BoulderCityMapMarker",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "on the Boulder City exterior",
+      "map": "boulderc"
+    },
+    {
+      "do": "wait",
+      "name": "Lieutenant Monroe's force-greet (BCLieutenantMonroeDialoguePackage) walks up",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave Monroe's greeting",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 21276",
+      "hex": 21276,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 22861",
+      "hex": 22861,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 24448",
+      "hex": 24448,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 25448, beside the ruins grids (25848..)",
+      "hex": 25448,
+      "wait": 400
+    },
+    {
+      "do": "wait",
+      "name": "Lieutenant Monroe's force-greet: he stands by the ruins door (25649) and greets the player who walks up",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave Monroe's greeting (the ruins' lockdown: VFreeformBoulderCity)",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "exit",
+      "name": "into the ruins",
+      "to": "ruins",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the ruins",
+      "map": "ruins"
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 15478",
+      "hex": 15478,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 17488",
+      "hex": 17488,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 19103",
+      "hex": 19103,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 20518",
+      "hex": 20518,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 21124, beside the hideout grids (21326..)",
+      "hex": 21124,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "still in the ruins (no grid crossed; town-map grids at 19698..20099)",
+      "map": "ruins"
+    },
+    {
+      "do": "exit",
+      "name": "into the Khan hideout",
+      "to": "bckhanhi",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the Khan hideout",
+      "map": "bckhanhi"
+    },
+    {
+      "do": "walk",
+      "name": "beside Jessup (hex 19900; Jessup placed at 19700)",
+      "hex": 19900,
+      "wait": 300
+    },
+    {
+      "do": "assert_visible",
+      "name": "Jessup is shown",
+      "target": "falloutnv.esm:10c0bf"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Jessup (GREETING 110a8a)",
+      "target": "falloutnv.esm:10c0bf",
+      "wait": 900
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Well, I'm not, and I believe you have something of mine.)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Where's the Platinum Chip?: topic033, SetStage VMQ01 100)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQ01 100",
+      "quest": "VMQ01",
+      "stage": 100,
+      "done": true
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQ01 completed",
+      "global": "MF_QUEST_VMQ01_FLAGS",
+      "value": 2,
+      "mask": 2
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQTops 10",
+      "quest": "VMQTops",
+      "stage": 10
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Freeside's North Gate known",
+      "area": "FreesideMapMarker",
+      "known": true
+    },
+    {
+      "do": "walk",
+      "name": "toward the hideout's exit grid (hex 20098, 4 steps from Jessup's side)",
+      "hex": 20098,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "out to the ruins",
+      "to": "ruins",
+      "wait": 300
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to Freeside's North Gate",
+      "area": "FreesideMapMarker",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "on the Freeside exterior",
+      "map": "freeside"
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to The Strip North Gate",
+      "area": "The Strip North Gate",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "at the Strip's gate",
+      "map": "thestrip"
+    },
+    {
+      "do": "wait",
+      "name": "Old Ben's force-greet walks up",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave Old Ben's greeting",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "exit",
+      "name": "onto the town map (its grids beside the arrival hex)",
+      "to": "town_map",
+      "wait": 200
+    },
+    {
+      "do": "town_entrance",
+      "name": "the town map's second entrance, the Atomic Wrangler's street",
+      "label": "The Strip North Gate 2",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "on the Atomic Wrangler's street",
+      "map": "thestr05"
+    },
+    {
+      "do": "walk",
+      "name": "one step south, off the town-map grids (19898..20099)",
+      "hex": 20300,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 23100",
+      "hex": 23100,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 25505",
+      "hex": 25505,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 28106",
+      "hex": 28106,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 29897",
+      "hex": 29897,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 31687, beside the Atomic Wrangler's door grids (31886, 32084, 32086)",
+      "hex": 31687,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "still on the street (no grid crossed)",
+      "map": "thestr05"
+    },
+    {
+      "do": "exit",
+      "name": "into the Atomic Wrangler",
+      "to": "atomicwr",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the Atomic Wrangler",
+      "map": "atomicwr"
+    },
+    {
+      "do": "walk",
+      "name": "beside Francine Garret (hex 22098; she stands at 22297)",
+      "hex": 22098,
+      "wait": 400
+    },
+    {
+      "do": "assert_visible",
+      "name": "Francine Garret is shown",
+      "target": "falloutnv.esm:10d8e8"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Francine Garret",
+      "target": "falloutnv.esm:10d8e8",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (Do you have any work you need done around here?)",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (What kind of caps are we talking here?: a 25% cut; the list leaves out the hidden 'as long as I don't have to kill anyone')",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 ([Barter 35] 50/50 would cover my expenses: passes with Barter 56)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (You've got yourself a deal.: starts VFSDebtCollector and enables the three debtors)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the Barter check passed (VFSDebtCollector.iMoreMoney 1)",
+      "global": "MF_QVAR_VFSDEBTCOLLECTOR_IMOREMONEY",
+      "value": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "Debt Collector running",
+      "global": "MF_QUEST_VFSDEBTCOLLECTOR_FLAGS",
+      "value": 1,
+      "mask": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "Francine's deal made (VFreeformFreeside.DebtCollector 2)",
+      "global": "MF_QVAR_VFREEFORMFREESIDE_DEBTCOLLECTOR",
+      "value": 2
+    },
+    {
+      "do": "walk",
+      "name": "back to the Atomic Wrangler's door (hex 23101, beside its grids 23102, 23301)",
+      "hex": 23101,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "out to the street",
+      "to": "thestr05",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "on the Atomic Wrangler's street",
+      "map": "thestr05"
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 29897",
+      "hex": 29897,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 28106",
+      "hex": 28106,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 25505",
+      "hex": 25505,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 23100",
+      "hex": 23100,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 20300, beside the town-map grids",
+      "hex": 20300,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "still on the street (no grid crossed)",
+      "map": "thestr05"
+    },
+    {
+      "do": "exit",
+      "name": "onto the town map",
+      "to": "town_map",
+      "wait": 200
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel (the town map's World button) to Freeside (area 182, the Freeside map's own area): its first entry loads Freeside straight",
+      "area": "Freeside",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "on the Freeside exterior",
+      "map": "freeside"
+    },
+    {
+      "do": "walk",
+      "name": "one step south, off the town-map grids",
+      "hex": 20300,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 21686",
+      "hex": 21686,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 23271",
+      "hex": 23271,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 24857",
+      "hex": 24857,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 23643",
+      "hex": 23643,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "beside Grecks (hex 22430; he stands at 22629)",
+      "hex": 22430,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "still on the Freeside exterior",
+      "map": "freeside"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Grecks is shown (enabled by Francine's deal)",
+      "target": "falloutnv.esm:10fd32"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Grecks",
+      "target": "falloutnv.esm:10fd32",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Are you the Grecks who owes the Garrets?: shown while he carries his bag of caps)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (You owe the Garrets a good lump of caps. I'm here to collect.: his bag, 138 caps)",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (That'll do. Mess with the Garrets again and you're dead.)",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "Grecks paid (VFSDebtCollector objective 10 completed)",
+      "global": "MF_QUEST_VFSDEBTCOLLECTOR_OBJ10",
+      "value": 2,
+      "mask": 2
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the player holds Grecks' 138 caps (with Doc's 18)",
+      "item": "falloutnv.esm:00000f",
+      "count": 156
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 23643",
+      "hex": 23643,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 25057",
+      "hex": 25057,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 23472",
+      "hex": 23472,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 22087",
+      "hex": 22087,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 20502, beside the town-map grids (20500, 20501)",
+      "hex": 20502,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "still on the Freeside exterior (no grid crossed)",
+      "map": "freeside"
+    },
+    {
+      "do": "exit",
+      "name": "off the map by its town-map grid (it opens the world map: the map's own area, Freeside, is not the travelled North Gate area)",
+      "to": "town_map",
+      "wait": 200
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to Freeside again: a later entry shows its town map; its third entrance (Freeside 3, Santiago's street)",
+      "area": "Freeside",
+      "entrance_label": "Freeside 3",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "on Santiago's street",
+      "map": "freesi03"
+    },
+    {
+      "do": "walk",
+      "name": "one step off the town-map grids (19298, 19499, 19500)",
+      "hex": 19497,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 19297",
+      "hex": 19297,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 16701",
+      "hex": 16701,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 13701",
+      "hex": 13701,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 10701",
+      "hex": 10701,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 8106",
+      "hex": 8106,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "beside Santiago (hex 7112; he stands at 7113)",
+      "hex": 7112,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "still on Santiago's street (no grid crossed)",
+      "map": "freesi03"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Santiago is shown (enabled by Francine's deal)",
+      "target": "falloutnv.esm:10fd34"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Santiago",
+      "target": "falloutnv.esm:10fd34",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (You owe the Garrets a bunch of caps.: shown while he carries his bag of caps)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 3 (Santiago is dead if he doesn't cough up what he owes the Garrets.)",
+      "choice": 3,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 ([Speech 50] I'd rather not kill you, but Francine put a bounty on your head.: passes with Speech 61, his bag, 256 caps)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "Santiago paid (VFSDebtCollector objective 20 completed)",
+      "global": "MF_QUEST_VFSDEBTCOLLECTOR_OBJ20",
+      "value": 2,
+      "mask": 2
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the player holds 412 caps (Doc's 18, Grecks' 138, Santiago's 256)",
+      "item": "falloutnv.esm:00000f",
+      "count": 412
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 4905",
+      "hex": 4905,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 3092",
+      "hex": 3092,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 1082",
+      "hex": 1082,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 479, beside Mick & Ralph's door grid (278)",
+      "hex": 479,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "still on Santiago's street (no grid crossed)",
+      "map": "freesi03"
+    },
+    {
+      "do": "exit",
+      "name": "into Mick & Ralph's",
+      "to": "freesi04",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in Mick & Ralph's",
+      "map": "freesi04"
+    },
+    {
+      "do": "walk",
+      "name": "beside Ralph (hex 20493; he stands at 20293)",
+      "hex": 20493,
+      "wait": 400
+    },
+    {
+      "do": "assert_visible",
+      "name": "Ralph is shown",
+      "target": "falloutnv.esm:10d8e2"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Ralph",
+      "target": "falloutnv.esm:10d8e2",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (Do you offer any other services?)",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 ([Speech 50] A resourceful fellow such as yourself must have something on the side.: passes with Speech 61)",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Ah, now I see why you want to keep this low key.: a passport for 500 caps)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 ([Barter 50] No way your materials and expenses require that. How about half?: passes with Barter 56, 375 caps)",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (<Pay 375 caps> Okay, I'll take one.)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the Speech check passed (VFreeformFreeside.PassportPurchasable 1)",
+      "global": "MF_QVAR_VFREEFORMFREESIDE_PASSPORTPURCHASABLE",
+      "value": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the Barter check passed (VFreeformFreeside.PassportPrice 375)",
+      "global": "MF_QVAR_VFREEFORMFREESIDE_PASSPORTPRICE",
+      "value": 375
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the counterfeit passport is carried",
+      "item": "falloutnv.esm:115cd4",
+      "count": 1
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "37 caps left (412 less 375)",
+      "item": "falloutnv.esm:00000f",
+      "count": 37
+    },
+    {
+      "do": "walk",
+      "name": "back to the door (hex 21095, beside its grids 21096, 21097)",
+      "hex": 21095,
+      "wait": 400
+    },
+    {
+      "do": "exit",
+      "name": "out to Santiago's street",
+      "to": "freesi03",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "on Santiago's street",
+      "map": "freesi03"
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 12077",
+      "hex": 12077,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 15077",
+      "hex": 15077,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 17482",
+      "hex": 17482,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 19097",
+      "hex": 19097,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 19300, beside the town-map grids (19298, 19499, 19500)",
+      "hex": 19300,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "still on Santiago's street (no grid crossed)",
+      "map": "freesi03"
+    },
+    {
+      "do": "exit",
+      "name": "off the map by its town-map grid",
+      "to": "town_map",
+      "wait": 200
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to The Strip North Gate again: its town map, first entrance (the gate)",
+      "area": "The Strip North Gate",
+      "entrance": 0,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "at the Strip's gate",
+      "map": "thestrip"
+    },
+    {
+      "do": "wait",
+      "name": "Old Ben may greet again",
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 21515 (15 steps; the first step goes south, away from 20099)",
+      "hex": 21515,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "beside the gate's Securitron (hex 22726, 13 steps; Securitron at 22927)",
+      "hex": 22726,
+      "wait": 400
+    },
+    {
+      "do": "assert_visible",
+      "name": "the gate's Securitron is shown",
+      "target": "falloutnv.esm:119793"
+    },
+    {
+      "do": "talk",
+      "name": "talk to the gate's Securitron (GREETING 119777)",
+      "target": "falloutnv.esm:119793",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 3 ([Passport] I've got a passport.: 119782, FreesideGateToStripREF.unlock)",
+      "choice": 3,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "assert_gvar",
+      "name": "passed with a passport (VFreeformFreeside.PlayerPassport)",
+      "global": "MF_QVAR_VFREEFORMFREESIDE_PLAYERPASSPORT",
+      "value": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the Securitrons stand down (SecuritronsAngry 1 = passed)",
+      "global": "MF_QVAR_VFREEFORMFREESIDE_SECURITRONSANGRY",
+      "value": 1
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 25133 (15 steps)",
+      "hex": 25133,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "beside the Strip's gate (hex 25942, 9 steps; gate at 25943)",
+      "hex": 25942,
+      "wait": 300
+    },
+    {
+      "do": "use",
+      "name": "use the gate (VFSVegasDoorSCRIPT: unlocked by the Securitron's result)",
+      "target": "falloutnv.esm:116425",
+      "wait": 200
+    },
+    {
+      "do": "exit",
+      "name": "through the open gate onto the Strip",
+      "to": "thestr02",
+      "via": "falloutnv.esm:116425",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "on the Strip (arrival hex 9081)",
+      "map": "thestr02"
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 9489",
+      "hex": 9489,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 11886",
+      "hex": 11886,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 14886",
+      "hex": 14886,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 17887",
+      "hex": 17887,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 20292 (passes the town-map grids 19698..20099 on a grid-free line)",
+      "hex": 20292,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 22699",
+      "hex": 22699,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 24114",
+      "hex": 24114,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 25124, beside the Tops door grids (25326..)",
+      "hex": 25124,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "still on the Strip",
+      "map": "thestr02"
+    },
+    {
+      "do": "exit",
+      "name": "into the Tops",
+      "to": "topscasi",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "in the Tops (casino floor, elevation 1, arrival 18938)",
+      "map": "topscasi"
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 20328",
+      "hex": 20328,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 23328",
+      "hex": 23328,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 25728, beside Benny's package spot (25928)",
+      "hex": 25728,
+      "wait": 400
+    },
+    {
+      "do": "assert_visible",
+      "name": "Benny is shown (live on elevation 1)",
+      "target": "falloutnv.esm:101ca0"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Benny",
+      "target": "falloutnv.esm:101ca0",
+      "wait": 900
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (I want the Platinum Chip and I want it now.)",
+      "choice": 2,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] (1194ae to 1194b3)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (What'd you have in mind?: topic031)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Fine, but don't keep me waiting.: topic032, no check)",
+      "choice": 1,
+      "wait": 150
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQTops 20",
+      "quest": "VMQTops",
+      "stage": 20
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the Presidential Suite key",
+      "item": "falloutnv.esm:115f06"
+    },
+    {
+      "do": "assert_gvar",
+      "name": "Benny plans to flee",
+      "global": "MF_QVAR_VMQTOPS_BENNYFLEEING",
+      "value": 1
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 22728",
+      "hex": 22728,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 19728",
+      "hex": 19728,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "hop to hex 18141",
+      "hex": 18141,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "beside the Tops' inner door (hex 17544; door at 17545)",
+      "hex": 17544,
+      "wait": 300
+    },
+    {
+      "do": "use",
+      "name": "use the inner door (TopsInteriorDoorScript: BennyFleeing 1, so Benny flees)",
+      "target": "falloutnv.esm:12858e",
+      "wait": 300
+    },
+    {
+      "do": "assert_gvar",
+      "name": "Benny fled",
+      "global": "MF_GLOB_VSTORYEVENTBENNYFLED",
+      "value": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "VMQTops objective 40 shown",
+      "global": "MF_QUEST_VMQTOPS_OBJ40",
+      "value": 1,
+      "mask": 1
+    },
+    {
+      "do": "exit",
+      "name": "through the inner door onto the Strip",
+      "to": "thestr02",
+      "via": "falloutnv.esm:12858e",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "out on the Strip",
+      "map": "thestr02"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through VMQTops"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through Freeside, the gate and the Tops"
     }
   ]
 }

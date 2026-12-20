@@ -35,7 +35,30 @@
 //! last line is said or no line passes (`super::conversation`). Other
 //! kinds keep their
 //! `End` for the switch, as before. A slot whose package has no `End` event
-//! gets no code.
+//! gets no code. The actor's `OnPackageDone` blocks for the package run
+//! right after the `End` event at completion and never at a switch (the
+//! source runs them only when the package is done); a package with such a
+//! block and no `End` event completes the same way.
+//!
+//! **Stuck walks.** A converted room is narrower than the source's floor: a
+//! counter and a row of stools leave a one-hex aisle, and a critter
+//! standing in it (most often the player) leaves the walk no route, so the
+//! engine starts none and the actor never arrives. A completing travel to
+//! a fixed place (a hex, or a reference that never moves) therefore
+//! watches its progress ([`Gen::stuck_step`]): after [`STUCK_TICKS`] on
+//! one hex outside the place's radius, the actor is moved to the place
+//! (`move_to`) and completes there, as the source's actor would have
+//! walked round. A walk that has a route enters a new hex several times a
+//! second and never trips it; travels that do not complete, patrols and
+//! places that move (the player, an actor) keep their plain walk.
+//!
+//! **Once per day.** A slot whose package has the general flag "once per
+//! day" (`crate::packages::ONCE_PER_DAY`) completes the same way, `End`
+//! event or not, and its completion also stores the game day + 1 in the
+//! slot's global (`crate::ir::actor_sub::ONCE_A_DAY`). The selection walk
+//! skips the slot while that global holds today's day + 1, so the actor
+//! moves on to its next package (a switch: the change event runs) and
+//! takes the package up again the next day.
 //!
 //! **Force-greet places.** A force-greet package with a location (a fixed
 //! hex or a reference) sends the actor there first: while its
@@ -217,6 +240,68 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// The actor's `OnPackageDone` blocks for the package (or for any
+    /// package, when the block names none).
+    fn package_done_blocks(&self, package: &SimId) -> Vec<Vec<Stmt>> {
+        self.actor
+            .as_ref()
+            .and_then(|b| self.ctx.module.actors.get(b))
+            .and_then(|a| a.script.as_ref())
+            .and_then(|s| self.ctx.module.scripts.get(s))
+            .map(|s| {
+                s.blocks
+                    .iter()
+                    .filter(|b| match &b.event {
+                        Event::OnPackageDone(f) => f.as_ref().is_none_or(|f| *f == package.form),
+                        _ => false,
+                    })
+                    .map(|b| b.body.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A package's completion ("Completion" in the module notes): its `End`
+    /// event, then the actor's `OnPackageDone` blocks for it, which the
+    /// source runs only when the package completes, never when another
+    /// package replaces it.
+    pub(crate) fn package_completed(&mut self, p: &mut Proc, package: &SimId) {
+        if let Some(g) = self.once_a_day(package) {
+            // Done for today: the selection walk skips it until tomorrow.
+            self.set_global_with(p, g, |g, p| {
+                g.game_day(p);
+                p.push_i(1);
+                p.binary("add");
+            });
+        }
+        self.package_event(p, package, PackageEvent::End);
+        for body in self.package_done_blocks(package) {
+            self.block(p, &body);
+        }
+    }
+
+    /// Whether a package's completion has anything to do: an `End` event
+    /// ([`Self::has_package_event`]), an `OnPackageDone` block, or the day
+    /// of a once-per-day package to record.
+    pub(crate) fn has_completion_event(&self, package: &SimId) -> bool {
+        self.has_package_event(package, PackageEvent::End)
+            || !self.package_done_blocks(package).is_empty()
+            || self.once_a_day(package).is_some()
+    }
+
+    /// The global holding the day the actor's once-per-day slot of
+    /// `package` last completed (`crate::packages::ONCE_PER_DAY`).
+    fn once_a_day(&self, package: &SimId) -> Option<u32> {
+        let base = self.actor.as_ref()?;
+        let slot = self
+            .run_slots()
+            .iter()
+            .position(|s| s.once_a_day && s.package == *package)?;
+        self.ctx
+            .numbers
+            .global(&crate::packages::once_a_day_global(base, slot))
+    }
+
     /// Whether a package event has anything to run: an event script of
     /// the package, or a block of the actor's script for it.
     pub(crate) fn has_package_event(&self, package: &SimId, event: PackageEvent) -> bool {
@@ -258,9 +343,7 @@ impl Gen<'_, '_> {
             PackageKind::Travel | PackageKind::UseItemAt | PackageKind::Find
         ) && slot.runner == Runner::Travel;
         let talk = matches!(slot.runner, Runner::Greet | Runner::Converse);
-        (travel || talk)
-            && slot.fallback.is_none()
-            && self.has_package_event(&slot.package, PackageEvent::End)
+        (travel || talk) && slot.fallback.is_none() && self.has_completion_event(&slot.package)
     }
 
     /// Whether any slot of the actor completes.
@@ -288,7 +371,8 @@ impl Gen<'_, '_> {
             p.binary("ge");
         });
         let radius = place.radius.max(1) as i32;
-        if let Some(elevation) = self.cross_elevation(place) {
+        let cross = self.cross_elevation(place);
+        if let Some(elevation) = cross {
             p.branch_false(&skip, |p| {
                 p.host(hw::SELF_OBJ);
                 p.host(hw::ELEVATION);
@@ -296,7 +380,10 @@ impl Gen<'_, '_> {
                 p.binary("eq");
             });
         }
-        p.branch_false(&skip, |p| {
+        let fixed = matches!(place.anchor, Anchor::Hex(_))
+            || self.anchor_elevation(&place.anchor).is_some();
+        let far = p.label();
+        p.branch_false(if fixed { &far } else { &skip }, |p| {
             p.host(hw::SELF_OBJ);
             p.host(hw::TILE_NUM);
             p.fetch_local(goal);
@@ -306,9 +393,69 @@ impl Gen<'_, '_> {
         });
         p.place(&reached);
         self.flag_bit(p, locals::DONE, true);
-        self.package_event(p, &slot.package, PackageEvent::End);
+        self.package_completed(p, &slot.package);
         self.set_local(p, locals::EVP, 1);
+        if fixed {
+            p.jump(&skip);
+            p.place(&far);
+            self.stuck_step(p, goal, cross);
+        }
         p.place(&skip);
+    }
+
+    /// A completing walk to a fixed place that makes no progress ("Stuck
+    /// walks" in the module notes): `L_GOAL` holds the hex the actor stood
+    /// on when last seen and `L_STUCK` the game time it was first seen
+    /// there (a value up to [`LEAVE_TRIES`] is a leaving instance's walk
+    /// count: no time). After [`STUCK_TICKS`] on one hex, still outside the
+    /// place's radius, the actor is moved to the goal in the temporary
+    /// `goal` (on `elevation`, else its own), and its completion test
+    /// passes on the next tick.
+    fn stuck_step(&mut self, p: &mut Proc, goal: u32, elevation: Option<u8>) {
+        let moved_on = p.label();
+        let end = p.label();
+        p.branch_false(&moved_on, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::TILE_NUM);
+            p.push_i(locals::GOAL as i32);
+            p.host(hw::LOCAL_VAR);
+            p.binary("eq");
+        });
+        p.branch_false(&moved_on, |p| {
+            p.push_i(locals::STUCK as i32);
+            p.host(hw::LOCAL_VAR);
+            p.push_i(LEAVE_TRIES);
+            p.binary("gt");
+        });
+        // On the same hex since `L_STUCK`: long enough?
+        p.branch_false(&end, |p| {
+            p.host(hw::GAME_TIME);
+            p.push_i(locals::STUCK as i32);
+            p.host(hw::LOCAL_VAR);
+            p.binary("sub");
+            p.push_i(STUCK_TICKS);
+            p.binary("ge");
+        });
+        p.host(hw::SELF_OBJ);
+        p.fetch_local(goal);
+        match elevation {
+            Some(e) => p.push_i(i32::from(e)),
+            None => {
+                p.host(hw::SELF_OBJ);
+                p.host(hw::ELEVATION);
+            }
+        }
+        p.host_stmt(hw::MOVE_TO);
+        self.set_local(p, locals::STUCK, 0);
+        p.jump(&end);
+        // A new hex (or no time yet): remember it and when.
+        p.place(&moved_on);
+        self.set_local_with(p, locals::GOAL, |_, p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::TILE_NUM);
+        });
+        self.set_local_with(p, locals::STUCK, |_, p| p.host(hw::GAME_TIME));
+        p.place(&end);
     }
 
     /// A switch on the value `value` pushes, over the slots (1-based).
@@ -1117,6 +1264,25 @@ impl Gen<'_, '_> {
             let mark = p.mark();
             let next = p.label();
             self.schedule_false(p, &slot.schedule, &next);
+            if slot.once_a_day
+                && let Some(g) = self.actor.as_ref().and_then(|b| {
+                    self.ctx
+                        .numbers
+                        .global(&crate::packages::once_a_day_global(b, i))
+                })
+            {
+                // Completed today (`crate::packages::ONCE_PER_DAY`).
+                p.branch_false(&next, |p| {
+                    p.push_i(g as i32);
+                    p.host(hw::GLOBAL_VAR);
+                    p.host(hw::GAME_TIME);
+                    p.push_i(864_000);
+                    p.binary("div");
+                    p.push_i(1);
+                    p.binary("add");
+                    p.binary("ne");
+                });
+            }
             self.cond_false(p, &slot.condition, &next);
             p.push_i(i as i32 + 1);
             p.store_local(selected);
@@ -1440,3 +1606,9 @@ pub const GREET_DWELL: i32 = 30;
 /// The walks toward its door after which a leaving instance hides where it
 /// stands (a door it cannot reach).
 const LEAVE_TRIES: i32 = 4;
+
+/// Game ticks (a tenth of a second each) a completing walk to a fixed place
+/// may stand on one hex, outside the place's radius, before the actor is
+/// moved there ("Stuck walks" in the module notes): five seconds. A walk
+/// that has a route enters a new hex several times a second.
+pub const STUCK_TICKS: i32 = 50;

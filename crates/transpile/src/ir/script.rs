@@ -125,6 +125,10 @@ pub enum Event {
     OnPackageEnd(Option<FormKey>),
     /// `OnPackageChange [package]`
     OnPackageChange(Option<FormKey>),
+    /// `OnPackageDone [package]`: the package completed (a travel reached
+    /// its place, a dialogue package's talk happened), not when another
+    /// package replaced it.
+    OnPackageDone(Option<FormKey>),
     /// `OnAdd [container]`: the item entered a container.
     OnAdd {
         /// Runs only for this container (`player`: the player's

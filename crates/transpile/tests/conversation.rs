@@ -522,6 +522,186 @@ fn a_conversation_with_another_actor_completes_with_its_end_event() {
     assert_eq!(world.floats.len(), 3, "not said again");
 }
 
+/// The merchant's script with `block` (an `OnPackageDone` or
+/// `OnPackageEnd` block for the talk package that sets `RtResult` to 7)
+/// after its `GameMode`.
+fn with_package_block(block: &str) -> String {
+    format!("set s to 0\nend\nbegin {block} RtTalkPackage\nset RtResult to 7")
+}
+
+#[test]
+fn an_on_package_done_block_runs_at_completion_and_never_at_a_switch() {
+    // A conversation with another actor completes at its last line: the
+    // actor's `OnPackageDone` block runs then, once, with no End event.
+    let built = build(&with_package_block("OnPackageDone"), |s| {
+        conversation_topic(s);
+        dialogue_package(s, key(f::R_GUARD), true);
+    });
+    let (mut world, mut merchant) = built.run_merchant();
+    place_guard(&built, &mut world);
+    ticks(&built, &mut world, &mut merchant, 8);
+    assert_eq!(world.floats.len(), 3, "the three lines");
+    assert_eq!(world.globals[built.result(1)], 7, "done ran on completion");
+    world.globals[built.result(1)] = 0;
+    ticks(&built, &mut world, &mut merchant, 8);
+    assert_eq!(world.globals[built.result(1)], 0, "done runs once");
+
+    // A force-greet that waits (in combat) until its condition fails is
+    // replaced, not done: `OnPackageEnd` runs at that switch, and
+    // `OnPackageDone` does not.
+    let player = transpile::ir::FormKey::new(rt_support::PLUGIN, 0x14);
+    for (block, expected) in [("OnPackageEnd", 7), ("OnPackageDone", 0)] {
+        let built = build(&with_package_block(block), |s| {
+            conversation_topic(s);
+            dialogue_package(s, player.clone(), true);
+            if let Some(pk) = s.packages.get_mut(&key(PACKAGE)) {
+                pk.conditions =
+                    vec![SourceCondition::literal(74, "==", 0.0).with_form(key(f::RESULT2))];
+            }
+        });
+        let (mut world, mut merchant) = built.run_merchant();
+        world.combat = true;
+        ticks(&built, &mut world, &mut merchant, 4);
+        assert!(world.dialogue_requests.is_empty());
+        world.globals[built.result(2)] = 1;
+        ticks(&built, &mut world, &mut merchant, 8);
+        assert!(world.dialogue_requests.is_empty(), "{block}: never greeted");
+        assert_eq!(
+            world.globals[built.result(1)],
+            expected,
+            "{block} at the switch away"
+        );
+    }
+}
+
+/// A second package for the merchant after the talk: a travel (type 6)
+/// to the guard.
+fn walk_package(source: &mut SimSource) {
+    const WALK: u32 = 0x8A9;
+    name(source, WALK, "PACK", "RtWalkPackage");
+    source.packages.insert(
+        key(WALK),
+        SourcePackage {
+            editor_id: Some("RtWalkPackage".to_owned()),
+            package_type: 6,
+            flags: 0,
+            behaviour_flags: 0,
+            type_flags: 0,
+            schedule: None,
+            location: Some(SourceLocation {
+                location_type: 0,
+                form: Some(key(f::R_GUARD)),
+                value: 0,
+                radius: 0,
+            }),
+            target: None,
+            conditions: Vec::new(),
+            events: Vec::new(),
+            topic: None,
+        },
+    );
+    if let Some(a) = source.actors.get_mut(&key(f::MERCHANT)) {
+        a.packages.push(key(WALK));
+    }
+}
+
+#[test]
+fn a_once_per_day_package_gives_way_to_the_next_until_the_next_day() {
+    // The talk package (no End event) is followed by a walk. With the
+    // general flag "once per day" (0x400) the talk completes at its last
+    // line, the walk takes over that day (the talk's change event sets
+    // RtResult), and the next day the talk is selected again (the walk's
+    // change event sets RtResult2). Without the flag the talk stays.
+    let script = "set s to 0\nend\nbegin OnPackageChange RtTalkPackage\nset RtResult to 7\n\
+                  end\nbegin OnPackageChange RtWalkPackage\nset RtResult2 to 8";
+    for flags in [0, 0x400] {
+        let built = build(script, |s| {
+            conversation_topic(s);
+            dialogue_package(s, key(f::R_GUARD), true);
+            walk_package(s);
+            if let Some(pk) = s.packages.get_mut(&key(PACKAGE)) {
+                pk.flags = flags;
+            }
+        });
+        let day = transpile::packages::once_a_day_global(&key(f::MERCHANT), 0);
+        assert_eq!(built.has_global(&day), flags != 0, "the day global");
+        let (mut world, mut merchant) = built.run_merchant();
+        place_guard(&built, &mut world);
+        ticks(&built, &mut world, &mut merchant, 12);
+        assert_eq!(world.floats.len(), 3, "the three lines");
+        if flags == 0 {
+            assert_eq!(world.globals[built.result(1)], 0, "the talk stays");
+            continue;
+        }
+        assert_eq!(world.globals[built.result(1)], 7, "the walk took over");
+        assert_eq!(world.globals[built.global(&day)], 1, "done on day 0 (+1)");
+        // Later the same day: still the walk.
+        world.globals[built.result(1)] = 0;
+        world.game_time += 3_000;
+        ticks(&built, &mut world, &mut merchant, 4);
+        assert_eq!(world.globals[built.result(1)], 0, "not again today");
+        // The next day: the talk again (the walk's change event, then the
+        // three lines once more), and it gives way again.
+        world.game_time += 864_000;
+        ticks(&built, &mut world, &mut merchant, 12);
+        assert_eq!(world.globals[built.result(2)], 8123, "the talk is back");
+        assert_eq!(world.floats.len(), 6);
+        assert_eq!(world.globals[built.result(1)], 7);
+        assert_eq!(world.globals[built.global(&day)], 2, "done on day 1 (+1)");
+    }
+}
+
+#[test]
+fn a_talking_activator_answers_as_the_actor_scripts_give_it() {
+    // The merchant's talk package targets the marker, placed as scenery
+    // (an intercom, say). The guard's lines need the guard on the target
+    // side: only `RtMarkerRef.SetTalkingActivatorActor RtGuardRef` in a
+    // script makes the marker answer as the guard.
+    let marker = |script: &str| {
+        let (mut source, mut slice) = rt_support::source(script);
+        conversation_topic(&mut source);
+        dialogue_package(&mut source, key(f::R_MARKER), true);
+        slice.placement.objects.push(transpile::ir::PlacedObject {
+            map: slice.name.clone(),
+            map_number: 1,
+            elevation: 0,
+            hex: 20_106,
+            object_id: Some(object(f::R_MARKER) - 100),
+            reference: Some(key(f::R_MARKER)),
+            ..transpile::ir::PlacedObject::default()
+        });
+        slice.placement.sort();
+        transpile::build_module(&source, &slice, &SimConfig::default()).expect("the world builds")
+    };
+    // The identity terms of each line, as the build left them for the
+    // runtime (none when they folded).
+    let identity = |module: &transpile::ir::Module| -> Vec<bool> {
+        let list = &module.conversations[&key(f::MERCHANT)];
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            list[0].beats.len(),
+            2,
+            "the merchant's turn and the other's"
+        );
+        list[0]
+            .beats
+            .iter()
+            .flat_map(|b| b.lines.iter())
+            .map(|l| format!("{:?}", l.cond).contains("GetIsID"))
+            .collect()
+    };
+    let voiced = marker("set s to 0\nRtMarkerRef.SetTalkingActivatorActor RtGuardRef\n");
+    assert_eq!(
+        identity(&voiced),
+        [false, false, false],
+        "folded as the guard"
+    );
+    // Without the call the marker is no actor: the lines keep their
+    // identity test on it for the runtime, where it fails.
+    let silent = marker("set s to 0\n");
+    assert_eq!(identity(&silent), [true, true, true]);
+}
+
 #[test]
 fn a_conversation_runs_to_its_end_when_its_first_line_ends_its_package() {
     // The package runs while nothing is said yet (`RtResult2` 0), and the
@@ -587,4 +767,189 @@ fn a_layer_with_no_conversation_gains_nothing() {
     );
     let plan = built.program("critter", f::MERCHANT);
     assert!(!plan.procedures.iter().any(|p| p.starts_with("cv_")));
+}
+
+/// A shared goodbye topic for the guard's answer: three goodbye lines the
+/// merchant may say, in file order a generic quest's (priority 5, start
+/// enabled), the scene's own (`RtQuest`, priority 50) and a quest's that
+/// nothing ever starts (priority 90). Each begin script appends its number
+/// (4, 5, 6) to `RtResult2`.
+fn shared_goodbye(source: &mut SimSource) {
+    const BYE: u32 = 0x8B8;
+    const GENERIC: u32 = 0x8C0;
+    const NEVER: u32 = 0x8C1;
+    name(source, BYE, "DIAL", "RtBye");
+    source.topics.insert(
+        key(BYE),
+        SourceTopic {
+            editor_id: Some("RtBye".to_owned()),
+            name: None,
+            topic_type: 0,
+            flags: 0,
+            priority: 50.0,
+        },
+    );
+    let scene = source.quests[&key(f::QUEST)].clone();
+    for (form, editor_id, flags, priority) in
+        [(GENERIC, "RtGeneric", 1, 5), (NEVER, "RtNever", 0, 90)]
+    {
+        name(source, form, "QUST", editor_id);
+        let mut quest = scene.clone();
+        quest.editor_id = Some(editor_id.to_owned());
+        quest.flags = flags;
+        quest.priority = priority;
+        quest.stages = Vec::new();
+        quest.objectives = Vec::new();
+        source.quests.insert(key(form), quest);
+    }
+    for (n, quest) in [(4, GENERIC), (5, f::QUEST), (6, NEVER)] {
+        let (form, mut info) = line(n, f::MERCHANT, f::GUARD, None, true);
+        info.topic = key(BYE);
+        info.quest = Some(key(quest));
+        source.infos.insert(key(0x8B0 + form - 0x8A1), info);
+    }
+    // The guard's answer leads to the shared topic.
+    let answer = key(0x8A1 + 2);
+    if let Some(info) = source.infos.get_mut(&answer) {
+        info.choices = vec![key(BYE)];
+    }
+}
+
+#[test]
+fn a_conversation_checks_a_shared_topic_by_quest_priority_while_the_quest_runs() {
+    // The source checks a topic's INFOs quest by quest, higher priority
+    // first, and only while the INFO's quest runs: on the shared goodbye
+    // the scene's own line (5) is said, not the generic quest's (4), which
+    // comes first in the file; the line of a quest that never runs (6) is
+    // left out.
+    let built = build("set s to 0\n", |s| {
+        conversation_topic(s);
+        shared_goodbye(s);
+        dialogue_package(s, key(f::R_GUARD), true);
+    });
+    let list = &built.module.conversations[&key(f::MERCHANT)];
+    let said: Vec<Vec<transpile::ir::FormKey>> = list[0]
+        .beats
+        .iter()
+        .map(|b| b.lines.iter().map(|l| l.info.form.clone()).collect())
+        .collect();
+    let keys = |ids: &[u32]| ids.iter().map(|&i| key(i)).collect::<Vec<_>>();
+    assert_eq!(
+        said,
+        [keys(&[0x8A2, 0x8A4]), keys(&[0x8A3]), keys(&[0x8B5, 0x8B4])]
+    );
+    let (mut world, mut merchant) = built.run_merchant();
+    place_guard(&built, &mut world);
+    ticks(&built, &mut world, &mut merchant, 8);
+    assert_eq!(world.globals[built.result(2)], 125, "the scene's goodbye");
+    assert_eq!(world.floats.len(), 3);
+}
+
+/// The merchant's one package: a travel (type 6) to the marker, placed as
+/// scenery at hex 20 140 (forty hexes east), whose End event sets
+/// `RtResult` to 5; with `end` false it has no End event and never
+/// completes.
+fn build_marker_walk(end: bool) -> Built {
+    const WALK: u32 = 0x8A9;
+    let (mut source, mut slice) = rt_support::source("set s to 0\n");
+    name(&mut source, WALK, "PACK", "RtWalkPackage");
+    source.packages.insert(
+        key(WALK),
+        SourcePackage {
+            editor_id: Some("RtWalkPackage".to_owned()),
+            package_type: 6,
+            flags: 0,
+            behaviour_flags: 0,
+            type_flags: 0,
+            schedule: None,
+            location: Some(SourceLocation {
+                location_type: 0,
+                form: Some(key(f::R_MARKER)),
+                value: 0,
+                radius: 0,
+            }),
+            target: None,
+            conditions: Vec::new(),
+            events: if end {
+                vec![(
+                    transpile::ir::PackageEvent::End,
+                    Some(SourceBody {
+                        source: "set RtResult to 5\n".to_owned(),
+                        vars: Vec::new(),
+                        references: Vec::new(),
+                    }),
+                )]
+            } else {
+                Vec::new()
+            },
+            topic: None,
+        },
+    );
+    if let Some(a) = source.actors.get_mut(&key(f::MERCHANT)) {
+        a.packages = vec![key(WALK)];
+    }
+    slice.placement.objects.push(transpile::ir::PlacedObject {
+        map: slice.name.clone(),
+        map_number: 1,
+        elevation: 0,
+        hex: 20_140,
+        object_id: Some(object(f::R_MARKER) - 100),
+        reference: Some(key(f::R_MARKER)),
+        ..transpile::ir::PlacedObject::default()
+    });
+    slice.placement.sort();
+    let facts = rt_support::facts(&slice);
+    let module =
+        transpile::build_module(&source, &slice, &SimConfig::default()).expect("the world builds");
+    let out = transpile::lower_layer(
+        &module,
+        &facts,
+        &BaseFiles::default(),
+        &SimConfig::default(),
+    )
+    .expect("the world lowers");
+    Built { module, out }
+}
+
+#[test]
+fn a_completing_walk_with_no_route_is_moved_to_its_place() {
+    // A critter fills the only aisle: the engine finds no route and the
+    // merchant stays. After five seconds on one hex it is moved to the
+    // marker (`move_to`) and the travel completes there (its End event).
+    let merchant_at = |world: &World| world.objects[&object(f::R_MERCHANT)].hex;
+    let built = build_marker_walk(true);
+    let (mut world, mut merchant) = built.run_merchant();
+    world.no_route.insert(object(f::R_MERCHANT));
+    // The first tick (a hundred game ticks each) notes the hex and time.
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(merchant_at(&world), 20_100, "no route: it stays");
+    assert!(world.calls_of("move_to").is_empty(), "not yet");
+    for _ in 0..3 {
+        built.tick(&mut world, &mut merchant);
+    }
+    assert_eq!(
+        world.calls_of("move_to"),
+        [vec![object(f::R_MERCHANT) as i32, 20_140, 0]]
+    );
+    assert_eq!(merchant_at(&world), 20_140);
+    assert_eq!(world.globals[built.result(1)], 5, "completed: End ran");
+
+    // With a route it walks there and never needs the move.
+    let (mut world, mut merchant) = built.run_merchant();
+    for _ in 0..4 {
+        built.tick(&mut world, &mut merchant);
+    }
+    assert_eq!(merchant_at(&world), 20_140);
+    assert!(world.calls_of("move_to").is_empty());
+    assert_eq!(world.globals[built.result(1)], 5);
+
+    // A travel that does not complete keeps its plain walk.
+    let built = build_marker_walk(false);
+    let (mut world, mut merchant) = built.run_merchant();
+    world.no_route.insert(object(f::R_MERCHANT));
+    for _ in 0..6 {
+        built.tick(&mut world, &mut merchant);
+    }
+    assert_eq!(merchant_at(&world), 20_100);
+    assert!(world.calls_of("move_to").is_empty());
 }

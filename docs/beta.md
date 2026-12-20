@@ -103,6 +103,8 @@ line.
 | 2026-12-16 | `fnv_beta_played_opening` v5 (engine `3b6bc25`) | on from v4: the convicts' attack in the Bison Steve hotel, fought by the played `fight` step (won, 6 rounds, HP 30, 5 killed); 46/46, no shortcuts | the walk on to Deputy Beagle: "You cannot get there" (work list 6) |
 | 2026-12-16 | `fnv_beta_played_opening` v6 | on from v5 to the hex beside Deputy Beagle: walks of 15 steps or fewer, the kitchen's east door opened from beside it, a second fight (won, 3 rounds); no shortcuts | two convicts still in combat; a third fight kills Beagle too (engine brief addendum 1) |
 | 2026-12-16 | `fnv_beta_played_opening` v7 (engine `49cf3d0`) | on from v6: a third fight (won, 6 rounds, HP 21, 1 killed) that leaves Deputy Beagle alive; Beagle freed without the Speech check ("I'll set you free now", then "Stick with me!"), then asked about the man in the checkered suit; Novac unknown before and known after; 56/56, 0 refusals, no shortcuts | none (stops after Beagle) |
+| 2026-12-20 | `fnv_beta_played_opening` v8 (layer-16) | on from v7: world map travel to Novac, into Manny's room and his terminal (unlocked in the data: "Message: Khan Hospitality" sets `VMQ01` 50, Boulder City known; no Science check), Boulder City (Lieutenant Monroe's greeting by the ruins door), the ruins and the Khan hideout, Jessup (`VMQ01` 100, `VMQTops` 10, Freeside known), Freeside and the Strip's North Gate, to the hex beside the gate's Securitron; every hop 15 steps or fewer and off every exit grid; 83/83, 0 refusals, no shortcuts | the gate's credit check (2,000 caps): no played route for premade 0 (owner decision, work list 6; answered in v9) |
+| 2026-12-20 | `fnv_beta_played_opening` v9 (layer-17) | on from v8: the character is made in the editor by `click` steps (premade 0 with Gifted traded for Skilled, Agility 8 and Luck 3, Melee Weapons, Speech and Barter tagged in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points); the gate's credit check passed with a played passport: Francine Garret's Debt Collector job (Barter 35, a 50/50 cut), Grecks' 138 caps, Santiago's 256 (Speech 50), Ralph's counterfeit passport (Speech 50, Barter 50: 375 caps), the Securitron's "[Passport]" line; then onto the Strip, into the Tops, Benny (`VMQTops` 20, the Presidential Suite key) and the inner door (Benny flees, `VMQTops` objective 40); 130/130, 0 refusals, no shortcuts | none (stops on the Strip after Benny's flight) |
 
 Work list from v0, in order:
 
@@ -175,14 +177,32 @@ Work list from v0, in order:
      set you free now" (`BeagleHostageLetGo`), then "Stick with me!" (no
      check; the Speech 25 line fails at 23) frees him; talked to again,
      the line about the man in the checkered suit reveals Novac.
-   - **Skill checks.** Act 1 sets Speech 50 (Deputy Beagle) and Science 50
-     (Manny's terminal). A played run needs another answer, or a character
-     that has the skill (the editor's tag skills, or levels).
-   - **Caps.** Act 1 gives 2,000 caps for the Strip gate's credit check.
-     A played run earns them, or takes the gate's other way.
-   - **Teleports beside people** (Beagle, Manny's terminal, Jessup, the
-     Strip gate, Benny, the Tops): each becomes a walk, with stairs taken by
-     `exit` `to_elevation` where a floor differs.
+   - **The world-map exit beside the arrival** (found and fixed
+     2026-12-19, `layer-15`). On Novac, the ruins, Freeside and the Strip
+     the world-map exit grid stood on the arrival hex's ring, so the first
+     step off the arrival left for the world map. It is placed again off
+     the ring (contracts §14.10).
+   - **Skill checks** (done 2026-12-20, v8). Manny's terminal is unlocked
+     in the data, so act 1's Science 50 did nothing; v8 uses it as is.
+     Beagle was done without Speech in v7.
+   - **Teleports beside people** (done to the Strip gate, v8). Manny's
+     terminal, Jessup and the Securitron are walked to; Lieutenant Monroe
+     greets the player who walks up beside the ruins door, and the
+     greeting must be left before the exit.
+   - **Caps** (done 2026-12-20, v9; owner: no skips). The gate's credit
+     check needs 2,000 caps; the run shows a passport instead. Francine
+     Garret's Debt Collector job pays for Grecks (138 caps) and Santiago
+     (256, Speech 50); Ralph sells the counterfeit passport for 375 with
+     Speech 50 and Barter 50. Grecks' debt lines show only while he carries
+     his bag of caps, which needed hidden people to carry their kit
+     (`layer-17`, contracts §14.10). Routes: `out/collab/n7-nv-played-routes.md`.
+   - **Benny and the Tops** (done 2026-12-20, v9): walks by hex (Benny's
+     placed copy is on another floor), no skill check; the inner door
+     makes him flee.
+   - **Custom character (B1.2)** (done 2026-12-20, v9). The editor is
+     played by `click` steps (contracts §13.3): premade 0 alone dies at
+     Bison Steve, and Gifted's loss costs an action point, so Agility goes
+     up to 8 and Luck down to 3.
 
 ### Fallout 3 (B2.1), started 2026-12-16
 
@@ -196,6 +216,38 @@ player from the layer's start map `vault101` to the birth room's map
 `vault115`, and the quest reaches stage 5. A game that starts on another
 map (the act scenarios start mid-campaign, in Megaton or Vault 101's
 later rooms) does not run it: the hand-off is limited to the layer's
-start map. Next: the birth scene's
-timers, the sex and race menus (the character editor) and `CG01`.
+start map.
+
+v2 (2026-12-20, Wave N+7): the birth (`CG00` 20, 40, 100; the sex and
+race menus open the character editor, left with Done), the toddler scene
+(`CG01` 10 to 100) and the birthday party (`CG02` 10, 12, the presents,
+the cake 15 and 16) to stage 35, the intercom's beep; 20/20, 0 refusals,
+no shortcuts. Lowering added for it: `OnPackageDone` at completion only,
+once-per-day packages, `ShowSPECIALBookMenu`, talking activators
+(contracts §11.17, §11.20). Next:
+- **Stage 36.** Dad's travel to the intercom marker (hex 26286, where a
+  security guard is placed) never completes; he stays by the counter.
+  Pathing round the counter, the guard on the goal hex, or his party
+  seat.
+- **Stanley's present** (stage 23): he stands behind the counter on a hex
+  the player cannot reach; the party goes on by its failsafe timer.
+- Generic `MenuMode` blocks (`CG00` 61, 62; not needed for the chain) and
+  raw key-binding tokens in message text (`&sUActnMenumode;`).
 Lane B is checking whether the layer's start should be the birth cell.
+
+v3 (2026-12-20, Wave N+8): past the intercom, no shortcuts. Dad walks
+past the player standing in the diner's one-hex aisle to the intercom
+(stage 36, contracts §11.17 stuck walks), Jonas answers and Dad says his
+own goodbye rather than a shared Citadel line (38, line choice by quest),
+and closing Dad's greeting sends the player after him (40); 24/24,
+0 refusals. The run ends outside the diner. Next:
+- **Jonas (stage 42)** is on the reactor level (elevation 1, hex 30495)
+  and cannot be reached on foot: the stairwell door's exit grids lead to a
+  closed 3-hex pocket by its partner door, and the real stairs up sit in an
+  isolated 6-hex pocket (both in the `Vault101d` cell; map-builder or the
+  door linking).
+- **CG02's guests** are hidden from stage 10: their enable parent (Dad) is
+  enabled while the player is on the map, and critter children apply their
+  group state only at map entry.
+- Stevie Mack, Susie Mack and Christine Kendall show although they start
+  disabled and no script names them (a map-stage hidden flag).

@@ -237,6 +237,10 @@ pub mod actor_sub {
     /// 62 to 71; [`crate::actor_state`]), shared by every program that
     /// reads or writes it (gap R).
     pub const AV: u32 = 0x200;
+    /// Under a [`super::SimKind::Actor`]: `ONCE_A_DAY + slot` holds the
+    /// game day + 1 on which the base's once-per-day package in that slot
+    /// last completed (0 never; `crate::packages::ONCE_PER_DAY`).
+    pub const ONCE_A_DAY: u32 = 0x0001_0A00;
 }
 
 impl SimId {

@@ -1300,3 +1300,52 @@ fn loot_on_a_door_arrival_is_moved_and_loot_beside_the_door_grid_stays() {
     let again = build_layer(&input).unwrap();
     assert_eq!(again.layer.files(), built.layer.files());
 }
+
+/// A whole-world exterior's world-map exit (`BuildOptions::world_exit`)
+/// stands beside the arrival, never on it or its ring: the first step off
+/// the arrival in its direction would leave the map for the world map.
+#[test]
+fn the_world_map_exit_stands_off_the_arrival_and_its_ring() {
+    let base = full_base();
+    // Entrance points at the walkable square's edges and centre, so the
+    // arrival and the world-map exit crowd the same few hexes.
+    for (s, t) in [
+        (41.0, 50.0),
+        (50.0, 41.0),
+        (59.0, 50.0),
+        (50.0, 59.0),
+        (50.0, 50.0),
+    ] {
+        let mut scene = town();
+        let frame = scene.frame();
+        let p = frame.source_of_tile([s, t]);
+        scene.options.world_exit = true;
+        scene.options.entrance_near = Some([p[0] as f32, p[1] as f32]);
+        let mut input = layer(vec![map_of(&scene)], &base, &scene.critter_art);
+        input.options.link_doors = true;
+        let built = build_layer(&input).expect("built");
+        let map = &built.maps[0];
+        let arrival = map.report.entry_hex;
+        let ring: BTreeSet<i32> = std::iter::once(arrival)
+            .chain(map_builder::walk::neighbours(arrival))
+            .collect();
+        let parsed = parsed(&built, &base);
+        let world: Vec<i32> = grids(&parsed[&map.number], 0)
+            .into_iter()
+            .filter(|(_, (to, ..))| *to == map_builder::hub::TOWN_MAP)
+            .map(|(hex, _)| hex)
+            .collect();
+        assert!(
+            !world.is_empty(),
+            "a world-map exit (entrance point at ({s}, {t}))"
+        );
+        for hex in &world {
+            assert!(
+                !ring.contains(hex),
+                "world-map exit hex {hex} on the arrival {arrival}'s ring (entrance point at \
+                 ({s}, {t})); notes: {:?}",
+                map.report.notes
+            );
+        }
+    }
+}

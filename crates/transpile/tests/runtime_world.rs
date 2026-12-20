@@ -1047,6 +1047,32 @@ fn remove_all_typed_items_moves_every_item_of_the_type_by_prototype() {
     let mut weapons = vec![pid(f::RIFLE) as i32, pid(f::PISTOL) as i32];
     weapons.sort_unstable();
     assert_eq!(moved, weapons);
+    // The check by PID grows with the item table, so it is one procedure
+    // per type in the program, however many calls name the type.
+    let twice = build(
+        "if RtResult == 0\n\
+         set RtResult to 1\n\
+         RemoveAllTypedItems RtGuardRef 1 0 40\n\
+         RtGuardRef.RemoveAllTypedItems player 1 0 40\n\
+         endif\n",
+    );
+    let asm = twice.asm(twice.program("critter", f::MERCHANT));
+    let checks = |text: &str| text.matches("obj_is_carrying_obj_pid").count();
+    assert_eq!(asm.matches(".procedure rti_40\n").count(), 1, "{asm}");
+    assert_eq!(
+        checks(asm),
+        checks(built.asm(built.program("critter", f::MERCHANT)))
+    );
+    let (mut world, mut merchant) = twice.run_merchant();
+    world
+        .exports
+        .insert(b"r2".to_vec(), object(f::R_GUARD) as i32);
+    world.give(me, f::RIFLE);
+    world.give(me, f::MISC);
+    twice.tick(&mut world, &mut merchant);
+    assert_eq!(world.carried(me), vec![pid(f::MISC) as i32]);
+    assert!(world.carried(object(f::R_GUARD)).is_empty(), "passed on");
+    assert_eq!(world.carried(DUDE), vec![pid(f::RIFLE) as i32]);
     // A form type no Fallout 2 subtype holds: a reported fallback.
     let other = build("RemoveAllTypedItems RtGuardRef 1 0 33\n");
     assert!(other.fallbacks().iter().any(|r| r.contains("form type 33")));

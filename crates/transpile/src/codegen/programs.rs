@@ -169,6 +169,9 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// The shared procedures the program's statements asked for
+    /// (`pending_procs`): the group appliers `grp_<n>` and the typed-item
+    /// movers `rti_<code>` (`RemoveAllTypedItems`).
     fn pending_group_procs(&mut self) {
         let mut done = std::collections::BTreeSet::new();
         loop {
@@ -183,6 +186,15 @@ impl Gen<'_, '_> {
             }
             for name in todo {
                 done.insert(name.clone());
+                if let Some(code) = name
+                    .strip_prefix("rti_")
+                    .and_then(|c| c.parse::<i32>().ok())
+                {
+                    let mut p = Proc::new(&name);
+                    self.typed_items_body(&mut p, code);
+                    self.asm.add(p);
+                    continue;
+                }
                 let index: usize = name
                     .strip_prefix("grp_")
                     .and_then(|n| n.parse().ok())
@@ -669,6 +681,7 @@ impl Gen<'_, '_> {
                         | Event::OnPackageStart(_)
                         | Event::OnPackageEnd(_)
                         | Event::OnPackageChange(_)
+                        | Event::OnPackageDone(_)
                 ) || (floats && matches!(e, Event::SayToDone(_)))
             },
             "not run by a critter program in Pass 2",
@@ -1513,7 +1526,7 @@ impl Gen<'_, '_> {
         // critter program emits them itself; an object program of a
         // talking activator asks too), then the group appliers its
         // statements asked for (`Enable`/`Disable` of a group parent calls
-        // `grp_<n>`).
+        // `grp_<n>`) and the typed-item movers (`rti_<code>`).
         self.float_procs();
         self.pending_group_procs();
     }

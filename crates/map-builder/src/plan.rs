@@ -2514,7 +2514,42 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
         ));
         plan.entrance_elevation = e;
     }
+    let arrival = entrance.hex;
     plan.elevations[e].entrance = Some(entrance);
+    if moved_note.is_none() && plan.whole_world_exterior() {
+        // `links::world_exit` (phase B) runs before the arrival is chosen,
+        // so it can only keep the exit off the arrival's ring once that
+        // arrival is known. A world-map exit on the arrival's ring is left
+        // by the first step off the arrival in its direction: place it
+        // again beside the arrival, off its ring.
+        let ring: BTreeSet<i32> = std::iter::once(arrival)
+            .chain(walk::neighbours(arrival))
+            .collect();
+        let touches = plan.elevations[e]
+            .town_exits
+            .iter()
+            .any(|t| t.world && t.grid.iter().any(|h| ring.contains(h)));
+        if touches {
+            let note = match crate::links::follow_world_exit(plan, e) {
+                Ok(Some(grid)) => format!(
+                    "world-map exit moved off the arrival's ring on elevation {e} (hex \
+                     {arrival}): to hexes {}",
+                    grid.iter()
+                        .map(i32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Ok(None) => String::new(),
+                Err(why) => format!(
+                    "world-map exit left on the arrival's ring on elevation {e} (hex \
+                     {arrival}): {why}"
+                ),
+            };
+            if !note.is_empty() {
+                plan.notes.push(note);
+            }
+        }
+    }
     if let Some(mut note) = moved_note {
         // The world-map exit was put beside the old arrival
         // (`links::world_exit`, phase B): it follows the arrival to its new

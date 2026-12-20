@@ -995,8 +995,9 @@ one-map path of 9.4 to 9.6, byte for byte. The code is
   (`CritterPlacement::hidden`) is placed after the visible critters on the
   nearest walkable hex within three times `critters::CRITTER_RADIUS` steps,
   clear of exit grids, doors, the entrance, arrivals, passages, keep-clear
-  hexes and every visible critter; it is a bare critter (its catalogue entry
-  is ignored), listed in `BuildReport::hidden_critters` instead of
+  hexes and every visible critter; it takes its catalogue entry like a
+  visible one (kit, side, inventory; Wave N+8), and is listed in
+  `BuildReport::hidden_critters` instead of
   `BuildReport::critters`, so it is no perch, no critter lost to closing and
   no person of the map. `BuildReport::hidden_objects` lists the other hidden
   objects as (reference, elevation, hex), in write order.
@@ -2101,7 +2102,7 @@ The owner accepted all 15 defaults as written. They are decisions for Pass 2.
 | 3 | Hacking and lock picking: no minigame, automatic success at the required skill, XP from the plugin's settings |
 | 4 | Notes are Pip-Boy holodisks with a message-line notice; voice notes as text |
 | 5 | NPCs whose packages leave their map get presence copies; named actors only |
-| 6 | sfall mode stays off (no `message_box`, plain Fallout 2 words; none of `0x8156..=0x8183`, which the engine's sfall mode, on in every run, gives to sfall's words: `inven_cmds` is never emitted; `RemoveAllTypedItems` checks the layer's item prototypes of its type one by one instead, 2026-12-15) |
+| 6 | sfall mode stays off (no `message_box`, plain Fallout 2 words; none of `0x8156..=0x8183`, which the engine's sfall mode, on in every run, gives to sfall's words: `inven_cmds` is never emitted; `RemoveAllTypedItems` checks the layer's item prototypes of its type one by one instead, 2026-12-15; Wave N+8: through one shared procedure per item type per program) |
 | 7 | Ship a whole `scripts.lst` now (needed for dialogue files), with a brief for gap S filed. **Superseded 2026-12-02**: gap S is closed in the engine; the programs register `[[scripts]]` rows (11.3, 11.4) and no `scripts.lst` ships |
 | 8 | Quest journal: objectives only |
 | 9 | No `sim-ids.toml` allocation file in Pass 2 (on before long playtests) |
@@ -2929,7 +2930,7 @@ panic and the worker's other probes run on.
 | `SetPlayerTeammate 1 / 0` | `party_add(obj)` / `party_remove(obj)` |
 | `EquipItem item` | `wield_obj_critter(obj, item)` of the carried item, created and given first when missing |
 | `UnequipItem item` | on the running critter: worn armour of that PID out of the inventory and back (`rm_obj_from_inven`, `add_obj_to_inven`), a weapon of it in a hand `inven_unwield`; on another actor a reported fallback (the word acts on the running critter only) |
-| `RemoveAllTypedItems target retain unequip type` | every item of the form type (`runtime_state::TYPED_ITEM_SIGS`: 24 armour, 25 book, 26 clothing, 31 misc, 40 weapon, 41 ammo, 46 key, 47 aid) that the layer has a prototype for is checked by PID on the subject (`obj_is_carrying_obj_pid`); each carried stack moves whole to the target (`rm_mult_objs_from_inven`, `add_mult_objs_to_inven`), or is destroyed without one. No inventory walk: `inven_cmds` is in the sfall overlap (decision 6). Retain and unequip are not kept; a type code no Fallout 2 subtype holds, or one known only at run time, is a reported fallback (2026-12-15) |
+| `RemoveAllTypedItems target retain unequip type` | every item of the form type (`runtime_state::TYPED_ITEM_SIGS`: 24 armour, 25 book, 26 clothing, 31 misc, 40 weapon, 41 ammo, 46 key, 47 aid) that the layer has a prototype for is checked by PID on the subject (`obj_is_carrying_obj_pid`); each carried stack moves whole to the target (`rm_mult_objs_from_inven`, `add_mult_objs_to_inven`), or is destroyed without one. No inventory walk: `inven_cmds` is in the sfall overlap (decision 6). Retain and unequip are not kept; a type code no Fallout 2 subtype holds, or one known only at run time, is a reported fallback (2026-12-15). Wave N+8: a call stores the subject and the target in the program variables `rti_from` and `rti_to` and calls `rti_<code>`, emitted once per program and type like the `grp_<n>` procedures, because the checks grow with the item table and the engine's load-time step budget is per program (FNV's quest program had crossed it) |
 | `AddItemHealthPercent` | `AddItem` of the item and count (the condition is not kept) |
 | `DamageActorValue` | Health `critter_damage(obj, n, 0)`; a body-part condition below |
 | Body-part conditions 25 (eyes), 27/28 (arms), 29/30 (legs) | read: `critter_state(obj)` bit 0x40 / 0x10, 0x20 / 0x04, 0x08 → 0 crippled, 100 whole (also in conditions; the torso 26 stays 100); `SetActorValue` ≤ 0, `ModActorValue` and `DamageActorValue` of 100 or more cripple it (`critter_injure(obj, bit)`); a restore or raise is a reported fallback: Fallout 2 has no script word that heals a crippled limb (engine gap) |
@@ -3355,6 +3356,30 @@ wait and `StartConversation` was dropped.
 - A layer with no dialogue package and no `StartConversation` gains no
   code, no local and no global.
 
+- **Completion, Wave N+7 (2026-12-20).**
+  - An `OnPackageDone` block runs right after the package's End event
+    when the package completes, never when another package replaces it.
+  - A once-per-day package (general flag `0x400`) completes the same
+    way, with or without an End event. It stores the game day + 1 in
+    `<ACTOR>_DAY<slot>`, and selection skips the slot while that holds
+    today's day + 1; its change event runs.
+- **Talking activators** (Wave N+7). A conversation target that is not an
+  actor (an intercom) answers as the one actor scripts give it with
+  `SetTalkingActivatorActor`.
+- **Stuck walks** (Wave N+8, `stuck_step` in `codegen::packages`). A walk
+  to a fixed place whose package must complete, that stands on one hex
+  outside the place's radius for 50 ticks (five seconds), is moved there
+  and completes. A converted room's one-hex aisle with a critter in it
+  (often the player) leaves the engine no route, where the source's actor
+  would have walked round. A walk with a route never triggers it; walks
+  that do not complete, patrols and moving targets keep the plain walk.
+- **Line choice by quest** (Wave N+8). A scripted conversation's beat
+  checks its lines as the player's dialogue checks a topic (§4.1): higher
+  quest priority first, and each line only while its quest runs. Before,
+  the first line whose own condition passed was said, so a shared goodbye
+  line of another running quest could take the place of the one that
+  advances the scene.
+
 ### 11.18 Endgame slides (`transpile::ending`, 2026-12-15)
 
 The source's ending scripts become the engine's endgame slideshow
@@ -3451,7 +3476,8 @@ converted layer has.
 
 - **The calls.** `GetPlayerName`, `ShowRaceMenu`,
   `ShowLoveTesterMenuParams`, `SetTagSkills`, `ShowTraitMenu` and
-  `ShowTraitSelectMenu` each lower to `mod_character_editor(0)`, the
+  `ShowTraitSelectMenu` (and Fallout 3's S.P.E.C.I.A.L. book,
+  `ShowSPECIALBookMenu`, Wave N+7) each lower to `mod_character_editor(0)`, the
   editor on the player's sheet. The selection screen's premade can be
   adjusted there, as the new game's Modify does.
   - The program waits until the editor closes.
@@ -4750,6 +4776,7 @@ of range are errors naming the step.
 | `reader` | `entry` (1 to 9) and/or `label` | the agent's reader entry (its number key); a label resolves when one reader has it and no conditional entry stands before it |
 | `close` | `times` (default 1) | the agent's Esc |
 | `key` | `key` (winit name) | a key press |
+| `click` | `x` (0 to 639), `y` (0 to 479) | a left click at a point of the 640x480 screen: the pointer moves there, the left button is pressed and released (replay `pointer_moved` and `pointer_button` records). For a screen's own buttons, such as the character editor's tag, trait and S.P.E.C.I.A.L. buttons. Played, not a shortcut |
 | `fight` | `expect` (`won`, `ended`, `died`, `timeout`, `no_combat`; optional), `max_ticks` (default 6000), `wait_for_combat` (default 300) | the engine's replay `fight` command (engine `3b6bc25`, SPEC-021 Revision 5): it waits for combat, then the autoplay tactician plays every player turn until combat ends. Played, not a shortcut. A check as well as an action: the engine's `fights` row for the record must have the `expect` result, or without `expect` show the player alive (`won` or `ended`). The row shows the rounds, ticks, player HP and the number killed |
 | `goto_map` | `map` [+ `near`/`hex`] | debug map transition (the pinned engine refuses map numbers of 65 and above, 13.7) |
 | `exit` | `to` (a stem, `town_map`, `world_map`), `via` (REF of a door, optional) | debug teleport two or three hexes from an exit grid of the current map that leads there (with `via`, a grid of that door's link when several lead to the same map), then the agent's walk onto it |
@@ -5669,4 +5696,37 @@ Lane B's text, as posted:
   is reported in `map-report.md` (`entrance component moved on elevation
   ...`). Interiors, single maps, hubs and arrivals that already reach an exit
   are unchanged.
-- **Layer version:** `layer-14`.
+- **The world-map exit off the arrival's ring** (`plan.rs`, after the
+  arrival is chosen; Wave N+7, `layer-15`): `links::world_exit` places the
+  world-map exit before the arrival is known, so on a whole-world exterior
+  whose arrival did not move, a world-map exit grid on the arrival hex or
+  one of its six neighbours is placed again beside the arrival, off its
+  ring, as a moved arrival's is (`follow_world_exit`). The first step off
+  the arrival no longer leaves the map. Reported in `map-report.md`
+  (`world-map exit moved off the arrival's ring on elevation ...`).
+- **Doors the height cut would skip** (§14.9's storeys; Wave N+7,
+  `layer-16`): a teleport door whose reference stands inside the storey's
+  height band, but whose placed mesh the height cut would skip (above the
+  cut, below the floor band, or hanging), is handed to the slicer with its
+  mesh's lowest point on the storey floor. The report says "N doors stand
+  in the slice's height band but the height cut skips their mesh".
+- **Objects with no surface near, and unlinked levels** (Wave N+7,
+  `layer-16`): a gameplay reference with no surface near takes the upper
+  level whose surface is highest under it, when its cell's markers stand
+  on that level (`over-deck`). A level that no transition joins to the
+  entrance's, and that holds no teleport door, keeps no gameplay
+  reference: each goes to the linked level nearest its height
+  (`unlinked level k, <reason> there`).
+- **No arrival in a pocket** (Wave N+7, `layer-16`): an arrival never
+  lands in a component that no exit grid of its elevation holds or
+  touches, while such a grid exists; the in-view tier skips the largest
+  component when it is such a pocket.
+- **Hidden people carry their kit** (Wave N+8, `layer-17`): a person
+  placed hidden (one a script enables later) takes its catalogue entry
+  like a shown one: its fighter prototype, side, hands, armour and
+  carried items. A condition that counts an item it carries (a debtor's
+  bag of caps, `GetItemCount` on the speaker) holds as in the source.
+  Presence copies have no catalogue entry and stay bare.
+- **Layer version:** `layer-14`; `layer-15` with the world-map exit rule;
+  `layer-16` with the three rules above (review:
+  `out/collab/n7-map-review.md`); `layer-17` with hidden people's kit.

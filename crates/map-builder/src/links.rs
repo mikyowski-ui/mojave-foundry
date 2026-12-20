@@ -139,6 +139,7 @@ impl Arrival<'_> {
     /// arrival at all, the nearest walkable hex within that reach.
     fn find(&self, around: i32, keep_off: &[i32], target: [f32; 3], prefer: &[i32]) -> Option<i32> {
         let found = self.find_in(around, keep_off, target, prefer);
+        let dead = self.dead_components();
         if !self.in_view || found.is_some_and(crate::plan::inside_view_border) {
             return found;
         }
@@ -178,7 +179,9 @@ impl Arrival<'_> {
                     if wanted {
                         c.is_some_and(|c| preferred.contains(&c))
                     } else {
-                        c == Some(0)
+                        // The largest component only when a walker can
+                        // leave it: never into a pocket without an exit.
+                        c == Some(0) && !dead(0)
                     }
                 });
                 if hit.is_some() {
@@ -210,6 +213,7 @@ impl Arrival<'_> {
             .iter()
             .filter_map(|hex| self.components.of(*hex))
             .collect();
+        let dead = self.dead_components();
         let mut best: Option<(u8, u8, f64, i32)> = None;
         for hex in hexes_around(around, RETURN_RADIUS, false) {
             if hex <= 0
@@ -226,8 +230,11 @@ impl Arrival<'_> {
             let Some(c) = self.frame.hex_centre_tile(hex) else {
                 continue;
             };
+            // A component no exit grid touches (a pocket a walker could
+            // not leave but by the way it came, which is not here) last.
             let tier = match self.components.of(hex) {
                 Some(id) if preferred.contains(&id) => 0,
+                Some(id) if dead(id) => 3,
                 Some(0) => 1,
                 _ => 2,
             };
@@ -244,6 +251,21 @@ impl Arrival<'_> {
             }
         }
         best.map(|(_, _, _, hex)| hex)
+    }
+}
+
+impl Arrival<'_> {
+    /// Whether a component holds no exit grid and touches none: a walker
+    /// arriving there could not leave (Wave N+7). On an elevation without
+    /// any grid yet no component is dead (nothing to tell them apart).
+    fn dead_components(&self) -> impl Fn(usize) -> bool {
+        let live: BTreeSet<usize> = self
+            .grids
+            .iter()
+            .flat_map(|&g| std::iter::once(g).chain(crate::walk::neighbours(g)))
+            .filter_map(|h| self.components.of(h))
+            .collect();
+        move |id| !live.is_empty() && !live.contains(&id)
     }
 }
 
@@ -1820,6 +1842,52 @@ mod tests {
             .expect("projection");
         let window = mir::MapWindow::from_center([1300.0, 1300.0], projection.tile_units());
         Frame::new(&window, &projection).expect("frame")
+    }
+
+    #[test]
+    fn an_arrival_never_takes_a_pocket_no_exit_grid_touches_over_ground_one_does() {
+        let frame = frame();
+        // The largest component, a pocket round the landing that no exit
+        // grid touches, and a smaller strip six columns away holding a grid.
+        let mut walkable = vec![false; HEXES];
+        for row in 95..106 {
+            for column in 98..103 {
+                walkable[row * 200 + column] = true;
+            }
+        }
+        for row in 98..105 {
+            walkable[row * 200 + 108] = true;
+        }
+        let around = 100 * 200 + 100;
+        let grid = 98 * 200 + 108;
+        let components = islands::components(|h| walkable[h as usize]);
+        assert_eq!(components.of(around), Some(0));
+        let target = {
+            let p = frame.source_of_tile(frame.hex_centre_tile(around).expect("centre"));
+            [p[0] as f32, p[1] as f32, 0.0]
+        };
+        let with = |grids: &BTreeSet<i32>, in_view: bool| {
+            Arrival {
+                frame: &frame,
+                walkable: &walkable,
+                components: &components,
+                grids,
+                in_view,
+            }
+            .find(around, &[], target, &[])
+            .expect("an arrival")
+        };
+        let grids = BTreeSet::from([grid]);
+        for in_view in [false, true] {
+            let hex = with(&grids, in_view);
+            assert_eq!(components.of(hex), components.of(grid), "{hex}");
+        }
+        // With no grid on the elevation, nothing tells the components apart:
+        // the landing's own hex, as before.
+        assert_eq!(with(&BTreeSet::new(), false), around);
+        // A grid touching the pocket: it is live, and nearest.
+        let grids = BTreeSet::from([grid, 94 * 200 + 100]);
+        assert_eq!(with(&grids, false), around);
     }
 
     #[test]

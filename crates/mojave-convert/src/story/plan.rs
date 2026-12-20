@@ -204,6 +204,16 @@ impl Log {
             );
         }
     }
+    /// A left click at a screen point: the pointer moves there, presses
+    /// and releases (the engine's replay `pointer_button` records).
+    fn click(&mut self, x: u32, y: u32) {
+        self.push(json!({"kind": "pointer_moved", "x": f64::from(x), "y": f64::from(y)}));
+        self.ticks(2);
+        for pressed in [true, false] {
+            self.push(json!({"kind": "pointer_button", "button": "Left", "pressed": pressed}));
+            self.ticks(2);
+        }
+    }
     fn debug(&mut self, command: Value) -> usize {
         self.push(json!({"kind": "debug", "command": command}));
         self.debug += 1;
@@ -827,6 +837,11 @@ fn compile_step(
             log.key(key);
             log.ticks(wait(30));
             plan.sent = format!("key {key}");
+        }
+        Action::Click { x, y } => {
+            log.click(*x, *y);
+            log.ticks(wait(30));
+            plan.sent = format!("click at ({x}, {y})");
         }
         Action::GotoMap { map, place } => {
             let number = index
@@ -1518,6 +1533,42 @@ mod tests {
                 .any(|l| l.contains("\"op\":\"interact\"") && l.contains("\"verb\":\"pickup\""))
         );
         assert!(plan.steps[0].sent.starts_with("pickup `a.esm:000001`"));
+    }
+
+    #[test]
+    fn a_click_moves_the_pointer_then_presses_and_releases_the_left_button() {
+        let s = super::super::scenario::parse(
+            r#"{"name": "t", "steps": [{"do": "click", "x": 355, "y": 185}]}"#,
+        )
+        .unwrap();
+        assert!(!s.steps[0].action.is_shortcut());
+        let plan = compile(&s, &index(), &[]).unwrap();
+        let records: Vec<Value> = plan
+            .lines
+            .iter()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|r| r["kind"] != "tick")
+            .collect();
+        let at = records
+            .iter()
+            .position(|r| r["kind"] == "pointer_moved" && r["x"] == 355.0 && r["y"] == 185.0)
+            .unwrap();
+        let buttons: Vec<(&str, bool)> = records[at + 1..at + 3]
+            .iter()
+            .map(|r| {
+                (
+                    r["button"].as_str().unwrap(),
+                    r["pressed"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(buttons, [("Left", true), ("Left", false)]);
+        assert_eq!(plan.steps[0].sent, "click at (355, 185)");
+        // Off the 640x480 screen is refused when the file is read.
+        for bad in [r#""x": 640, "y": 0"#, r#""x": 0, "y": 480"#, r#""x": 3"#] {
+            let text = format!(r#"{{"name": "t", "steps": [{{"do": "click", {bad}}}]}}"#);
+            assert!(super::super::scenario::parse(&text).is_err(), "{bad}");
+        }
     }
 
     #[test]

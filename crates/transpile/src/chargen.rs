@@ -1,6 +1,6 @@
 //! Character creation's menus (contracts 11.20): a source campaign can run
 //! character creation from its opening quest (a name menu, a face menu, a
-//! S.P.E.C.I.A.L. machine, tag skills, traits). Each of those calls opens
+//! S.P.E.C.I.A.L. machine or book, tag skills, traits). Each of those calls opens
 //! the engine's character editor (`mod_character_editor`, SPEC-024a
 //! Revision 9) on the player's sheet, until the player has left it once
 //! with Done; later calls do nothing.
@@ -16,6 +16,7 @@ pub const MENUS: &[&str] = &[
     "SetTagSkills",
     "ShowTraitMenu",
     "ShowTraitSelectMenu",
+    "ShowSPECIALBookMenu",
 ];
 
 /// The source engine's menu code of the race and sex menu (`MenuMode

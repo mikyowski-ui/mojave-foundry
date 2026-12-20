@@ -142,6 +142,18 @@ pub mod words {
     ];
 }
 
+/// The program variable a `RemoveAllTypedItems` call stores its carrier in
+/// for [`typed_items_proc`].
+pub const TYPED_CARRIER: &str = "rti_from";
+/// The program variable holding the call's target (0: destroy the items).
+pub const TYPED_TARGET: &str = "rti_to";
+
+/// The name of a program's one procedure that moves or destroys the items
+/// of form type `code` (`RemoveAllTypedItems`, [`Gen::typed_items_body`]).
+pub fn typed_items_proc(code: i32) -> String {
+    format!("rti_{code}")
+}
+
 /// `RemoveAllTypedItems`' form type codes (the source's record type
 /// numbers) to Fallout 2 item subtypes: armour 24 and clothing 26 to
 /// armour, book 25 and misc 31 to misc, weapon 40, ammo 41, key 46, aid 47
@@ -1586,6 +1598,14 @@ impl Gen<'_, '_> {
     /// layer has no prototype for cannot be in any inventory. Retain and
     /// unequip are not kept. A type code no Fallout 2 subtype holds
     /// ([`ITEM_TYPES`]), or one given at run time, is a counted fallback.
+    ///
+    /// That check grows with the layer's item table (a converted world has
+    /// about a thousand weapon bases), so it is not repeated at each call:
+    /// the call stores the carrier and the target (0: destroy) in two
+    /// program variables and calls the program's one procedure for the
+    /// type, [`typed_items_proc`] (emitted with the program, as the group
+    /// appliers are). A program with many calls stays small enough for
+    /// the engine's load-time step budget (SPEC-017 section 8.2).
     fn remove_typed(&mut self, p: &mut Proc, call: &Call) {
         let Some(code) = int_at(call, 3) else {
             self.fallback("RemoveAllTypedItems of a type that is not a literal; dropped");
@@ -1620,54 +1640,77 @@ impl Gen<'_, '_> {
             Some(Expr::Ref(r)) => Some(r.clone()),
             _ => None,
         };
-        let d = target.as_ref().map(|r| {
-            let d = p.temp();
-            self.object(p, r);
-            p.store_local(d);
-            d
-        });
+        let name = typed_items_proc(code);
+        let carrier = self.asm.pvar(TYPED_CARRIER, 0);
+        let to = self.asm.pvar(TYPED_TARGET, 0);
+        match &target {
+            Some(r) => self.object(p, r),
+            None => p.push_i(0),
+        }
+        p.store_global(to);
         self.with_object(p, &call.on, |_, p, t| {
-            let n = p.temp();
-            let item = p.temp();
-            for pid in &pids {
-                let skip = p.label();
-                p.fetch_local(t);
-                p.push_i(*pid as i32);
-                p.host(hw::OBJ_IS_CARRYING_OBJ_PID);
-                p.store_local(n);
-                p.branch_false(&skip, |p| p.fetch_local(n));
-                p.fetch_local(t);
-                p.push_i(*pid as i32);
-                p.host(hw::OBJ_CARRYING_PID_OBJ);
-                p.store_local(item);
-                p.fetch_local(t);
-                p.fetch_local(item);
-                p.fetch_local(n);
-                p.host_stmt(hw::RM_MULT_OBJS_FROM_INVEN);
-                match d {
-                    Some(d) => {
-                        let destroy = p.label();
-                        let done = p.label();
-                        p.branch_false(&destroy, |p| p.fetch_local(d));
-                        p.fetch_local(d);
-                        p.fetch_local(item);
-                        p.fetch_local(n);
-                        p.host(hw::ADD_MULT_OBJS_TO_INVEN);
-                        p.jump(&done);
-                        p.place(&destroy);
-                        p.fetch_local(item);
-                        p.host(hw::DESTROY_OBJECT);
-                        p.place(&done);
-                    }
-                    None => {
-                        p.fetch_local(item);
-                        p.host(hw::DESTROY_OBJECT);
-                    }
-                }
-                p.place(&skip);
-            }
+            p.fetch_local(t);
+            p.store_global(carrier);
+            p.call_stmt(&name);
         });
+        self.pending_procs.insert(name);
         self.count(Outcome::Compiled, "");
+    }
+
+    /// The procedure [`typed_items_proc`] names: every item base of form
+    /// type `code` the layer has a prototype for, checked by PID on the
+    /// carrier in [`TYPED_CARRIER`]; each carried stack moves whole to the
+    /// object in [`TYPED_TARGET`], or is destroyed when that is 0.
+    pub(crate) fn typed_items_body(&mut self, p: &mut Proc, code: i32) {
+        let pids: std::collections::BTreeSet<u32> = self
+            .ctx
+            .module
+            .runtime
+            .typed_items
+            .get(&code)
+            .into_iter()
+            .flatten()
+            .filter_map(|form| self.ctx.numbers.pids.get(form).copied())
+            .collect();
+        let carrier = self.asm.pvar(TYPED_CARRIER, 0);
+        let to = self.asm.pvar(TYPED_TARGET, 0);
+        let t = p.temp();
+        let d = p.temp();
+        let n = p.temp();
+        let item = p.temp();
+        p.fetch_global(carrier);
+        p.store_local(t);
+        p.fetch_global(to);
+        p.store_local(d);
+        for pid in &pids {
+            let skip = p.label();
+            p.fetch_local(t);
+            p.push_i(*pid as i32);
+            p.host(hw::OBJ_IS_CARRYING_OBJ_PID);
+            p.store_local(n);
+            p.branch_false(&skip, |p| p.fetch_local(n));
+            p.fetch_local(t);
+            p.push_i(*pid as i32);
+            p.host(hw::OBJ_CARRYING_PID_OBJ);
+            p.store_local(item);
+            p.fetch_local(t);
+            p.fetch_local(item);
+            p.fetch_local(n);
+            p.host_stmt(hw::RM_MULT_OBJS_FROM_INVEN);
+            let destroy = p.label();
+            let done = p.label();
+            p.branch_false(&destroy, |p| p.fetch_local(d));
+            p.fetch_local(d);
+            p.fetch_local(item);
+            p.fetch_local(n);
+            p.host(hw::ADD_MULT_OBJS_TO_INVEN);
+            p.jump(&done);
+            p.place(&destroy);
+            p.fetch_local(item);
+            p.host(hw::DESTROY_OBJECT);
+            p.place(&done);
+            p.place(&skip);
+        }
     }
 
     /// `X.Say topic` / `X.SayTo target topic` on another actor than the
