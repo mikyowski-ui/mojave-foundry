@@ -23,8 +23,11 @@
 //! positive), one procedure per conversation (`cv_<k>`) and per beat
 //! (`cvb_<k>_<b>`):
 //!
-//! - **With the player:** nothing in combat or with the player on another
-//!   elevation; farther than two hexes, the speaker walks to the player;
+//! - **With the player:** nothing from a disabled instance (one its
+//!   groups hide, by its slot or the presence copy it is, or, for an actor
+//!   with presence copies, one the presence rule does not show here: a
+//!   disabled reference is not in the world), in combat or with the player
+//!   on another elevation; farther than two hexes, the speaker walks to the player;
 //!   then, once, the force-greet topic is noted for `talk_p_proc` (the
 //!   program variable `d_fg`: its pick opens the dialogue instead of the
 //!   greeting) and `dialogue_system_enter` asks the engine to open the
@@ -295,6 +298,25 @@ impl Gen<'_, '_> {
         self.scope.temps.clear();
         self.scope.section = Some(Section::Packages);
         let end = p.label();
+        // A disabled actor is not in the world: an instance its groups
+        // hide, or (with presence copies) one not shown here, neither walks
+        // up to the player nor opens a dialogue.
+        if self.push_instance_disabled(&mut p) {
+            let t = p.temp();
+            p.store_local(t);
+            p.branch_false(&end, |p| {
+                p.fetch_local(t);
+                p.unary("not");
+            });
+        }
+        if self.copied() {
+            p.branch_false(&end, |p| {
+                p.push_i(locals::FLAGS as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(locals::HERE);
+                p.binary("band");
+            });
+        }
         p.branch_false(&end, |p| {
             p.host(hw::COMBAT_IS_INITIALIZED);
             p.unary("not");

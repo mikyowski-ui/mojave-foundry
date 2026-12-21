@@ -83,9 +83,13 @@ gap, not a shortcut.
   and the Vault 87 capture trigger is still open.
 - **Fights.** 22 Fallout 3 fights are stood in by `kill` steps, for
   creatures without rigged art.
-- **Engine pin.** The converter is pinned to engine `49cf3d0` (the
-  `fight` command attacks only critters hostile to the player,
-  2026-12-16; before it `3b6bc25`, the replay `fight` command, and
+- **Engine pin.** The converter is pinned to engine `4fd9999` (Engine
+  Waves 2B-7a and 2B-7b, 2026-12-20: sleeping critters, the map-update
+  request, injury healing, per-quest logs, objective markers, `fight` at
+  scale; before it `132c0b0`, Engine Wave 2B-6, 2026-12-20: voice for speakers with no talking head and
+  voiced barks, positioned sounds, the karma word, `test-story` save and
+  load; before it `49cf3d0`, the `fight` command attacks only critters
+  hostile to the player, `3b6bc25`, the replay `fight` command, and
   `9f44336`, the character-editor word); re-pinning needs the owner.
 
 ## 6. Baseline (2026-12-15)

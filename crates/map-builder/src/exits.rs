@@ -388,6 +388,33 @@ pub(crate) fn inner_doors(placements: &[Placement], cells: &[CellDoc]) -> BTreeS
         .collect()
 }
 
+/// A teleporting door's grid (around `door`) without the doorsteps of
+/// the ordinary (non-teleporting) doors in `inner` that are a way through:
+/// an inner door whose walkable neighbours fall apart once it and this
+/// door are taken out ([`splits`]) joins two sides, and a grid beside it
+/// would turn every walk through it into this door's exit (two doors folded
+/// onto neighbouring hexes, one leading elsewhere). An inner door with
+/// ground on one side only (a second leaf of the same doorway) keeps its
+/// grid. When every hex is such a doorstep the grid stays whole, so the
+/// door still leads somewhere.
+fn off_doorsteps(grid: Vec<i32>, door: i32, inner: &BTreeSet<i32>, walkable: &[bool]) -> Vec<i32> {
+    let passages: BTreeSet<i32> = grid
+        .iter()
+        .flat_map(|h| neighbours(*h))
+        .filter(|n| *n != door && inner.contains(n))
+        .filter(|n| splits(walkable, &[*n, door]))
+        .collect();
+    if passages.is_empty() {
+        return grid;
+    }
+    let kept: Vec<i32> = grid
+        .iter()
+        .copied()
+        .filter(|h| !neighbours(*h).any(|n| passages.contains(&n)))
+        .collect();
+    if kept.is_empty() { grid } else { kept }
+}
+
 /// Whether taking `grid` out of `walkable` parts walkable hexes that are
 /// joined through it: its walkable neighbours outside it fall into more
 /// than one component of the rest (a local flood within 12 steps).
@@ -469,6 +496,7 @@ pub(crate) fn door_grids(
     let primary = front_only.then(|| primary_component(&walkable, &inner_doors(placements, cells)));
     // The hexes earlier doors' grids hold (`exclusive`).
     let mut taken: BTreeSet<i32> = BTreeSet::new();
+    let inner = inner_doors(placements, cells);
     for (index, placement) in placements.iter().enumerate() {
         if placement.role != Role::Door {
             continue;
@@ -502,6 +530,7 @@ pub(crate) fn door_grids(
             .filter(|hex| walkable[*hex as usize] && !taken.contains(hex))
             .collect();
         grid.sort_unstable();
+        let mut grid = off_doorsteps(grid, placement.hex, &inner, &walkable);
         let mut steps = 1;
         let outward = back
             .filter(|p| p.iter().all(|v| v.is_finite()))
@@ -1127,6 +1156,67 @@ mod tests {
         let ground = doorstep_ground(&walkable);
         assert!(!ground[100 * 200 + 50]);
         assert!((60..70).all(|c| ground[100 * 200 + c]));
+    }
+
+    #[test]
+    fn a_door_grid_leaves_the_doorstep_of_an_ordinary_door_beside_it() {
+        // A wall along column 101 with two doors in it: an ordinary door one
+        // hex above a teleporting one. Walkable ground on both sides of the
+        // wall: the ordinary door is the way through, so the hexes beside it
+        // are its doorsteps and the teleporting door's grid keeps only its
+        // own side hexes.
+        let door = 100 * 200 + 101;
+        let ordinary = 99 * 200 + 101;
+        let mut walkable = vec![false; HEXES];
+        for row in 90..110 {
+            for col in 95..108 {
+                walkable[(row * 200 + col) as usize] = col != 101;
+            }
+        }
+        let grid: Vec<i32> = {
+            let mut g: Vec<i32> = neighbours(door)
+                .filter(|h| *h != ordinary && walkable[*h as usize])
+                .collect();
+            g.sort_unstable();
+            g
+        };
+        let inner = BTreeSet::from([ordinary]);
+        let kept = off_doorsteps(grid.clone(), door, &inner, &walkable);
+        assert!(
+            !kept.is_empty() && kept.len() < grid.len(),
+            "{grid:?} -> {kept:?}"
+        );
+        for h in &kept {
+            assert!(
+                !neighbours(*h).any(|n| n == ordinary),
+                "{h} is the ordinary door's doorstep"
+            );
+        }
+        for h in grid.iter().filter(|h| !kept.contains(h)) {
+            assert!(neighbours(*h).any(|n| n == ordinary));
+        }
+        // No ordinary door near: nothing changes.
+        assert_eq!(
+            off_doorsteps(grid.clone(), door, &BTreeSet::from([10]), &walkable),
+            grid
+        );
+        // Ground on one side only (the wall's east side is solid): the
+        // ordinary door is a second leaf, not a way through; the grid stays.
+        let mut one_side = walkable.clone();
+        for row in 90..110 {
+            for col in 102..108 {
+                one_side[(row * 200 + col) as usize] = false;
+            }
+        }
+        let one_grid: Vec<i32> = grid
+            .iter()
+            .copied()
+            .filter(|h| one_side[*h as usize])
+            .collect();
+        assert_eq!(
+            off_doorsteps(one_grid.clone(), door, &inner, &one_side),
+            one_grid
+        );
     }
 
     #[test]

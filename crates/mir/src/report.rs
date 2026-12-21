@@ -682,6 +682,9 @@ pub fn report(mir: &Mir, params: &ReportParams) -> Result<String, MirError> {
         })
         .collect();
     let _ = writeln!(out, "Archive order: {}.\n", archives.join(", "));
+    if manifest.plugins.len() > 1 {
+        load_order_table(&mut out, &records)?;
+    }
 
     // Records.
     let counts = records.record_counts()?;
@@ -1263,6 +1266,48 @@ fn default_land_line(manifest: &crate::model::Manifest, exteriors: &[CellDoc]) -
             String::new()
         },
     )
+}
+
+/// A load order's table: each plugin's masters, the records it wins, and
+/// of those its own new forms and its overrides of an earlier file's.
+fn load_order_table(out: &mut String, records: &crate::Records) -> Result<(), MirError> {
+    let masters = records.plugin_masters().unwrap_or_default();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for (name, list) in &masters {
+        let (won, own): (i64, i64) = records.connection().query_row(
+            "SELECT COUNT(*), COALESCE(SUM(substr(form, 1, length(?1) + 1) = ?1 || ':'), 0) \
+             FROM records WHERE plugin = ?1",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let masters_text = if list.is_empty() {
+            "none".to_owned()
+        } else {
+            list.iter()
+                .map(|m| format!("`{m}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        rows.push(vec![
+            format!("`{name}`"),
+            masters_text,
+            won.to_string(),
+            own.to_string(),
+            (won - own).to_string(),
+        ]);
+    }
+    let _ = writeln!(out, "## Load order\n");
+    let _ = writeln!(
+        out,
+        "The last plugin wins a form. Records won: the forms whose winning record is the \
+         plugin's; of those, its own new forms and its overrides of an earlier file's.\n"
+    );
+    table(
+        out,
+        &["Plugin", "Masters", "Records won", "Own", "Overrides"],
+        &rows,
+    );
+    Ok(())
 }
 
 #[cfg(test)]

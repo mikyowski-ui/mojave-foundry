@@ -128,6 +128,18 @@ pub fn plugin_game(path: &Path) -> Result<GameVariant, String> {
         .map_err(|e| format!("{name}: {e}"))
 }
 
+/// The master list a plugin's `TES4` header names, in order, as written.
+/// Reads the header record only.
+pub fn plugin_masters(path: &Path) -> Result<Vec<String>, String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let header = read_header(path).map_err(|e| format!("{name}: {e}"))?;
+    let plugin = fnv_esm::Plugin::parse(&header).map_err(|e| format!("{name}: {e}"))?;
+    Ok(plugin.header().masters.clone())
+}
+
 /// The plugin's first record, whole: its 24-byte header and its data.
 fn read_header(path: &Path) -> Result<Vec<u8>, String> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
@@ -148,7 +160,7 @@ fn read_header(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// A file of `dir` by name, ignoring ASCII case.
-fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+pub fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     let exact = dir.join(name);
     if exact.is_file() {
         return Some(exact);

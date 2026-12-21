@@ -2334,7 +2334,7 @@
       "kind": "sandbox",
       "flags": 0,
       "behaviour_flags": 0,
-      "type_flags": 32,
+      "type_flags": 0,
       "location": {
         "near_ref": {
           "r": "testtown.esm:000c03",
@@ -3314,11 +3314,15 @@
                 },
                 {
                   "elevation": 0,
-                  "hex": 9805
+                  "hex": 9604
                 },
                 {
                   "elevation": 0,
-                  "hex": 9602
+                  "hex": 10206
+                },
+                {
+                  "elevation": 0,
+                  "hex": 9605
                 },
                 {
                   "elevation": 0,
@@ -3326,51 +3330,47 @@
                 },
                 {
                   "elevation": 0,
-                  "hex": 9405
+                  "hex": 9204
                 },
                 {
                   "elevation": 0,
-                  "hex": 10200
+                  "hex": 9808
                 },
                 {
                   "elevation": 0,
-                  "hex": 10805
+                  "hex": 10607
                 },
                 {
                   "elevation": 0,
-                  "hex": 9609
+                  "hex": 9206
                 },
                 {
                   "elevation": 0,
-                  "hex": 10806
+                  "hex": 10209
                 },
                 {
                   "elevation": 0,
-                  "hex": 9200
+                  "hex": 11003
                 },
                 {
                   "elevation": 0,
-                  "hex": 10410
+                  "hex": 9201
                 },
                 {
                   "elevation": 0,
-                  "hex": 11204
+                  "hex": 10210
                 },
                 {
                   "elevation": 0,
-                  "hex": 9209
+                  "hex": 11006
+                },
+                {
+                  "elevation": 0,
+                  "hex": 9611
                 },
                 {
                   "elevation": 0,
                   "hex": 10811
-                },
-                {
-                  "elevation": 0,
-                  "hex": 8807
-                },
-                {
-                  "elevation": 0,
-                  "hex": 10212
                 }
               ]
             }

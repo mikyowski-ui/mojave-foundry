@@ -1873,7 +1873,10 @@ pub(crate) fn build(
         tx.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE plugins (load_order INTEGER PRIMARY KEY, name TEXT NOT NULL,
-                                   size INTEGER NOT NULL, sha256 TEXT NOT NULL);",
+                                   size INTEGER NOT NULL, sha256 TEXT NOT NULL);
+             CREATE TABLE plugin_masters (load_order INTEGER NOT NULL, seq INTEGER NOT NULL,
+                                          master TEXT NOT NULL,
+                                          PRIMARY KEY (load_order, seq));",
         )?;
         for (name, columns) in TABLES {
             tx.execute_batch(&format!("CREATE TABLE {name} ({})", columns.join(", ")))?;
@@ -1894,6 +1897,17 @@ pub(crate) fn build(
                     file.bytes.len() as i64,
                     &file.sha256,
                 ))?;
+            }
+            // Each plugin's own master list (its header's `MAST`s, in
+            // order): what the high byte of a raw form id stored in its
+            // records indexes. A DLC's masters are not the plugins before
+            // it in the load order.
+            let mut master_row = tx.prepare("INSERT INTO plugin_masters VALUES (?1, ?2, ?3)")?;
+            for order in 0..plugins.len() {
+                let number = u16::try_from(order).unwrap_or(u16::MAX);
+                for (seq, master) in index.masters(number).iter().enumerate() {
+                    master_row.execute((order as i64, seq as i64, master))?;
+                }
             }
 
             let mut statements = TABLES

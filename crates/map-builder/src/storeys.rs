@@ -367,6 +367,65 @@ pub(crate) fn plane_z(t: &Tri, x: f32, y: f32) -> f32 {
     l1 * a[2] + l2 * b[2] + (1.0 - l1 - l2) * c[2]
 }
 
+/// The connectors (stairs, ramps) an elevation's walked triangles enclose
+/// (Wave N+9, `layer-18`): the interior cells' triangles outside `walked`
+/// that belong to a connector (the slope classes of [`split_storeys`], with
+/// [`SplitOptions`]' default thresholds) whose every neighbour across a
+/// shared edge is in `walked`, and whose neighbours lie more than
+/// [`SplitOptions::step_z`] apart in height: a flight between two floors of
+/// one elevation. [`crate::InteriorBuild::triangles`] lists floors only, so
+/// without this rule such a flight is walked on no elevation (it joins no
+/// two elevations, so no stair stands for it either), and the floor at its
+/// foot is cut off from the floor at its head. A connector that also
+/// touches a floor walked elsewhere, or touches one floor only, is left
+/// out. Without shared edges nothing is added.
+pub fn enclosed_connectors(
+    cells: &[CellDoc],
+    walked: &BTreeSet<(String, u32)>,
+) -> BTreeSet<(String, u32)> {
+    let mut out = BTreeSet::new();
+    if walked.is_empty() {
+        return out;
+    }
+    let tris = read(cells);
+    let adjacent = neighbours(&tris);
+    let defaults = SplitOptions::default();
+    let class = classify(&tris, &adjacent, defaults.flat_max, defaults.steep_min);
+    let on: Vec<bool> = tris
+        .iter()
+        .map(|t| walked.contains(&(t.navmesh.clone(), t.index)))
+        .collect();
+    let connector_tris: Vec<usize> = (0..tris.len())
+        .filter(|i| class[*i] == Class::Connector && !on[*i])
+        .collect();
+    for group in components(&connector_tris, &adjacent, &|_| true) {
+        let members: BTreeSet<usize> = group.iter().copied().collect();
+        let border: BTreeSet<usize> = group
+            .iter()
+            .flat_map(|i| adjacent[*i].iter().copied())
+            .filter(|j| !members.contains(j))
+            .collect();
+        if border.is_empty() || !border.iter().all(|j| on[*j]) {
+            continue;
+        }
+        let (low, high) = border
+            .iter()
+            .map(|j| tris[*j].centroid[2])
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), z| {
+                (lo.min(z), hi.max(z))
+            });
+        if high - low <= defaults.step_z {
+            continue;
+        }
+        out.extend(
+            group
+                .iter()
+                .map(|i| (tris[*i].navmesh.clone(), tris[*i].index)),
+        );
+    }
+    out
+}
+
 /// Split the interior cells' navmesh into floors and connectors (module
 /// notes).
 pub fn split_storeys(cells: &[CellDoc], options: &SplitOptions) -> StoreySplit {
@@ -1064,5 +1123,49 @@ mod tests {
             "{:?}",
             on.connectors
         );
+    }
+
+    #[test]
+    fn a_flight_between_two_walked_floors_is_walked_with_them_and_no_other() {
+        // Floor 0, a ramp up to floor 300, and a second ramp from floor 300
+        // up to floor 600.
+        let mut t = two_floors();
+        t.extend(quad(1500.0, -300.0, 1800.0, 300.0, 300.0, 600.0));
+        t.extend(quad(1800.0, -300.0, 2400.0, 300.0, 600.0, 600.0));
+        let doc = cell(&t);
+        let cells = std::slice::from_ref(&doc);
+        let split = split_storeys(cells, &SplitOptions::default());
+        assert_eq!(split.floors.len(), 3);
+        let floors = |which: &[usize]| -> BTreeSet<(String, u32)> {
+            which
+                .iter()
+                .flat_map(|f| split.floors[*f].members.iter().cloned())
+                .collect()
+        };
+        let navmesh = doc.navmeshes[0].form.to_string();
+        let first_ramp: BTreeSet<(String, u32)> =
+            [2, 3].map(|i| (navmesh.clone(), i)).into_iter().collect();
+        // Floors 0 and 300 on one elevation: the flight between them is
+        // walked; the one up to floor 600 (walked elsewhere) is not.
+        assert_eq!(enclosed_connectors(cells, &floors(&[0, 1])), first_ramp);
+        // Floor 0 alone: no flight leads only between its triangles.
+        assert!(enclosed_connectors(cells, &floors(&[0])).is_empty());
+        // Floor 0 and floor 600: neither ramp has both ends there.
+        assert!(enclosed_connectors(cells, &floors(&[0, 2])).is_empty());
+        // All three floors: both flights.
+        assert_eq!(enclosed_connectors(cells, &floors(&[0, 1, 2])).len(), 4);
+        // A ramp from floor 0 up to nothing (its head touches no floor) is
+        // left out.
+        let mut stub = quad(-400.0, -300.0, 400.0, 300.0, 0.0, 0.0);
+        stub.extend(quad(400.0, -300.0, 700.0, 300.0, 0.0, 300.0));
+        let doc = cell(&stub);
+        let cells = std::slice::from_ref(&doc);
+        let split = split_storeys(cells, &SplitOptions::default());
+        let walked: BTreeSet<(String, u32)> = split
+            .floors
+            .iter()
+            .flat_map(|f| f.members.iter().cloned())
+            .collect();
+        assert!(enclosed_connectors(cells, &walked).is_empty());
     }
 }

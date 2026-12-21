@@ -7,7 +7,9 @@
 //! ```toml
 //! name = "fo3-world"                  # the layer's name
 //! game = "fo3"                        # fo3 or fnv
-//! plugins = ["Fallout3.esm"]
+//! plugins = ["Fallout3.esm"]          # the base master(s): what `masters = "base"` loads
+//! dlc_plugins = ["Anchorage.esm"]     # the DLC, in load order, after `plugins`
+//! masters = "base"                    # base (default) or all; MF_MASTERS overrides it
 //! main_worldspace = "Wasteland"       # the world map's worldspace
 //! skip_worldspaces = ["TestQA*"]      # editor id globs (`*`, `?`), case folded
 //! skip_interiors = []                 # interior editor id globs
@@ -34,6 +36,15 @@
 //! [sim_options]                       # the written layer's [sim_options]
 //! team_factions = []
 //! ```
+//!
+//! **Load order.** `masters = "base"` loads `plugins` alone. `masters =
+//! "all"` loads `plugins`, then every `dlc_plugins` entry the install
+//! holds, in that order; a DLC the install lacks, or whose own masters are
+//! not loaded before it, is left out and named in the report, and so is an
+//! installed master the list does not name. The environment variable
+//! `MF_MASTERS` (`base` or `all`) overrides `masters` for one run
+//! (`rebuild-worlds.sh`'s `MASTERS=all`). The install keeps no load order
+//! file of its own; `dlc_plugins` is the release order.
 //!
 //! An **area filter** is matched against an area's name, its markers'
 //! editor ids and form keys, and its worldspace's editor id, case folded,
@@ -91,6 +102,40 @@ impl Kind {
     }
 }
 
+/// Which masters a world build loads (module notes, "Load order").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Masters {
+    /// `plugins` alone.
+    #[default]
+    Base,
+    /// `plugins`, then every installed `dlc_plugins` entry.
+    All,
+}
+
+impl Masters {
+    /// The name the world file and `MF_MASTERS` use.
+    pub fn name(self) -> &'static str {
+        match self {
+            Masters::Base => "base",
+            Masters::All => "all",
+        }
+    }
+
+    /// Reads `base` or `all`, case folded.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "base" => Ok(Masters::Base),
+            "all" => Ok(Masters::All),
+            other => Err(format!("masters {other:?} is neither base nor all")),
+        }
+    }
+}
+
+/// The environment variable that overrides a world file's `masters` for
+/// one run.
+pub const MASTERS_ENV: &str = "MF_MASTERS";
+
 /// One `[[override]]` entry.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,6 +160,13 @@ pub struct WorldConfig {
     pub name: String,
     pub game: String,
     pub plugins: Vec<String>,
+    /// The DLC masters, in load order, that `masters = "all"` loads after
+    /// `plugins` (those the install holds).
+    #[serde(default)]
+    pub dlc_plugins: Vec<String>,
+    /// Which masters a build loads; `MF_MASTERS` overrides it.
+    #[serde(default)]
+    pub masters: Masters,
     pub main_worldspace: String,
     #[serde(default)]
     pub skip_worldspaces: Vec<String>,
@@ -201,6 +253,11 @@ impl WorldConfig {
         if config.plugins.is_empty() {
             return Err("plugins is empty".to_owned());
         }
+        for dlc in &config.dlc_plugins {
+            if config.plugins.iter().any(|p| p.eq_ignore_ascii_case(dlc)) {
+                return Err(format!("dlc_plugins names {dlc}, which plugins loads"));
+            }
+        }
         if config.main_worldspace.trim().is_empty() {
             return Err("main_worldspace is empty".to_owned());
         }
@@ -276,5 +333,24 @@ mod tests {
         assert!(WorldConfig::from_toml(&ok.replace("fo3", "fo4")).is_err());
         assert!(WorldConfig::from_toml(&format!("{ok}bogus = 1\n")).is_err());
         assert!(WorldConfig::from_toml(&format!("{ok}[layer]\nhub = true\n")).is_err());
+        assert_eq!(c.masters, Masters::Base);
+        assert!(c.dlc_plugins.is_empty());
+    }
+
+    #[test]
+    fn the_load_order_keys_are_read_and_checked() {
+        let ok =
+            "name = \"w\"\ngame = \"fnv\"\nplugins = [\"Base.esm\"]\nmain_worldspace = \"W\"\n";
+        let c = WorldConfig::from_toml(&format!(
+            "{ok}dlc_plugins = [\"A.esm\", \"B.esm\"]\nmasters = \"all\"\n"
+        ))
+        .unwrap();
+        assert_eq!(c.masters, Masters::All);
+        assert_eq!(c.dlc_plugins, ["A.esm", "B.esm"]);
+        assert!(WorldConfig::from_toml(&format!("{ok}masters = \"some\"\n")).is_err());
+        assert!(WorldConfig::from_toml(&format!("{ok}dlc_plugins = [\"base.ESM\"]\n")).is_err());
+        assert_eq!(Masters::parse(" ALL "), Ok(Masters::All));
+        assert_eq!(Masters::parse("base"), Ok(Masters::Base));
+        assert!(Masters::parse("").is_err());
     }
 }

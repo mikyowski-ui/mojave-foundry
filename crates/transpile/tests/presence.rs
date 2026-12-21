@@ -27,7 +27,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use support::{Instance, Obj, World, assert_program_ok};
+use support::{DUDE, Instance, Obj, World, assert_program_ok};
 use transpile::ir::{
     BaseFiles, FormKey, HexAt, Module, PlacedGroup, PlacedKind, PlacedObject, Placement, SimConfig,
     SimId, SimKind, SimSlice, actor_sub, quest_sub,
@@ -36,7 +36,7 @@ use transpile::lowered::{LowerFacts, LowerOutput, ProgramPlan};
 use transpile::package_bus::{at, presence_global};
 use transpile::source::{
     SimSource, SourceActor, SourceBase, SourceBody, SourceLocation, SourceLogEntry, SourceName,
-    SourcePackage, SourceQuest, SourceRef, SourceScript, SourceStage,
+    SourcePackage, SourceQuest, SourceRef, SourceScript, SourceStage, SourceTarget,
 };
 
 const PLUGIN: &str = "doortown.esm";
@@ -397,9 +397,170 @@ fn town() -> &'static Town {
     TOWN.get_or_init(|| build(true, true))
 }
 
-fn global_index(id: &SimId) -> usize {
-    town()
-        .module
+/// The guard: one base with two placed references, each its own enable
+/// parent's child (a gate on A, a gate on C), each with a presence copy
+/// on B, and a third in no group with a copy on C; its one package is a force-greet (a dialogue package aimed at the
+/// player).
+const GUARD: u32 = 0x113;
+const P_GREET: u32 = 0x124;
+const R_GUARD_A: u32 = 0x208;
+const R_GUARD_C: u32 = 0x209;
+const R_GATE_A: u32 = 0x20a;
+const R_GATE_C: u32 = 0x20b;
+/// A third guard reference, in no group, on A, with a copy on C.
+const R_GUARD_X: u32 = 0x20c;
+/// The player's reference (`PlayerRef`, local id 0x14 of the first
+/// plugin).
+const PLAYER_REF: u32 = 0x14;
+/// Where the player stands on B in the greeting tests.
+const PLAYER_HEX: u32 = 12_400;
+
+/// The guard's instances: (map, object id) of its original on A, its
+/// copies on B (of the A and of the C reference), its original on C.
+const GUARD_A: (&str, u32) = (MAP_A, 4);
+const GUARD_COPY_A: (&str, u32) = (MAP_B, 4);
+const GUARD_COPY_C: (&str, u32) = (MAP_B, 5);
+const GUARD_C: (&str, u32) = (MAP_C, 3);
+const GUARD_X: (&str, u32) = (MAP_A, 6);
+const GUARD_COPY_X: (&str, u32) = (MAP_C, 4);
+
+/// The doortown's critters and the guard's four instances.
+const GREET_INSTANCES: &[(u32, &str, u32)] = &[
+    (DOC, MAP_A, 1),
+    (DOC, MAP_B, 1),
+    (GUARD, GUARD_A.0, GUARD_A.1),
+    (GUARD, GUARD_COPY_A.0, GUARD_COPY_A.1),
+    (GUARD, GUARD_COPY_C.0, GUARD_COPY_C.1),
+    (GUARD, GUARD_C.0, GUARD_C.1),
+    (GUARD, GUARD_X.0, GUARD_X.1),
+    (GUARD, GUARD_COPY_X.0, GUARD_COPY_X.1),
+];
+
+/// A dialogue package (type 15) aimed at the player.
+fn greet_package(editor_id: &str) -> SourcePackage {
+    let mut package = travel(editor_id, R_LAB, None);
+    package.package_type = 15;
+    package.location = None;
+    package.target = Some(SourceTarget {
+        target_type: 0,
+        form: Some(key(PLAYER_REF)),
+        value: 0,
+        count: 0,
+    });
+    package
+}
+
+/// The doortown where the doctor's day package is a force-greet (a
+/// dialogue package aimed at the player, with no location: she stays
+/// home, on A), with the guard.
+fn greet_town() -> &'static Town {
+    static TOWN: OnceLock<Town> = OnceLock::new();
+    TOWN.get_or_init(|| {
+        let (mut s, mut slice) = town_source(true);
+        s.packages.insert(key(P_LAB), greet_package("PrLabPackage"));
+        for (id, sig, name) in [
+            (GUARD, "NPC_", "PrGuard"),
+            (P_GREET, "PACK", "PrGreetPackage"),
+            (R_GUARD_A, "ACHR", "PrGuardRefA"),
+            (R_GUARD_C, "ACHR", "PrGuardRefC"),
+            (R_GUARD_X, "ACHR", "PrGuardRefX"),
+            (R_GATE_A, "REFR", "PrGateA"),
+            (R_GATE_C, "REFR", "PrGateC"),
+        ] {
+            s.names.push(SourceName {
+                form: key(id),
+                sig: sig.to_owned(),
+                editor_id: name.to_owned(),
+            });
+        }
+        s.names.sort();
+        for (reference, sig, base, parent) in [
+            (R_GUARD_A, "ACHR", GUARD, Some(R_GATE_A)),
+            (R_GUARD_C, "ACHR", GUARD, Some(R_GATE_C)),
+            (R_GUARD_X, "ACHR", GUARD, None),
+            (R_GATE_A, "REFR", SWITCH, None),
+            (R_GATE_C, "REFR", SWITCH, None),
+        ] {
+            s.refs.insert(
+                key(reference),
+                SourceRef {
+                    sig: sig.to_owned(),
+                    editor_id: None,
+                    base: Some(key(base)),
+                    linked_ref: None,
+                    enable_parent: parent.map(|g| (key(g), false)),
+                    initially_disabled: false,
+                    persistent: true,
+                    lock: None,
+                    cell: None,
+                    grid_cell: None,
+                },
+            );
+            s.ref_bases.insert(key(reference), key(base));
+        }
+        s.bases.insert(
+            key(GUARD),
+            SourceBase {
+                sig: "NPC_".to_owned(),
+                editor_id: Some("PrGuard".to_owned()),
+                script: None,
+            },
+        );
+        s.actors
+            .insert(key(GUARD), actor("PrGuard", vec![key(P_GREET)]));
+        s.packages
+            .insert(key(P_GREET), greet_package("PrGreetPackage"));
+        let group = |root: u32| PlacedGroup {
+            root: key(root),
+            opposite: false,
+            initially_enabled: true,
+        };
+        let mut objects = slice.placement.objects.clone();
+        for (map, reference, hex, id, root, is_copy) in [
+            (MAP_A, R_GUARD_A, 10_120, GUARD_A.1, R_GATE_A, false),
+            (MAP_B, R_GUARD_A, 12_120, GUARD_COPY_A.1, R_GATE_A, true),
+            (MAP_B, R_GUARD_C, 12_130, GUARD_COPY_C.1, R_GATE_C, true),
+            (MAP_C, R_GUARD_C, 14_120, GUARD_C.1, R_GATE_C, false),
+        ] {
+            let mut o = if is_copy {
+                copy(map, reference, GUARD, hex, id)
+            } else {
+                placed(map, reference, GUARD, hex, Some(id))
+            };
+            o.group = Some(group(root));
+            objects.push(o);
+        }
+        objects.push(placed(MAP_A, R_GUARD_X, GUARD, 10_130, Some(GUARD_X.1)));
+        objects.push(copy(MAP_C, R_GUARD_X, GUARD, 14_130, GUARD_COPY_X.1));
+        for (map, reference, hex, id) in
+            [(MAP_A, R_GATE_A, 10_310, 5), (MAP_C, R_GATE_C, 14_310, 2)]
+        {
+            let mut o = placed(map, reference, SWITCH, hex, Some(id));
+            o.group = Some(group(reference));
+            objects.push(o);
+        }
+        let mut placement = Placement::new(objects);
+        placement.sort();
+        slice.placement = placement;
+        let module = transpile::build_module(&s, &slice, &SimConfig::default()).expect("builds");
+        let facts = LowerFacts::of_slice(&slice);
+        let out = transpile::lower_layer(
+            &module,
+            &facts,
+            &BaseFiles::default(),
+            &SimConfig::default(),
+        )
+        .expect("lowers");
+        Town { module, facts, out }
+    })
+}
+
+fn gate_global(gate: u32) -> SimId {
+    SimId::of(SimKind::Group, &key(gate))
+}
+
+fn global_index_in(town: &Town, id: &SimId) -> usize {
+    town.module
         .globals_in_allocation_order()
         .iter()
         .position(|g| g.id == *id)
@@ -427,18 +588,27 @@ const INSTANCES: &[(u32, &str, u32)] = &[
     (NOMAD, MAP_B, 2),
 ];
 
+/// A critter instance: its program, its locals and its object.
+type Critter = (Instance, Vec<i32>, u32);
+
 /// The town running at a time of day: the world, the quest, the map
 /// scripts, and each critter instance with its own locals.
 struct Run {
+    town: &'static Town,
     world: World,
     quest: Instance,
     maps: BTreeMap<&'static str, Instance>,
-    critters: BTreeMap<(u32, &'static str), (Instance, Vec<i32>, u32)>,
+    /// By (base, map, object id on that map).
+    critters: BTreeMap<(u32, &'static str, u32), Critter>,
 }
 
 impl Run {
     fn at(hour: i32) -> Self {
-        let town = town();
+        Self::in_town(town(), INSTANCES, hour)
+    }
+
+    /// The town `town` at `hour`, with its critter instances `instances`.
+    fn in_town(town: &'static Town, instances: &[(u32, &'static str, u32)], hour: i32) -> Self {
         let mut world = World::new(town.module.globals.len(), 32);
         for (i, g) in town.module.globals_in_allocation_order().iter().enumerate() {
             world.globals[i] = g.initial;
@@ -472,7 +642,7 @@ impl Run {
             }
         }
         let mut critters = BTreeMap::new();
-        for &(base, map, id) in INSTANCES {
+        for &(base, map, id) in instances {
             let plan = program(town, "critter", Some(key(base).to_string())).expect("a program");
             world.map_index = number(map) as i32;
             world.locals = vec![0; plan.local_vars as usize];
@@ -480,9 +650,10 @@ impl Run {
             let mut instance = Instance::load(&plan.stem, bytes(town, plan), &mut world);
             instance.call(&mut world, "start");
             let locals = std::mem::take(&mut world.locals);
-            critters.insert((base, map), (instance, locals, object(map, id)));
+            critters.insert((base, map, id), (instance, locals, object(map, id)));
         }
         Self {
+            town,
             world,
             quest,
             maps,
@@ -491,16 +662,30 @@ impl Run {
     }
 
     fn global(&self, id: &SimId) -> i32 {
-        self.world.globals[global_index(id)]
+        self.world.globals[global_index_in(self.town, id)]
     }
 
     fn set_global(&mut self, id: &SimId, value: i32) {
-        self.world.globals[global_index(id)] = value;
+        self.world.globals[global_index_in(self.town, id)] = value;
+    }
+
+    /// Runs a procedure of the base's (first) instance on `map`.
+    fn critter(&mut self, base: u32, map: &'static str, procedure: &str) {
+        let id = self
+            .critters
+            .keys()
+            .find(|(b, m, _)| *b == base && *m == map)
+            .map(|k| k.2)
+            .expect("an instance");
+        self.critter_id(base, map, id, procedure);
     }
 
     /// Runs a procedure of a critter instance with its own locals.
-    fn critter(&mut self, base: u32, map: &'static str, procedure: &str) {
-        let (instance, locals, me) = self.critters.get_mut(&(base, map)).expect("an instance");
+    fn critter_id(&mut self, base: u32, map: &'static str, id: u32, procedure: &str) {
+        let (instance, locals, me) = self
+            .critters
+            .get_mut(&(base, map, id))
+            .expect("an instance");
         std::mem::swap(&mut self.world.locals, locals);
         self.world.self_obj = *me;
         if instance.has(procedure) {
@@ -517,10 +702,14 @@ impl Run {
         if let Some(instance) = self.maps.get_mut(map) {
             instance.call(&mut self.world, "map_enter_p_proc");
         }
-        for &(base, m, _) in INSTANCES {
-            if m == map {
-                self.critter(base, m, "map_enter_p_proc");
-            }
+        let here: Vec<(u32, u32)> = self
+            .critters
+            .keys()
+            .filter(|(_, m, _)| *m == map)
+            .map(|(base, _, id)| (*base, *id))
+            .collect();
+        for (base, id) in here {
+            self.critter_id(base, map, id, "map_enter_p_proc");
         }
     }
 
@@ -530,11 +719,34 @@ impl Run {
         self.critter(base, map, "critter_p_proc");
     }
 
+    /// `n` ticks of the instance `id` of `base` on `map`.
+    fn ticks_of(&mut self, base: u32, map: &'static str, id: u32, n: usize) {
+        self.world.map_index = number(map) as i32;
+        for _ in 0..n {
+            self.critter_id(base, map, id, "critter_p_proc");
+        }
+    }
+
+    /// The objects that asked the engine to open their dialogue.
+    fn dialogue_requests(&self) -> Vec<u32> {
+        self.world
+            .transcript
+            .iter()
+            .filter_map(|e| match e {
+                support::Event::DialogueRequest(o) => Some(*o),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn stage(&mut self, index: i16) {
-        let town = town();
+        let town = self.town;
         let quest = &town.module.quests[&SimId::of(SimKind::Quest, &key(QUEST))];
         let (word, bit) = transpile::quest::stage_bit(quest, index).expect("a stage");
-        let pend = global_index(&SimId::quest_state(&key(QUEST), quest_sub::PEND + word));
+        let pend = global_index_in(
+            town,
+            &SimId::quest_state(&key(QUEST), quest_sub::PEND + word),
+        );
         self.world.globals[pend] |= 1 << bit;
         self.world.self_obj = 0;
         self.quest.call(&mut self.world, "pend");
@@ -893,4 +1105,195 @@ fn without_copies_nothing_is_added_and_the_doors_change_nothing() {
     let doorless = build(false, false);
     assert_eq!(doorless.module.globals, plain.module.globals);
     assert_eq!(doorless.out.lowered.files, plain.out.lowered.files);
+}
+
+#[test]
+fn a_hidden_copy_whose_dialogue_package_targets_the_player_opens_no_talk() {
+    let town = greet_town();
+    for (path, bytes) in town
+        .out
+        .lowered
+        .files
+        .iter()
+        .filter(|(p, _)| p.ends_with(".int"))
+    {
+        assert_program_ok(path, bytes);
+    }
+    let start = |group: i32| {
+        let mut run = Run::in_town(town, GREET_INSTANCES, 10);
+        run.set_global(&group_global(), group);
+        run.world.objects.get_mut(&DUDE).unwrap().hex = PLAYER_HEX as i32;
+        run
+    };
+    // Her force-greet (no location) keeps her home, on A: shown
+    // there, she walks up to the player and asks for her dialogue.
+    let mut run = start(1);
+    run.enter(MAP_A);
+    assert!(!run.hidden(MAP_A, 1));
+    run.ticks_of(DOC, MAP_A, 1, 3);
+    assert!(
+        run.moves().contains(&(PLAYER_HEX as i32)),
+        "{:?}",
+        run.moves()
+    );
+    run.world.objs_distance = Some(1);
+    run.ticks_of(DOC, MAP_A, 1, 3);
+    assert_eq!(run.dialogue_requests(), vec![object(MAP_A, 1)]);
+    // Her group disabled while she walks up: hidden, she neither opens
+    // the talk nor walks on.
+    let mut run = start(1);
+    run.enter(MAP_A);
+    run.ticks_of(DOC, MAP_A, 1, 3);
+    assert!(run.moves().contains(&(PLAYER_HEX as i32)));
+    run.set_global(&group_global(), 0);
+    run.world.transcript.clear();
+    run.ticks_of(DOC, MAP_A, 1, 3);
+    run.world.objs_distance = Some(1);
+    run.ticks_of(DOC, MAP_A, 1, 3);
+    assert!(run.dialogue_requests().is_empty());
+    assert!(!run.moves().contains(&(PLAYER_HEX as i32)));
+    // Disabled from the start: hidden at entry, nothing.
+    let mut run = start(0);
+    run.enter(MAP_A);
+    assert!(run.hidden(MAP_A, 1));
+    run.ticks_of(DOC, MAP_A, 1, 3);
+    run.world.objs_distance = Some(1);
+    run.ticks_of(DOC, MAP_A, 1, 3);
+    assert!(run.dialogue_requests().is_empty());
+    assert!(!run.moves().contains(&(PLAYER_HEX as i32)));
+    // Her copy on B, which the presence rule keeps hidden (she is home):
+    // the same force-greet is selected there, and it opens no talk.
+    let mut run = start(1);
+    run.enter(MAP_B);
+    assert!(run.hidden(MAP_B, 1));
+    run.ticks_of(DOC, MAP_B, 1, 3);
+    run.world.objs_distance = Some(1);
+    run.ticks_of(DOC, MAP_B, 1, 3);
+    assert!(run.dialogue_requests().is_empty());
+    assert!(!run.moves().contains(&(PLAYER_HEX as i32)));
+    // The guard's copy on C of a reference in no group: written hidden,
+    // nothing shows it (an actor with several placements has no presence
+    // rule), so its force-greet opens no talk; the reference's own
+    // instance on A greets.
+    let greets = |(map, id): (&'static str, u32)| {
+        let mut run = start(1);
+        run.enter(map);
+        let hidden = run.hidden(map, id);
+        run.world.objs_distance = Some(1);
+        run.ticks_of(GUARD, map, id, 6);
+        (hidden, !run.dialogue_requests().is_empty())
+    };
+    assert_eq!(greets(GUARD_COPY_X), (true, false), "the hidden copy");
+    assert_eq!(greets(GUARD_X), (false, true), "the shown original");
+}
+
+#[test]
+fn with_two_placements_each_instance_and_copy_follows_its_own_group() {
+    let town = greet_town();
+    assert_eq!(
+        town.module.actors[&key(GUARD)].placements.len(),
+        3,
+        "the guard has several placed references"
+    );
+    // Gate A closed, gate C open: the A reference and its copy on B stay
+    // out of the way; the C reference greets on C, and its copy on B
+    // follows the C gate, not the A one.
+    let greets = |gate_a: i32, gate_c: i32, (map, id): (&'static str, u32)| {
+        let mut run = Run::in_town(town, GREET_INSTANCES, 10);
+        run.set_global(&gate_global(R_GATE_A), gate_a);
+        run.set_global(&gate_global(R_GATE_C), gate_c);
+        run.enter(map);
+        run.world.objs_distance = Some(1);
+        run.ticks_of(GUARD, map, id, 6);
+        !run.dialogue_requests().is_empty()
+    };
+    assert!(!greets(0, 1, GUARD_A), "the A original: its gate is closed");
+    assert!(
+        !greets(0, 1, GUARD_COPY_A),
+        "the A copy: its gate is closed"
+    );
+    assert!(greets(0, 1, GUARD_COPY_C), "the C copy: its gate is open");
+    assert!(greets(0, 1, GUARD_C), "the C original: its gate is open");
+    // The other way round.
+    assert!(greets(1, 0, GUARD_A));
+    assert!(greets(1, 0, GUARD_COPY_A));
+    assert!(!greets(1, 0, GUARD_COPY_C));
+    assert!(!greets(1, 0, GUARD_C));
+}
+
+/// The town with the doctor's own reference initially disabled (no enable
+/// parent; written hidden, her copy on B too) and a quest stage that
+/// enables her: her own state is a group of one, which a script switches.
+fn enabled_town() -> &'static Town {
+    static TOWN: OnceLock<Town> = OnceLock::new();
+    TOWN.get_or_init(|| {
+        let (mut s, mut slice) = town_source(true);
+        let doc = s.refs.get_mut(&key(R_DOC)).expect("the doctor");
+        doc.enable_parent = None;
+        doc.initially_disabled = true;
+        let quest = s.quests.get_mut(&key(QUEST)).expect("the quest");
+        quest.stages.push(SourceStage {
+            index: 20,
+            entries: vec![SourceLogEntry {
+                flags: 0,
+                conditions: Vec::new(),
+                text: None,
+                script: Some(body("PrDocRef.Enable")),
+                next_quest: None,
+            }],
+        });
+        let mut objects = slice.placement.objects.clone();
+        for o in objects
+            .iter_mut()
+            .filter(|o| o.reference == Some(key(R_DOC)))
+        {
+            o.group = None;
+            o.hidden = true;
+        }
+        let mut placement = Placement::new(objects);
+        placement.sort();
+        slice.placement = placement;
+        let module = transpile::build_module(&s, &slice, &SimConfig::default()).expect("builds");
+        let facts = LowerFacts::of_slice(&slice);
+        let out = transpile::lower_layer(
+            &module,
+            &facts,
+            &BaseFiles::default(),
+            &SimConfig::default(),
+        )
+        .expect("lowers");
+        Town { module, facts, out }
+    })
+}
+
+#[test]
+fn an_initially_disabled_original_and_its_copy_show_once_a_script_enables_it() {
+    let town = enabled_town();
+    let own = SimId::of(SimKind::Group, &key(R_DOC));
+    // By night she belongs at home on A: hidden until the stage enables
+    // her, then shown there; her copy on B stays hidden.
+    let mut run = Run::in_town(town, INSTANCES, 20);
+    assert_eq!(run.global(&own), 0, "initially disabled");
+    run.enter(MAP_A);
+    run.tick(DOC, MAP_A);
+    assert!(run.hidden(MAP_A, 1), "disabled: hidden at home");
+    run.stage(20);
+    assert_eq!(run.global(&own), 1, "the stage enables her");
+    run.tick(DOC, MAP_A);
+    assert!(!run.hidden(MAP_A, 1), "enabled: shown at home");
+    run.enter(MAP_B);
+    run.tick(DOC, MAP_B);
+    assert!(run.hidden(MAP_B, 1), "the copy: she is not on B by night");
+    // By day her package is on B: enabled while the player is away, the
+    // copy shows on B when he arrives, and the original hides on A.
+    let mut run = Run::in_town(town, INSTANCES, 10);
+    run.enter(MAP_B);
+    assert!(run.hidden(MAP_B, 1), "disabled: the copy stays hidden");
+    run.stage(20);
+    run.enter(MAP_B);
+    run.tick(DOC, MAP_B);
+    assert!(!run.hidden(MAP_B, 1), "enabled: the copy shows on B");
+    run.enter(MAP_A);
+    run.tick(DOC, MAP_A);
+    assert!(run.hidden(MAP_A, 1), "the original: she is on B by day");
 }

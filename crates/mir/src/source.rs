@@ -42,8 +42,10 @@ struct ArchiveSlot {
 /// every archive that belongs to a plugin of the list (the plugin's name
 /// without its extension, alone or followed by ` - `). An archive whose
 /// name contains `sound` or `voice` cannot hold a mesh or a texture and is
-/// left out. The order is `Update.bsa` first, then the rest by lowercase
-/// file name.
+/// left out. The order is `Update.bsa` first; then the archives of the
+/// plugins after the first (a DLC's), the last plugin's first, as a later
+/// plugin's archives win in the game; then the rest by lowercase file
+/// name. With one plugin the order is `Update.bsa`, then by name.
 pub struct DataSource {
     /// Lowercase `\`-separated relative path to the file on disk.
     loose: BTreeMap<String, PathBuf>,
@@ -121,8 +123,20 @@ impl DataSource {
                 });
             }
         }
-        // A stable sort: everything but the update archive keeps its order.
-        archives.sort_by_key(|a| a.name != UPDATE_ARCHIVE);
+        // A stable sort: the update archive, then the later plugins'
+        // archives (last plugin first), then everything else, each group
+        // keeping its name order.
+        let rank = |a: &ArchiveSlot| -> (bool, std::cmp::Reverse<usize>) {
+            let owner = plugin_stems
+                .iter()
+                .enumerate()
+                .skip(1)
+                .rev()
+                .find(|(_, p)| belongs_to(stem(&a.name), p))
+                .map_or(0, |(i, _)| i);
+            (a.name != UPDATE_ARCHIVE, std::cmp::Reverse(owner))
+        };
+        archives.sort_by_key(rank);
 
         let mut loose = BTreeMap::new();
         roots.sort();
@@ -303,6 +317,40 @@ mod tests {
                 "town - textures.bsa",
                 "town.bsa",
             ]
+        );
+    }
+
+    #[test]
+    fn a_later_plugins_archives_come_before_the_base_games() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        for name in [
+            "Fallout - Meshes.bsa",
+            "Update.bsa",
+            "AddOnA - Main.bsa",
+            "AddOnB - Main.bsa",
+            "AddOnB - Sounds.bsa",
+            "Zeta - Main.bsa",
+        ] {
+            write(&data.join(name), &archive(&[]));
+        }
+        let plugins = ["Base.esm", "AddOnA.esm", "Zeta.esm", "AddOnB.esm"].map(str::to_owned);
+        let source = DataSource::new(data, &plugins).unwrap();
+        assert_eq!(
+            source.archive_names(),
+            [
+                "update.bsa",
+                "addonb - main.bsa",
+                "zeta - main.bsa",
+                "addona - main.bsa",
+                "fallout - meshes.bsa",
+            ]
+        );
+        // The same files under one plugin: by name after the update.
+        let source = DataSource::new(data, &["AddOnA.esm".to_owned()]).unwrap();
+        assert_eq!(
+            source.archive_names(),
+            ["update.bsa", "addona - main.bsa", "fallout - meshes.bsa"]
         );
     }
 

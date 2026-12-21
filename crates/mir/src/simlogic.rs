@@ -808,12 +808,32 @@ impl Records {
     /// info that a later plugin overrides is that of the plugin that
     /// wins.
     ///
+    /// An info that a plugin after the first adds (its owner is not the
+    /// first plugin) is spliced in after its `previous_info` when that
+    /// info is in the list, several after one anchor in their own file
+    /// order; one whose previous info is absent, or that forms a cycle,
+    /// is appended. With one plugin the order is the file order alone, as
+    /// stored.
+    ///
     /// # Errors
     ///
     /// As [`Records::info`].
     pub fn topic_info_rows(&self, topic: &FormKey) -> Result<Vec<InfoRow>, MirError> {
         self.require("info_links")?;
-        self.info_rows("WHERE topic = ?1", topic.to_string())
+        let rows = self.info_rows("WHERE topic = ?1", topic.to_string())?;
+        let first: Option<String> = self
+            .connection()
+            .query_row(
+                "SELECT lower(name) FROM plugins ORDER BY load_order LIMIT 1 \
+                 OFFSET CASE WHEN (SELECT count(*) FROM plugins) > 1 THEN 0 ELSE 1 END",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(match first {
+            Some(first) => splice_added_infos(rows, &first),
+            None => rows,
+        })
     }
 
     fn info_rows(&self, filter: &str, param: String) -> Result<Vec<InfoRow>, MirError> {
@@ -1030,4 +1050,45 @@ impl Records {
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+}
+
+/// Places the infos that a plugin after `first` adds after their
+/// `previous_info` (see [`Records::topic_info_rows`]). `rows` is in load
+/// order, then file order; the first plugin's infos, and every override,
+/// keep that order.
+fn splice_added_infos(rows: Vec<InfoRow>, first: &str) -> Vec<InfoRow> {
+    let (mut out, mut waiting): (Vec<InfoRow>, Vec<InfoRow>) =
+        rows.into_iter().partition(|r| r.form.plugin == first);
+    if waiting.is_empty() {
+        return out;
+    }
+    let mut spliced: std::collections::HashSet<FormKey> = std::collections::HashSet::new();
+    loop {
+        let mut progress = false;
+        let mut still = Vec::new();
+        for info in waiting {
+            let anchor = info
+                .previous_info
+                .as_ref()
+                .and_then(|p| out.iter().position(|r| &r.form == p));
+            match anchor {
+                Some(at) => {
+                    let mut pos = at + 1;
+                    while pos < out.len() && spliced.contains(&out[pos].form) {
+                        pos += 1;
+                    }
+                    spliced.insert(info.form.clone());
+                    out.insert(pos, info);
+                    progress = true;
+                }
+                None => still.push(info),
+            }
+        }
+        waiting = still;
+        if !progress || waiting.is_empty() {
+            break;
+        }
+    }
+    out.extend(waiting);
+    out
 }

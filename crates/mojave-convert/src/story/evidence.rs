@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use emit::probe::{FLAG_HIDDEN, NO_SLOT, ProbeLine, parse_line};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::plan::{Check, RunPlan};
 
@@ -15,7 +15,8 @@ use super::plan::{Check, RunPlan};
 pub const PROBE_LAYER: &str = "story-probe";
 
 /// One probe press's values.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProbeRead {
     /// Map number, elevation, hex of the player.
     pub map: Option<(i32, i32, i32)>,
@@ -44,7 +45,7 @@ pub struct ProbeRead {
 
 /// A placed object as a probe found it (`found` false: no placed object
 /// of the world holds the id).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectRead {
     pub found: bool,
     pub pid: i32,
@@ -54,7 +55,8 @@ pub struct ObjectRead {
 }
 
 /// Everything read from one engine run.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Evidence {
     pub exit_code: Option<i32>,
     /// The engine printed "replay finished".
@@ -79,7 +81,7 @@ pub struct Evidence {
 }
 
 /// One `fights` row of the replay's summary line (engine `3b6bc25`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fight {
     pub result: String,
     pub ticks: u64,
@@ -996,6 +998,448 @@ fn shortcut_line(rows: &[Row]) -> String {
     )
 }
 
+// ---- The stage log (`stages.json`, parity plan P0.2) ----------------------
+
+/// The file `test-story` writes beside `evidence.json`: the quest stages,
+/// objectives and ending slides each probe saw.
+pub const STAGES_FILE: &str = "stages.json";
+/// `stages.json`'s schema.
+pub const STAGES_SCHEMA: u32 = 1;
+
+/// The values of an objective global (`transpile::ir::objective_state`):
+/// shown in the Pip-Boy, and shown struck through.
+const OBJECTIVE_SHOWN: i32 = 1;
+const OBJECTIVE_COMPLETED: i32 = 2;
+/// The bits of a quest's flags global (`transpile::ir::quest_flags`).
+const QUEST_RUNNING: i32 = 0x01;
+const QUEST_COMPLETED: i32 = 0x02;
+const QUEST_FAILED: i32 = 0x04;
+
+/// A quest's state globals, as the build names them (`MF_QUEST_<Q>_*`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchQuest {
+    /// `<Q>`: the quest's editor id as a global name (upper case).
+    pub quest: String,
+    /// `MF_QUEST_<Q>_STAGE`: the highest stage set.
+    pub stage: u32,
+    /// `MF_QUEST_<Q>_FLAGS`: running, completed, failed.
+    pub flags: Option<u32>,
+    /// `MF_QUEST_<Q>_DONE<i>`, by `i` (31 stages each).
+    pub done: Vec<u32>,
+    /// The quest's stage numbers, ascending: bit `k` of the done words is
+    /// the `k`-th of them (empty without the build's MIR).
+    pub stages: Vec<i32>,
+}
+
+/// One objective's global (`MF_QUEST_<Q>_OBJ<n>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchObjective {
+    pub quest: String,
+    pub objective: i32,
+    pub global: u32,
+}
+
+/// One row of the layer's `data/endgame.txt` (contracts 11.18): the slide
+/// shows when the global holds the value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchEnding {
+    /// The row's number in the file, from 1 (the show order).
+    pub row: usize,
+    pub global: u32,
+    pub value: i32,
+    pub art: String,
+    pub narration: String,
+}
+
+/// The globals a stage log reads at every probe, from the build's own
+/// names: every quest's stage, flags and done words, every objective, and
+/// every ending slide's global. No quest is named in code.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageWatch {
+    pub quests: Vec<WatchQuest>,
+    pub objectives: Vec<WatchObjective>,
+    pub endings: Vec<WatchEnding>,
+}
+
+/// The rows of an `endgame.txt` (`<global>, <value>, <art>, <narration>`;
+/// `#` starts a comment). Rows that do not parse are skipped.
+pub fn parse_endgame(text: &str) -> Vec<WatchEnding> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        let (Some(global), Some(value)) = (
+            fields.first().and_then(|f| f.parse::<u32>().ok()),
+            fields.get(1).and_then(|f| f.parse::<i32>().ok()),
+        ) else {
+            continue;
+        };
+        out.push(WatchEnding {
+            row: out.len() + 1,
+            global,
+            value,
+            art: fields.get(2).copied().unwrap_or("").to_owned(),
+            narration: fields.get(3).copied().unwrap_or("").to_owned(),
+        });
+    }
+    out
+}
+
+impl StageWatch {
+    /// The watch of a build's quests and globals (`story-index.json`'s
+    /// `quests` and `globals`) and its `endgame.txt` rows.
+    pub fn new(
+        quests: &BTreeMap<String, super::index::IndexQuest>,
+        globals: &BTreeMap<String, super::index::IndexGlobal>,
+        endings: Vec<WatchEnding>,
+    ) -> Self {
+        let mut watch = StageWatch {
+            endings,
+            ..StageWatch::default()
+        };
+        for (quest, q) in quests {
+            let Some(stage) = q.stage else { continue };
+            watch.quests.push(WatchQuest {
+                quest: quest.clone(),
+                stage,
+                flags: q.flags,
+                done: q.done.clone(),
+                stages: q.stages.clone(),
+            });
+        }
+        for (name, g) in globals {
+            let Some(rest) = name.strip_prefix("MF_QUEST_") else {
+                continue;
+            };
+            let Some((quest, field)) = rest.rsplit_once('_') else {
+                continue;
+            };
+            let Some(objective) = field
+                .strip_prefix("OBJ")
+                .and_then(|n| n.parse::<i32>().ok())
+            else {
+                continue;
+            };
+            if !quests.contains_key(quest) {
+                continue;
+            }
+            watch.objectives.push(WatchObjective {
+                quest: quest.to_owned(),
+                objective,
+                global: g.index,
+            });
+        }
+        watch
+            .objectives
+            .sort_by(|a, b| (&a.quest, a.objective).cmp(&(&b.quest, b.objective)));
+        watch
+    }
+
+    /// [`StageWatch::new`] for a build: its index, and `data/endgame.txt`
+    /// of its layer (`layer`: the folder holding `vault-mod.toml`) when it
+    /// has one.
+    pub fn read(index: &super::index::StoryIndex, layer: &std::path::Path) -> Self {
+        let endings = std::fs::read(layer.join("data").join("endgame.txt"))
+            .map(|b| parse_endgame(&b.iter().map(|&c| char::from(c)).collect::<String>()))
+            .unwrap_or_default();
+        Self::new(&index.quests, &index.globals, endings)
+    }
+
+    /// Every global the watch reads, in its order (quests, then endings,
+    /// then objectives), each once.
+    pub fn globals(&self) -> Vec<u32> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        let quests = self.quests.iter().flat_map(|q| {
+            std::iter::once(q.stage)
+                .chain(q.flags)
+                .chain(q.done.iter().copied().filter(|g| *g != u32::MAX))
+        });
+        let endings = self.endings.iter().map(|e| e.global);
+        let objectives = self.objectives.iter().map(|o| o.global);
+        for g in quests.chain(endings).chain(objectives) {
+            if seen.insert(g) {
+                out.push(g);
+            }
+        }
+        out
+    }
+
+    /// Adds the watch's globals to a probe's reads, after those it has,
+    /// while the probe stays within [`emit::probe::MAX_VALUES`]; the
+    /// number of globals left out (0 when all fit).
+    pub fn extend_probe(&self, spec: &mut emit::probe::ProbeSpec) -> usize {
+        let used = spec.globals.len()
+            + spec.items.len()
+            + spec.skills.len()
+            + spec.areas.len()
+            + spec.sets.iter().map(Vec::len).sum::<usize>()
+            + spec.objects.iter().map(Vec::len).sum::<usize>()
+            + spec.marks.iter().map(Vec::len).sum::<usize>()
+            + spec.equipped.len()
+            + spec.equips.iter().map(Vec::len).sum::<usize>()
+            + spec.kills.iter().map(Vec::len).sum::<usize>();
+        let mut room = emit::probe::MAX_VALUES.saturating_sub(used);
+        let have: std::collections::BTreeSet<u32> = spec.globals.iter().copied().collect();
+        let mut left_out = 0;
+        for g in self.globals() {
+            if have.contains(&g) {
+                continue;
+            }
+            if room == 0 {
+                left_out += 1;
+                continue;
+            }
+            spec.globals.push(g);
+            room -= 1;
+        }
+        left_out
+    }
+}
+
+/// What one probe showed of one quest. A field is `None` when the probe
+/// did not read its global.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuestSeen {
+    /// The highest stage set (`None` also when it reads 0 and no done bit
+    /// says stage 0 is set: 0 is the global's start value).
+    pub stage: Option<i32>,
+    /// The stages whose done bit is set (only when every done word was
+    /// read and the stage list is known).
+    pub done: Option<Vec<i32>>,
+    pub running: Option<bool>,
+    pub completed: Option<bool>,
+    pub failed: Option<bool>,
+}
+
+/// An objective a probe saw shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectiveSeen {
+    pub quest: String,
+    pub objective: i32,
+    /// Shown struck through.
+    pub completed: bool,
+}
+
+/// One probe's stages, objectives and ending slides.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StageProbe {
+    /// The press, from 1.
+    pub probe: u32,
+    /// The first step that reads this press.
+    pub step: Option<String>,
+    /// Quests with any state: a stage set, a done bit, a flag.
+    pub quests: BTreeMap<String, QuestSeen>,
+    pub objectives: Vec<ObjectiveSeen>,
+    /// The `endgame.txt` rows (from 1) whose global holds their value: the
+    /// slides the slideshow would show from this state.
+    pub endings: Vec<usize>,
+}
+
+/// One ending slide a run earned.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndingSeen {
+    pub row: usize,
+    pub art: String,
+    pub narration: String,
+}
+
+/// What the whole run reached: the union over its probes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StageReached {
+    /// Per quest, every stage seen set (a done bit, or the highest stage).
+    pub quests: BTreeMap<String, Vec<i32>>,
+    /// Quests seen completed or failed (their flags global).
+    pub completed: Vec<String>,
+    pub failed: Vec<String>,
+    /// `<Q>/<n>`: objectives seen shown, and seen completed.
+    pub objectives_shown: Vec<String>,
+    pub objectives_completed: Vec<String>,
+    pub endings: Vec<EndingSeen>,
+}
+
+/// `stages.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StageLog {
+    pub schema: u32,
+    pub scenario: String,
+    /// The build's game id (`falloutnv`, `fallout3`).
+    pub game: String,
+    /// A played run (`"no_shortcuts": true`).
+    pub played: bool,
+    /// Globals the watch asked for, and how many the probe had no room
+    /// for (their quests read as unknown).
+    pub watched: usize,
+    pub left_out: usize,
+    pub probes: Vec<StageProbe>,
+    pub reached: StageReached,
+}
+
+/// The first step label reading each probe press.
+pub fn probe_labels(plan: &RunPlan) -> BTreeMap<u32, String> {
+    let mut out = BTreeMap::new();
+    for step in &plan.steps {
+        if let Some(p) = step.probe {
+            out.entry(p).or_insert_with(|| step.label.trim().to_owned());
+        }
+    }
+    out
+}
+
+/// One quest as a complete probe read it.
+fn quest_seen(q: &WatchQuest, read: &ProbeRead) -> QuestSeen {
+    let mut seen = QuestSeen::default();
+    let done_words: Option<Vec<i32>> = q
+        .done
+        .iter()
+        .map(|g| read.globals.get(g).copied())
+        .collect();
+    if let Some(words) = done_words
+        && !q.stages.is_empty()
+        && !q.done.is_empty()
+    {
+        let mut done = Vec::new();
+        for (k, stage) in q.stages.iter().enumerate() {
+            let word = words
+                .get(k / super::index::STAGE_BITS)
+                .copied()
+                .unwrap_or(0);
+            if word & (1 << (k % super::index::STAGE_BITS)) != 0 {
+                done.push(*stage);
+            }
+        }
+        seen.done = Some(done);
+    }
+    if let Some(&value) = read.globals.get(&q.stage) {
+        let zero_done = seen.done.as_ref().is_some_and(|d| d.contains(&0));
+        if value != 0 || zero_done {
+            seen.stage = Some(value);
+        }
+    }
+    if let Some(&flags) = q.flags.as_ref().and_then(|g| read.globals.get(g)) {
+        seen.running = Some(flags & QUEST_RUNNING != 0);
+        seen.completed = Some(flags & QUEST_COMPLETED != 0);
+        seen.failed = Some(flags & QUEST_FAILED != 0);
+    }
+    seen
+}
+
+fn has_state(seen: &QuestSeen) -> bool {
+    seen.stage.is_some()
+        || seen.done.as_ref().is_some_and(|d| !d.is_empty())
+        || seen.running == Some(true)
+        || seen.completed == Some(true)
+        || seen.failed == Some(true)
+}
+
+/// The stage log of a run: per complete probe, the quests with any state,
+/// the objectives shown and the ending slides whose condition holds, and
+/// their union. Only what the probes read is reported: a quest whose
+/// globals no probe read is absent, never guessed.
+pub fn stage_log(
+    scenario: &str,
+    game: &str,
+    played: bool,
+    watch: &StageWatch,
+    labels: &BTreeMap<u32, String>,
+    evidence: &Evidence,
+) -> StageLog {
+    let mut log = StageLog {
+        schema: STAGES_SCHEMA,
+        scenario: scenario.to_owned(),
+        game: game.to_owned(),
+        played,
+        watched: watch.globals().len(),
+        ..StageLog::default()
+    };
+    let mut quests: BTreeMap<String, std::collections::BTreeSet<i32>> = BTreeMap::new();
+    let mut completed = std::collections::BTreeSet::new();
+    let mut failed = std::collections::BTreeSet::new();
+    let mut shown = std::collections::BTreeSet::new();
+    let mut struck = std::collections::BTreeSet::new();
+    let mut endings = std::collections::BTreeSet::new();
+    for (&press, read) in &evidence.probes {
+        if !read.complete {
+            continue;
+        }
+        let mut probe = StageProbe {
+            probe: press,
+            step: labels.get(&press).cloned(),
+            ..StageProbe::default()
+        };
+        for q in &watch.quests {
+            let seen = quest_seen(q, read);
+            if !has_state(&seen) {
+                continue;
+            }
+            let stages = quests.entry(q.quest.clone()).or_default();
+            stages.extend(seen.stage);
+            stages.extend(seen.done.iter().flatten().copied());
+            if seen.completed == Some(true) {
+                completed.insert(q.quest.clone());
+            }
+            if seen.failed == Some(true) {
+                failed.insert(q.quest.clone());
+            }
+            probe.quests.insert(q.quest.clone(), seen);
+        }
+        for o in &watch.objectives {
+            let Some(&value) = read.globals.get(&o.global) else {
+                continue;
+            };
+            if value < OBJECTIVE_SHOWN {
+                continue;
+            }
+            let done = value >= OBJECTIVE_COMPLETED;
+            let key = format!("{}/{}", o.quest, o.objective);
+            shown.insert(key.clone());
+            if done {
+                struck.insert(key);
+            }
+            probe.objectives.push(ObjectiveSeen {
+                quest: o.quest.clone(),
+                objective: o.objective,
+                completed: done,
+            });
+        }
+        for e in &watch.endings {
+            if e.value != 0 && read.globals.get(&e.global) == Some(&e.value) {
+                probe.endings.push(e.row);
+                endings.insert(e.row);
+            }
+        }
+        log.probes.push(probe);
+    }
+    log.reached = StageReached {
+        quests: quests
+            .into_iter()
+            .map(|(q, s)| (q, s.into_iter().collect()))
+            .collect(),
+        completed: completed.into_iter().collect(),
+        failed: failed.into_iter().collect(),
+        objectives_shown: shown.into_iter().collect(),
+        objectives_completed: struck.into_iter().collect(),
+        endings: watch
+            .endings
+            .iter()
+            .filter(|e| endings.contains(&e.row))
+            .map(|e| EndingSeen {
+                row: e.row,
+                art: e.art.clone(),
+                narration: e.narration.clone(),
+            })
+            .collect(),
+    };
+    log
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1491,5 +1935,184 @@ mod tests {
             text.ends_with("checks failed\n") || text.contains("\nshortcuts: "),
             "{text}"
         );
+    }
+
+    /// A build's names for two quests, an objective each (and one of no
+    /// quest), and three slide rows.
+    fn stage_watch() -> StageWatch {
+        use super::super::index::IndexGlobal;
+        let names = [
+            ("MF_QUEST_ALPHA_STAGE", 10),
+            ("MF_QUEST_ALPHA_FLAGS", 11),
+            ("MF_QUEST_ALPHA_DONE0", 12),
+            ("MF_QUEST_ALPHA_PEND0", 13),
+            ("MF_QUEST_ALPHA_OBJ10", 14),
+            ("MF_QUEST_BETA_STAGE", 20),
+            ("MF_QUEST_BETA_FLAGS", 21),
+            ("MF_QUEST_BETA_DONE0", 22),
+            ("MF_QUEST_BETA_OBJ5", 23),
+            ("MF_QUEST_GHOST_OBJ1", 24),
+            ("GVAR_OTHER", 30),
+        ];
+        let globals: BTreeMap<String, IndexGlobal> = names
+            .iter()
+            .map(|(n, i)| {
+                (
+                    (*n).to_owned(),
+                    IndexGlobal {
+                        index: *i,
+                        initial: 0,
+                    },
+                )
+            })
+            .collect();
+        let mut quests = super::super::index::quests_of(&globals);
+        quests.get_mut("ALPHA").unwrap().stages = vec![0, 10, 20];
+        quests.get_mut("BETA").unwrap().stages = vec![5, 50];
+        let endings = parse_endgame(
+            "# The endgame slides: global, value, art, narration\n40, 1, ends001, endn001\n\
+             40, 2, ends002, endn002\n41, 1, ends001, endn003\nnot a row\n",
+        );
+        StageWatch::new(&quests, &globals, endings)
+    }
+
+    #[test]
+    fn the_stage_watch_comes_from_the_build_names_and_fits_the_probe() {
+        let watch = stage_watch();
+        assert_eq!(
+            watch
+                .quests
+                .iter()
+                .map(|q| q.quest.as_str())
+                .collect::<Vec<_>>(),
+            ["ALPHA", "BETA"]
+        );
+        // GHOST has no stage global: not a quest of the build.
+        assert_eq!(
+            watch
+                .objectives
+                .iter()
+                .map(|o| (o.quest.as_str(), o.objective, o.global))
+                .collect::<Vec<_>>(),
+            [("ALPHA", 10, 14), ("BETA", 5, 23)]
+        );
+        assert_eq!(watch.endings.len(), 3);
+        assert_eq!(watch.endings[2].row, 3);
+        assert_eq!(watch.endings[2].narration, "endn003");
+        assert_eq!(
+            watch.globals(),
+            vec![10, 11, 12, 20, 21, 22, 40, 41, 14, 23]
+        );
+        let mut spec = emit::probe::ProbeSpec {
+            globals: vec![11, 99],
+            ..emit::probe::ProbeSpec::default()
+        };
+        assert_eq!(watch.extend_probe(&mut spec), 0);
+        assert_eq!(
+            spec.globals,
+            vec![11, 99, 10, 12, 20, 21, 22, 40, 41, 14, 23]
+        );
+        // A probe with no room keeps what it has and counts the rest.
+        let mut full = emit::probe::ProbeSpec {
+            items: (0..emit::probe::MAX_VALUES as u32 - 2).collect(),
+            ..emit::probe::ProbeSpec::default()
+        };
+        assert_eq!(watch.extend_probe(&mut full), 8);
+        assert_eq!(full.globals, vec![10, 11]);
+    }
+
+    #[test]
+    fn a_stage_log_reports_only_what_the_probes_read() {
+        let watch = stage_watch();
+        let read = |complete: bool, globals: &[(u32, i32)]| ProbeRead {
+            complete,
+            globals: globals.iter().copied().collect(),
+            ..ProbeRead::default()
+        };
+        let mut e = Evidence::default();
+        // Probe 1: nothing started; ALPHA's stage 0 is done (bit 0).
+        e.probes.insert(
+            1,
+            read(
+                true,
+                &[(10, 0), (11, 0), (12, 0b1), (20, 0), (40, 0), (41, 0)],
+            ),
+        );
+        // Probe 2: ALPHA at 20 (stages 0 and 20 done), running, its
+        // objective shown; BETA completed, its objective struck; slide 2.
+        e.probes.insert(
+            2,
+            read(
+                true,
+                &[
+                    (10, 20),
+                    (11, 0x01),
+                    (12, 0b101),
+                    (14, 1),
+                    (20, 50),
+                    (21, 0x02),
+                    (23, 2),
+                    (40, 2),
+                    (41, 0),
+                ],
+            ),
+        );
+        // Probe 3 never finished: not read.
+        e.probes.insert(3, read(false, &[(41, 1)]));
+        let labels = BTreeMap::from([(2, "7 at the end".to_owned())]);
+        let log = stage_log("t", "falloutnv", true, &watch, &labels, &e);
+        assert_eq!(log.schema, STAGES_SCHEMA);
+        assert!(log.played);
+        assert_eq!(log.watched, 10);
+        assert_eq!(log.probes.len(), 2);
+        let first = &log.probes[0].quests["ALPHA"];
+        assert_eq!(first.stage, Some(0), "stage 0 shows by its done bit");
+        assert_eq!(first.done, Some(vec![0]));
+        assert!(!log.probes[0].quests.contains_key("BETA"), "no state");
+        let second = &log.probes[1];
+        assert_eq!(second.step.as_deref(), Some("7 at the end"));
+        assert_eq!(second.quests["ALPHA"].done, Some(vec![0, 20]));
+        assert_eq!(second.quests["ALPHA"].running, Some(true));
+        // BETA's done word was not read: its done stages are unknown.
+        assert_eq!(second.quests["BETA"].done, None);
+        assert_eq!(second.quests["BETA"].completed, Some(true));
+        assert_eq!(second.endings, vec![2]);
+        assert_eq!(log.reached.quests["ALPHA"], vec![0, 20]);
+        assert_eq!(log.reached.quests["BETA"], vec![50]);
+        assert_eq!(log.reached.completed, vec!["BETA"]);
+        assert_eq!(log.reached.objectives_shown, vec!["ALPHA/10", "BETA/5"]);
+        assert_eq!(log.reached.objectives_completed, vec!["BETA/5"]);
+        assert_eq!(
+            log.reached.endings,
+            vec![EndingSeen {
+                row: 2,
+                art: "ends002".to_owned(),
+                narration: "endn002".to_owned()
+            }]
+        );
+        // The file reads back.
+        let text = serde_json::to_string(&log).unwrap();
+        let back: StageLog = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, log);
+        // An older evidence.json (no later fields) still reads.
+        let old: Evidence =
+            serde_json::from_str(r#"{"probes": {"4": {"complete": true, "globals": {"10": 3}}}}"#)
+                .unwrap();
+        assert_eq!(old.probes[&4].globals[&10], 3);
+    }
+
+    #[test]
+    fn probe_labels_name_the_first_step_reading_each_press() {
+        let mut a = step(1, None);
+        a.probe = Some(1);
+        a.label = " 1 first".to_owned();
+        let mut b = step(2, None);
+        b.probe = Some(1);
+        let mut c = step(3, None);
+        c.probe = Some(2);
+        c.label = " 3 third".to_owned();
+        let labels = probe_labels(&plan(vec![a, b, c]));
+        assert_eq!(labels[&1], "1 first");
+        assert_eq!(labels[&2], "3 third");
     }
 }

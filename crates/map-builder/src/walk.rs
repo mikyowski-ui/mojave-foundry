@@ -712,11 +712,20 @@ fn plan_area(c: &[[f32; 3]; 3]) -> f64 {
 }
 
 /// Every navmesh triangle of the interior cells among `cells`, judged
-/// against the band.
+/// against the band. With [`InteriorBuild::triangles`] given, those
+/// triangles and the connectors they enclose
+/// ([`crate::storeys::enclosed_connectors`]) are on.
 fn interior_triangles<'a>(
     cells: &'a [CellDoc],
     interior: &'a InteriorBuild,
 ) -> impl Iterator<Item = Level> + 'a {
+    let enclosed = std::rc::Rc::new(
+        interior
+            .triangles
+            .as_ref()
+            .map(|set| crate::storeys::enclosed_connectors(cells, set))
+            .unwrap_or_default(),
+    );
     cells
         .iter()
         .filter(|cell| cell.is_interior())
@@ -726,6 +735,7 @@ fn interior_triangles<'a>(
                 .triangles
                 .as_ref()
                 .map(|_| navmesh.form.to_string());
+            let enclosed = std::rc::Rc::clone(&enclosed);
             (0..navmesh.triangles.len()).map(move |index| match navmesh.corners(index) {
                 None => Level::Unreadable,
                 Some(corners) if corners.iter().flatten().any(|v| !v.is_finite()) => {
@@ -733,7 +743,10 @@ fn interior_triangles<'a>(
                 }
                 Some(corners) => {
                     let on = match (&interior.triangles, &form) {
-                        (Some(set), Some(form)) => set.contains(&(form.clone(), index as u32)),
+                        (Some(set), Some(form)) => {
+                            let key = (form.clone(), index as u32);
+                            set.contains(&key) || enclosed.contains(&key)
+                        }
                         _ => corners.iter().all(|v| interior.in_band(v[2])),
                     };
                     if on { Level::On(corners) } else { Level::Off }

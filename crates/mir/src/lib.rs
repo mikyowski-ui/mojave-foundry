@@ -77,6 +77,18 @@
 //!   `KNAM` and the speech-challenge level, `packages` the behaviour and
 //!   type-specific flags, `conditions` the resolved placed reference of a
 //!   parameter (`param1_ref`, `param2_ref`).
+//! - Since [`RECORDS_REVISION`] 3: `plugin_masters(load_order, seq,
+//!   master)`, each plugin's own master list ([`Records::plugin_masters`]).
+//!
+//! # Load order
+//!
+//! The plugin list is a load order: the base master, then each DLC. A
+//! form that several plugins define is the last one's (`records.plugin`
+//! names it; its `form` keeps the owning file, `"falloutnv.esm:…"` for an
+//! override, `"deadmoney.esm:…"` for a DLC's own record). Every form id a
+//! record stores is resolved through the master list of the plugin that
+//! stores it. A DLC's archives are searched before the base game's, the
+//! last plugin's first ([`DataSource`]).
 //!
 //! # Two games
 //!

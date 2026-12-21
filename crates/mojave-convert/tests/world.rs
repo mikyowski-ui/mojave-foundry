@@ -310,6 +310,7 @@ fn run(
         limits,
         override_layers: layers,
         filter,
+        base_windows: None,
     })
 }
 

@@ -10,6 +10,23 @@
 name = "fnv-world"
 game = "fnv"
 plugins = ["FalloutNV.esm"]
+# The DLC masters, release load order: the four story DLC, then Gun
+# Runners' Arsenal and the four item packs (the install keeps no load order
+# file). `masters = "all"`, or MF_MASTERS=all for one run (rebuild-worlds.sh
+# MASTERS=all), loads the installed ones after the base master; the default
+# loads the base master alone.
+dlc_plugins = [
+    "DeadMoney.esm",
+    "HonestHearts.esm",
+    "OldWorldBlues.esm",
+    "LonesomeRoad.esm",
+    "GunRunnersArsenal.esm",
+    "ClassicPack.esm",
+    "MercenaryPack.esm",
+    "TribalPack.esm",
+    "CaravanPack.esm",
+]
+masters = "base"
 main_worldspace = "WastelandNV"
 # Test and development spaces, not the game's world.
 skip_worldspaces = [
@@ -17,6 +34,9 @@ skip_worldspaces = [
     "TestMap*",
     "FXInvertedDaylightWorld",
     "FFEncounterWorld",
+    # Dead Money's test spaces (loaded with masters = "all" only).
+    "NVDLC01TestMap01",
+    "HeightTest*",
 ]
 # The new game starts in Goodsprings, the one area known then.
 start = "Goodsprings"

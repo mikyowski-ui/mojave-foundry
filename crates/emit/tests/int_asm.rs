@@ -452,13 +452,16 @@ fn every_core_and_host_mnemonic_assembles_to_its_word() {
     assert!(!Words::FALLOUT2.accepts(0x8303));
     assert!(Words::FALLOUT2.with_mods(true).accepts(0x8309));
     // Revision 5 adds 0x830A, Revision 7 the reader words 0x8320..=0x8322,
-    // Revision 9 the character editor 0x830B; the gaps between the runs
-    // stay refused.
-    for word in [0x830a, 0x830b, 0x8320, 0x8321, 0x8322] {
+    // Revision 9 the character editor 0x830B, Revisions 10 to 12 0x830C..=0x8314;
+    // the gaps between the runs stay refused.
+    for word in [
+        0x830a, 0x830b, 0x830c, 0x830d, 0x830e, 0x830f, 0x8310, 0x8311, 0x8312, 0x8313, 0x8314,
+        0x8320, 0x8321, 0x8322,
+    ] {
         assert!(Words::FALLOUT2.with_mods(true).accepts(word), "{word:#06x}");
         assert!(!Words::FALLOUT2.accepts(word), "{word:#06x}");
     }
-    for word in [0x830c, 0x831f, 0x8323, 0x83ff] {
+    for word in [0x8315, 0x831f, 0x8323, 0x83ff] {
         assert!(
             !Words::FALLOUT2.with_mods(true).accepts(word),
             "{word:#06x}"

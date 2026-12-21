@@ -3,7 +3,7 @@
   "game": "fo3",
   "no_shortcuts": true,
   "premade": 0,
-  "description": "Beta playthrough (docs/beta.md, B2.1), Fallout 3, part 1, v3: a new game played with no shortcuts. The birth (CG00: the message box, the engine's character editor), the toddler scene (CG01: Dad's OnPackageDone blocks, the playpen gate, the S.P.E.C.I.A.L. book) and the birthday party (CG02: Dad, Amata's and Palmer's presents, the cake, whose robot's once-per-day package gives way, the failsafe timer to the intercom, stage 35, Dad's walk to the intercom past the player standing in the diner's one-hex aisle, stage 36, Jonas's answer and Dad's goodbye, stage 38, and Dad's greeting that sends the player after him to the present, stage 40). Stanley's present is not reachable (he stands behind the diner counter), so the party moves on by its timer. The run ends outside the diner: the stairwell door's exit grid leads to a closed pocket, so Jonas on the reactor level (stage 42) is not reachable on foot. Everything after the first failed check is the work list.",
+  "description": "Beta playthrough (docs/beta.md, B2.1), Fallout 3, part 1, v4: a new game played with no shortcuts. The birth (CG00: the message box, the engine's character editor), the toddler scene (CG01: Dad's OnPackageDone blocks, the playpen gate, the S.P.E.C.I.A.L. book) and the birthday party (CG02: Dad, Amata's and Palmer's presents, the cake, whose robot's once-per-day package gives way, the failsafe timer to the intercom, stage 35, Dad's walk to the intercom past the player standing in the diner's one-hex aisle, stage 36, Jonas's answer and Dad's goodbye, stage 38, and Dad's greeting that sends the player after him to the present, stage 40). Stanley's present is not reachable (he stands behind the diner counter). After the cake Butch walks up and asks for the sweetroll (CG02 stage 30): the player gives it; Amata then walks up and asks what Butch wanted (her greeting, CG02 stage 32), and the party moves on by its failsafe timer. Out of the diner, the player opens the reactor stair door (CG02ReactorStairDoor; the locked teleport door folded onto the hex below it keeps its grids off this door's doorsteps, map-builder `exits::off_doorsteps`), walks down the stairwell onto its exit grid (the flight between the stairwell's floors is walked with them) and on the reactor level up to Jonas's place: he is reachable on foot. The walks carry no arrival check (the harness has no elevation assert): the last `assert_map` evidence names the player's elevation and hex, which must be elevation 1 beside Jonas's place (hex 30295). Next step (the work list): Jonas hidden (gap U): his enable parent is Dad's (CG02), applied to a critter child only at map entry; then stage 42 (his greeting). Everything after the first failed check is the work list.",
   "steps": [
     {
       "do": "assert_map",
@@ -247,7 +247,7 @@
     },
     {
       "do": "wait",
-      "name": "Andy cuts the cake; the failsafe timer runs out",
+      "name": "Andy cuts the cake; Butch walks up and asks for the sweetroll (his greeting opens the talk)",
       "wait": 9000
     },
     {
@@ -257,6 +257,46 @@
       "stage": 16,
       "compare": "ge",
       "done": true
+    },
+    {
+      "do": "dialogue",
+      "name": "Butch: give him the sweetroll (topic CG02ButchA3)",
+      "choice": 3,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close Butch's talk",
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "Butch's sweetroll talk is over (CG02 stage 30)",
+      "quest": "CG02",
+      "stage": 30,
+      "compare": "ge"
+    },
+    {
+      "do": "wait",
+      "name": "Amata walks up after Butch and asks what he wanted (her greeting opens the talk)",
+      "wait": 600
+    },
+    {
+      "do": "close",
+      "name": "close Amata's greeting",
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "Amata's greeting ends (CG02 stage 32)",
+      "quest": "CG02",
+      "stage": 32,
+      "compare": "ge"
+    },
+    {
+      "do": "wait",
+      "name": "the failsafe timer runs out",
+      "wait": 6000
     },
     {
       "do": "assert_quest_stage",
@@ -297,6 +337,11 @@
       "target": "editor:CG02DadREF"
     },
     {
+      "do": "wait",
+      "name": "Dad leaves the diner ahead of the player (he stands in the aisle when his greeting ends)",
+      "wait": 900
+    },
+    {
       "do": "walk",
       "name": "to the diner door",
       "hex": 26684,
@@ -307,6 +352,34 @@
       "name": "out of the diner, after Dad",
       "hex": 26885,
       "wait": 200
+    },
+    {
+      "do": "use",
+      "name": "open the reactor stair door (CG02ReactorStairDoor)",
+      "target": "editor:CG02ReactorStairDoor",
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "down the stairwell, onto its exit grid to the reactor level",
+      "hex": 28297,
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "still in Vault101d",
+      "map": "vault115"
+    },
+    {
+      "do": "walk",
+      "name": "on the reactor level, up to Jonas's place",
+      "near": "editor:CG02JonasREF",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "on the reactor level beside Jonas's place (the evidence names the player's elevation and hex)",
+      "map": "vault115"
     },
     {
       "do": "assert_zero_refusals",

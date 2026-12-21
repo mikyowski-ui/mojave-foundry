@@ -836,6 +836,9 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     for plan in &mut plans {
         plan::place_critters(plan);
         plan::place_hidden_critters(plan);
+        // Target B, last: what Phase C and the people left without a way
+        // (plan::last_approaches).
+        plan::last_approaches(plan);
     }
     let any_spot = plans.iter().any(|p| {
         p.elevations

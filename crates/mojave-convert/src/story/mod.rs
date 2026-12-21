@@ -135,7 +135,11 @@ pub fn run(options: &StoryOptions) -> Result<StoryOutcome, String> {
     std::fs::create_dir_all(&run_dir).map_err(io(&run_dir))?;
     // The stack needs the probe's bytes, the probe the plan: plan once
     // without the stack to learn the probe, then again with it.
-    let probe_spec = plan::compile(&scenario, &index, &[])?.probe;
+    // Every probe also reads the quest stages, objectives and ending
+    // slides' globals, for `stages.json` (parity plan P0.2).
+    let watch = evidence::StageWatch::read(&index, &build_dir.join("mods").join("mojave"));
+    let mut probe_spec = plan::compile(&scenario, &index, &[])?.probe;
+    let left_out = watch.extend_probe(&mut probe_spec);
     let probe = emit::probe::probe_program(&probe_spec).map_err(|e| e.to_string())?;
     let stack = engine::stage(
         &run_dir,
@@ -146,7 +150,8 @@ pub fn run(options: &StoryOptions) -> Result<StoryOutcome, String> {
             .unwrap_or_else(|| index.start_map.clone()),
         &probe,
     )?;
-    let plan = plan::compile(&scenario, &index, &stack)?;
+    let mut plan = plan::compile(&scenario, &index, &stack)?;
+    watch.extend_probe(&mut plan.probe);
     let log_path = dir.join("input.jsonl");
     std::fs::write(&log_path, plan.lines.join("\n") + "\n").map_err(io(&log_path))?;
     let source = emit::probe::probe_source(&plan.probe).map_err(|e| e.to_string())?;
@@ -192,10 +197,25 @@ pub fn run(options: &StoryOptions) -> Result<StoryOutcome, String> {
     )
     .map_err(io(&dir))?;
     std::fs::write(dir.join("table.txt"), &table).map_err(io(&dir))?;
+    let mut stages = evidence::stage_log(
+        &scenario.name,
+        &index.game,
+        scenario.no_shortcuts,
+        &watch,
+        &evidence::probe_labels(&plan),
+        &found,
+    );
+    stages.left_out = left_out;
+    std::fs::write(
+        dir.join(evidence::STAGES_FILE),
+        serde_json::to_string_pretty(&stages).map_err(|e| e.to_string())? + "\n",
+    )
+    .map_err(io(&dir))?;
     let report = format!(
         "# test-story: {}\n\n{}build: {} ({})\n\n```\n{table}```\n\n\
          Engine: exit {}, {:.1} s of replay, {} simulated ms. Evidence: `engine.err` (the \
-         engine's log), `evidence.json` (the probes' values and every outcome), `input.jsonl` \
+         engine's log), `evidence.json` (the probes' values and every outcome), `stages.json` \
+         (the quest stages, objectives and ending slides at each probe), `input.jsonl` \
          (the input log), `probe.asm` (the probe program), `final.png` (the last frame), \
          `../../story-index.json` (the names).\n",
         scenario.name,

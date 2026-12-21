@@ -10,6 +10,18 @@
 name = "fo3-world"
 game = "fo3"
 plugins = ["Fallout3.esm"]
+# The DLC masters, release load order (the five DLC; the install keeps
+# no load order file). `masters = "all"`, or MF_MASTERS=all for one run
+# (rebuild-worlds.sh MASTERS=all), loads the installed ones after the base
+# master; the default loads the base master alone.
+dlc_plugins = [
+    "Anchorage.esm",
+    "ThePitt.esm",
+    "BrokenSteel.esm",
+    "PointLookout.esm",
+    "Zeta.esm",
+]
+masters = "base"
 main_worldspace = "Wasteland"
 # Test and development spaces, not the game's world.
 skip_worldspaces = [
@@ -19,6 +31,14 @@ skip_worldspaces = [
     "TestMap*",
     "FXInvertedDaylightWorld",
     "FFEncounterWorld",
+    # The DLC's test spaces (loaded with masters = "all" only): Operation
+    # Anchorage's copies of the test landscape, The Pitt's test and effects
+    # worlds.
+    "tLandscapeDUPLICATE*",
+    "DLC01tFredWorld",
+    "DLC01Test*",
+    "DLC01Raidertime",
+    "DLC01FXWorldSpace",
 ]
 # The new game starts at Vault 101, the one area known then.
 start = "Vault101Marker"

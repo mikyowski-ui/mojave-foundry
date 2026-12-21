@@ -837,8 +837,9 @@ pub struct BuildOptions {
     /// as its role says (a whole-world layer sets it).
     pub open_pinch_objects: bool,
     /// A dead-end pocket ([`LayerOptions::prune_dead_end_stairs`]) that
-    /// holds a usable object (an interactive scenery object, a container)
-    /// or a person is somewhere to go: its stair is kept. Default `false`:
+    /// holds a usable object (an interactive scenery object, a container),
+    /// an item or a person (hidden ones too: a script may enable them) is
+    /// somewhere to go: its stair is kept. Default `false`:
     /// every dead-end stair is dropped as before (a whole-world layer sets
     /// it: a storey a quest or a person needs must be reached).
     pub keep_used_pockets: bool,
@@ -1237,8 +1238,9 @@ pub struct InteriorBuild {
     /// as [`storeys::Floor::members`] of the floors grouped into it: when
     /// given, walkability takes exactly these triangles at any height
     /// instead of every triangle inside the band, so a floor that dips at
-    /// a stair head stays one floor. The band still assigns critters.
-    /// Default `None`: the band, as every earlier build.
+    /// a stair head stays one floor, plus the flights between two of them
+    /// ([`storeys::enclosed_connectors`], `layer-18`). The band still
+    /// assigns critters. Default `None`: the band, as every earlier build.
     pub triangles: Option<std::sync::Arc<BTreeSet<(String, u32)>>>,
     /// XY-disjoint floor islands merged onto this elevation with their own
     /// local `floor_z` (default empty).

@@ -43,7 +43,13 @@ pub const SCHEMA_VERSION: u32 = 3;
 /// `type_flags`) and `conditions` (`param1_ref`, `param2_ref`); and the
 /// reasons `ConditionParam` and `TeleportDestination` of
 /// `Records::ref_referrals`. No JSON document changed.
-pub const RECORDS_REVISION: u32 = 2;
+///
+/// 3: `plugin_masters(load_order, seq, master)`, each plugin's own master
+/// list (`Records::plugin_masters`), so that a raw form id stored in a
+/// record of any plugin of a load order resolves through the master list
+/// of the plugin that stores it (a DLC's masters are the base game alone,
+/// not the plugins before it). No JSON document changed.
+pub const RECORDS_REVISION: u32 = 3;
 
 /// The game a directory written before [`Manifest::game`] existed came
 /// from: every such directory was extracted from New Vegas.

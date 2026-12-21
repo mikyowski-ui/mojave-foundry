@@ -410,6 +410,30 @@ fn creature_stats(
     })
 }
 
+/// Whether a placed actor is written hidden: an enable group's member
+/// when its group starts it disabled; an actor of no group when it starts
+/// disabled itself and either `world_exterior` holds (a whole-world
+/// layer's `world_exit` exterior) or `lone_groups` does (enable groups on:
+/// such an actor is a group of one, as [`apply_enable_groups`] makes a
+/// usable object, so the script that enables it finds it and nothing shows
+/// it before; Wave N+9, `layer-18`). Under `lone_groups` alone, an actor
+/// some reference links to (`linked_target`) stays shown: a script may
+/// reach it through `GetLinkedRef` chains held in ref variables, a path
+/// the transpiler does not lower yet. Without either an interior's
+/// `place_disabled` places it shown (the Saloon demo).
+fn actor_starts_hidden(
+    member: Option<&crate::placements::Member>,
+    initially_disabled: bool,
+    world_exterior: bool,
+    lone_groups: bool,
+    linked_target: bool,
+) -> bool {
+    match member {
+        Some(m) => m.starts_disabled,
+        None => initially_disabled && (world_exterior || (lone_groups && !linked_target)),
+    }
+}
+
 /// [`critter_inputs`] into a layer's shared sprite sets: `sets` maps a set
 /// key to its index in `art`, which a set the call needs is added to.
 pub(crate) fn critter_inputs_into(
@@ -423,7 +447,9 @@ pub(crate) fn critter_inputs_into(
     let interior = inputs.slice.is_interior();
     // A whole-world layer's exterior (its slice has `world_exit`) places
     // the people the data starts disabled too, hidden (a quest script
-    // enables them; an interior's `place_disabled` places them shown).
+    // enables them). An interior's `place_disabled` places them shown,
+    // unless enable groups are on (a whole-world layer's interior): then
+    // hidden too ([`actor_starts_hidden`]).
     let world_exterior = !interior && inputs.slice.world_exit == Some(true);
     let place_disabled = (interior && inputs.slice.place_disabled) || world_exterior;
     // With `enable_groups`, an actor of an enable group follows its group:
@@ -454,6 +480,12 @@ pub(crate) fn critter_inputs_into(
                 !(r.flags.deleted || r.flags.initially_disabled),
             )
         })
+        .collect();
+    // The references some reference of the cells links to.
+    let linked_targets: BTreeSet<String> = cells
+        .iter()
+        .flat_map(|cell| cell.references.iter())
+        .filter_map(|r| r.linked_ref.as_ref().map(|l| l.to_string()))
         .collect();
     let mut placements = Vec::new();
     for reference in references {
@@ -555,8 +587,13 @@ pub(crate) fn critter_inputs_into(
             yaw: reference.transform.rotation[2],
             hit_points: entry.health.max(1),
             female: entry.female,
-            hidden: member.is_some_and(|m| m.starts_disabled)
-                || (world_exterior && member.is_none() && reference.flags.initially_disabled),
+            hidden: actor_starts_hidden(
+                member,
+                reference.flags.initially_disabled,
+                world_exterior,
+                inputs.enable_groups_on(),
+                linked_targets.contains(&reference.form.to_string()),
+            ),
             presence_of: None,
             z: None,
         });
@@ -3865,6 +3902,46 @@ impl MapSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_actor_that_starts_disabled_in_no_group_is_hidden_with_enable_groups_on() {
+        // Arguments: member, own flag, world exterior, enable groups on,
+        // linked target.
+        // No enable group, the actor's own flag set: hidden with enable
+        // groups on, shown without (the Saloon's `place_disabled`).
+        assert!(actor_starts_hidden(None, true, false, true, false));
+        assert!(!actor_starts_hidden(None, true, false, false, false));
+        // A world exterior hides it whatever else holds.
+        assert!(actor_starts_hidden(None, true, true, false, false));
+        assert!(actor_starts_hidden(None, true, true, true, true));
+        // An actor some reference links to stays shown under enable groups
+        // alone (a `GetLinkedRef` chain may enable it).
+        assert!(!actor_starts_hidden(None, true, false, true, true));
+        // Starts enabled: never hidden by the rule.
+        assert!(!actor_starts_hidden(None, false, true, true, false));
+        assert!(!actor_starts_hidden(None, false, false, false, false));
+        // A group's member follows its group whatever its own flag says.
+        let member = |starts_disabled| crate::placements::Member {
+            root: "synthetic.esm:000900".to_owned(),
+            opposite: false,
+            has_parent: true,
+            starts_disabled,
+        };
+        assert!(actor_starts_hidden(
+            Some(&member(true)),
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(!actor_starts_hidden(
+            Some(&member(false)),
+            true,
+            true,
+            true,
+            true
+        ));
+    }
 
     /// A synthetic art list of `n` entries.
     fn list(n: usize, stem: &str) -> Vec<u8> {

@@ -1,0 +1,12 @@
+# Main quests for `mojave-convert parity --main-quests` (plan P0, dimension 1).
+# Editor ids from the records; the data has no main-quest flag.
+# Broken Steel's continuation gets its own [[content]] block when P1 loads it.
+
+[[content]]
+file = "fallout3.esm"
+main_quests = [
+  # Vault 101 (birth to escape)
+  "CG01", "CG02", "CG03", "CG04",
+  "MQ01", "MQ02", "MQ03", "MQ04", "MQ05", "MQ06", "MQ07", "MQ08",
+  "MQ09", "MQ10", "MQ11", "MQ12",
+]

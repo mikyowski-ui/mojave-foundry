@@ -688,7 +688,9 @@ pub fn sample_world_encounters(
     };
 
     Ok(EncounterPlan {
-        plugin: loaded.plugin.clone(),
+        // The base master: of a merged load of several masters, its first
+        // (`masters::load_merged`); of one master, that master.
+        plugin: loaded.masters.first().unwrap_or(&loaded.plugin).clone(),
         worldspace: world_rec
             .common
             .editor_id

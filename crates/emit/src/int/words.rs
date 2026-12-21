@@ -294,9 +294,11 @@ pub(super) static FALLOUT2_HOST: &[(u16, &str)] = &[
     (0x8109, ""),
 ];
 
-/// SPEC-024a section 7.1: the manifest scripting words, `0x8300..=0x830B`
-/// (Revision 5 adds `mod_art_fid`) and the reader words `0x8320..=0x8322`
-/// (Revision 7).
+/// SPEC-024a section 7.1: the manifest scripting words, `0x8300..=0x8314`
+/// (Revision 5 adds `mod_art_fid`, Revision 9 `mod_character_editor`,
+/// Revision 10 `mod_speak`, `mod_play_sfx_at` and `mod_add_karma`,
+/// Revision 11 the sleep words, Revision 12 the map update, injury heal and
+/// marker words) and the reader words `0x8320..=0x8322` (Revision 7).
 pub(super) static MOD_HOST: &[(u16, &str)] = &[
     (0x8300, "mod_api_version"),
     (0x8301, "mod_get_setting"),
@@ -312,6 +314,24 @@ pub(super) static MOD_HOST: &[(u16, &str)] = &[
     (0x830a, "mod_art_fid"),
     // mode I -> I (Revision 9); the program waits until the editor closes.
     (0x830b, "mod_character_editor"),
+    // object O, sound S -> I: speech from a layer at the object (Revision 10).
+    (0x830c, "mod_speak"),
+    // object O, name S -> I: a positioned sound effect (Revision 10).
+    (0x830d, "mod_play_sfx_at"),
+    // amount I -> I: adds to the player's karma, pushes the new value.
+    (0x830e, "mod_add_karma"),
+    // critter O, on I -> I: 1 when the state changed (Revision 11).
+    (0x830f, "mod_set_sleeping"),
+    // critter O -> I (Revision 11).
+    (0x8310, "mod_is_sleeping"),
+    // none -> I: one extra map-update broadcast next frame (Revision 12).
+    (0x8311, "mod_request_map_update"),
+    // critter O, mask I -> I: the bits cleared, `mask & 0x7C` (Revision 12).
+    (0x8312, "mod_critter_heal_injury"),
+    // id I, map I, elevation I, hex I -> I (Revision 12).
+    (0x8313, "mod_marker_set"),
+    // id I -> I (Revision 12).
+    (0x8314, "mod_marker_clear"),
     // object O, id S -> I; the program waits until the reader closes.
     (0x8320, "mod_reader_open"),
     // none -> S.
@@ -322,4 +342,4 @@ pub(super) static MOD_HOST: &[(u16, &str)] = &[
 
 /// SPEC-024a section 7.1: the runs of `0x8300..=0x83FF` in the set with
 /// manifest scripting on; the gaps between them are refused at load.
-pub(super) const MOD_RUNS: [std::ops::RangeInclusive<u16>; 2] = [0x8300..=0x830b, 0x8320..=0x8322];
+pub(super) const MOD_RUNS: [std::ops::RangeInclusive<u16>; 2] = [0x8300..=0x8314, 0x8320..=0x8322];

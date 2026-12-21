@@ -593,17 +593,27 @@ pub fn run_cli(opts: &HdWorldmapCliOptions) -> Result<HdWorldmapCliSummary, Conv
     };
 
     let built = if let Some(world_out) = opts.world_out.as_deref().filter(|_| !opts.no_encounters) {
-        let master_name = resolved.game.master_name();
-        let esm_path = find_file_ci(&resolved.data_dir, master_name).ok_or_else(|| {
-            fail(format!(
-                "no {master_name} in {}",
-                resolved.data_dir.display()
-            ))
-        })?;
-        let esm_bytes = std::fs::read(&esm_path)
-            .map_err(|e| fail(format!("read {}: {e}", esm_path.display())))?;
-        let loaded = crate::audit_story::load::load(&esm_bytes, master_name, opts.jobs)
-            .map_err(|e| fail(format!("load {master_name}: {e}")))?;
+        // The world build's load order (its layer's plugin list): with
+        // several masters, every one read and merged as the planner does;
+        // otherwise the game's master alone.
+        let world_plugins = super::masters::layer_plugins(world_out).filter(|p| p.len() > 1);
+        let loaded = if let Some(plugins) = world_plugins {
+            super::masters::load_merged(&resolved.data_dir, &plugins, opts.jobs)
+                .map_err(|e| fail(format!("load {}: {e}", plugins.join(", "))))?
+                .0
+        } else {
+            let master_name = resolved.game.master_name();
+            let esm_path = find_file_ci(&resolved.data_dir, master_name).ok_or_else(|| {
+                fail(format!(
+                    "no {master_name} in {}",
+                    resolved.data_dir.display()
+                ))
+            })?;
+            let esm_bytes = std::fs::read(&esm_path)
+                .map_err(|e| fail(format!("read {}: {e}", esm_path.display())))?;
+            crate::audit_story::load::load(&esm_bytes, master_name, opts.jobs)
+                .map_err(|e| fail(format!("load {master_name}: {e}")))?
+        };
         let placements_path = world_out.join(crate::placements::FILE_NAME);
         let placements_text = std::fs::read_to_string(&placements_path)
             .map_err(|e| fail(format!("read {}: {e}", placements_path.display())))?;

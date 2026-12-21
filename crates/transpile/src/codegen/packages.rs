@@ -18,6 +18,12 @@
 //! `LEAVING`, the door in `L_GOAL`) and hides there; one that is hidden or
 //! leaving runs no package behaviour.
 //!
+//! **Disabled instances.** An instance its groups hide (by the base's one
+//! reference, or with several by the instance's own: its slot, or the
+//! reference it is a presence copy of, [`Gen::push_instance_disabled`])
+//! runs no package aimed at the player (a target or a place anchored on
+//! the player): it neither walks up to, follows nor greets the player.
+//!
 //! **Completion.** The source runs a package's `End` event when the package
 //! completes, not only when another package replaces it: a travel (also
 //! use-item-at and find) when the actor reaches its location. Scenes chain
@@ -1230,7 +1236,22 @@ impl Gen<'_, '_> {
                 p.host(hw::LOCAL_VAR);
             },
             &slots,
-            |g, p, slot| g.behave(p, slot),
+            |g, p, slot| {
+                // A disabled instance (its groups hide it) runs no package
+                // aimed at the player: it neither walks up to nor follows
+                // the player it is not there for.
+                let skip = p.label();
+                if Self::aimed_at_player(slot) && g.push_instance_disabled(p) {
+                    let t = p.temp();
+                    p.store_local(t);
+                    p.branch_false(&skip, |p| {
+                        p.fetch_local(t);
+                        p.unary("not");
+                    });
+                }
+                g.behave(p, slot);
+                p.place(&skip);
+            },
         );
         if copied {
             p.place(&after);
@@ -1430,16 +1451,16 @@ impl Gen<'_, '_> {
             p.jump(&hide);
             p.place(&living);
         }
-        if let Some(reference) = &reference {
-            let list = self.memberships(reference);
+        // A group hiding the instance: by the base's one reference, or, with
+        // several placements, by the instance's own reference (its slot or
+        // the copy it is, `Gen::push_instance_disabled`).
+        if self.push_instance_disabled(p) {
             let t = p.temp();
-            if self.push_hidden(p, &list) {
-                p.store_local(t);
-                let enabled = p.label();
-                p.branch_false(&enabled, |p| p.fetch_local(t));
-                p.jump(&hide);
-                p.place(&enabled);
-            }
+            p.store_local(t);
+            let enabled = p.label();
+            p.branch_false(&enabled, |p| p.fetch_local(t));
+            p.jump(&hide);
+            p.place(&enabled);
         }
         // A presence move decides alone: shown on its map, hidden elsewhere
         // (`Gen::presence_check` has moved the instance there).
@@ -1528,6 +1549,130 @@ impl Gen<'_, '_> {
         p.place(&end);
     }
 
+    /// Pushes 1 when the groups of the running instance hide it, with
+    /// several placed references: the instance is a reference's when it is
+    /// its presence copy (on a map other than the reference's own, placed
+    /// on the copy's hex: `L_ANCHOR`, its hex at its first run) or its slot
+    /// (`L_SLOT`) is the reference's; an instance of no reference in a group reads 0. A
+    /// presence copy of a reference in no group reads 1: nothing shows it
+    /// (the copies of an actor with several placements have no presence
+    /// rule). False, with nothing pushed, when no own reference is in a
+    /// group or has a copy.
+    pub(crate) fn push_disabled_by_slot(&mut self, p: &mut Proc) -> bool {
+        if self.actor.is_none() || !self.scope.has_self {
+            return false;
+        }
+        let own: Vec<OwnInstance> = self
+            .own_references()
+            .iter()
+            .filter_map(|r| {
+                // A reference no code names has no slot; its copies are
+                // still told apart by their hex.
+                let k = self.ctx.numbers.slots.get(r).map(|s| s.k);
+                let list = self.memberships(r);
+                let home = self
+                    .ctx
+                    .facts
+                    .placement
+                    .of_reference(r)
+                    .find(|o| !o.presence)
+                    .map(|o| o.map_number);
+                let copies: Vec<(u32, u32)> = self
+                    .copy_places(r)
+                    .into_iter()
+                    .filter(|(m, _, _)| Some(*m) != home)
+                    .map(|(m, hex, _)| (m, hex))
+                    .collect();
+                let any = (k.is_some() && !list.is_empty()) || !copies.is_empty();
+                any.then_some((k, copies, list))
+            })
+            .collect();
+        if own.is_empty() {
+            return false;
+        }
+        let result = p.temp();
+        p.push_i(0);
+        p.store_local(result);
+        let end = p.label();
+        for (k, copies, list) in own {
+            let next = p.label();
+            let mine = p.label();
+            for (m, hex) in copies {
+                let other = p.label();
+                p.branch_false(&other, |p| {
+                    p.host(hw::CUR_MAP_INDEX);
+                    p.push_i(m as i32);
+                    p.binary("eq");
+                });
+                p.branch_false(&other, |p| {
+                    p.push_i(locals::ANCHOR as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(hex as i32);
+                    p.binary("eq");
+                });
+                p.jump(&mine);
+                p.place(&other);
+            }
+            match k {
+                Some(k) if !list.is_empty() => {
+                    p.branch_false(&next, |p| {
+                        p.push_i(locals::SLOT as i32);
+                        p.host(hw::LOCAL_VAR);
+                        p.push_i(k as i32);
+                        p.binary("eq");
+                    });
+                    if self.push_hidden(p, &list) {
+                        p.store_local(result);
+                    }
+                    p.jump(&end);
+                }
+                _ => p.jump(&next),
+            }
+            p.place(&mine);
+            // A copy: by its reference's groups; with none, nothing ever
+            // shows it (it is written hidden and no state of its own
+            // switches it), so it counts as hidden.
+            if !self.push_hidden(p, &list) {
+                p.push_i(1);
+            }
+            p.store_local(result);
+            p.jump(&end);
+            p.place(&next);
+        }
+        p.place(&end);
+        p.fetch_local(result);
+        true
+    }
+
+    /// Whether a slot's package is aimed at the player: it follows, faces
+    /// or greets the player, or one of its places is anchored on the
+    /// player.
+    fn aimed_at_player(slot: &RunSlot) -> bool {
+        slot.target == Some(RunTarget::Player)
+            || slot.places.iter().any(|pl| pl.anchor == Anchor::Player)
+    }
+
+    /// Pushes 1 when the running instance's groups hide it: by the base's
+    /// one placed reference, or by its slot with several. False, with
+    /// nothing pushed, when no group decides.
+    pub(crate) fn push_instance_disabled(&mut self, p: &mut Proc) -> bool {
+        let only = self
+            .actor
+            .as_ref()
+            .and_then(|b| self.ctx.module.actors.get(b))
+            .and_then(|a| match a.placements.as_slice() {
+                [only] => Some(only.clone()),
+                _ => None,
+            });
+        match only {
+            Some(reference) => {
+                let list = self.memberships(&reference);
+                self.push_hidden(p, &list)
+            }
+            None => self.push_disabled_by_slot(p),
+        }
+    }
+
     fn presence_row(&mut self, p: &mut Proc, row: &SlotPresence, entering: bool) {
         if row.here {
             self.presence_here(p, row, entering);
@@ -1597,6 +1742,11 @@ const PICK: &str = "pk_pick";
 /// engine's talk distance (a talk from 9 hexes or more first walks to
 /// where the person stood when clicked, and fails when it has moved on).
 pub const HOLD_HEXES: i32 = 10;
+
+/// One placed reference of a critter program with several, for telling
+/// which its instance is: its slot ordinal (none when no code names it),
+/// its presence copies elsewhere (map number, hex) and its groups' rules.
+type OwnInstance = (Option<u32>, Vec<(u32, u32)>, Vec<(SimId, bool)>);
 
 /// Game ticks (a tenth of a second each) a force-greet waiting at its
 /// location lets the player stand beside it before it greets (three

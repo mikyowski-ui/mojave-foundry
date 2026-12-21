@@ -257,6 +257,41 @@ pub struct Partition {
     /// The world file's `discovery_radius` (source units).
     #[serde(default)]
     pub discovery_radius: f32,
+    /// Every exterior window, in planning order: what a load of more
+    /// masters starts from ([`Request::base_windows`]). Not written.
+    #[serde(skip)]
+    pub windows: Vec<BaseWindow>,
+}
+
+/// Which pass made an exterior window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WindowPass {
+    /// An override's fixed window or a marker's window.
+    #[default]
+    Marker,
+    /// A window of a worldspace with no marker.
+    NoMarker,
+    /// A quest window or a quest-anchor window.
+    Quest,
+}
+
+/// An exterior window of the base master's own plan, kept as it is when
+/// more masters load (module notes of `crate::world::masters`, "Base
+/// windows").
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BaseWindow {
+    /// The worldspace's form key.
+    pub world: String,
+    pub centre: [f32; 2],
+    pub side: f32,
+    /// Its markers' form keys, the one its area is named after first.
+    pub markers: Vec<String>,
+    pub from_override: Option<usize>,
+    pub stem: Option<String>,
+    pub table: Option<toml::Table>,
+    /// The window (index in the list) whose area a quest window joins.
+    pub attach: Option<usize>,
+    pub pass: WindowPass,
 }
 
 /// A partition error: a limit the world does not fit, or a bad input.
@@ -307,6 +342,12 @@ struct Window {
     table: Option<toml::Table>,
     /// A quest window: the marker window whose area it joins.
     attach: Option<usize>,
+    /// The pass that made it.
+    pass: WindowPass,
+    /// A window of the base master's plan ([`Request::base_windows`]): it
+    /// never moves, and its first `base_seeds` seeds keep their order.
+    base: bool,
+    base_seeds: usize,
 }
 
 fn windows_meet(ac: [f32; 2], as_: f32, bc: [f32; 2], bs: f32) -> bool {
@@ -405,7 +446,8 @@ fn nudge(
     side: f32,
     margin: f32,
 ) -> Option<usize> {
-    let movable = |w: &Window| w.world == world && w.from_override.is_none() && w.stem.is_none();
+    let movable =
+        |w: &Window| w.world == world && w.from_override.is_none() && w.stem.is_none() && !w.base;
     let mut order: Vec<usize> = (0..windows.len())
         .filter(|&k| movable(&windows[k]))
         .collect();
@@ -889,6 +931,12 @@ pub struct Request<'a> {
     pub override_layers: &'a BTreeMap<usize, OverrideLayer>,
     /// `--areas` filters; empty builds the whole world.
     pub filter: &'a [String],
+    /// When more masters than the base load: the base master's own plan's
+    /// windows ([`Partition::windows`]). They stand as they are, first;
+    /// the other masters' markers and quest content take windows only
+    /// where none of them stands (module notes of
+    /// `crate::world::masters`, "Base windows").
+    pub base_windows: Option<&'a [BaseWindow]>,
 }
 
 /// The partition (module notes of `crate::world`).
@@ -984,9 +1032,44 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
                     stem: Some(stem.clone()),
                     table: Some(table.clone()),
                     attach: None,
+                    pass: WindowPass::Marker,
+                    base: false,
+                    base_seeds: 0,
                 });
             }
         }
+    }
+    // More masters than the base: the base master's own windows stand as
+    // they are, first and in their order, its override windows among them
+    // (module notes of `crate::world::masters`, "Base windows").
+    if let Some(base) = request.base_windows {
+        let mut index: BTreeMap<&str, usize> = BTreeMap::new();
+        for (i, m) in facts.markers.iter().enumerate() {
+            index.entry(m.form.as_str()).or_insert(i);
+        }
+        windows = base
+            .iter()
+            .map(|b| {
+                let seeds: Vec<usize> = b
+                    .markers
+                    .iter()
+                    .filter_map(|f| index.get(f.as_str()).copied())
+                    .collect();
+                Window {
+                    world: b.world.clone(),
+                    centre: b.centre,
+                    side: b.side,
+                    base_seeds: seeds.len(),
+                    seeds,
+                    from_override: b.from_override,
+                    stem: b.stem.clone(),
+                    table: b.table.clone(),
+                    attach: b.attach,
+                    pass: b.pass,
+                    base: true,
+                }
+            })
+            .collect();
     }
     // A marker an override window holds is that window's.
     let in_fixed: BTreeSet<usize> = windows
@@ -1051,8 +1134,20 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
                 && (w.centre[1] - c[1]).abs() < side
         })
     };
+    // A marker that may join a window as an alias: a marker or override
+    // window, never a base window no marker of the base master stands in.
+    let joinable = |w: &Window| w.pass == WindowPass::Marker && (!w.base || !w.seeds.is_empty());
+    let mut joined_base = 0usize;
     for (i, wanted, _) in order {
         let m = &facts.markers[i];
+        // Standing in a base window: it joins it, which stays as it is.
+        if let Some(k) = windows.iter().position(|w| {
+            w.base && joinable(w) && w.world == m.world && contains(w.centre, w.side, m.at)
+        }) {
+            windows[k].seeds.push(i);
+            joined_base += 1;
+            continue;
+        }
         let keeps =
             |c: [f32; 2]| (m.at[0] - c[0]).abs() <= reach && (m.at[1] - c[1]).abs() <= reach;
         let mut place = (!overlaps(&windows, &m.world, wanted)).then_some(wanted);
@@ -1101,14 +1196,19 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
                 stem: None,
                 table: None,
                 attach: None,
+                pass: WindowPass::Marker,
+                base: false,
+                base_seeds: 0,
             }),
             None => {
                 let host = windows
                     .iter()
-                    .position(|w| w.world == m.world && contains(w.centre, side, m.at))
+                    .position(|w| {
+                        joinable(w) && w.world == m.world && contains(w.centre, side, m.at)
+                    })
                     .or_else(|| {
                         (0..windows.len())
-                            .filter(|&k| windows[k].world == m.world)
+                            .filter(|&k| joinable(&windows[k]) && windows[k].world == m.world)
                             .min_by(|&a, &b| {
                                 let d = |k: usize| {
                                     let c = windows[k].centre;
@@ -1119,18 +1219,37 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
                     });
                 if let Some(k) = host {
                     windows[k].seeds.push(i);
-                    if windows[k].from_override.is_none() {
+                    if windows[k].from_override.is_none() && !windows[k].base {
                         windows[k].from_override = claimed.get(&i).copied();
                     }
                 }
             }
         }
     }
-    // Worldspaces with no marker: windows over their quest content.
-    let marked: BTreeSet<String> = windows.iter().map(|w| w.world.clone()).collect();
+    if joined_base > 0 {
+        notes.push(format!(
+            "{joined_base} markers of the other masters stand in a base window and join its area, the window unmoved"
+        ));
+    }
+    // Worldspaces with no marker: windows over their quest content (a base
+    // worldspace's base windows stand).
+    let marked: BTreeSet<String> = windows
+        .iter()
+        .filter(|w| w.pass == WindowPass::Marker)
+        .map(|w| w.world.clone())
+        .collect();
     let mut no_marker_windows: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (k, w) in windows.iter().enumerate() {
+        if w.pass == WindowPass::NoMarker {
+            no_marker_windows
+                .entry(w.world.clone())
+                .or_default()
+                .push(k);
+        }
+    }
+    let base_no_marker: BTreeSet<String> = no_marker_windows.keys().cloned().collect();
     for world in &kept {
-        if marked.contains(world) {
+        if marked.contains(world) || base_no_marker.contains(world) {
             continue;
         }
         let points: Vec<[f32; 2]> = match content.get(world.as_str()) {
@@ -1194,6 +1313,9 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
                 stem: None,
                 table: None,
                 attach: None,
+                pass: WindowPass::NoMarker,
+                base: false,
+                base_seeds: 0,
             });
             no_marker_windows
                 .entry(world.clone())
@@ -1215,7 +1337,12 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
     // named people in one window), a window joins the area of the nearest
     // marker window of its worldspace. Never one per wilderness cell:
     // only where the content is.
-    let mut quest_windows = 0usize;
+    // The cap counts the base windows of both kinds.
+    let base_quest_windows = windows
+        .iter()
+        .filter(|w| w.pass == WindowPass::Quest)
+        .count();
+    let mut quest_windows = base_quest_windows;
     if config.quest_window_min_points > 0 {
         for world in &kept {
             let Some(list) = content.get(world.as_str()) else {
@@ -1311,14 +1438,18 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
                     stem: None,
                     table: None,
                     attach: Some(owner),
+                    pass: WindowPass::Quest,
+                    base: false,
+                    base_seeds: 0,
                 });
                 quest_windows += 1;
             }
         }
     }
-    if quest_windows > 0 {
+    if quest_windows > base_quest_windows {
+        let made = quest_windows - base_quest_windows;
         notes.push(format!(
-            "{quest_windows} quest windows (at least {} doors, quest references or named people no marker window holds) joined the nearest area",
+            "{made} quest windows (at least {} doors, quest references or named people no marker window holds) joined the nearest area",
             config.quest_window_min_points
         ));
     }
@@ -1545,6 +1676,9 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
                     stem: None,
                     table: None,
                     attach: Some(owner),
+                    pass: WindowPass::Quest,
+                    base: false,
+                    base_seeds: 0,
                 });
                 quest_windows += 1;
                 anchor_windows += 1;
@@ -1581,6 +1715,8 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
     };
     let mut areas: Vec<Area> = Vec::new();
     let mut window_area: Vec<usize> = vec![usize::MAX; windows.len()];
+    // Each window's markers, its area's name first (`Partition::windows`).
+    let mut ordered_seeds: Vec<Vec<usize>> = windows.iter().map(|w| w.seeds.clone()).collect();
     // Fixed windows of one override share one area.
     let mut override_area: BTreeMap<usize, usize> = BTreeMap::new();
     // (marker, primary area, window) of every marker standing in another
@@ -1604,8 +1740,10 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
         // Named after its named marker with the most interior clusters
         // hanging off it (the door graph's anchors), then the one nearest
         // the window's centre.
+        // A base window's own markers keep their order, its area's name
+        // first; markers joining it follow.
         let mut seeds = w.seeds.clone();
-        seeds.sort_by(|&a, &b| {
+        seeds[w.base_seeds.min(w.seeds.len())..].sort_by(|&a, &b| {
             let named = |i: usize| facts.markers[i].name.is_none();
             let anchored = |i: usize| {
                 std::cmp::Reverse(
@@ -1629,6 +1767,7 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
                 .then(a.cmp(&b))
         });
         let first = seeds[0];
+        ordered_seeds[k].clone_from(&seeds);
         let over = w.from_override.map(|o| &config.overrides[o]);
         let name = over
             .and_then(|o| o.name.clone())
@@ -2324,6 +2463,24 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
         }
     }
 
+    let windows = windows
+        .iter()
+        .zip(&ordered_seeds)
+        .map(|(w, seeds)| BaseWindow {
+            world: w.world.clone(),
+            centre: w.centre,
+            side: w.side,
+            markers: seeds
+                .iter()
+                .map(|&i| facts.markers[i].form.clone())
+                .collect(),
+            from_override: w.from_override,
+            stem: w.stem.clone(),
+            table: w.table.clone(),
+            attach: w.attach,
+            pass: w.pass,
+        })
+        .collect();
     let partition = Partition {
         main_worldspace: editor_of(&main),
         game: facts.game.clone(),
@@ -2338,6 +2495,7 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
         filter: request.filter.to_vec(),
         marker_areas,
         discovery_radius: config.discovery_radius.max(0.0),
+        windows,
     };
     check_caps(&partition)?;
     Ok(partition)

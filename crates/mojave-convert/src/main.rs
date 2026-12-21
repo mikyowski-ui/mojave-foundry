@@ -478,6 +478,37 @@ enum Command {
     /// (`mods/<game>-overland`) with reciprocal cardinal `[[seamless_edges]]`
     /// tiles, Target B ground backdrops, and linked base-world entrances.
     Overland(OverlandArgs),
+    /// The parity scoreboard of a built world (parity plan §3): eleven
+    /// dimensions per content file, from the world's own outputs, the
+    /// scenario files and the evidence of story runs. Writes
+    /// parity-report.md and parity.json beside its sim-report.md.
+    Parity(ParityArgs),
+}
+
+#[derive(Args)]
+struct ParityArgs {
+    /// The world: a --out of `world` or `install` (holding mir/,
+    /// sim-report.md and mods/mojave).
+    world: PathBuf,
+    /// The scenario files' directory.
+    #[arg(long, default_value = "scripts/story")]
+    scenarios: PathBuf,
+    /// A directory of story-run evidence (a test-story --out, or a folder
+    /// of them; repeatable). Without one, the dimensions that need runs
+    /// read as not measured.
+    #[arg(long, value_name = "DIR")]
+    runs: Vec<PathBuf>,
+    /// The main quests per content file (TOML: `[[content]]` with `file`
+    /// and `main_quests`). Without it the set is provisional: the
+    /// player-visible quests a log entry's next-quest link joins.
+    #[arg(long, value_name = "FILE")]
+    main_quests: Option<PathBuf>,
+    /// Write the report here instead of the world directory.
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
+    /// Skip the walk of the written maps (dimension 8).
+    #[arg(long)]
+    no_walk: bool,
 }
 
 #[derive(Args)]
@@ -1158,6 +1189,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Slides(args) => slides_cli(&args),
         Command::Install(args) => install_cli(&args),
         Command::Overland(args) => overland_cli(&args),
+        Command::Parity(args) => parity_cli(&args),
     }
 }
 
@@ -1729,6 +1761,30 @@ fn test_story_cli(args: &TestStoryArgs) -> Result<(), String> {
             outcome.name, outcome.failed
         ));
     }
+    Ok(())
+}
+
+fn parity_cli(args: &ParityArgs) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let (report, out) = mojave_convert::parity::run(&mojave_convert::parity::ParityOptions {
+        world: args.world.clone(),
+        scenarios: args.scenarios.clone(),
+        runs: args.runs.clone(),
+        main_quests: args.main_quests.clone(),
+        out: args.out.clone(),
+        no_walk: args.no_walk,
+    })?;
+    for line in mojave_convert::parity::console_lines(&report) {
+        println!("{line}");
+    }
+    print!("{}", mojave_convert::timings::table());
+    println!(
+        "wrote {} and {} in {} ({:.1} s)",
+        mojave_convert::parity::REPORT_MD,
+        mojave_convert::parity::REPORT_JSON,
+        out.display(),
+        started.elapsed().as_secs_f64()
+    );
     Ok(())
 }
 

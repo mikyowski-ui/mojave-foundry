@@ -95,6 +95,7 @@ pub mod config;
 pub mod encounters;
 pub mod facts;
 pub mod hd_worldmap;
+pub mod masters;
 pub mod overland;
 pub mod partition;
 pub mod project;
@@ -743,18 +744,55 @@ pub fn plan(run: &WorldRun<'_>) -> Result<Planned, ConvertError> {
             resolved.game.display_name()
         )));
     }
-    let master = &config.plugins[0];
-    let path = crate::audit_story::find_file(&resolved.data_dir, master)
-        .ok_or_else(|| fail(format!("no {master} in the data directory")))?;
-    let bytes = std::fs::read(&path).map_err(io(&path))?;
-    lap(&mut timings, "read the master file");
-    let loaded = crate::audit_story::load::load(&bytes, master, run.jobs).map_err(fail)?;
-    lap(&mut timings, "read and decode the plugin");
+    // The load order: the base master alone, or with every installed DLC
+    // (`masters`, `MF_MASTERS`; `masters::load_order`). Every map of the
+    // layer extracts the same list.
+    let env = std::env::var(config::MASTERS_ENV).ok();
+    let order = masters::load_order(&config, &resolved.data_dir, env.as_deref()).map_err(fail)?;
+    let mut config = config;
+    config.plugins = order.plugins.clone();
     let skip_names: Vec<String> = config.skip_worldspaces.clone();
     let skip = |id: &str| skip_names.iter().any(|g| config::glob(g, id));
-    let facts = facts::from_loaded(&loaded, &bytes, &config.game, &skip).map_err(fail)?;
-    drop(loaded);
-    lap(&mut timings, "door graph and navmeshes");
+    let mut load_notes: Vec<String> = Vec::new();
+    let (facts, base_facts) = if config.plugins.len() == 1 {
+        let master = &config.plugins[0];
+        let path = crate::audit_story::find_file(&resolved.data_dir, master)
+            .ok_or_else(|| fail(format!("no {master} in the data directory")))?;
+        let bytes = std::fs::read(&path).map_err(io(&path))?;
+        lap(&mut timings, "read the master file");
+        let loaded = crate::audit_story::load::load(&bytes, master, run.jobs).map_err(fail)?;
+        lap(&mut timings, "read and decode the plugin");
+        let facts = facts::from_loaded(&loaded, &bytes, &config.game, &skip).map_err(fail)?;
+        drop(loaded);
+        lap(&mut timings, "door graph and navmeshes");
+        (facts, None)
+    } else {
+        let merged = masters::world_facts(
+            &resolved.data_dir,
+            &config.plugins,
+            &config.game,
+            run.jobs,
+            &skip,
+        )
+        .map_err(fail)?;
+        lap(
+            &mut timings,
+            "read and merge the masters, door graph and navmeshes",
+        );
+        load_notes.extend(masters::count_lines(&merged.counts));
+        (merged.facts, Some(merged.base))
+    };
+    if order.masters == config::Masters::All {
+        load_notes.insert(
+            0,
+            format!(
+                "masters = all ({}): {}",
+                order.decided_by,
+                config.plugins.join(", ")
+            ),
+        );
+        load_notes.extend(order.notes.iter().cloned());
+    }
     let summary = report::FactsSummary::of(&facts);
     // A probe: `MF_WORLD_MARKERS=<file>` writes every marker read (no
     // output of the build changes).
@@ -795,8 +833,45 @@ pub fn plan(run: &WorldRun<'_>) -> Result<Planned, ConvertError> {
         limits: &limits,
         override_layers: &layers,
         filter: run.filter,
+        base_windows: None,
+    };
+    // More masters than the base: the base master's own plan first. Its
+    // windows stand in the merged plan as they are, and its maps keep their
+    // stems (`masters`, "Base windows", "Stable stems").
+    let base = match &base_facts {
+        Some(base_facts) => {
+            let mut base_config = config.clone();
+            base_config.plugins.truncate(1);
+            let base_request = partition::Request {
+                facts: base_facts,
+                config: &base_config,
+                ..request
+            };
+            match partition::partition(&base_request) {
+                Ok(base) => Some(base),
+                Err(e) => {
+                    load_notes.push(format!(
+                        "base windows: the base master's own plan failed ({e}); windows and stems are the merged plan's"
+                    ));
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    let request = partition::Request {
+        base_windows: base.as_ref().map(|b| b.windows.as_slice()),
+        ..request
     };
     let mut p = partition::partition(&request).map_err(fail)?;
+    if let Some(base) = &base {
+        let (matched, renamed) = masters::stable_stems(&mut p, base);
+        load_notes.push(format!(
+            "stable stems: {matched} of the base-only plan's {} maps matched and keep their stems; {renamed} maps renamed",
+            base.maps.len()
+        ));
+    }
+    p.notes.extend(load_notes);
     drop_failed(&mut p, &run.retries.left_out);
     for m in &mut p.maps {
         m.flat = run.retries.flattened.contains_key(&m.stem);

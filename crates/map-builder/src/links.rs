@@ -423,9 +423,12 @@ fn prune_dead_end_stairs(plans: &mut [MapPlan], layer: &LayerInput) {
                 // A seam into another district is a way out too.
                 let seam = elevation.seam_grids.iter().any(|(h, _)| in_cluster(*h));
                 // A pocket holding something to use (a usable object, a
-                // container) or a person is somewhere to go: its stair stays.
+                // container, an item to take) or a person, shown or hidden
+                // (a script may enable them), is somewhere to go: its stair
+                // stays (items and hidden people: Wave N+9, `layer-18`).
                 let usable = elevation.placements.iter().any(|p| {
                     (p.role == crate::Role::Container
+                        || p.role == crate::Role::Item
                         || (p.role == crate::Role::Scenery
                             && plan.input.options.interactive.contains(&p.reference)))
                         && std::iter::once(p.hex)
@@ -434,7 +437,6 @@ fn prune_dead_end_stairs(plans: &mut [MapPlan], layer: &LayerInput) {
                 });
                 let person = plan.input.critters.iter().enumerate().any(|(i, c)| {
                     plan.critter_elevation.get(i) == Some(&e)
-                        && !c.hidden
                         && plan
                             .frame
                             .hex_of_source(f64::from(c.position[0]), f64::from(c.position[1]))

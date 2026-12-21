@@ -23,9 +23,13 @@
 //!   (`SimConfig::units_per_hex_on`; at least 10 for a whole cell on any
 //!   map).
 //!   Sandbox candidates: up to 16 walkable hexes within the radius in the
-//!   anchor's component, sorted by distance then hex, every k-th
-//!   ([`sample`]), from the map stage's walkable masks
-//!   (`SimSlice::walkable`); without them the anchor is the only candidate
+//!   anchor's component, open ones only when there are any (all six
+//!   neighbours walkable: a talk reaches a person there from every side),
+//!   sorted by distance then hex, spread evenly ([`sample`]), from the map
+//!   stage's walkable masks
+//!   (`SimSlice::walkable`). A sandbox with no wandering
+//!   ([`SANDBOX_NO_WANDERING`]) has the anchor as its only candidate;
+//!   without the masks the anchor is the only candidate
 //!   ([`Category::NoWalkable`]).
 //! - **Patrols** (spec 7.3): a patrol follows the chain of linked
 //!   references from its start (its location's reference, else the
@@ -163,8 +167,18 @@ pub fn radius_hexes_at(radius: i32, units: f64) -> u32 {
 /// in its component (spec 7.3): a breadth-first walk over the walkable
 /// hexes from the anchor (or from the nearest walkable hex within the
 /// radius when the anchor is not walkable), the hexes found sorted by
-/// distance to the anchor and then by number, and every k-th taken, k the
-/// count over 16 rounded up. Deterministic.
+/// distance to the anchor and then by number, and 16 of them taken evenly
+/// spread (the i-th at i·n/16 of n; all when n is 16 or fewer), so the
+/// anchor comes first. Deterministic.
+///
+/// Only open hexes are sampled when there are any: hexes whose six
+/// neighbours are all walkable (the anchor itself is always kept). A
+/// person standing beside something that blocks (a wall, a desk) can be
+/// out of reach of a talk from the far side: the engine's talk checks a
+/// line of fire sampled every 32 pixels (SPEC-007 §3.11.1), which can step
+/// past a person on the next hex onto the blocker behind them, and the
+/// talk then ends in "You cannot get there." A place with no open hex
+/// samples all of its walkable hexes, as before.
 pub fn sample(anchor: u32, radius: u32, walkable: &BTreeSet<u32>) -> Vec<u32> {
     let distance = |a: u32, b: u32| {
         HexGrid::lattice_distance(a as i32, b as i32).map_or(u32::MAX, |d| d.max(0) as u32)
@@ -197,13 +211,40 @@ pub fn sample(anchor: u32, radius: u32, walkable: &BTreeSet<u32>) -> Vec<u32> {
         }
     }
     found.sort_unstable();
-    let step = found.len().div_ceil(CANDIDATES).max(1);
-    found
-        .iter()
-        .step_by(step)
-        .map(|&(_, h)| h)
-        .take(CANDIDATES)
-        .collect()
+    let open = |hex: u32| {
+        (0..6u8).all(|orientation| {
+            matches!(HexGrid::neighbor(hex as i32, orientation),
+                Ok(Some(next)) if walkable.contains(&(next as u32)))
+        })
+    };
+    if found.iter().any(|&(_, h)| h != anchor && open(h)) {
+        found.retain(|&(_, h)| h == anchor || open(h));
+    }
+    // Evenly spread: the i-th of the most is the hex at i·n/16 (all of
+    // them when there are no more than that).
+    let n = found.len();
+    let take = n.min(CANDIDATES);
+    (0..take).map(|i| found[i * n / take].1).collect()
+}
+
+/// The sandbox type-specific flag "no wandering" (`PKDT` type flags
+/// `0x20`; beside it `0x01` no eating, `0x02` no sleeping, `0x04` no
+/// conversation, `0x08` no idle markers, `0x10` no furniture). A sandbox
+/// with it keeps its actor at its own place: its only candidate is the
+/// anchor hex.
+///
+/// The bits are "no ..." flags, as measured on both masters: the default
+/// sandboxes have 0, `...NoSleep` 0x02, `...NoSleepNoWander` 0x22,
+/// `...NoSleepNoWanderNoConv` 0x26 and `DefaultSandboxNoMove...` 0x3F.
+/// (`fnv_esm::PackageData`'s `SANDBOX_ALLOW_*` names read them the other
+/// way round; nothing acts on those names.)
+pub const SANDBOX_NO_WANDERING: u16 = 0x20;
+
+/// Whether a sandbox with these type-specific flags moves its actor
+/// around its place ([`SANDBOX_NO_WANDERING`] clear).
+#[must_use]
+pub fn sandbox_wanders(type_flags: u16) -> bool {
+    type_flags & SANDBOX_NO_WANDERING == 0
 }
 
 /// The door key prefix of a hub's town-map exit in
@@ -719,6 +760,9 @@ fn slot(
                 hexes = hexes.max(WHOLE_CELL_HEXES);
             }
             let candidates = match (runner, at) {
+                (Runner::Sandbox, Some(at)) if !sandbox_wanders(package.type_flags) => {
+                    vec![*at]
+                }
                 (Runner::Sandbox, Some(at)) => {
                     let found: Vec<HexAt> = walkable
                         .get(&(map.clone(), at.elevation))
@@ -1280,5 +1324,53 @@ mod tests {
         assert!(!b.is_empty() && !b.contains(&off));
         // Nothing walkable in range.
         assert!(sample(10, 2, &walkable).is_empty());
+    }
+
+    #[test]
+    fn a_sandbox_with_no_wandering_keeps_its_actor_at_its_place() {
+        // The measured flag sets of the masters' default sandboxes.
+        for (flags, wanders) in [
+            (0x00, true),  // DefaultSandboxCurrentLocation1024
+            (0x02, true),  // ...NoSleep
+            (0x03, true),  // no eating, no sleeping
+            (0x22, false), // ...NoSleepNoWander
+            (0x26, false), // ...NoSleepNoWanderNoConv
+            (0x3F, false), // DefaultSandboxNoMoveCurrentLocation200
+        ] {
+            assert_eq!(sandbox_wanders(flags), wanders, "{flags:#x}");
+        }
+    }
+
+    #[test]
+    fn sandbox_candidates_are_open_hexes_beside_nothing_that_blocks() {
+        // A 12 by 12 room with a desk (two blocked hexes) inside it; the
+        // anchor stands right beside the desk.
+        let room: BTreeSet<u32> = (0..12u32)
+            .flat_map(|r| (0..12u32).map(move |c| (50 + r) * 200 + 100 + c))
+            .collect();
+        let desk = [55 * 200 + 106, 56 * 200 + 106];
+        let walkable: BTreeSet<u32> = room.iter().copied().filter(|h| !desk.contains(h)).collect();
+        let anchor = 55 * 200 + 105;
+        let neighbours = |h: u32| {
+            (0..6u8)
+                .filter_map(move |o| HexGrid::neighbor(h as i32, o).ok().flatten())
+                .map(|n| n as u32)
+        };
+        assert!(neighbours(anchor).any(|n| desk.contains(&n)));
+        let found = sample(anchor, 8, &walkable);
+        assert_eq!(found.len(), CANDIDATES);
+        assert_eq!(found[0], anchor, "the actor's own spot is kept");
+        for h in &found[1..] {
+            assert!(
+                neighbours(*h).all(|n| walkable.contains(&n)),
+                "candidate {h} stands beside a blocked hex"
+            );
+        }
+        // A corridor one hex wide has no open hex: every walkable hex is a
+        // candidate, as before.
+        let corridor: BTreeSet<u32> = (0..30u32).map(|c| 80 * 200 + 50 + c).collect();
+        let along = sample(80 * 200 + 60, 5, &corridor);
+        assert!(!along.is_empty());
+        assert!(along.iter().all(|h| corridor.contains(h)));
     }
 }

@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-17";
+const LAYER_VERSION: &str = "layer-19";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -8533,6 +8533,25 @@ fn script_actor_moves(source: &str) -> Vec<(String, ScriptMove)> {
     out
 }
 
+/// Whether a placed actor's presence copies are made: always when it is
+/// shown; when it is written hidden (it starts disabled), only when
+/// something can show it later: a script or a quest target names it, a
+/// reference links to it, or it is in an enable group (`reasons`, from
+/// [`mir::Records::referenced_ref_reasons`]). One nothing names never
+/// appears, so neither do its copies (Wave N+9, `layer-18`).
+fn copies_allowed(hidden: bool, reasons: Option<&BTreeSet<mir::RefReason>>) -> bool {
+    use mir::RefReason as R;
+    !hidden
+        || reasons.is_some_and(|r| {
+            r.iter().any(|reason| {
+                matches!(
+                    reason,
+                    R::Script | R::QuestTarget | R::LinkedRef | R::EnableParent | R::EnableChild
+                )
+            })
+        })
+}
+
 fn add_presence_copies(
     inputs: &Inputs,
     mir: &Mir,
@@ -8555,6 +8574,16 @@ fn add_presence_copies(
         .filter(|e| e.name.as_ref().is_some_and(|n| !n.trim().is_empty()))
         .map(|e| e.actor.as_str())
         .collect();
+    // Who may be shown later, for the actors written hidden
+    // ([`copies_allowed`]).
+    let reasons: BTreeMap<String, BTreeSet<mir::RefReason>> = records
+        .referenced_ref_reasons()
+        .map_err(stage)?
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    let copied =
+        |c: &map_builder::CritterPlacement| copies_allowed(c.hidden, reasons.get(&c.reference));
     // Where a location can be found: a reference's map and position, a
     // cell's map.
     let mut ref_at: BTreeMap<String, (usize, [f32; 3])> = BTreeMap::new();
@@ -8594,7 +8623,7 @@ fn add_presence_copies(
         .map(|(m, map)| {
             map.critters
                 .iter()
-                .filter(|c| !c.hidden)
+                .filter(|c| copied(c))
                 .filter_map(|c| base_of(m, &c.reference))
                 .collect()
         })
@@ -8609,7 +8638,7 @@ fn add_presence_copies(
     let mut kinds: BTreeMap<i32, usize> = BTreeMap::new();
     let (mut elsewhere, mut here, mut unknown) = (0usize, 0usize, 0usize);
     for m in 0..plan.maps.len() {
-        for critter in plan.maps[m].critters.iter().filter(|c| !c.hidden) {
+        for critter in plan.maps[m].critters.iter().filter(|c| copied(c)) {
             let Some(base) = base_of(m, &critter.reference) else {
                 continue;
             };
@@ -8798,7 +8827,7 @@ fn add_presence_copies(
         let mut base_edid_entry: BTreeMap<String, (usize, String, map_builder::CritterPlacement)> =
             BTreeMap::new();
         for (m, map) in plan.maps.iter().enumerate() {
-            for critter in map.critters.iter().filter(|c| !c.hidden) {
+            for critter in map.critters.iter().filter(|c| copied(c)) {
                 let Some(source) = map
                     .references
                     .iter()
@@ -9504,6 +9533,31 @@ fn report_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_actor_keeps_its_presence_copies_when_something_can_show_it() {
+        use mir::RefReason as R;
+        let set = |r: &[R]| r.iter().copied().collect::<BTreeSet<R>>();
+        // Shown: copies whatever names it.
+        assert!(copies_allowed(false, None));
+        // Written hidden: copies when a script, a quest target, a linked
+        // reference or an enable group can show it later.
+        for reason in [
+            R::Script,
+            R::QuestTarget,
+            R::LinkedRef,
+            R::EnableParent,
+            R::EnableChild,
+        ] {
+            assert!(copies_allowed(true, Some(&set(&[reason]))), "{reason:?}");
+        }
+        // Nothing that could show it: no copies (it never appears).
+        assert!(!copies_allowed(true, None));
+        assert!(!copies_allowed(
+            true,
+            Some(&set(&[R::Condition, R::PackageTarget]))
+        ));
+    }
 
     #[test]
     fn a_script_without_a_trigger_block_holds_code() {

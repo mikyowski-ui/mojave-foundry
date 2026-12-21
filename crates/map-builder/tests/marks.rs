@@ -463,6 +463,32 @@ fn a_dead_end_pocket_holding_a_usable_object_keeps_its_stair_when_asked() {
 }
 
 #[test]
+fn a_dead_end_pocket_holding_an_item_keeps_its_stair_when_asked() {
+    // The pocket of the tests above, with the upper floor's object moved
+    // into it as an item to take (named by no interactive list).
+    let mut pocket = tower_of(tower_cell_sized(2, 140.0));
+    let frame = frame(&pocket.window, &pocket.projection);
+    pocket.placements[1][0].hex = frame.hex_of_source(1100.0, 0.0).unwrap();
+    pocket
+        .art
+        .push(image(ArtCategory::Items, 10, 10, 40, "a can"));
+    pocket.placements[1][0].art = 1;
+    pocket.placements[1][0].role = Role::Item;
+    pocket.placements[1][0].blocking = false;
+    let options = |keep: bool| map_builder::BuildOptions {
+        keep_used_pockets: keep,
+        ..map_builder::BuildOptions::default()
+    };
+    assert!(
+        tower_layer_options(&pocket, options(false), true).maps[0]
+            .links
+            .is_empty()
+    );
+    let kept = tower_layer_options(&pocket, options(true), true);
+    assert_eq!(kept.maps[0].links.len(), 2, "the stair to the item stays");
+}
+
+#[test]
 fn a_stair_landing_within_bridge_reach_of_a_used_island_is_kept() {
     // Upper floor pocket at x in [960, 1240], plus a separate upper island at
     // x in [1460, 1740] (~3 hexes away) holding a usable object.

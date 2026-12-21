@@ -5730,3 +5730,115 @@ Lane B's text, as posted:
 - **Layer version:** `layer-14`; `layer-15` with the world-map exit rule;
   `layer-16` with the three rules above (review:
   `out/collab/n7-map-review.md`); `layer-17` with hidden people's kit.
+
+### 14.11 Parity wave P0 to P1: stairs, pinches, door grids, hidden instances (2026-12-21, `layer-19`)
+
+- **A flight between two walked floors** (`storeys::enclosed_connectors`):
+  a stair flight that joins two walked floors of one elevation is walked
+  with them, and no other flight is.
+- **Used pockets keep their stair** (`links::keep_used_pockets`): a
+  dead-end pocket holding something used (a gameplay reference, a critter,
+  an item) keeps the stair that reaches it.
+- **Approaches after passages** (`plan::last_approaches`): an object beside
+  an island that the passage step later joins to the map gets its approach
+  then.
+- **People in one-hex ways** (`plan::people_off_pinches`): a person placed
+  in a one-hex passage, or off the ground, is moved to the nearest free hex
+  in the same region. A hidden person is not moved.
+- **Exit grids beside ordinary doors** (`exits::off_doorsteps`): a teleport
+  door's exit grid never covers the doorsteps of an ordinary door beside it
+  that is a way through (one whose two sides would otherwise be cut off
+  from each other). If every grid hex is such a doorstep, the grid stays
+  whole. A door leaf with ground on one side only keeps its grid.
+- **Hidden at start** (`map::actor_starts_hidden`): an actor that starts
+  disabled and belongs to no enable group starts hidden. The target of a
+  linked-reference chain is exempt until the transpiler lowers those
+  chains.
+- **Presence copies whatever the hidden state** (`layer::copies_allowed`):
+  a hidden actor keeps its presence copies when something can show it;
+  only an actor that nothing ever shows (class c of the hidden diff) has
+  none.
+- **Disabled instances and the player** (transpiler,
+  `TRANSPILER_REVISION` fix16): a critter instance its groups hide does not
+  greet the player, walk up to the player, or run any package aimed at the
+  player (a player target, or a place anchored on the player). Which
+  reference an instance belongs to comes from its slot, or for a presence
+  copy from its map and placed hex. A presence copy of a reference in no
+  group counts as hidden. An actor whose presence rule runs must also be
+  shown on the current map to greet.
+- **Sandbox places are open hexes** (transpiler, `packages::sample`): a
+  sandbox package picks its places only among hexes whose six neighbours
+  are all walkable (the actor's own anchor is always kept; a place with no
+  open hex keeps all its hexes), 16 at most, spread evenly. An actor at
+  rest never stands beside blocking scenery that would cut the engine's
+  talk line to it.
+- **No-wandering sandboxes stay put** (transpiler,
+  `packages::sandbox_wanders`): the sandbox type-specific flags are "no
+  ..." bits (measured on both masters: default sandboxes 0, `NoSleep`
+  0x02, `NoSleepNoWander` 0x22, `NoMove` 0x3F). A sandbox with bit 0x20
+  (no wandering) has its anchor hex as its only candidate, so its actor
+  stays at its own place, as in the source.
+- **Layer version:** `layer-18` with the map rules above; `layer-19` at
+  integration with the engine `4fd9999` pin, the DLC load-order code
+  (base-only by default) and the transpiler's fix16.
+
+### 14.12 DLC load order: records, world masters, base windows, stable stems (parity P1, 2026-12-21)
+
+**Records and load order** (extends §2):
+- `records.sqlite` revision 3 adds `plugin_masters(plugin, master,
+  position)`. Every installed master the world file loads is indexed in
+  load order.
+- A form's key is `<owning file>:<6-hex id>`, where the owning file is the
+  plugin at the load index in the id's high byte. That byte is remapped
+  from each plugin's own master list to the load order.
+- A later plugin's record of a form replaces the earlier one's (last
+  override wins). A placed reference or an INFO keeps the place of its
+  first version.
+- Archives are read in load order, and a later archive's file wins.
+- Dialogue order: a topic's infos are in the first plugin's file order. An
+  info that a later plugin adds (not overrides) follows its
+  `previous_info` when that info is in the topic, several following in
+  their own file order. An info whose previous info is absent or in a
+  cycle goes at the end.
+- With one plugin, every output is byte-for-byte what a single-master
+  build gives.
+
+**World masters** (extends §14.1):
+- A world file's `masters` is `"base"` (the default: `plugins` only) or
+  `"all"` (`plugins`, then every installed `dlc_plugins` entry whose own
+  masters load before it). `MF_MASTERS=base|all` overrides it.
+- **Base windows:** loading more masters never removes, merges or moves an
+  exterior window of the base master.
+  - The base master's facts are partitioned alone first, exactly as a
+    base-only build does. The merged partition starts from those windows:
+    same windows, centres, sides and order, each area named after its base
+    marker.
+  - Other masters' markers and quest content take windows only where no
+    base window stands. A marker standing in a base marker window joins it
+    as a satellite area, the window unmoved.
+  - No window is moved to take another master's anchor. The quest-window
+    cap counts the base windows.
+- **Stable stems:** a base map's stem does not depend on which masters
+  load.
+  - Every map that the base-only plan also has keeps its base-only stem.
+    Interiors are matched by cell form key. Exteriors are matched by
+    worldspace, the area's first marker and the window's place among the
+    area's windows, each base map to one map at most.
+  - Every other map keeps its own stem unless a base-only stem or an
+    earlier map holds it; then it takes the next free stem (`auto_stem`).
+- A build check fails if any base map, interior or exterior, is missing
+  from the merged plan or has a different cell or window, or if two maps
+  share a stem.
+
+**Start-up lists** (transpiler, `source::startup`):
+- `AddFormToFormList` and `AddItemToLeveledList` are applied at build time
+  only when they provably run once at game start: in the script of a
+  start-game-enabled quest, in a `GameMode` block before any `Return`,
+  either unconditional or in the first branch of `if <var> == 0` with that
+  variable not set earlier.
+- Operands must be unique editor ids of the right list type, with integer
+  level and count.
+- A form-list entry goes in at index 0, with no duplicates. A leveled
+  entry goes after the last entry whose level is at most its own.
+- Every other call (quest-stage results, dialogue results, conditional or
+  repeated scripts) is reported as a fallback and not applied.

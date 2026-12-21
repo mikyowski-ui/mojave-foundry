@@ -16,6 +16,7 @@ pub mod layer;
 pub mod logic_only;
 pub mod map;
 pub mod overhead;
+pub mod parity;
 pub mod picks;
 pub mod pipeline;
 pub mod placements;

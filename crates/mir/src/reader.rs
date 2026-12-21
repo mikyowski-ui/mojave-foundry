@@ -1063,6 +1063,44 @@ impl Records {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The plugin list in load order, each plugin (lowercase file name)
+    /// with its own master list (lowercase, header order): the high byte
+    /// of a raw form id stored in a plugin's records indexes its master
+    /// list, the index one past the last naming the plugin itself.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors, and [`MirError::MissingTable`] on a file written
+    /// before [`crate::RECORDS_REVISION`] 3 (no master lists kept).
+    pub fn plugin_masters(&self) -> Result<Vec<(String, Vec<String>)>, MirError> {
+        self.require("plugin_masters")?;
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        let mut orders: Vec<i64> = Vec::new();
+        {
+            let mut statement = self
+                .conn
+                .prepare("SELECT load_order, lower(name) FROM plugins ORDER BY load_order")?;
+            let rows = statement.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))?;
+            for row in rows {
+                let (order, name) = row?;
+                orders.push(order);
+                out.push((name, Vec::new()));
+            }
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT load_order, lower(master) FROM plugin_masters ORDER BY load_order, seq",
+        )?;
+        let rows =
+            statement.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (order, master) = row?;
+            if let Some(i) = orders.iter().position(|o| *o == order) {
+                out[i].1.push(master);
+            }
+        }
+        Ok(out)
+    }
+
     /// A value of the `meta` table (`schema_version`, `raw_store`,
     /// `records`).
     ///

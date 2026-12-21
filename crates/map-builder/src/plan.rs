@@ -3006,6 +3006,298 @@ pub(crate) const APPROACH_LOOSE_MAX: usize = 3;
 /// (the last pass).
 pub(crate) const APPROACH_GROUND_MAX: usize = 3;
 
+/// Target B, last (crate notes, "Target B"), on an interior elevation of a
+/// layer that opens approaches ([`BuildOptions::open_object_approaches`],
+/// no backdrop), once Phase C has joined the islands, closed what it
+/// closes and stood every person. First, people never close a way: a
+/// person standing where the walkable ground around them would fall
+/// apart without their hex (a one-hex way), or who stands off the
+/// walkable ground, moves to the nearest free hex that closes nothing
+/// ([`people_off_pinches`]). Then each usable object
+/// (a container, an item, a usable scenery object) without a walkable
+/// neighbour in the elevation's main component, people's hexes counted as
+/// taken, gets an approach ([`approaches_after_passages`]), and the
+/// sealing border is laid again. Each move and opening is named in the
+/// map's notes.
+pub(crate) fn last_approaches(plan: &mut MapPlan) {
+    for e in 0..plan.elevations.len() {
+        let elevation = &plan.elevations[e];
+        if !elevation.options.open_object_approaches
+            || elevation.input.backdrop.is_some()
+            || elevation.options.interior.is_none()
+        {
+            continue;
+        }
+        // People never close a way.
+        let people: Vec<i32> = elevation.spots.iter().map(|s| s.hex).collect();
+        let moves = people_off_pinches(
+            &elevation.walkable,
+            &people,
+            &critter_reserved(plan, e),
+            critters::CRITTER_RADIUS,
+        );
+        if !moves.is_empty() {
+            let lines: Vec<String> = moves
+                .iter()
+                .map(|(i, to)| {
+                    let spot = &plan.elevations[e].spots[*i];
+                    format!(
+                        "{} (hex {} to {to})",
+                        plan.input.critters[spot.index].reference, spot.hex
+                    )
+                })
+                .collect();
+            plan.notes.push(format!(
+                "elevation {e}: {} people moved off a one-hex way or onto the ground: {}",
+                moves.len(),
+                lines.join(", ")
+            ));
+            for (i, to) in &moves {
+                plan.elevations[e].spots[*i].hex = *to;
+            }
+        }
+        let elevation = &plan.elevations[e];
+        let interactive = &elevation.options.interactive;
+        let taken: BTreeSet<i32> = elevation.spots.iter().map(|s| s.hex).collect();
+        let mut targets: Vec<Target> = elevation
+            .placements
+            .iter()
+            .filter(|p| interactive_placement(p, interactive))
+            .map(|p| Target {
+                reference: p.reference.clone(),
+                hex: p.hex,
+                facing: elevation.options.approach_facing.get(&p.reference).copied(),
+                own: if p.role == Role::Container || p.role == Role::Scenery {
+                    elevation
+                        .footprints
+                        .by_reference
+                        .get(&p.reference)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    BTreeSet::new()
+                },
+                movable: false,
+                walls: BTreeSet::new(),
+            })
+            .collect();
+        targets.sort_by(|a, b| (a.hex, &a.reference).cmp(&(b.hex, &b.reference)));
+        targets.dedup_by_key(|t| t.hex);
+        if targets.is_empty() {
+            continue;
+        }
+        let target_hexes: BTreeSet<i32> = elevation
+            .placements
+            .iter()
+            .filter(|p| p.role == Role::Door || interactive_placement(p, interactive))
+            .map(|p| p.hex)
+            .chain(taken.iter().copied())
+            .collect();
+        let elevation = &mut plan.elevations[e];
+        let outcome = approaches_after_passages(
+            &elevation.verdicts,
+            &mut elevation.walkable,
+            &elevation.engine_blocked,
+            &taken,
+            &target_hexes,
+            &targets,
+        );
+        if outcome.opened.is_empty() {
+            continue;
+        }
+        let opened = &outcome.opened;
+        for &hex in opened {
+            elevation.engine_blocked[hex as usize] = false;
+            elevation.placement_blocks[hex as usize] = false;
+        }
+        if elevation
+            .placements
+            .iter()
+            .any(|p| p.role == Role::Scenery && p.blocking && opened.contains(&p.hex))
+        {
+            for p in elevation.placements.to_mut().iter_mut() {
+                if p.role == Role::Scenery && opened.contains(&p.hex) {
+                    p.blocking = false;
+                }
+            }
+        }
+        elevation.wall_hexes.retain(|h| !opened.contains(h));
+        elevation.opened_for_approach += opened.len();
+        elevation.border = walk::sealing_border(
+            &elevation.walkable,
+            &elevation.engine_blocked,
+            &elevation.open,
+        );
+        let served: Vec<String> = targets
+            .iter()
+            .filter(|t| !outcome.unreachable.iter().any(|(r, _)| *r == t.reference))
+            .filter(|t| walk::neighbours(t.hex).any(|n| opened.contains(&n)))
+            .map(|t| format!("{} (hex {})", t.reference, t.hex))
+            .collect();
+        let hexes: Vec<String> = opened.iter().map(ToString::to_string).collect();
+        plan.notes.push(format!(
+            "elevation {e}: last approaches: {} hexes opened ({}) for {}",
+            opened.len(),
+            hexes.join(", "),
+            if served.is_empty() {
+                "a way further out".to_owned()
+            } else {
+                served.join(", ")
+            }
+        ));
+    }
+}
+
+/// People never close a way, and nobody stands off the ground
+/// ([`last_approaches`]): of `people` (hexes, in order), each standing on
+/// a pinch of the free ground (the walkable hexes no other person stands
+/// on: a hex whose free neighbours fall in two or more components once it
+/// is taken out), or off the walkable ground altogether (placed anyway
+/// for want of room, [`BuildOptions::place_every_critter`]), moves to the
+/// nearest walkable hex within `radius` steps (through walkable ground;
+/// from off it, through any; ties to the lowest hex) that no person
+/// stands on, `reserved` does not hold and that is no pinch itself; one
+/// with no such hex stays. Taken one at a time, each move counted before
+/// the next. Returns `(index in people, new hex)`.
+pub(crate) fn people_off_pinches(
+    walkable: &[bool],
+    people: &[i32],
+    reserved: &BTreeSet<i32>,
+    radius: i32,
+) -> Vec<(usize, i32)> {
+    let mut at: Vec<i32> = people.to_vec();
+    let walks = |h: i32| (0..HEXES as i32).contains(&h) && walkable[h as usize];
+    // Whether `hex` is a pinch of the free ground with `others` taken.
+    let pinch = |hex: i32, others: &BTreeSet<i32>| {
+        let free = |h: i32| walks(h) && h != hex && !others.contains(&h);
+        let starts: Vec<i32> = walk::neighbours(hex).filter(|n| free(*n)).collect();
+        if starts.len() < 2 {
+            return false;
+        }
+        // Flood from the first free neighbour; a pinch leaves another
+        // free neighbour unreached.
+        let mut seen = vec![false; HEXES];
+        let mut queue = std::collections::VecDeque::from([starts[0]]);
+        seen[starts[0] as usize] = true;
+        while let Some(h) = queue.pop_front() {
+            for n in walk::neighbours(h) {
+                if free(n) && !seen[n as usize] {
+                    seen[n as usize] = true;
+                    queue.push_back(n);
+                }
+            }
+        }
+        starts.iter().any(|n| !seen[*n as usize])
+    };
+    let mut moves = Vec::new();
+    for i in 0..at.len() {
+        let hex = at[i];
+        let others: BTreeSet<i32> = at
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, h)| *h)
+            .collect();
+        // Off the ground (placed anyway, `place_every_critter`), or on a
+        // pinch of it.
+        let off = !walks(hex);
+        if !off && !pinch(hex, &others) {
+            continue;
+        }
+        // Nearest first, through walkable ground (through any, from off it).
+        let steps = |n: i32| (0..HEXES as i32).contains(&n) && (off || walks(n));
+        let mut depth: BTreeMap<i32, i32> = BTreeMap::from([(hex, 0)]);
+        let mut ring = vec![hex];
+        let mut found = None;
+        for d in 1..=radius {
+            let mut next: Vec<i32> = ring
+                .iter()
+                .flat_map(|h| walk::neighbours(*h))
+                .filter(|n| steps(*n) && !depth.contains_key(n))
+                .collect();
+            next.sort_unstable();
+            next.dedup();
+            for n in &next {
+                depth.insert(*n, d);
+            }
+            found = next.iter().copied().find(|n| {
+                walks(*n) && !others.contains(n) && !reserved.contains(n) && !pinch(*n, &others)
+            });
+            if found.is_some() || next.is_empty() {
+                break;
+            }
+            ring = next;
+        }
+        if let Some(to) = found {
+            at[i] = to;
+            moves.push((i, to));
+        }
+    }
+    moves
+}
+
+/// Target B's last pass ([`last_approaches`]): the plan sought each
+/// object's approach toward the largest walkable component of its moment,
+/// before Phase C's passages joined the islands and before the people
+/// stood anywhere, so an object beside an island joined later (a landing
+/// smaller than the rest until a newly walked flight grew the rest), or
+/// behind people standing in a one-hex way, was left without one.
+/// `targets` are tried again, as the plan tries them, against `walkable`
+/// as Phase C left it, with the hexes in `taken` (where people stand)
+/// counted as not walkable, since the engine's movement stops at a
+/// person: first through ground nothing blocks, then through any ground
+/// on the grid, at most [`APPROACH_GROUND_MAX`] hexes, never through the
+/// hex of a door, a usable object or a person (`target_hexes`), never
+/// through a hex the plan judged walkable but has since closed, and never
+/// outside the view border. Opened hexes become walkable in `walkable`;
+/// the outcome lists them and the targets still unreached.
+pub(crate) fn approaches_after_passages(
+    verdicts: &[Verdict],
+    walkable: &mut [bool],
+    engine_blocked: &[bool],
+    taken: &BTreeSet<i32>,
+    target_hexes: &BTreeSet<i32>,
+    targets: &[Target],
+) -> Approaches {
+    let mut now: Vec<Verdict> = (0..HEXES)
+        .map(
+            |h| match (walkable.get(h).copied().unwrap_or(false), verdicts[h]) {
+                // A person stands there: neither walked nor opened.
+                _ if taken.contains(&(h as i32)) => Verdict::OffGrid,
+                (true, _) => Verdict::Walkable,
+                // Walked once, closed since (a pocket, a perch): left closed.
+                (false, Verdict::Walkable) => Verdict::OffGrid,
+                (false, v) => v,
+            },
+        )
+        .collect();
+    let ground = |h: usize| {
+        inside_view_border(h as i32)
+            && !target_hexes.contains(&(h as i32))
+            && !matches!(now[h], Verdict::Walkable | Verdict::OffGrid)
+    };
+    let any_ground: Vec<bool> = (0..HEXES).map(ground).collect();
+    let unblocked_ground: Vec<bool> = (0..HEXES)
+        .map(|h| {
+            any_ground[h]
+                && now[h] != Verdict::Blocked
+                && !engine_blocked.get(h).copied().unwrap_or(false)
+        })
+        .collect();
+    let outcome = open_approaches(
+        &mut now,
+        &[
+            (&unblocked_ground, APPROACH_GROUND_MAX),
+            (&any_ground, APPROACH_GROUND_MAX),
+        ],
+        targets,
+    );
+    for &hex in &outcome.opened {
+        walkable[hex as usize] = true;
+    }
+    outcome
+}
+
 /// Components of walkable hexes (six-neighbour); `u32::MAX` where not
 /// walkable. Returns the labels and each component's size.
 fn components(verdicts: &[Verdict]) -> (Vec<u32>, Vec<usize>) {
@@ -3296,6 +3588,150 @@ mod approach_tests {
         for h in from..=to {
             verdicts[h as usize] = Verdict::Walkable;
         }
+    }
+
+    #[test]
+    fn an_object_beside_an_island_the_passages_joined_gets_its_approach_then() {
+        // A big block, and a small island (a landing) with a terminal one
+        // hex off its side: the hex between walks nowhere yet.
+        let mut verdicts = vec![Verdict::OffNavmesh; HEXES];
+        for row in 95..105 {
+            line(&mut verdicts, row * 200 + 117, row * 200 + 140);
+        }
+        for row in 99..102 {
+            line(&mut verdicts, row * 200 + 100, row * 200 + 105);
+        }
+        let target = 100 * 200 + 98;
+        assert!(inside_view_border(target));
+        assert!(!walk::neighbours(target).any(|n| verdicts[n as usize] == Verdict::Walkable));
+        // When the plan seeks approaches, the island is not the main
+        // component and the block is too far: no approach.
+        let ground: Vec<bool> = (0..HEXES as i32)
+            .map(|h| {
+                inside_view_border(h) && h != target && verdicts[h as usize] != Verdict::Walkable
+            })
+            .collect();
+        let mut planned = verdicts.clone();
+        let out = open_approaches(
+            &mut planned,
+            &[(&ground, APPROACH_GROUND_MAX)],
+            &[Target::at("terminal", target)],
+        );
+        assert_eq!(out.unreachable, vec![("terminal".to_owned(), target)]);
+        // Phase C's passage joins the island to the block.
+        let mut walkable: Vec<bool> = planned.iter().map(|v| *v == Verdict::Walkable).collect();
+        for column in 106..117 {
+            walkable[(100 * 200 + column) as usize] = true;
+        }
+        let targets = BTreeSet::from([target]);
+        let mut joined = walkable.clone();
+        let out = approaches_after_passages(
+            &planned,
+            &mut joined,
+            &vec![false; HEXES],
+            &BTreeSet::new(),
+            &targets,
+            &[Target::at("terminal", target)],
+        );
+        assert!(out.unreachable.is_empty(), "{out:?}");
+        assert_eq!(out.opened.len(), 1, "{out:?}");
+        let hex = *out.opened.first().unwrap();
+        assert!(joined[hex as usize] && walk::neighbours(target).any(|n| n == hex));
+        // Only that hex changed.
+        let changed: Vec<usize> = (0..HEXES).filter(|h| joined[*h] != walkable[*h]).collect();
+        assert_eq!(changed, vec![hex as usize]);
+        // A hex the plan walked but has closed since stays closed: with
+        // every neighbour of the terminal so, it stays unreached.
+        let mut closed_verdicts = planned.clone();
+        for n in walk::neighbours(target) {
+            closed_verdicts[n as usize] = Verdict::Walkable;
+        }
+        let mut closed = walkable.clone();
+        let out = approaches_after_passages(
+            &closed_verdicts,
+            &mut closed,
+            &vec![false; HEXES],
+            &BTreeSet::new(),
+            &targets,
+            &[Target::at("terminal", target)],
+        );
+        assert!(
+            out.opened.is_empty() && out.unreachable.len() == 1,
+            "{out:?}"
+        );
+        assert_eq!(closed, walkable);
+    }
+
+    #[test]
+    fn a_person_in_a_one_hex_way_moves_off_it() {
+        // A big block and a pocket joined by a one-hex corridor in which a
+        // person stands; a chest in the pocket, another person in the
+        // block.
+        let mut verdicts = vec![Verdict::OffNavmesh; HEXES];
+        for row in 95..105 {
+            line(&mut verdicts, row * 200 + 117, row * 200 + 140);
+        }
+        for row in 99..102 {
+            line(&mut verdicts, row * 200 + 104, row * 200 + 108);
+        }
+        line(&mut verdicts, 100 * 200 + 109, 100 * 200 + 116);
+        let walkable: Vec<bool> = verdicts.iter().map(|v| *v == Verdict::Walkable).collect();
+        let in_corridor = 100 * 200 + 112;
+        let in_block = 97 * 200 + 130;
+        let reserved = BTreeSet::from([100 * 200 + 111]);
+        let moves = people_off_pinches(
+            &walkable,
+            &[in_block, in_corridor],
+            &reserved,
+            critters::CRITTER_RADIUS,
+        );
+        // Only the one in the corridor moves, off the corridor, not onto a
+        // reserved hex.
+        assert_eq!(moves.len(), 1, "{moves:?}");
+        let (who, to) = moves[0];
+        assert_eq!(who, 1);
+        assert!(walkable[to as usize] && !reserved.contains(&to));
+        assert!(!(100 * 200 + 109..=100 * 200 + 116).contains(&to), "{to}");
+        // With the people where they now stand, the chest's pocket joins
+        // the block.
+        let chest = 100 * 200 + 104;
+        let engine: Vec<Verdict> = (0..HEXES)
+            .map(|h| {
+                if walkable[h] && h as i32 != to && h as i32 != in_block {
+                    Verdict::Walkable
+                } else {
+                    Verdict::OffNavmesh
+                }
+            })
+            .collect();
+        let (label, sizes) = components(&engine);
+        let main = main_component(&sizes).unwrap();
+        assert!(walk::neighbours(chest).any(|n| label[n as usize] == main));
+        // The last pass's approaches open nothing for it then.
+        let mut joined = walkable.clone();
+        let out = approaches_after_passages(
+            &verdicts,
+            &mut joined,
+            &vec![false; HEXES],
+            &BTreeSet::from([to, in_block]),
+            &BTreeSet::from([chest]),
+            &[Target::at("chest", chest)],
+        );
+        assert!(
+            out.opened.is_empty() && out.unreachable.is_empty(),
+            "{out:?}"
+        );
+        // One placed off the ground, two hexes from the block, steps onto it.
+        let off = 97 * 200 + 115;
+        assert!(!walkable[off as usize]);
+        let moves = people_off_pinches(&walkable, &[off], &reserved, critters::CRITTER_RADIUS);
+        assert_eq!(moves.len(), 1, "{moves:?}");
+        assert!(walkable[moves[0].1 as usize]);
+        // Nobody on a pinch or off the ground: nobody moves.
+        assert!(
+            people_off_pinches(&walkable, &[in_block], &reserved, critters::CRITTER_RADIUS)
+                .is_empty()
+        );
     }
 
     #[test]

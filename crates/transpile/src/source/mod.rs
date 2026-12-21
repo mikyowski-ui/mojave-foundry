@@ -11,6 +11,7 @@
 mod corpus;
 mod load;
 mod resolve_form;
+mod startup;
 
 use std::collections::BTreeMap;
 
@@ -20,6 +21,7 @@ pub use corpus::{Corpus, EmbeddedScript};
 pub use load::FAILURE_TOPIC;
 pub use load::{load, load_corpus};
 pub use resolve_form::FormResolver;
+pub use startup::{StartupCall, StartupKind, apply_startup_calls, startup_calls};
 
 use crate::ir::{AiData, FormKey};
 use crate::obscript::{self, DeclaredVar, NameTable};

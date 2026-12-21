@@ -51,6 +51,9 @@ pub enum Event {
     Attack,
     Move(i32),
     Barter,
+    /// `dialogue_system_enter`: the running object asked the engine to
+    /// open its dialogue (a force-greet).
+    DialogueRequest(u32),
 }
 
 /// A world object.
@@ -278,6 +281,7 @@ impl VmHost for World {
                 self.transcript.push(Event::EndDialogue);
             }
             "gdialog_barter" => self.transcript.push(Event::Barter),
+            "dialogue_system_enter" => self.transcript.push(Event::DialogueRequest(self.self_obj)),
             "tile_contains_pid_obj" => {
                 let (pid, elevation, hex) = (call.int(0), call.int(1), call.int(2));
                 let found = self

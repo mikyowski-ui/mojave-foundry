@@ -353,6 +353,20 @@ impl<'a> Index<'a> {
             .map_or("", |p| p.name.as_str())
     }
 
+    /// The master list of a plugin of the list, as its header names it
+    /// (lowercase, file order, the plugin itself left out): what the high
+    /// byte of a form id stored in its records indexes.
+    pub fn masters(&self, plugin: u16) -> Vec<String> {
+        let Some(ctx) = self.plugins.get(usize::from(plugin)) else {
+            return Vec::new();
+        };
+        let count = ctx.masters.len().saturating_sub(1);
+        ctx.masters[..count]
+            .iter()
+            .filter_map(|&n| self.names.get(n as usize).cloned())
+            .collect()
+    }
+
     /// Every record, sorted by form.
     pub fn entries(&self) -> &[Entry<'a>] {
         &self.entries

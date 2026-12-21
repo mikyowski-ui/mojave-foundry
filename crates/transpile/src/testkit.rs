@@ -285,7 +285,7 @@ fn actors(p: &mut PluginBuilder) {
 
 fn packages(p: &mut PluginBuilder) {
     let mut sandbox = Package::new(SANDBOX, "TSMayorSandbox", 12)
-        .with_data(PackageData::new(12, 0, 0, 0x0020))
+        .with_data(PackageData::new(12, 0, 0, 0))
         .with_on_begin(PackageEvent::new().with_script(body("SetStage TSQuest 20", &[QUEST])));
     sandbox.location = Some(PackageLocation {
         location_type: 0,

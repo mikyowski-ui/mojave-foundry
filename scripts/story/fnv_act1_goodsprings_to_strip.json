@@ -338,22 +338,16 @@
       "target": "falloutnv.esm:0e2882"
     },
     {
-      "do": "wait",
-      "name": "the ex-NCR deserters' force-greet (their dialogue package while VDialogueVickyVance.VVConvState is 0): they wait at their place, and the player, set down beside Johnson Nash, stands beside them for three seconds",
-      "wait": 300
-    },
-    {
-      "do": "dialogue",
-      "name": "leave the deserters' greeting (its first line sets VVConvState 1; they go back to their sandbox package)",
-      "end": true,
-      "wait": 120
+      "do": "assert_gvar",
+      "name": "the deserters' group is still off: the ex-NCR deserters are not in Vikki and Vance yet: their spawn trigger (VickyVanceExNCRspawn) has vvCorpseDisabler as enable parent, which VDialogueVickyVance enables two game days after Primm's new sheriff; a hidden instance does not greet (contracts 14.11, transpiler fix16)",
+      "global": "MF_GRP_VICKYVANCEEXNCR1REF",
+      "value": 0
     },
     {
       "do": "assert_gvar",
-      "name": "the deserters' greeting ran (VVConvState at least 1)",
+      "name": "no deserter greeting ran (VVConvState still 0)",
       "global": "MF_QVAR_VDIALOGUEVICKYVANCE_VVCONVSTATE",
-      "value": 1,
-      "compare": "ge"
+      "value": 0
     },
     {
       "do": "talk",

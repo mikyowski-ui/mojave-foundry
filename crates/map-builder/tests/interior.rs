@@ -355,3 +355,79 @@ fn interior_builds_are_deterministic_and_reject_bad_settings() {
     let exterior = saloon(BuildOptions::default());
     assert!(build_map(&exterior.input()).is_err());
 }
+
+/// A stair hall: a floor at z 1000, a flight up to a landing at z 1250 and
+/// a door's floor beyond it, walked as one elevation by its floors'
+/// triangles (`InteriorBuild::triangles`, a whole-world layer's storey).
+/// The flight between them is walked too, so the landing is not an island.
+#[test]
+fn a_flight_between_two_floors_of_one_elevation_joins_them() {
+    use map_builder::islands;
+    use map_builder::storeys::{SplitOptions, split_storeys};
+
+    let projection = projection();
+    let window = mir::MapWindow::from_center([0.0, 0.0], projection.tile_units());
+    let frame = frame(&window, &projection);
+    // Floor [-600, 0] at z 1000, flight [0, 300] up 250 (slope 0.83),
+    // landing [300, 700] at z 1250; each quad shares its edges.
+    let quad = |x0: f32, x1: f32, z0: f32, z1: f32| -> Vec<[[f32; 3]; 3]> {
+        let (y0, y1) = (-200.0, 200.0);
+        vec![
+            [[x0, y0, z0], [x1, y0, z1], [x1, y1, z1]],
+            [[x0, y0, z0], [x1, y1, z1], [x0, y1, z0]],
+        ]
+    };
+    let mut triangles = quad(-600.0, 0.0, 1000.0, 1000.0);
+    triangles.extend(quad(0.0, 300.0, 1000.0, 1250.0));
+    triangles.extend(quad(300.0, 700.0, 1250.0, 1250.0));
+    let mut vertices = Vec::new();
+    let mut docs = Vec::new();
+    for t in &triangles {
+        let base = vertices.len() as u32;
+        vertices.extend_from_slice(t);
+        docs.push(mir::NavTriangleDoc {
+            vertices: [base, base + 1, base + 2],
+            links: [-1; 3],
+            flags: 0,
+        });
+    }
+    let mut cell = saloon_cell();
+    cell.references.clear();
+    cell.navmeshes = vec![mir::NavmeshDoc {
+        form: mir::FormKey::new(PLUGIN, 0x7401),
+        vertices,
+        triangles: docs,
+        cover_triangles: Vec::new(),
+        door_links: Vec::new(),
+        external_links: Vec::new(),
+    }];
+    let cells = vec![cell];
+    let split = split_storeys(&cells, &SplitOptions::default());
+    assert_eq!(split.floors.len(), 2);
+    assert_eq!(split.connectors.len(), 1);
+    let floors: std::collections::BTreeSet<(String, u32)> = split
+        .floors
+        .iter()
+        .flat_map(|f| f.members.iter().cloned())
+        .collect();
+    let options = BuildOptions {
+        interior: Some(InteriorBuild {
+            triangles: Some(Arc::new(floors)),
+            ..InteriorBuild::new(1000.0)
+        }),
+        ..BuildOptions::default()
+    };
+    let (verdicts, stats) = walk::verdicts(
+        &frame,
+        &mir::GroundSampler::default(),
+        &cells,
+        &[],
+        &options,
+    );
+    assert_eq!(stats.triangles_rasterized, 6, "the flight is walked");
+    let hex = |x: f64| frame.hex_of_source(x, 0.0).unwrap();
+    assert_eq!(verdicts[hex(150.0) as usize], Verdict::Walkable);
+    let parts = islands::components(|h| verdicts[h as usize] == Verdict::Walkable);
+    assert_eq!(parts.len(), 1, "{:?}", parts.sizes());
+    assert_eq!(parts.of(hex(-300.0)), parts.of(hex(500.0)));
+}

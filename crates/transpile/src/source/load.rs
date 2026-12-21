@@ -14,10 +14,12 @@
 //! or creature (decoded), and the placed references' enable parents and
 //! locks (`placed_refs`).
 //!
-//! Raw form ids in condition parameters still resolve through
-//! [`FormResolver`]'s assumption that a plugin's masters are the plugins
-//! before it: the MIR keeps no master list (the typed queries resolve their
-//! own forms).
+//! Raw form ids (condition parameters, records decoded from the raw store)
+//! resolve through [`FormResolver`] with each plugin's own master list
+//! (`Records::plugin_masters`, records revision 3), so that every DLC of a
+//! load order resolves its own forms; a MIR written before keeps no master
+//! list, and the resolver then takes a plugin's masters to be the plugins
+//! before it (the typed queries resolve their own forms either way).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -28,7 +30,7 @@ use super::{
     SourceBody, SourceCondition, SourceFaction, SourceGlobal, SourceInfo, SourceLocation,
     SourceLogEntry, SourceMenuItem, SourceMessage, SourceName, SourceNote, SourceObjective,
     SourcePackage, SourceQuest, SourceRef, SourceRelation, SourceResponse, SourceScript,
-    SourceStage, SourceTarget, SourceTerminal, SourceTopic,
+    SourceStage, SourceTarget, SourceTerminal, SourceTopic, apply_startup_calls,
 };
 use crate::error::TranspileError;
 use crate::ir::{AiData, FormKey, PackageEvent, SimSlice};
@@ -326,6 +328,8 @@ pub fn load(mir: &mir::Mir, slice: &SimSlice) -> Result<SimSource> {
     load_form_lists(&mut l, &mut source)?;
     load_leveled(&mut l, &mut source)?;
     load_runtime(&mut l, &mut source)?;
+    // The lists' additions made by script at game start (`startup`).
+    apply_startup_calls(&mut source);
     load_messages(&mut l, &mut source)?;
     load_notes(&mut l, &mut source)?;
     load_terminals(&mut l, &mut source)?;
@@ -492,7 +496,11 @@ fn common(records: &mir::Records) -> Result<(Loader<'_>, SimSource)> {
         |r| r[0].clone(),
         1,
     )?;
-    l.resolver = FormResolver::new(plugins.clone());
+    l.resolver = match records.plugin_masters() {
+        Ok(lists) => FormResolver::with_masters(lists),
+        Err(mir::MirError::MissingTable(_)) => FormResolver::new(plugins.clone()),
+        Err(e) => return Err(TranspileError::from(e)),
+    };
     let mut source = SimSource {
         game: records.game()?.id().to_owned(),
         plugins,
@@ -1548,4 +1556,63 @@ fn load_dialogue(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A MIR of the town and its two add-ons (each naming the town alone
+    /// as its master), with the add-ons' forms.
+    fn three_masters() -> (tempfile::TempDir, mir::Mir, mir::fixture::TownAddOns) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let town = mir::fixture::mini_town(&dir.path().join("install"));
+        let dlc = mir::fixture::town_add_ons(&town);
+        let out = dir.path().join("mir");
+        let mut options = town.options(&out, 1);
+        options.plugins = dlc.plugins.clone();
+        mir::extract(&options).expect("extract");
+        let mir = mir::Mir::open(&out).expect("open");
+        (dir, mir, dlc)
+    }
+
+    #[test]
+    fn the_third_masters_raw_ids_are_its_own() {
+        let (_dir, mir, dlc) = three_masters();
+        let source = load(&mir, &SimSlice::default()).expect("load");
+        assert_eq!(
+            source.plugins,
+            ["minitown.esm", "townaddona.esm", "townaddonb.esm"]
+        );
+        let quest = source
+            .quests
+            .get(&FormKey::from(&dlc.quest_b))
+            .expect("add-on B's quest");
+        // `GetItemCount AddOnBCoin >= AddOnBReady`: the raw parameter
+        // `0x01000A00` is B's coin in B's record (the plugins-before
+        // assumption read it as A's).
+        let condition = quest.conditions.first().expect("a condition");
+        assert_eq!(
+            condition.param1_form,
+            Some(FormKey::from(&dlc.coin_b)),
+            "{condition:?}"
+        );
+        assert_eq!(
+            condition.value,
+            CondValue::Global(FormKey::from(&dlc.global_b))
+        );
+        let stage = quest.stages.first().expect("stage 10");
+        let script = stage.entries[0].script.as_ref().expect("a result script");
+        assert_eq!(
+            script.references,
+            [FormKey::from(&dlc.coin_b), FormKey::from(&dlc.tin_can)]
+        );
+        // A's coin keeps its own key and editor id beside B's.
+        assert!(
+            source
+                .names
+                .iter()
+                .any(|n| n.form == FormKey::from(&dlc.coin_a) && n.editor_id == "AddOnACoin")
+        );
+    }
 }

@@ -1,0 +1,21 @@
+# Main quests for `mojave-convert parity --main-quests` (plan P0, dimension 1).
+# Editor ids from the records; the data has no main-quest flag.
+# The opening, the Tops, then the four branches and their endgame battles.
+# DLC main quests get their own [[content]] block when P1 loads them.
+
+[[content]]
+file = "falloutnv.esm"
+main_quests = [
+  # Opening
+  "VCG01", "VCG02", "VCG03", "VMQ01", "VMQTops",
+  # Legion
+  "VMQ02", "VMS35", "VMQ03b", "VHDLegionBattle",
+  # NCR
+  "VMS23", "VMS29", "VMQ03a", "VMQ05", "vHDBattleController",
+  # Mr. House
+  "VMQHouse", "VMQHouse1", "VMQHouse2", "VMQHouse3", "VMQHouse4",
+  "VMQHouse5", "VMQHouse6", "VMQHouse7", "VMQHouse8", "VHDHouseBattle",
+  # Yes Man
+  "VMQYesMan01", "VMQYesMan01a", "VMQYesMan02", "VMQYesMan03",
+  "VHDIndependentBattle",
+]
