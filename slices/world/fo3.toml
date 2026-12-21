@@ -40,6 +40,19 @@ skip_worldspaces = [
     "DLC01Raidertime",
     "DLC01FXWorldSpace",
 ]
+# DLC development and test interiors (loaded with masters = "all" only; zero
+# base-master hits, zero incoming playable doors, zero quest targets).
+skip_interiors = [
+    "DLC01Test*",
+    "DLC01FFCorpseDump",
+    "DLC02Test*",
+    "DLC02CorpseDump",
+    "DLC03Test*",
+    "DLC04Test*",
+    "DLC04ZTest*",
+    "DLC05Test*",
+    "TestDLC*",
+]
 # The new game starts at Vault 101, the one area known then.
 start = "Vault101Marker"
 start_known = ["Vault101Marker"]

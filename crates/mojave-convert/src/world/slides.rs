@@ -960,6 +960,11 @@ impl VoiceSource {
         })
     }
 
+    /// Root `Data/` directory opened by this voice source.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
     /// Number of opened voice-bearing BSA archives.
     pub fn archive_count(&self) -> usize {
         self.archives.len()
@@ -968,6 +973,11 @@ impl VoiceSource {
     /// Number of indexed `(plugin, form_id)` keys.
     pub fn indexed_forms(&self) -> usize {
         self.index.len()
+    }
+
+    /// Iterates indexed `(plugin_lower, local_form_id_24bit)` keys in sorted order.
+    pub fn indexed_keys(&self) -> impl Iterator<Item = (&str, u32)> {
+        self.index.keys().map(|(p, id)| (p.as_str(), *id))
     }
 
     /// Resolves an `INFO` form key (e.g. `falloutnv.esm:15baff`) to its ordered

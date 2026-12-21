@@ -22,6 +22,7 @@ requirement `[Must-match]`, `[May-improve]` or `[Safe rule]`.
 | [backdrop-underfloor-plane.md](backdrop-underfloor-plane.md) | An optional under-floor colour plane (plane bit 3, version 1) in backdrop chunks, drawn in the floor pass under every object, so a wall faded through the player's mask or dissolved by the cursor peek shows the intended floor instead of blank floor squares, with no floor tiles needed (at `a84701f`) |
 | [critter-sleep.md](critter-sleep.md) | A saved sleeping state for non-player critters, set and read by two new mod script words: lying pose, lying on furniture, no perception, waking rules, to-hit and steal bonuses, talk left to the script, replay checks (at `132c0b0`) |
 | [mod-script-gaps-2b7.md](mod-script-gaps-2b7.md) | Five mod-scripting gaps: run the map-update scripts now, heal a crippled limb, a per-quest Pip-Boy log, objective markers on the town and world maps, and the scale of large `fight` battles (at `132c0b0`) |
+| [mod-audio-chains-and-mp3.md](mod-audio-chains-and-mp3.md) | Chained Ogg Vorbis files (several clips as one sound) and MP3 beside an `.acm` name, pure Rust for `wasm32`; audio inside videos not asked (at `4fd9999`) |
 
 Landed in the engine and removed from this folder: the camera follow
 setting and the elevation-change fix for carried objects (the engine's

@@ -2368,7 +2368,7 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
                         &elevation.cover,
                     )
                 },
-                || {
+                |allow_outside_view| {
                     passages::relaxed_open_costs(
                         frame,
                         elevation.input.sampler,
@@ -2377,6 +2377,7 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
                         &walkable_before(&elevation.verdicts),
                         &elevation.placements,
                         |p| effective_blocking(p.role, p.blocking),
+                        allow_outside_view,
                     )
                 },
                 &elevation.options,

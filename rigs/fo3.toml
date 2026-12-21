@@ -207,3 +207,83 @@ hand = ""
 head = "Bip01 Head"
 upper_body = "Bip01 Spine"
 rigid = "named_bone"
+
+['meshes\dlcanch\creatures\chimera\skeleton.nif']
+feet = []
+weapon = []
+hand = ""
+head = "Bip01 Spine Brain"
+upper_body = "Bip01 Spine01"
+rigid = "named_bone"
+
+['meshes\dlcanch\creatures\spidermine\skeleton.nif']
+feet = ["Bip01 L Calf_Front02", "Bip01 R Calf_Front02", "Bip01 L Calf_Back02", "Bip01 R Calf_Back02"]
+weapon = []
+hand = ""
+head = "Bip01 Neck01"
+upper_body = "Bip01 Neck01"
+rigid = "named_bone"
+
+['meshes\dlcpitt\creatures\streettrog\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\dlc03\creatures\smbonecrusher\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\dlc04\creatures\hillfolk1\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\dlc04\creatures\hillfolk2and3\anims\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\dlc05\creatures\abomination\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\dlc05\creatures\alien\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\dlc05\creatures\combatdroid\skeleton.nif']
+feet = []
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\dlc05\creatures\maintenancerobot\skeleton.nif']
+feet = []
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"

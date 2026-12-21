@@ -535,6 +535,52 @@ fn a_stair_landing_within_bridge_reach_of_a_used_island_is_kept() {
     );
 }
 
+#[test]
+fn a_stair_landing_outside_view_border_within_link_bridge_reach_is_kept() {
+    // Upper floor pocket at x in [960, 1240], plus a separate upper island ~10
+    // hexes away holding a usable object; both are kept by prune_dead_end_stairs
+    // when bridge_link_islands is enabled (LINK_BRIDGE_MAX_LENGTH = 24).
+    let mut cell = tower_cell_sized(2, 140.0);
+    let nav = &mut cell.navmeshes[0];
+    let z = 300.0f32;
+    let extra = [
+        [[1900.0, -140.0, z], [2180.0, -140.0, z], [2180.0, 140.0, z]],
+        [[1900.0, -140.0, z], [2180.0, 140.0, z], [1900.0, 140.0, z]],
+    ];
+    for tri in &extra {
+        let base = nav.vertices.len() as u32;
+        nav.vertices.extend_from_slice(tri);
+        nav.triangles.push(NavTriangleDoc {
+            vertices: [base, base + 1, base + 2],
+            links: [-1; 3],
+            flags: 0,
+        });
+    }
+    let mut pocket = tower_of(cell);
+    pocket.layout.maps[0].floors.truncate(2);
+    let frame = frame(&pocket.window, &pocket.projection);
+    pocket.placements[1][0].hex = frame.hex_of_source(2040.0, 0.0).unwrap();
+    let usable = pocket.placements[1][0].reference.clone();
+    let options = |bridge: bool| map_builder::BuildOptions {
+        interactive: [usable.clone()].into(),
+        keep_used_pockets: true,
+        bridge_link_islands: bridge,
+        ..map_builder::BuildOptions::default()
+    };
+    assert!(
+        tower_layer_options(&pocket, options(false), true).maps[0]
+            .links
+            .is_empty(),
+        "without bridge_link_islands the distant island is unreachable from the landing"
+    );
+    let kept = tower_layer_options(&pocket, options(true), true);
+    assert_eq!(
+        kept.maps[0].links.len(),
+        2,
+        "with bridge_link_islands the stair landing stays to bridge up to LINK_BRIDGE_MAX_LENGTH"
+    );
+}
+
 /// What the changed squares of a build must lie in: the squares of every
 /// link hex of their map and elevation.
 fn assert_changes_on_link_hexes(

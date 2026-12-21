@@ -101,6 +101,7 @@ pub mod partition;
 pub mod project;
 pub mod report;
 pub mod slides;
+pub mod voice;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

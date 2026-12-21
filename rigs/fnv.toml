@@ -287,3 +287,99 @@ hand = ""
 head = "Bip01 RigHead01"
 upper_body = "Bip01 RigTorso"
 rigid = "named_bone"
+
+['meshes\nvdlc01\creatures\ghosts\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\nvdlc01\creatures\hologram\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\nvdlc02\creatures\yaoguai\skeleton.nif']
+feet = ["Bip01 L Toe0", "Bip01 R Toe0", "Bip01 L Finger01", "Bip01 R Finger01"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\nvdlc03\creatures\brainbot\skeleton.nif']
+feet = []
+weapon = ["Weapon"]
+hand = ""
+head = "Bip01 Head"
+upper_body = "Bip01 Pelvis"
+rigid = "named_bone"
+
+['meshes\nvdlc03\creatures\braintank\skeleton.nif']
+feet = []
+weapon = []
+hand = ""
+head = "Bip01 Head"
+upper_body = "Bip01 Tube"
+rigid = "named_bone"
+
+['meshes\nvdlc03\creatures\hologram\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\nvdlc03\creatures\roboscorpion\skeleton_roboscopion.nif']
+feet = ["Bip01 L FootNub_1", "Bip01 L FootNub_2", "Bip01 L FootNub_3", "Bip01 L FootNub_4", "Bip01 R FootNub_1", "Bip01 R FootNub_2", "Bip01 R FootNub_3", "Bip01 R FootNub_4"]
+weapon = ["Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Spine"
+upper_body = "Bip01 Spine"
+rigid = "named_bone"
+
+['meshes\nvdlc03\creatures\spidermine\skeleton.nif']
+feet = ["Bip01 L Calf_Front02", "Bip01 R Calf_Front02", "Bip01 L Calf_Back02", "Bip01 R Calf_Back02"]
+weapon = []
+hand = ""
+head = "Bip01 Neck01"
+upper_body = "Bip01 Neck01"
+rigid = "named_bone"
+
+['meshes\nvdlc04\creatures\nvdlc04edeclone\skeleton.nif']
+feet = []
+weapon = []
+hand = ""
+head = "Bip01 Head"
+upper_body = "Bip01 Spine Brain"
+rigid = "named_bone"
+
+['meshes\nvdlc04\creatures\nvdlc04edeclone\skeleton_low.nif']
+feet = []
+weapon = []
+hand = ""
+head = "Bip01 Head"
+upper_body = "Bip01 Spine Brain"
+rigid = "named_bone"
+
+['meshes\dlcpitt\creatures\streettrog\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"
+
+['meshes\dlc03\creatures\smbonecrusher\skeleton.nif']
+feet = ["Bip01 L Foot", "Bip01 R Foot"]
+weapon = ["Weapon", "Bip01 R Hand"]
+hand = "Bip01 R Hand"
+head = "Bip01 Head"
+upper_body = "Bip01 Spine1"
+rigid = "named_bone"

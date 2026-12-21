@@ -1705,11 +1705,20 @@ pub fn read_facts(out: &Path) -> Result<Option<StageFacts>, PlacementError> {
     StageFacts::from_text(&text).map(Some)
 }
 
+/// Pure marker references skipped by the slicer's `"marker"` model pattern
+/// never represent visible scenery and are safe to emit as [`MarkerRef`]s even
+/// when they belong to an enable group (the transpiler skips `marker == true`
+/// / `pid == None` entries in state tables).
+fn is_marker_skip(detail: Option<&str>) -> bool {
+    detail.is_some_and(|d| d.contains("skip pattern \"marker\""))
+}
+
 /// Adds the markers of `maps` to an index [`build`] made: every unplaced
-/// entry of a map that is scenery, not deleted, in no enable group, and
-/// has a position ([`StageMap::positions`]), then each outside reference
-/// the index does not name yet. Group members are left out (the state
-/// tables would take a marker for an object) and counted in a note.
+/// entry of a map that is scenery, not deleted, in no enable group (unless it
+/// was skipped as a pure marker), and has a position ([`StageMap::positions`]),
+/// then each outside reference the index does not name yet. Non-marker group
+/// members are left out (the state tables would take a marker for an object)
+/// and counted in a note.
 fn add_markers(index: &mut PlacementIndex, maps: &[StageMap<'_>]) {
     let mut known: BTreeSet<String> = index
         .placed
@@ -1736,7 +1745,7 @@ fn add_markers(index: &mut PlacementIndex, maps: &[StageMap<'_>]) {
             let Some(spot) = positions.get(entry.reference.as_str()) else {
                 continue;
             };
-            if entry.group.is_some() {
+            if entry.group.is_some() && !is_marker_skip(entry.detail.as_deref()) {
                 grouped += 1;
                 continue;
             }
@@ -2271,4 +2280,121 @@ fn people_of(out: &Path, stem: &str) -> Vec<(i32, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grouped_pure_marker_skip_is_emitted_while_grouped_scenery_is_left_out() {
+        let mut index = PlacementIndex {
+            schema_version: SCHEMA_VERSION,
+            origin: Origin::Stage,
+            layer: "test".to_owned(),
+            game: "fallout3".to_owned(),
+            maps: vec![MapEntry {
+                stem: "harbor".to_owned(),
+                file: "maps/harbor.map".to_owned(),
+                number: 70,
+                world_yaw_deg: None,
+                district: None,
+                pocket: None,
+                hub: None,
+            }],
+            unplaced: vec![
+                UnplacedRef {
+                    map: "harbor".to_owned(),
+                    reference: "p.esm:000001".to_owned(),
+                    kind: PlacedKind::Scenery,
+                    editor_id: Some("GroupedArrivalMarker".to_owned()),
+                    base: Some("b.esm:00003b".to_owned()),
+                    base_kind: Some("STAT".to_owned()),
+                    base_editor_id: Some("XMarkerHeading".to_owned()),
+                    enable_parent: None,
+                    group: Some(GroupInfo {
+                        root: "p.esm:000099".to_owned(),
+                        opposite: false,
+                        initially_enabled: false,
+                    }),
+                    initially_disabled: false,
+                    lock: None,
+                    linked_ref: None,
+                    reason: UnplacedReason::Skipped,
+                    detail: Some("slicer: model matches skip pattern \"marker\"".to_owned()),
+                },
+                UnplacedRef {
+                    map: "harbor".to_owned(),
+                    reference: "p.esm:000002".to_owned(),
+                    kind: PlacedKind::Scenery,
+                    editor_id: Some("GroupedPropScenery".to_owned()),
+                    base: Some("b.esm:000040".to_owned()),
+                    base_kind: Some("STAT".to_owned()),
+                    base_editor_id: Some("PropStatic".to_owned()),
+                    enable_parent: None,
+                    group: Some(GroupInfo {
+                        root: "p.esm:000099".to_owned(),
+                        opposite: false,
+                        initially_enabled: false,
+                    }),
+                    initially_disabled: false,
+                    lock: None,
+                    linked_ref: None,
+                    reason: UnplacedReason::Skipped,
+                    detail: Some("slicer: no mesh".to_owned()),
+                },
+            ],
+            ..PlacementIndex::default()
+        };
+
+        let stage = StageMap {
+            stem: "harbor",
+            references: &[],
+            objects: &[],
+            skipped_critters: &[],
+            skipped: Vec::new(),
+            copies: Vec::new(),
+            triggers: Vec::new(),
+            hostile: BTreeSet::new(),
+            key_pids: BTreeMap::new(),
+            originals: BTreeMap::new(),
+            positions: vec![
+                MarkerSpot {
+                    reference: "p.esm:000001".to_owned(),
+                    elevation: 0,
+                    hex: 12_345,
+                },
+                MarkerSpot {
+                    reference: "p.esm:000002".to_owned(),
+                    elevation: 0,
+                    hex: 12_346,
+                },
+            ],
+            outside: Vec::new(),
+            interior: false,
+            walkable: Vec::new(),
+            exits: Vec::new(),
+            cells: Vec::new(),
+            items: BTreeMap::new(),
+            world_yaw_deg: 0.0,
+            district: None,
+            pocket: None,
+            hub: None,
+        };
+
+        add_markers(&mut index, &[stage]);
+
+        assert_eq!(index.markers.len(), 1, "{:?}", index.markers);
+        assert_eq!(index.markers[0].reference, "p.esm:000001");
+        assert_eq!(index.markers[0].hex, 12_345);
+        assert_eq!(index.markers[0].source, MarkerSource::Cell);
+        assert!(
+            index
+                .notes
+                .iter()
+                .any(|n| n.contains("1 markers") && n.contains("1 unplaced group members left out")),
+            "{:?}",
+            index.notes
+        );
+    }
 }

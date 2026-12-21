@@ -367,6 +367,25 @@ pub(crate) fn plane_z(t: &Tri, x: f32, y: f32) -> f32 {
     l1 * a[2] + l2 * b[2] + (1.0 - l1 - l2) * c[2]
 }
 
+/// Whether height `z` at `(x, y)` meets triangle `t` within `step_z`.
+///
+/// For a non-vertical triangle, compares `z` to [`plane_z`]; for a purely
+/// vertical connector triangle (a navmesh ladder whose plan projection has
+/// zero area), compares `z` against the triangle's full vertical span so a
+/// ladder taller than `2 * step_z` still meets both its lower and upper
+/// floors.
+pub(crate) fn touches_z(t: &Tri, x: f32, y: f32, z: f32, step_z: f32) -> bool {
+    let [a, b, c] = t.corners;
+    let det = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+    if det.abs() <= f32::EPSILON {
+        let lo = a[2].min(b[2]).min(c[2]);
+        let hi = a[2].max(b[2]).max(c[2]);
+        z >= lo - step_z && z <= hi + step_z
+    } else {
+        (plane_z(t, x, y) - z).abs() <= step_z
+    }
+}
+
 /// The connectors (stairs, ramps) an elevation's walked triangles enclose
 /// (Wave N+9, `layer-18`): the interior cells' triangles outside `walked`
 /// that belong to a connector (the slope classes of [`split_storeys`], with
@@ -702,8 +721,7 @@ fn split_classified(
                 let on = members.iter().any(|i| {
                     let t = &tris[*i];
                     let tri = t.corners.map(|v| [f64::from(v[0]), f64::from(v[1])]);
-                    covers(p, tri, tolerance)
-                        && (plane_z(t, c[0], c[1]) - c[2]).abs() <= options.step_z
+                    covers(p, tri, tolerance) && touches_z(t, c[0], c[1], c[2], options.step_z)
                 });
                 if on {
                     for k in 0..3 {
@@ -1167,5 +1185,71 @@ mod tests {
             .flat_map(|f| f.members.iter().cloned())
             .collect();
         assert!(enclosed_connectors(cells, &walked).is_empty());
+    }
+
+    #[test]
+    fn a_vertical_ladder_triangle_taller_than_twice_step_z_joins_both_floors() {
+        // Lower floor at z = 0, upper floor at z = 240, joined along x = 400 by a
+        // purely vertical connector quad (det == 0, height 240 > 2 * step_z).
+        let mut tris = quad(-200.0, -200.0, 400.0, 200.0, 0.0, 0.0);
+        tris.push([
+            [400.0, -100.0, 0.0],
+            [400.0, 100.0, 0.0],
+            [400.0, 100.0, 240.0],
+        ]);
+        tris.push([
+            [400.0, -100.0, 0.0],
+            [400.0, 100.0, 240.0],
+            [400.0, -100.0, 240.0],
+        ]);
+        tris.extend(quad(400.0, -200.0, 1000.0, 200.0, 240.0, 240.0));
+
+        // Interior storey split: the vertical connector must land on both floors.
+        let interior = split_storeys(&[cell(&tris)], &SplitOptions::default());
+        assert_eq!(interior.floors.len(), 2);
+        assert_eq!(interior.connectors.len(), 1);
+        assert_eq!(
+            interior.connectors[0].landings.len(),
+            2,
+            "vertical ladder must touch both lower and upper floors: {:?}",
+            interior.connectors
+        );
+
+        // Exterior level split: stacked floors joined by a vertical ladder must
+        // emit a level transition between level 0 and level 1.
+        let mut ext_tris = quad(1000.0, 1000.0, 1600.0, 1600.0, 0.0, 0.0);
+        ext_tris.push([
+            [1600.0, 1000.0, 0.0],
+            [1600.0, 1600.0, 0.0],
+            [1600.0, 1600.0, 240.0],
+        ]);
+        ext_tris.push([
+            [1600.0, 1000.0, 0.0],
+            [1600.0, 1600.0, 240.0],
+            [1600.0, 1000.0, 240.0],
+        ]);
+        ext_tris.extend(quad(1000.0, 1000.0, 1600.0, 1600.0, 240.0, 240.0));
+        let mut ext_cell = cell(&ext_tris);
+        ext_cell.location = mir::CellLocation::Exterior {
+            worldspace: "synthworld".into(),
+            worldspace_form: FormKey::new("synthetic.esm", 0x900),
+            x: 0,
+            y: 0,
+        };
+        let projection = foundry_render::Projection::new(&foundry_render::Calibration::default())
+            .expect("projection");
+        let window = mir::MapWindow::from_center([1300.0, 1300.0], projection.tile_units());
+        let frame = crate::walk::Frame::new(&window, &projection).expect("frame");
+        let split = crate::levels::split_levels(
+            &[ext_cell],
+            &frame,
+            &mir::GroundSampler::default(),
+            &crate::levels::LevelOptions::default(),
+        );
+        assert_eq!(split.level_count(), 2);
+        assert!(
+            !split.links.is_empty(),
+            "vertical ladder between stacked exterior levels must emit a transition"
+        );
     }
 }

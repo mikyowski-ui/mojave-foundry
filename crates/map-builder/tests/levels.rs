@@ -633,3 +633,31 @@ fn a_map_level_option_is_refused_in_a_layer() {
         "{error}"
     );
 }
+
+#[test]
+fn a_critter_on_an_unlinked_exterior_elevation_moves_to_a_linked_one() {
+    let mut t = town_scene();
+    // Remove doors on elevation 1 and stairs between elevations so elevation 1
+    // is completely unlinked from elevation 0.
+    t.placements[1].clear();
+    let mut input = town_layer(&t, None);
+    input.stairs.clear();
+    // Without place_every_critter (standalone), Deck walker stays on elevation 1.
+    let standalone = build_layer(&input).unwrap();
+    assert_eq!(standalone.maps[0].critter_elevations, vec![0, 1]);
+
+    // With place_every_critter (whole-world), Deck walker moves off unlinked
+    // elevation 1 to linked elevation 0 and is reachable there.
+    input.maps[0].options.place_every_critter = true;
+    let world = build_layer(&input).unwrap();
+    assert_eq!(world.maps[0].critter_elevations, vec![0, 0]);
+    assert!(
+        world.maps[0]
+            .report
+            .notes
+            .iter()
+            .any(|n| n.contains("moved from unlinked elevation 1 to elevation 0")),
+        "{:?}",
+        world.maps[0].report.notes
+    );
+}

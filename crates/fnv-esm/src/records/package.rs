@@ -139,25 +139,17 @@ pub const BEHAVIOUR_FLAG_NAMES: &[(u16, &str)] = &[
 ];
 
 /// The type-specific flags of a sandbox or wander package (offset 8), by
-/// bit. Measured on the masters: sandbox packages use bits 0 to 5 (eating
-/// and sleeping and wandering most), wander packages the same; no other
-/// package type's bits are named here.
+/// bit. Measured on both masters: bits 0 to 5 are inverted `"no ..."`
+/// restrictions (`0` = default, all allowed; `0x02` = no sleeping; `0x22` =
+/// no sleeping, no wandering; `0x3F` = none allowed); wander packages use
+/// the same bits; no other package type's bits are named here.
 pub const SANDBOX_FLAG_NAMES: &[(u16, &str)] = &[
-    (PackageData::SANDBOX_ALLOW_EATING, "allow eating"),
-    (PackageData::SANDBOX_ALLOW_SLEEPING, "allow sleeping"),
-    (
-        PackageData::SANDBOX_ALLOW_CONVERSATIONS,
-        "allow conversations",
-    ),
-    (
-        PackageData::SANDBOX_ALLOW_IDLE_MARKERS,
-        "allow idle markers",
-    ),
-    (
-        PackageData::SANDBOX_ALLOW_FURNITURE_USE,
-        "allow furniture use",
-    ),
-    (PackageData::SANDBOX_ALLOW_WANDERING, "allow wandering"),
+    (PackageData::SANDBOX_NO_EATING, "no eating"),
+    (PackageData::SANDBOX_NO_SLEEPING, "no sleeping"),
+    (PackageData::SANDBOX_NO_CONVERSATIONS, "no conversations"),
+    (PackageData::SANDBOX_NO_IDLE_MARKERS, "no idle markers"),
+    (PackageData::SANDBOX_NO_FURNITURE_USE, "no furniture use"),
+    (PackageData::SANDBOX_NO_WANDERING, "no wandering"),
 ];
 
 impl PackageData {
@@ -237,18 +229,18 @@ impl PackageData {
     /// packages store.
     pub const BEHAVIOUR_FILL: u16 = 0xCDCD;
 
-    /// Sandbox and wander flag: allow eating.
-    pub const SANDBOX_ALLOW_EATING: u16 = 0x0001;
-    /// Sandbox and wander flag: allow sleeping.
-    pub const SANDBOX_ALLOW_SLEEPING: u16 = 0x0002;
-    /// Sandbox and wander flag: allow conversations.
-    pub const SANDBOX_ALLOW_CONVERSATIONS: u16 = 0x0004;
-    /// Sandbox and wander flag: allow idle markers.
-    pub const SANDBOX_ALLOW_IDLE_MARKERS: u16 = 0x0008;
-    /// Sandbox and wander flag: allow furniture use.
-    pub const SANDBOX_ALLOW_FURNITURE_USE: u16 = 0x0010;
-    /// Sandbox and wander flag: allow wandering.
-    pub const SANDBOX_ALLOW_WANDERING: u16 = 0x0020;
+    /// Sandbox and wander flag: no eating.
+    pub const SANDBOX_NO_EATING: u16 = 0x0001;
+    /// Sandbox and wander flag: no sleeping.
+    pub const SANDBOX_NO_SLEEPING: u16 = 0x0002;
+    /// Sandbox and wander flag: no conversations.
+    pub const SANDBOX_NO_CONVERSATIONS: u16 = 0x0004;
+    /// Sandbox and wander flag: no idle markers.
+    pub const SANDBOX_NO_IDLE_MARKERS: u16 = 0x0008;
+    /// Sandbox and wander flag: no furniture use.
+    pub const SANDBOX_NO_FURNITURE_USE: u16 = 0x0010;
+    /// Sandbox and wander flag: no wandering.
+    pub const SANDBOX_NO_WANDERING: u16 = 0x0020;
 
     /// The package type of a sandbox package.
     pub const TYPE_SANDBOX: u8 = 12;

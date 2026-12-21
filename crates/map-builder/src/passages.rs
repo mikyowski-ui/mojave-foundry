@@ -9,11 +9,20 @@ use crate::islands::{self, Components, OpenCost, on_border, shortest_passage, wi
 use crate::walk::{self, Frame, HEXES, Verdict, neighbours};
 use crate::{BuildOptions, IslandReport, PassageReport, Placement, Role};
 
+/// Longest relaxed bridge opened for an island that holds a link (`stairs`,
+/// `exit`, or `seam`) when [`BuildOptions::bridge_link_islands`] is enabled:
+/// covers islands pushed outside the engine's view border while their partner
+/// arrivals were pulled inside it (`Arrival::find`).
+pub(crate) const LINK_BRIDGE_MAX_LENGTH: usize = 24;
+
 /// Something a walker must reach: any one of `hexes`, described by `what`.
 #[derive(Debug, Clone)]
 pub(crate) struct Target {
     pub hexes: Vec<i32>,
     pub what: String,
+    /// Whether this target is an outgoing link (`exit`, `stairs`, `seam`)
+    /// rather than a standalone arrival or critter.
+    pub is_link: bool,
 }
 
 /// Per hex, whether and at what cost it may be opened (crate notes).
@@ -84,11 +93,13 @@ pub(crate) fn open_costs(
 
 /// Relaxed passage costs (`BuildOptions::bridge_link_islands`), evaluated only
 /// when strict [`open_costs`] finds no passage for an island holding a link,
-/// arrival, exit or critter: allows any non-walkable inner hex inside the
-/// engine's view border that is neither in `protected_hexes` nor a `Role::Door`
-/// hex, preferring ground that walks without blockers (`Standable`) over
+/// arrival, exit or critter: allows any non-walkable inner hex (inside the
+/// engine's view border unless `allow_outside_view` is set for a link-holding
+/// island) that is neither in `protected_hexes` nor a `Role::Door` hex,
+/// preferring ground that walks without blockers (`Standable`) over
 /// off-navmesh doorway gaps, steep exterior banks or non-door scenery
 /// (`OffNavmesh`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn relaxed_open_costs(
     frame: &Frame,
     sampler: &GroundSampler,
@@ -97,6 +108,7 @@ pub(crate) fn relaxed_open_costs(
     walkable: &[bool],
     placements: &[Placement],
     blocks: impl Fn(&Placement) -> bool,
+    allow_outside_view: bool,
 ) -> Vec<Option<OpenCost>> {
     let mut blocked = vec![false; HEXES];
     let mut forbidden = vec![false; HEXES];
@@ -124,7 +136,7 @@ pub(crate) fn relaxed_open_costs(
             if walkable[h]
                 || forbidden[h]
                 || on_border(hex)
-                || !crate::plan::inside_view_border(hex)
+                || (!allow_outside_view && !crate::plan::inside_view_border(hex))
                 || matches!(free[h], Verdict::OffGrid)
             {
                 return None;
@@ -158,7 +170,7 @@ pub(crate) fn reconnect(
     walkable: &mut [bool],
     targets: &[Target],
     costs: impl FnOnce() -> Vec<Option<OpenCost>>,
-    relaxed_costs: impl FnOnce() -> Vec<Option<OpenCost>>,
+    relaxed_costs: impl Fn(bool) -> Vec<Option<OpenCost>>,
     options: &BuildOptions,
     enabled: bool,
     hub: Option<i32>,
@@ -171,9 +183,13 @@ pub(crate) fn reconnect(
         return (passages, left);
     };
     let mut holdings: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let mut link_islands: BTreeSet<usize> = BTreeSet::new();
     for target in targets {
         if let Some(id) = island_of(&comps, main, target) {
             holdings.entry(id).or_default().push(target.what.clone());
+            if target.is_link {
+                link_islands.insert(id);
+            }
         }
     }
     if holdings.is_empty() {
@@ -192,8 +208,8 @@ pub(crate) fn reconnect(
         return (passages, left);
     }
     let mut cost = costs();
-    let mut relaxed_fn = Some(relaxed_costs);
     let mut relaxed: Option<Vec<Option<OpenCost>>> = None;
+    let mut relaxed_link: Option<Vec<Option<OpenCost>>> = None;
     let mut current = comps.clone();
     for (id, holds) in holdings {
         let island_hex = comps.first_hex(id).unwrap_or(-1);
@@ -223,8 +239,17 @@ pub(crate) fn reconnect(
         let found = match strict {
             Some(p) => Some((p, false)),
             None if options.bridge_link_islands => {
-                let r = relaxed.get_or_insert_with(|| relaxed_fn.take().expect("called once")());
-                shortest_passage(&reached, &target, r, Some(limit)).map(|p| (p, true))
+                let r = relaxed.get_or_insert_with(|| relaxed_costs(false));
+                shortest_passage(&reached, &target, r, Some(limit))
+                    .map(|p| (p, true))
+                    .or_else(|| {
+                        if !link_islands.contains(&id) {
+                            return None;
+                        }
+                        let link_limit = limit.max(LINK_BRIDGE_MAX_LENGTH);
+                        let rl = relaxed_link.get_or_insert_with(|| relaxed_costs(true));
+                        shortest_passage(&reached, &target, rl, Some(link_limit)).map(|p| (p, true))
+                    })
             }
             None => None,
         };
@@ -242,6 +267,9 @@ pub(crate) fn reconnect(
                     cost[*hex as usize] = None;
                     if let Some(r) = relaxed.as_mut() {
                         r[*hex as usize] = None;
+                    }
+                    if let Some(rl) = relaxed_link.as_mut() {
+                        rl[*hex as usize] = None;
                     }
                 }
                 passages.push(PassageReport {
@@ -289,12 +317,14 @@ pub(crate) fn targets_with(
         out.push(Target {
             hexes: exit.grid_hexes.clone(),
             what: format!("exit {}", exit.door),
+            is_link: true,
         });
     }
     for (what, hexes) in links {
         out.push(Target {
             hexes: hexes.clone(),
             what: what.clone(),
+            is_link: true,
         });
     }
     let mut returns = BTreeSet::new();
@@ -303,6 +333,7 @@ pub(crate) fn targets_with(
             out.push(Target {
                 hexes: vec![exit.return_hex],
                 what: format!("return of {}", exit.door),
+                is_link: false,
             });
         }
     }
@@ -311,6 +342,7 @@ pub(crate) fn targets_with(
             out.push(Target {
                 hexes: vec![*hex],
                 what: what.clone(),
+                is_link: false,
             });
         }
     }
@@ -318,6 +350,7 @@ pub(crate) fn targets_with(
         out.push(Target {
             hexes: vec![*hex],
             what: format!("critter {reference}"),
+            is_link: false,
         });
     }
     out
@@ -343,9 +376,10 @@ mod tests {
         let target = Target {
             hexes: vec![102 * 200 + 109],
             what: "exit door".into(),
+            is_link: true,
         };
         let strict = || vec![None; HEXES];
-        let relaxed = || {
+        let relaxed = |_allow_outside: bool| {
             let mut c = vec![None; HEXES];
             for r in 100..=104 {
                 for col in 106..=107 {
@@ -387,5 +421,81 @@ mod tests {
         assert!(l_on.is_empty());
         let comps = islands::components(|h| w_on[h as usize]);
         assert_eq!(comps.of(102 * 200 + 102), comps.of(102 * 200 + 109));
+    }
+
+    #[test]
+    fn a_link_island_outside_the_view_border_is_bridged_when_bridge_link_islands_is_on() {
+        // Main component inside view border (cols 145..152, rows 100..104);
+        // disconnected island outside view border (cols 172..176, rows 100..104),
+        // separated by a 19-hex gap (cols 153..171).
+        let mut walkable = vec![false; HEXES];
+        for r in 100..=104 {
+            for c in 145..=152 {
+                walkable[r * 200 + c] = true;
+            }
+            for c in 172..=176 {
+                walkable[r * 200 + c] = true;
+            }
+        }
+        let strict = || vec![None; HEXES];
+        let relaxed = |allow_outside: bool| {
+            let mut c = vec![None; HEXES];
+            for r in 100..=104 {
+                for col in 153..=171 {
+                    let h = r * 200 + col;
+                    if allow_outside || crate::plan::inside_view_border(h) {
+                        c[h as usize] = Some(OpenCost::OffNavmesh);
+                    }
+                }
+            }
+            c
+        };
+        let opts = BuildOptions {
+            bridge_link_islands: true,
+            ..BuildOptions::default()
+        };
+
+        // A critter-only island 19 hexes away outside the view border stays
+        // unbridged (respects passage_max_length and view border).
+        let critter_target = Target {
+            hexes: vec![102 * 200 + 174],
+            what: "critter synth:000001".into(),
+            is_link: false,
+        };
+        let mut w_critter = walkable.clone();
+        let (p_critter, l_critter) = reconnect(
+            &mut w_critter,
+            std::slice::from_ref(&critter_target),
+            strict,
+            relaxed,
+            &opts,
+            true,
+            None,
+        );
+        assert!(p_critter.is_empty());
+        assert_eq!(l_critter.len(), 1);
+
+        // An island holding a stair or door link is bridged across the view
+        // border up to LINK_BRIDGE_MAX_LENGTH.
+        let link_target = Target {
+            hexes: vec![102 * 200 + 174],
+            what: "stairs levels 0-1 #1".into(),
+            is_link: true,
+        };
+        let mut w_link = walkable;
+        let (p_link, l_link) = reconnect(
+            &mut w_link,
+            std::slice::from_ref(&link_target),
+            strict,
+            relaxed,
+            &opts,
+            true,
+            None,
+        );
+        assert_eq!(p_link.len(), 1, "{p_link:?} {l_link:?}");
+        assert!(l_link.is_empty());
+        assert_eq!(p_link[0].length, 19);
+        let comps = islands::components(|h| w_link[h as usize]);
+        assert_eq!(comps.of(102 * 200 + 148), comps.of(102 * 200 + 174));
     }
 }

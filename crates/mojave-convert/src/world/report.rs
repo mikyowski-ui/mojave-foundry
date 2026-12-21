@@ -179,9 +179,22 @@ pub fn markdown(
             offset[0], offset[1]
         );
     }
+    for inset in &projection.insets {
+        let _ = writeln!(
+            out,
+            "- inset {}: {} areas ({}) in pixels ({}, {}) to ({}, {})",
+            inset.group,
+            inset.areas,
+            inset.worldspaces.join(", "),
+            inset.box_px[0],
+            inset.box_px[1],
+            inset.box_px[2],
+            inset.box_px[3]
+        );
+    }
     let _ = writeln!(
         out,
-        "- unplaced (no door or parent ties their worldspace to the main one; drawn along the bottom edge): {}",
+        "- unplaced (no source position at all; drawn along the bottom edge): {}",
         if projection.unplaced.is_empty() {
             "none".to_owned()
         } else {

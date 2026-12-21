@@ -63,7 +63,7 @@ use std::sync::Arc;
 
 use mir::{CellDoc, GroundSampler};
 
-use crate::storeys::{self, Class, Tri, components, plane_z};
+use crate::storeys::{self, Class, Tri, components, plane_z, touches_z};
 use crate::walk::{Frame, Raster, covers};
 use crate::{ExteriorLevel, Landing, StairLink};
 
@@ -681,7 +681,7 @@ pub fn split_levels(
     let tol = f64::from(options.tolerance.max(0.0));
     let on = |p: [f32; 3], t: &Tri| {
         covers([f64::from(p[0]), f64::from(p[1])], plan(t), tol)
-            && (plane_z(t, p[0], p[1]) - p[2]).abs() <= options.step_z
+            && touches_z(t, p[0], p[1], p[2], options.step_z)
     };
     // (lower region, upper region) -> contact points and, per point, the
     // centroids of the triangles on either side.
@@ -885,6 +885,165 @@ impl LevelSplit {
                 }),
             })
             .collect()
+    }
+
+    /// Transitions of [`Self::links`] that can survive map building on `frame`
+    /// given each level's standable hexes (`standable_by_level`):
+    ///
+    /// 1. Both ends must have at least one non-border standable hex within
+    ///    `door_reach` lattice steps (matching `links::landing_grids`).
+    /// 2. When `prune_dead_ends` is `true` (whole-world layers), any link
+    ///    whose landing on an elevation sits in a standable cluster (merging
+    ///    components within `bridge_limit.max(LINK_BRIDGE_MAX_LENGTH)`
+    ///    non-border hexes) of at most `DEAD_END_HEXES` hexes with no other
+    ///    surviving transition and no used point (`used_points_by_level`) is
+    ///    dropped (matching `links::prune_dead_end_stairs`), to a fixed point.
+    pub fn surviving_links(
+        &self,
+        frame: &Frame,
+        standable_by_level: &[Vec<i32>],
+        door_reach: i32,
+        prune_dead_ends: bool,
+        bridge_limit: usize,
+        used_points_by_level: &[Vec<[f32; 2]>],
+    ) -> Vec<&LevelLink> {
+        let reach = door_reach.max(2);
+        let walkable_by_level: Vec<Vec<bool>> = standable_by_level
+            .iter()
+            .map(|set| {
+                let mut w = vec![false; crate::walk::HEXES];
+                for &h in set {
+                    if let Some(slot) = usize::try_from(h).ok().and_then(|u| w.get_mut(u)) {
+                        *slot = true;
+                    }
+                }
+                w
+            })
+            .collect();
+        let empty = BTreeSet::new();
+        // Step 1: keep only links whose both ends find a standable landing.
+        let mut active: Vec<(usize, [Vec<i32>; 2])> = Vec::new();
+        for (idx, link) in self.links.iter().enumerate() {
+            let (l0, l1) = (usize::from(link.levels[0]), usize::from(link.levels[1]));
+            let (Some(w0), Some(w1)) = (walkable_by_level.get(l0), walkable_by_level.get(l1))
+            else {
+                continue;
+            };
+            let Some((g0, _)) = crate::links::landing_grids(
+                frame,
+                w0,
+                link.points[0],
+                link.points[1],
+                &empty,
+                reach,
+            ) else {
+                continue;
+            };
+            let Some((g1, _)) = crate::links::landing_grids(
+                frame,
+                w1,
+                link.points[1],
+                link.points[0],
+                &empty,
+                reach,
+            ) else {
+                continue;
+            };
+            active.push((idx, [g0, g1]));
+        }
+        if !prune_dead_ends || active.is_empty() {
+            return active.into_iter().map(|(i, _)| &self.links[i]).collect();
+        }
+        let comps_by_level: Vec<crate::islands::Components> = walkable_by_level
+            .iter()
+            .map(|w| crate::islands::components(|h| w[h as usize]))
+            .collect();
+        let used_hexes_by_level: Vec<Vec<i32>> = used_points_by_level
+            .iter()
+            .map(|pts| {
+                pts.iter()
+                    .filter_map(|p| frame.hex_of_source(f64::from(p[0]), f64::from(p[1])))
+                    .collect()
+            })
+            .collect();
+        let stair_limit = bridge_limit.max(crate::passages::LINK_BRIDGE_MAX_LENGTH);
+        // Step 2: drop dead-end landings to a fixed point.
+        loop {
+            let mut dead: BTreeSet<usize> = BTreeSet::new();
+            for (idx, grids) in &active {
+                let link = &self.links[*idx];
+                for side in 0..2 {
+                    let lvl = usize::from(link.levels[side]);
+                    let comps = &comps_by_level[lvl];
+                    let Some(id) = grids[side].iter().find_map(|h| comps.of(*h)) else {
+                        dead.insert(*idx);
+                        break;
+                    };
+                    let mut cluster: BTreeSet<usize> = [id].into_iter().collect();
+                    if comps.sizes()[id] <= crate::links::DEAD_END_HEXES && stair_limit > 0 {
+                        let mut frontier = vec![id];
+                        while let Some(seed) = frontier.pop() {
+                            let mut dist = vec![usize::MAX; crate::walk::HEXES];
+                            let mut queue = std::collections::VecDeque::new();
+                            for h in comps.members(seed) {
+                                dist[h as usize] = 0;
+                                queue.push_back(h);
+                            }
+                            while let Some(u) = queue.pop_front() {
+                                let d = dist[u as usize];
+                                if d > stair_limit {
+                                    continue;
+                                }
+                                for v in crate::walk::neighbours(u) {
+                                    let vi = v as usize;
+                                    if let Some(other) = comps.of(v) {
+                                        if cluster.insert(other) {
+                                            frontier.push(other);
+                                        }
+                                        continue;
+                                    }
+                                    if d < stair_limit
+                                        && dist[vi] == usize::MAX
+                                        && !crate::islands::on_border(v)
+                                    {
+                                        dist[vi] = d + 1;
+                                        queue.push_back(v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let size: usize = cluster.iter().map(|&c| comps.sizes()[c]).sum();
+                    if size > crate::links::DEAD_END_HEXES {
+                        continue;
+                    }
+                    let in_cluster = |h: i32| comps.of(h).is_some_and(|c| cluster.contains(&c));
+                    let other_stair = active.iter().any(|(other_idx, other_grids)| {
+                        *other_idx != *idx
+                            && (0..2).any(|os| {
+                                usize::from(self.links[*other_idx].levels[os]) == lvl
+                                    && other_grids[os].iter().any(|&h| in_cluster(h))
+                            })
+                    });
+                    let used = used_hexes_by_level.get(lvl).is_some_and(|hexes| {
+                        hexes.iter().any(|&h| {
+                            std::iter::once(h)
+                                .chain(crate::walk::neighbours(h))
+                                .any(in_cluster)
+                        })
+                    });
+                    if !other_stair && !used {
+                        dead.insert(*idx);
+                        break;
+                    }
+                }
+            }
+            if dead.is_empty() {
+                break;
+            }
+            active.retain(|(idx, _)| !dead.contains(idx));
+        }
+        active.into_iter().map(|(i, _)| &self.links[i]).collect()
     }
 
     /// The triangles whose plan holds `(x, y)` within the tolerance, with
@@ -1165,6 +1324,20 @@ impl LevelGeometry {
             })
             .map(|(_, e)| e)
     }
+
+    /// Lowest and highest triangle corner height of `elevation`, when present.
+    pub(crate) fn z_range(&self, elevation: usize) -> Option<[f32; 2]> {
+        let (_, tris) = self.per.iter().find(|(e, _)| *e == elevation)?;
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for t in tris {
+            for c in &t.corners {
+                lo = lo.min(c[2]);
+                hi = hi.max(c[2]);
+            }
+        }
+        (lo.is_finite() && hi.is_finite()).then_some([lo, hi])
+    }
 }
 
 #[cfg(test)]
@@ -1298,5 +1471,85 @@ mod tests {
         let lower = [1480.0, 1300.0, 10.0];
         assert_eq!(split.level_of_point(lower), Some(0));
         assert_eq!(geom.elevation_of(lower), Some(0));
+    }
+
+    #[test]
+    fn surviving_links_drops_transitions_off_frame_or_on_dead_end_slivers() {
+        let frame = frame();
+        let make_split = |p0: [f32; 3], p1: [f32; 3]| LevelSplit {
+            links: vec![LevelLink {
+                label: "levels 0-1 #1".into(),
+                regions: [0, 1],
+                levels: [0, 1],
+                points: [p0, p1],
+                contacts: 2,
+            }],
+            ..LevelSplit::default()
+        };
+        // Main ground on level 0 around the window centre (1300, 1300): 100 hexes.
+        let c0 = frame.hex_of_source(1300.0, 1300.0).unwrap();
+        let (r0, col0) = (c0 / 200, c0 % 200);
+        let mut s0 = Vec::new();
+        for dr in -5..=4 {
+            for dc in -5..=4 {
+                s0.push((r0 + dr) * 200 + (col0 + dc));
+            }
+        }
+        // Case 1: upper level has no standable hex near landing -> dropped even with prune off.
+        let split_off = make_split([1300.0, 1300.0, 0.0], [1300.0, 1300.0, 200.0]);
+        let empty = Vec::new();
+        assert!(
+            split_off
+                .surviving_links(&frame, &[s0.clone(), empty], 8, false, 0, &[])
+                .is_empty()
+        );
+
+        // Case 2: upper level has a 4-hex dead-end sliver at the landing and a
+        // separate 80-hex main deck 35 hexes away (> LINK_BRIDGE_MAX_LENGTH).
+        let mut s1 = Vec::new();
+        for dr in 0..2 {
+            for dc in 0..2 {
+                s1.push((r0 + dr) * 200 + (col0 + dc));
+            }
+        }
+        for dr in -4..=4 {
+            for dc in 35..=43 {
+                s1.push((r0 + dr) * 200 + (col0 + dc));
+            }
+        }
+        // With prune_dead_ends = false (standalone), link survives; with prune_dead_ends = true
+        // and no used point in the 4-hex sliver, link is dropped.
+        assert_eq!(
+            split_off
+                .surviving_links(&frame, &[s0.clone(), s1.clone()], 8, false, 0, &[])
+                .len(),
+            1
+        );
+        assert!(
+            split_off
+                .surviving_links(
+                    &frame,
+                    &[s0.clone(), s1.clone()],
+                    8,
+                    true,
+                    6,
+                    &[vec![], vec![]]
+                )
+                .is_empty()
+        );
+        // When a used point stands on the 4-hex sliver, the link survives pruning.
+        assert_eq!(
+            split_off
+                .surviving_links(
+                    &frame,
+                    &[s0, s1],
+                    8,
+                    true,
+                    6,
+                    &[vec![], vec![[1300.0, 1300.0]]]
+                )
+                .len(),
+            1
+        );
     }
 }

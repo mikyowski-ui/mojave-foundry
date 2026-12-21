@@ -364,11 +364,12 @@ fn prune_dead_end_stairs(plans: &mut [MapPlan], layer: &LayerInput) {
                     continue;
                 };
                 // With `bridge_link_islands`, Phase C will merge any nearby
-                // walkable island within `passage_max_length` inner in-view
-                // hexes into this landing, so judge dead-end status on the
-                // merged cluster rather than the pre-bridge fragment.
+                // walkable island within `LINK_BRIDGE_MAX_LENGTH` non-border
+                // hexes into this stair landing, so judge dead-end status on
+                // the merged cluster rather than the pre-bridge fragment.
                 let mut cluster: BTreeSet<usize> = [id].into_iter().collect();
-                if bridge && comps.sizes()[id] <= DEAD_END_HEXES && limit > 0 {
+                let stair_limit = limit.max(crate::passages::LINK_BRIDGE_MAX_LENGTH);
+                if bridge && comps.sizes()[id] <= DEAD_END_HEXES && stair_limit > 0 {
                     let mut frontier: Vec<usize> = vec![id];
                     while let Some(seed) = frontier.pop() {
                         let mut dist = vec![usize::MAX; HEXES];
@@ -379,7 +380,7 @@ fn prune_dead_end_stairs(plans: &mut [MapPlan], layer: &LayerInput) {
                         }
                         while let Some(u) = queue.pop_front() {
                             let d = dist[u as usize];
-                            if d > limit {
+                            if d > stair_limit {
                                 continue;
                             }
                             for v in crate::walk::neighbours(u) {
@@ -390,10 +391,9 @@ fn prune_dead_end_stairs(plans: &mut [MapPlan], layer: &LayerInput) {
                                     }
                                     continue;
                                 }
-                                if d < limit
+                                if d < stair_limit
                                     && dist[vi] == usize::MAX
                                     && !on_border(v)
-                                    && crate::plan::inside_view_border(v)
                                     && !forbidden[vi]
                                 {
                                     dist[vi] = d + 1;
@@ -562,6 +562,7 @@ pub(crate) fn resolve(
         .iter()
         .any(|p| p.elevations.iter().any(|e| !e.seam_grids.is_empty()));
     if !any_link && layer.stairs.is_empty() && !any_seam {
+        relocate_unlinked_exterior_critters(plans);
         return Ok(());
     }
     // Per elevation: its grids and components (before passages).
@@ -854,9 +855,11 @@ pub(crate) fn resolve(
         }
     }
     // Seams between the districts of a split source.
-    for (m, e, link) in seam_links(plans, &grids, &components)? {
+    let (seams, seam_notes) = seam_links(plans, &grids, &components)?;
+    for (m, e, link) in seams {
         results.push((m, e, Ok(link)));
     }
+    level_notes.extend(seam_notes);
     for (m, e, result) in results {
         match result {
             Ok(link) => {
@@ -877,7 +880,95 @@ pub(crate) fn resolve(
     for (m, note) in level_notes {
         plans[m].notes.push(note);
     }
+    relocate_unlinked_exterior_critters(plans);
     Ok(())
+}
+
+/// On a whole-world multi-level exterior (`place_every_critter`), moves any
+/// critter assigned to an exterior level that has no surviving stair, seam or
+/// cross-map door link (and no incoming arrival) to the linked elevation
+/// nearest its height, matching `assign_gameplay_levels` after stair pruning.
+fn relocate_unlinked_exterior_critters(plans: &mut [MapPlan]) {
+    for (m, plan) in plans.iter_mut().enumerate() {
+        if !plan.input.options.place_every_critter
+            || plan.elevations.len() <= 1
+            || !plan.elevations.iter().any(|e| e.options.level.is_some())
+        {
+            continue;
+        }
+        let n = plan.elevations.len();
+        let mut edges: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+        let mut seeds: BTreeSet<usize> = BTreeSet::new();
+        if plan.entrance_elevation < n {
+            seeds.insert(plan.entrance_elevation);
+        }
+        for (e, elevation) in plan.elevations.iter().enumerate() {
+            if !elevation.arrivals.is_empty() {
+                seeds.insert(e);
+            }
+            for link in &elevation.links {
+                let (dm, de, _, _) = link.to;
+                let de = usize::from(de);
+                if dm == m {
+                    if de < n {
+                        edges[e].insert(de);
+                        edges[de].insert(e);
+                    }
+                } else {
+                    seeds.insert(e);
+                }
+            }
+        }
+        let mut joined = BTreeSet::new();
+        let mut stack: Vec<usize> = seeds.into_iter().collect();
+        while let Some(cur) = stack.pop() {
+            if joined.insert(cur) {
+                for &next in &edges[cur] {
+                    if !joined.contains(&next) {
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+        if joined.is_empty() || joined.len() == n {
+            continue;
+        }
+        let positions: BTreeMap<String, f32> = plan
+            .input
+            .cells
+            .iter()
+            .filter(|cell| !cell.is_interior())
+            .flat_map(|cell| cell.references.iter())
+            .map(|r| (r.form.to_string(), r.transform.position[2]))
+            .collect();
+        for (i, critter) in plan.input.critters.iter().enumerate() {
+            let old = plan.critter_elevation[i];
+            if joined.contains(&old) {
+                continue;
+            }
+            let z = positions.get(&critter.reference).copied().or(critter.z);
+            let target = match (z, plan.level_geometry.as_ref()) {
+                (Some(z), Some(geom)) => joined
+                    .iter()
+                    .copied()
+                    .min_by(|a, b| {
+                        let gap = |e: usize| match geom.z_range(e) {
+                            Some([lo, hi]) => (lo - z).max(z - hi).max(0.0),
+                            None => f32::INFINITY,
+                        };
+                        gap(*a).total_cmp(&gap(*b)).then(a.cmp(b))
+                    })
+                    .unwrap_or(plan.entrance_elevation),
+                _ => plan.entrance_elevation,
+            };
+            plan.critter_elevation[i] = target;
+            plan.notes.push(format!(
+                "level assignment: critter {} moved from unlinked elevation {old} to elevation \
+                 {target}",
+                critter.reference
+            ));
+        }
+    }
 }
 
 /// Door links marked [`PlannedLink::to_entrance`] land on their target
@@ -1644,13 +1735,16 @@ pub(crate) fn follow_world_exit(plan: &mut MapPlan, e: usize) -> Result<Option<V
 
 /// The seam links of every district map (crate::districts notes): per
 /// crossing, the arrival on the same elevation of the other district,
-/// checked to lead back.
+/// checked to lead back. On whole-world layers (`bridge_link_islands`),
+/// narrow corridors retry without the 2-step `keep_off` exclusion, and
+/// uncrossable dead-end slivers along a cut are dropped with a report note
+/// rather than aborting the layer.
 #[allow(clippy::type_complexity)]
 fn seam_links(
     plans: &[MapPlan],
     grids: &BTreeMap<(usize, usize), BTreeSet<i32>>,
     components: &BTreeMap<(usize, usize), Components>,
-) -> Result<Vec<(usize, usize, PlannedLink)>, crate::BuildError> {
+) -> Result<(Vec<(usize, usize, PlannedLink)>, Vec<(usize, String)>), crate::BuildError> {
     let error = crate::BuildError::Input;
     let mut districts: BTreeMap<(&str, usize), usize> = BTreeMap::new();
     for (m, plan) in plans.iter().enumerate() {
@@ -1677,8 +1771,10 @@ fn seam_links(
         }
     }
     let mut out = Vec::new();
+    let mut notes = Vec::new();
     for (m, plan) in plans.iter().enumerate() {
         let Some(d) = &plan.district else { continue };
+        let sliver_tolerant = plan.input.options.bridge_link_islands;
         for (e, elevation) in plan.elevations.iter().enumerate() {
             if elevation.seam_grids.is_empty() {
                 continue;
@@ -1737,11 +1833,28 @@ fn seam_links(
                         None => Vec::new(),
                     };
                     let target_point = [centre[0] as f32, centre[1] as f32, 0.0];
-                    let Some((around, hex)) = around.and_then(|a| {
+                    let found = around.and_then(|a| {
                         arrival
                             .find(a, &keep_off, target_point, &[])
+                            .or_else(|| {
+                                sliver_tolerant
+                                    .then(|| arrival.find(a, &[], target_point, &[]))
+                                    .flatten()
+                            })
                             .map(|h| (a, h))
-                    }) else {
+                    });
+                    let Some((around, hex)) = found else {
+                        if sliver_tolerant {
+                            notes.push((
+                                m,
+                                format!(
+                                    "seam {label}: dropped dead-end sliver (no safe walkable hex \
+                                     on {} within {RETURN_RADIUS} steps)",
+                                    target.input.map_name
+                                ),
+                            ));
+                            continue;
+                        }
                         return Err(error(format!(
                             "seam {label} of map {}: no safe walkable hex on {} within \
                              {RETURN_RADIUS} steps of the crossing; the crossing would be one way",
@@ -1766,30 +1879,61 @@ fn seam_links(
         }
     }
     // Every crossing leads back: a seam of the destination leads to this
-    // map near the arrival.
-    for (m, e, link) in &out {
-        let (dm, de, hex, _) = link.to;
-        let back = out.iter().any(|(bm, be, b)| {
-            *bm == dm
-                && *be == usize::from(de)
-                && b.to.0 == *m
-                && b.grid.iter().any(|g| {
-                    HexGrid::lattice_distance(*g, hex)
-                        .is_ok_and(|s| s <= crate::districts::SEAM_RETURN_REACH)
-                })
-        });
-        if !back {
-            return Err(error(format!(
-                "seam {} of map {} elevation {e} is one way: it arrives on hex {hex} of {} and no \
-                 seam there leads back within {} steps",
-                link.from,
-                plans[*m].input.map_name,
-                plans[dm].input.map_name,
-                crate::districts::SEAM_RETURN_REACH
-            )));
+    // map near the arrival. On sliver-tolerant whole-world splits, prune any
+    // one-way sliver crossings iteratively so every kept seam returns.
+    loop {
+        let mut keep = Vec::with_capacity(out.len());
+        let mut dropped_any = false;
+        for (i, (m, e, link)) in out.iter().enumerate() {
+            let (dm, de, hex, _) = link.to;
+            let back = out.iter().any(|(bm, be, b)| {
+                *bm == dm
+                    && *be == usize::from(de)
+                    && b.to.0 == *m
+                    && b.grid.iter().any(|g| {
+                        HexGrid::lattice_distance(*g, hex)
+                            .is_ok_and(|s| s <= crate::districts::SEAM_RETURN_REACH)
+                    })
+            });
+            if back {
+                keep.push(i);
+            } else if plans[*m].input.options.bridge_link_islands {
+                dropped_any = true;
+                notes.push((
+                    *m,
+                    format!(
+                        "seam {} (elevation {e}): dropped one-way sliver (arrival hex {hex} on {} \
+                         has no return seam within {} steps)",
+                        link.from,
+                        plans[dm].input.map_name,
+                        crate::districts::SEAM_RETURN_REACH
+                    ),
+                ));
+            } else {
+                return Err(error(format!(
+                    "seam {} of map {} elevation {e} is one way: it arrives on hex {hex} of {} \
+                     and no seam there leads back within {} steps",
+                    link.from,
+                    plans[*m].input.map_name,
+                    plans[dm].input.map_name,
+                    crate::districts::SEAM_RETURN_REACH
+                )));
+            }
         }
+        if !dropped_any {
+            break;
+        }
+        let mut kept = Vec::with_capacity(keep.len());
+        let mut iter = keep.into_iter().peekable();
+        for (i, item) in out.into_iter().enumerate() {
+            if iter.peek() == Some(&i) {
+                iter.next();
+                kept.push(item);
+            }
+        }
+        out = kept;
     }
-    Ok(out)
+    Ok((out, notes))
 }
 
 /// Check the stairs' ends against the maps (indices, elevations).

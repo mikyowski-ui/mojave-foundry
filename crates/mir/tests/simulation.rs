@@ -199,7 +199,7 @@ fn plugin(fo3: bool) -> Vec<u8> {
                 12,
                 general,
                 PackageData::HELLOS_TO_PLAYER,
-                PackageData::SANDBOX_ALLOW_EATING | PackageData::SANDBOX_ALLOW_WANDERING,
+                PackageData::SANDBOX_NO_EATING | PackageData::SANDBOX_NO_WANDERING,
             ))
             .with_on_begin(events)
             .with_on_end(PackageEvent::new().with_topic(0x961u32)),
@@ -558,14 +558,11 @@ fn packages_have_flags_and_events() {
         assert_eq!(sandbox.behaviour_flags, Some(PackageData::HELLOS_TO_PLAYER));
         assert_eq!(
             sandbox.type_flags,
-            Some(PackageData::SANDBOX_ALLOW_EATING | PackageData::SANDBOX_ALLOW_WANDERING)
+            Some(PackageData::SANDBOX_NO_EATING | PackageData::SANDBOX_NO_WANDERING)
         );
         let data = sandbox.data().expect("PKDT");
         assert!(data.must_reach_location() && data.always_run() && !data.must_complete());
-        assert_eq!(
-            data.sandbox_flag_names(),
-            ["allow eating", "allow wandering"]
-        );
+        assert_eq!(data.sandbox_flag_names(), ["no eating", "no wandering"]);
         assert_eq!(sandbox.events.len(), 2);
         assert_eq!(sandbox.events[0].event, "on begin");
         assert_eq!(sandbox.events[0].idle, Some(key(0x950)));

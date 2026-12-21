@@ -47,7 +47,7 @@ fn a_twelve_byte_pkdt_has_all_three_flag_words() {
         PackageData::TYPE_SANDBOX,
         general,
         PackageData::HELLOS_TO_PLAYER | PackageData::ALLOW_IDLE_CHATTER,
-        PackageData::SANDBOX_ALLOW_EATING | PackageData::SANDBOX_ALLOW_WANDERING,
+        PackageData::SANDBOX_NO_EATING | PackageData::SANDBOX_NO_WANDERING,
     );
     assert!(!data.is_short_form());
     assert!(data.must_reach_location());
@@ -67,17 +67,14 @@ fn a_twelve_byte_pkdt_has_all_three_flag_words() {
         ["hellos to player", "allow idle chatter"]
     );
     assert_eq!(
-        data.sandbox_flag(PackageData::SANDBOX_ALLOW_EATING),
+        data.sandbox_flag(PackageData::SANDBOX_NO_EATING),
         Some(true)
     );
     assert_eq!(
-        data.sandbox_flag(PackageData::SANDBOX_ALLOW_SLEEPING),
+        data.sandbox_flag(PackageData::SANDBOX_NO_SLEEPING),
         Some(false)
     );
-    assert_eq!(
-        data.sandbox_flag_names(),
-        ["allow eating", "allow wandering"]
-    );
+    assert_eq!(data.sandbox_flag_names(), ["no eating", "no wandering"]);
 
     let package = Package::new(0x0100_2000, "TestSandbox", 12).with_data(data.clone());
     let decoded = round_trip(package);
@@ -96,7 +93,7 @@ fn an_eight_byte_pkdt_has_no_type_flags() {
     );
     assert!(data.is_short_form());
     assert_eq!(data.type_flags(), None);
-    assert_eq!(data.sandbox_flag(PackageData::SANDBOX_ALLOW_EATING), None);
+    assert_eq!(data.sandbox_flag(PackageData::SANDBOX_NO_EATING), None);
     assert!(data.sandbox_flag_names().is_empty());
     assert_eq!(data.behaviour_flags(), Some(PackageData::AVOID_RADIATION));
     let bytes = pkdt(data.flags, 12, &[0, 0x00, 0x01]);

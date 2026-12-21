@@ -38,6 +38,12 @@ skip_worldspaces = [
     "NVDLC01TestMap01",
     "HeightTest*",
 ]
+# DLC development and test interiors (loaded with masters = "all" only; zero
+# base-master hits, zero incoming playable doors, zero quest targets).
+skip_interiors = [
+    "NVDLC01ToxicCloudTest",
+    "NVDLC02TestNPCs",
+]
 # The new game starts in Goodsprings, the one area known then.
 start = "Goodsprings"
 start_known = ["Goodsprings"]

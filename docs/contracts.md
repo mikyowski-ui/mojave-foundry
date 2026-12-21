@@ -5842,3 +5842,56 @@ Lane B's text, as posted:
   entry goes after the last entry whose level is at most its own.
 - Every other call (quest-stage results, dialogue results, conditional or
   repeated scripts) is reported as a fallback and not applied.
+
+### 14.13 Voice, narration and music files (parity P8, 2026-12-21, engine `f4ca1e8`)
+
+- **Copy only.** Every voice, narration and music file is copied byte for
+  byte from the install's archives or loose files. No audio is transcoded
+  and no outside tool runs (owner decision, 2026-12-21). Each file is first
+  opened with the engine's own decoder (`vault_formats::vorbis`,
+  `vault_formats::mp3`); a file the engine refuses is not written, and the
+  report says why.
+- **Chained narration.** A narration made of several clips is written as
+  one `.ogg`: the clips joined byte for byte in response order, a chained
+  Ogg file (RFC 3533 §4) that engine `f4ca1e8` plays as one sound
+  (SPEC-010 §6.14). Every clip must have the first clip's channel count and
+  sample rate; otherwise clip 1 alone is written and the report says so.
+- **MP3 music.** An `.mp3` music or radio track is copied to
+  `sound/music/<stem>.mp3` (SPEC-010 §8). Within one layer the engine plays
+  `.acm`, then `.ogg`, then `.mp3`, so writing one extension removes the
+  other's file left by an earlier run. `.wav` sources are skipped: the
+  engine plays none from a layer.
+- **Not decoded.** Narration that exists only inside an ending video stays
+  unnarrated (an accepted difference, plan §7).
+- **Proof:** on both installs every `.mp3` track (Fallout 3: 124; New
+  Vegas: 252) opens in the engine's decoder, and a three-clip New Vegas
+  narration chains to 380,654 mixer samples, the sum of its clips.
+
+### 14.14 Interior view-box cap and automatic district split (parity F1.3, 2026-12-21, `layer-21`)
+
+Owner decision (2026-12-21): split oversized interiors into districts.
+Written by Lane B; lead review.
+
+- **Fit first.** On a whole-world layer, when an interior cell's kept
+  storeys or its active teleport doors fall outside the engine's 110 × 110
+  view border, the window is fitted up to 127 source units per hex on one
+  map. Storeys off the window with no connector path to the entrance
+  storey do not count.
+- **Then split.** When one map would need more than 127 units per hex, the
+  cell becomes the fewest linked district maps (2 to 8, within the
+  remaining 999-map budget), at the smallest whole units per hex of at most
+  127 where every district fits inside the view border with no clipped
+  walkable ground, owns at least 16 walkable hexes, and touches another
+  district by a seam or a stair (contracts 12.3). Every district keeps the
+  whole cell's storey selection; a stair landing goes to the district that
+  owns each end. A district's stem is the next free automatic stem.
+- **Seams both ways.** On whole-world layers, a district seam retries a
+  narrow corridor without the two-hex clearance offset, and an uncrossable
+  or one-way boundary sliver is dropped with a report note, so every seam
+  returns both ways. Explicit districts outside whole-world layers keep the
+  strict errors.
+- **Unchanged:** Goodsprings and the Prospector Saloon (byte identity),
+  the 25 story-pinned maps; Vault 115 stays one map at 127 units per hex.
+- **Layer version:** `layer-20` with Lane B's five patches (world-map skips
+  and markers, DLC rigs, copy-only voice, F1.2's rest, sandbox flag names);
+  `layer-21` with this split.

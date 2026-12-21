@@ -2342,3 +2342,64 @@ dead_bodies_age=No\n";
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn skip_interiors_globs_exclude_matching_test_cells_only() {
+    let mut f = facts();
+    // Add synthetic dev-test interiors and a playable interior that happens to
+    // contain "test" in the middle of its name (must NOT be skipped by prefix
+    // globs).
+    f.interiors
+        .insert(key(0x901), interior(0x901, "Pack01TestSandbox", 10));
+    f.interiors
+        .insert(key(0x902), interior(0x902, "Pack01CorpseDump", 10));
+    f.interiors
+        .insert(key(0x903), interior(0x903, "SiteNuclearTestShack", 10));
+    for id in [0x901u32, 0x902, 0x903] {
+        f.clusters.push(ClusterRow {
+            root: key(id),
+            cells: vec![key(id)],
+            exits: Vec::new(),
+            anchor_world: None,
+            anchor_marker: None,
+        });
+    }
+
+    let mut cfg = config();
+    cfg.skip_interiors = vec!["pack01test*".into(), "pack01corpsedump".into()];
+
+    let p = run(&f, &cfg, &limits(), &BTreeMap::new(), &[]).unwrap();
+    let built_interiors: BTreeSet<&str> = p
+        .maps
+        .iter()
+        .filter_map(|m| m.interior_editor_id.as_deref())
+        .collect();
+    assert!(
+        !built_interiors.contains("Pack01TestSandbox"),
+        "wildcard skip_interiors must exclude Pack01TestSandbox"
+    );
+    assert!(
+        !built_interiors.contains("Pack01CorpseDump"),
+        "exact skip_interiors must exclude Pack01CorpseDump"
+    );
+    assert!(
+        built_interiors.contains("SiteNuclearTestShack"),
+        "playable interior must remain built"
+    );
+    assert!(
+        p.left_out
+            .interiors
+            .iter()
+            .any(|(w, r)| w.contains("Pack01TestSandbox") && r == "skip_interiors"),
+        "left_out must record Pack01TestSandbox as skip_interiors: {:?}",
+        p.left_out.interiors
+    );
+    assert!(
+        p.left_out
+            .interiors
+            .iter()
+            .any(|(w, r)| w.contains("Pack01CorpseDump") && r == "skip_interiors"),
+        "left_out must record Pack01CorpseDump as skip_interiors: {:?}",
+        p.left_out.interiors
+    );
+}

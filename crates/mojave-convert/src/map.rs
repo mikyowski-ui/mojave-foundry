@@ -875,7 +875,7 @@ pub(crate) fn scene_in(
     given: Option<MapWindow>,
 ) -> Result<Scene, ConvertError> {
     if let Some(id) = &inputs.slice.interior {
-        return interior_scene(inputs, mir, id);
+        return interior_scene_in(inputs, mir, id, given);
     }
     let readability = inputs.readability()?;
     let calibration = readability.map_calibration(&inputs.calibration);
@@ -1018,8 +1018,15 @@ pub(crate) fn scene_in(
 }
 
 /// The scene of an interior slice (`SliceSpec::interior`): the one room,
-/// on a flat floor, the window centred on it, every standable hex open.
-pub(crate) fn interior_scene(inputs: &Inputs, mir: &Mir, id: &str) -> Result<Scene, ConvertError> {
+/// on a flat floor, the window centred on it (or `given`, for a district
+/// sub-map, contracts 12.3, where the slice's entrance is not required to
+/// lie in it), every standable hex open.
+pub(crate) fn interior_scene_in(
+    inputs: &Inputs,
+    mir: &Mir,
+    id: &str,
+    given: Option<MapWindow>,
+) -> Result<Scene, ConvertError> {
     let slice = &inputs.slice;
     let readability = inputs.readability()?;
     let calibration = readability.map_calibration(&inputs.calibration);
@@ -1062,7 +1069,7 @@ pub(crate) fn interior_scene(inputs: &Inputs, mir: &Mir, id: &str) -> Result<Sce
             ),
         },
     };
-    let window = MapWindow::from_center(centre, projection.tile_units());
+    let window = given.unwrap_or_else(|| MapWindow::from_center(centre, projection.tile_units()));
     // The room turns about its centre (`world_yaw_deg`).
     let yaw = readability.yaw(centre, &inputs.calibration);
     let today = MapWindow::from_center(
@@ -1072,7 +1079,9 @@ pub(crate) fn interior_scene(inputs: &Inputs, mir: &Mir, id: &str) -> Result<Sce
             .tile_units(),
     );
     let clip = crate::readability::Clip::of(&cells, &today, &window, &yaw);
-    check_entrance(slice, &clip, &yaw, &window)?;
+    if given.is_none() {
+        check_entrance(slice, &clip, &yaw, &window)?;
+    }
     if !yaw.is_identity() {
         yaw.turn_cell(&mut cells[0]);
         storeys = mir::storeys(&cells[0]);
