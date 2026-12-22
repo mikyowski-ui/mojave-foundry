@@ -130,19 +130,27 @@ pub fn fights(stdout: &str) -> BTreeMap<u64, Fight> {
     out
 }
 
-/// A fight step's row: the result wanted (or alive: `won` or `ended`).
-fn fight_row(id: u64, expect: Option<&str>, evidence: &Evidence) -> (Verdict, String) {
+/// A fight step's row: the result wanted (or alive: `won` or `ended`). With
+/// `end_combat`, a standstill (`timeout`) passes too: the player ends it.
+fn fight_row(
+    id: u64,
+    expect: Option<&str>,
+    end_combat: bool,
+    evidence: &Evidence,
+) -> (Verdict, String) {
     let Some(f) = evidence.fights.get(&id) else {
         return (
             Verdict::Fail,
             format!("no `fights` row for record {id} (the replay did not reach it)"),
         );
     };
-    let ok = match expect {
-        Some(FIGHT_ALIVE) => matches!(f.result.as_str(), "won" | "ended" | "no_combat"),
-        Some(want) => f.result == want,
-        None => matches!(f.result.as_str(), "won" | "ended"),
-    };
+    let standstill = end_combat && f.result == "timeout";
+    let ok = standstill
+        || match expect {
+            Some(FIGHT_ALIVE) => matches!(f.result.as_str(), "won" | "ended" | "no_combat"),
+            Some(want) => f.result == want,
+            None => matches!(f.result.as_str(), "won" | "ended"),
+        };
     let want = expect.map_or("won or ended (alive)".to_owned(), str::to_owned);
     let detail = format!(
         "{}: {} rounds, {} ticks, player HP {}, {} killed{}",
@@ -151,7 +159,9 @@ fn fight_row(id: u64, expect: Option<&str>, evidence: &Evidence) -> (Verdict, St
         f.ticks,
         f.player_hp,
         f.killed.len(),
-        if ok {
+        if standstill {
+            "; the player asks to end combat".to_owned()
+        } else if ok {
             String::new()
         } else {
             format!("; wanted {want}")
@@ -402,8 +412,8 @@ pub fn evaluate(plan: &RunPlan, index: &super::index::StoryIndex, evidence: &Evi
                         Verdict::Fail,
                         format!("{}; {}", step.sent, refused.join("; ")),
                     )
-                } else if let Some((id, expect)) = &step.fight {
-                    fight_row(*id, expect.as_deref(), evidence)
+                } else if let Some((id, expect, end_combat)) = &step.fight {
+                    fight_row(*id, expect.as_deref(), *end_combat, evidence)
                 } else if let Some((pid, on)) = step.equip {
                     equip_row(pid, on, step, evidence)
                 } else if let Some((skill, value)) = step.set {
@@ -1465,22 +1475,40 @@ mod tests {
         };
         assert_eq!(e.fights.len(), 2);
         assert_eq!(e.fights[&4].killed, vec![17, 18]);
-        let (v, detail) = fight_row(4, None, &e);
+        let (v, detail) = fight_row(4, None, false, &e);
         assert_eq!(v, Verdict::Pass, "{detail}");
         assert!(
             detail.contains("player HP 31") && detail.contains("2 killed"),
             "{detail}"
         );
-        assert_eq!(fight_row(7, None, &e).0, Verdict::Fail, "a death fails");
-        assert_eq!(fight_row(7, Some("died"), &e).0, Verdict::Pass);
-        assert_eq!(fight_row(4, Some("no_combat"), &e).0, Verdict::Fail);
-        assert_eq!(fight_row(4, Some(FIGHT_ALIVE), &e).0, Verdict::Pass);
-        assert_eq!(fight_row(7, Some(FIGHT_ALIVE), &e).0, Verdict::Fail);
+        assert_eq!(
+            fight_row(7, None, false, &e).0,
+            Verdict::Fail,
+            "a death fails"
+        );
+        assert_eq!(fight_row(7, Some("died"), false, &e).0, Verdict::Pass);
+        assert_eq!(fight_row(4, Some("no_combat"), false, &e).0, Verdict::Fail);
+        assert_eq!(fight_row(4, Some(FIGHT_ALIVE), false, &e).0, Verdict::Pass);
+        assert_eq!(fight_row(7, Some(FIGHT_ALIVE), false, &e).0, Verdict::Fail);
         e.fights.get_mut(&4).unwrap().result = "no_combat".into();
-        assert_eq!(fight_row(4, Some(FIGHT_ALIVE), &e).0, Verdict::Pass);
-        assert_eq!(fight_row(4, None, &e).0, Verdict::Fail, "none started");
+        assert_eq!(fight_row(4, Some(FIGHT_ALIVE), false, &e).0, Verdict::Pass);
+        assert_eq!(
+            fight_row(4, None, false, &e).0,
+            Verdict::Fail,
+            "none started"
+        );
+        e.fights.get_mut(&4).unwrap().result = "timeout".into();
+        assert_eq!(fight_row(4, Some(FIGHT_ALIVE), false, &e).0, Verdict::Fail);
+        let (v, detail) = fight_row(4, Some(FIGHT_ALIVE), true, &e);
+        assert_eq!(v, Verdict::Pass);
+        assert!(detail.contains("asks to end combat"), "{detail}");
+        assert_eq!(
+            fight_row(7, Some(FIGHT_ALIVE), true, &e).0,
+            Verdict::Fail,
+            "a death still fails"
+        );
         e.fights.clear();
-        let (v, detail) = fight_row(4, None, &e);
+        let (v, detail) = fight_row(4, None, false, &e);
         assert_eq!(v, Verdict::Fail);
         assert!(detail.contains("no `fights` row"), "{detail}");
     }

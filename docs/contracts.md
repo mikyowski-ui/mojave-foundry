@@ -4682,7 +4682,7 @@ links, open hexes, routes). Then:
   `logic_only::critter_stage`: the same actor index (an actor the rendered
   stage would draw at its level and `only` selection, `critters::
   placeholder_index`) pointing at one placeholder set (a grey figure; stand,
-  a two-hex walk, every unarmed animation filled from the stand), under
+  a two-hex walk, every combat animation filled from the stand, 14.21), under
   `<out>/critters-logic/`. A creature selected by `only` gets the set
   whatever its art and the level (`placeholder_index`), and the map stage
   places it as a plain critter (no fighter figures) on every map, not only
@@ -4698,7 +4698,7 @@ links, open hexes, routes). Then:
   extract's manifest, `sim::TRANSPILER_REVISION`, every reference's form,
   base and kind); a rendered build neither reads nor writes it.
 - **Marked:** the map stage key and every per-map key start with
-  `logic_only::KEY_TAG` (`logic-only-2`), so neither kind of build ever
+  `logic_only::KEY_TAG` (`logic-only-3`), so neither kind of build ever
   takes the other's output; `vault-mod.toml` names the layer
   `"Mojave Foundry: <name> (logic-only)"`; `map-report.md` says so after its
   first lines; `<out>/logic-only.txt` is written (and removed by a rendered
@@ -4780,7 +4780,7 @@ of range are errors naming the step.
 | `close` | `times` (default 1) | the agent's Esc |
 | `key` | `key` (winit name) | a key press |
 | `click` | `x` (0 to 639), `y` (0 to 479) | a left click at a point of the 640x480 screen: the pointer moves there, the left button is pressed and released (replay `pointer_moved` and `pointer_button` records). For a screen's own buttons, such as the character editor's tag, trait and S.P.E.C.I.A.L. buttons. Played, not a shortcut |
-| `fight` | `expect` (`won`, `ended`, `died`, `timeout`, `no_combat`; optional), `max_ticks` (default 6000), `wait_for_combat` (default 300) | the engine's replay `fight` command (engine `3b6bc25`, SPEC-021 Revision 5): it waits for combat, then the autoplay tactician plays every player turn until combat ends. Played, not a shortcut. A check as well as an action: the engine's `fights` row for the record must have the `expect` result, or without `expect` show the player alive (`won` or `ended`); `expect` `alive` also takes `no_combat`, for a place where a patrol may or may not attack. `repeat` (1 to 50, only with `alive`) plays the step that many times, to clear a place whose enemies come one by one. The row shows the rounds, ticks, player HP and the number killed |
+| `fight` | `expect` (`won`, `ended`, `died`, `timeout`, `no_combat`; optional), `max_ticks` (default 6000), `wait_for_combat` (default 300) | the engine's replay `fight` command (engine `3b6bc25`, SPEC-021 Revision 5): it waits for combat, then the autoplay tactician plays every player turn until combat ends. Played, not a shortcut. A check as well as an action: the engine's `fights` row for the record must have the `expect` result, or without `expect` show the player alive (`won` or `ended`); `expect` `alive` also takes `no_combat`, for a place where a patrol may or may not attack. `repeat` (1 to 50, only with `alive`) plays the step that many times, to clear a place whose enemies come one by one. `end_combat` true (only with `repeat` 2 or more): after every fight but the last the player presses Enter, the engine's "end combat", which it grants when no enemy acts. A `timeout` there passes, since two sides that see but cannot reach each other would trade empty turns for ever (the tactician never asks by itself); after the last fight it still fails. The row shows the rounds, ticks, player HP and the number killed |
 | `goto_map` | `map` [+ `near`/`hex`] | debug map transition (the pinned engine refuses map numbers of 65 and above, 13.7) |
 | `exit` | `to` (a stem, `town_map`, `world_map`), `via` (REF of a door, optional) | debug teleport two or three hexes from an exit grid of the current map that leads there (with `via`, a grid of that door's link when several lead to the same map), then the agent's walk onto it |
 | `town_entrance` | `label` | the agent's town map entrance (its slot in `data/city.txt`) |
@@ -6048,3 +6048,25 @@ Written by Lane B; lead review.
   lines are the same.
 - **Measured:** all 25 scenarios pass on worlds with every DLC loaded (Fallout
   3 16, New Vegas 9) and on the default worlds.
+
+### 14.20 A way out of every interior entered from the town map (2026-12-22, `layer-36`)
+
+- An interior whose doors out lead into land no window holds is entered from
+  the town map (`Entry::Remote`, 14.2). Its doors have nowhere to lead, so 8
+  such maps in New Vegas and 9 in Fallout 3 had no exit at all: whoever went
+  in could never leave. The slice key `town_exit = true` (`world::layer_text`,
+  for each such interior that is an entrance of an area) puts a town-map exit
+  beside the entrance, as `world_exit` does on an exterior
+  (`BuildOptions::world_exit`).
+
+### 14.21 Armed stand-ins in a logic-only build (2026-12-22, `logic-only-3`)
+
+- The placeholder critter set (13.1) had only the unarmed animations. The
+  engine refuses an attack whose animation the figure lacks, so nobody with a
+  weapon in hand could hurt the player, and a fight against one that could
+  not come close never ended. `logic_only::placeholder_set` now fills
+  standing, walking and every attack mode for every weapon letter
+  (`combat_requirements`).
+- Rendered builds draw their own animations and are unchanged.
+- Fights in the played runs before this date were easier than they should
+  have been.

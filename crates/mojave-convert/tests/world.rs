@@ -638,10 +638,24 @@ fn the_written_layer_file_reads_back_as_a_world_layer() {
         "maps of two worldspaces"
     );
     assert_eq!(layer.maps[0].slice.map_stem(), p.start);
-    // Every exterior has its way off to the town map; no interior does.
+    // Every exterior has its way off to the town map, and so has every
+    // interior the player enters from the town map; no other interior.
     for m in &layer.maps {
         assert_eq!(m.slice.world_exit == Some(true), m.slice.interior.is_none());
+        let planned = p
+            .maps
+            .iter()
+            .find(|x| x.stem == m.slice.map_stem())
+            .unwrap();
+        let entered = p.areas.iter().any(|a| a.entrances.contains(&planned.stem));
+        assert_eq!(
+            m.slice.town_exit == Some(true),
+            planned.entry == Some(Entry::Remote) && entered,
+            "{}",
+            planned.stem
+        );
     }
+    assert!(layer.maps.iter().any(|m| m.slice.town_exit == Some(true)));
     // `world-areas.json` numbers the areas after the base's.
     let file = world::areas_file(&p, None, &BTreeMap::new());
     assert_eq!(file.areas[0].area, 49);

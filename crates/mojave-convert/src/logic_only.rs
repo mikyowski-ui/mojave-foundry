@@ -52,7 +52,7 @@ use crate::config::{ConvertError, Inputs};
 pub const MARKER_FILE: &str = "logic-only.txt";
 
 /// The first word of a logic-only map stage key.
-pub const KEY_TAG: &str = "logic-only-2";
+pub const KEY_TAG: &str = "logic-only-3";
 
 /// The directory, under `--out`, of a logic-only build's critter index
 /// and placeholder set (a rendered build's is `critters/`).
@@ -280,10 +280,12 @@ fn figure(index: u8, width: u32, height: u32) -> emit::critter::RenderedFrame {
 }
 
 /// The placeholder sprite set: a grey figure that stands (one frame per
-/// facing) and walks (two hex steps a cycle), every animation the unarmed
-/// fighter needs filled from the stand. Suffix to FRM bytes.
+/// facing) and walks (two hex steps a cycle), every animation a fighter
+/// needs, bare-handed or with any weapon in any attack mode, filled from the
+/// stand. Without the armed ones the engine refuses every shot, and nobody
+/// with a gun could hurt the player. Suffix to FRM bytes.
 pub fn placeholder_set(index: u8) -> Result<BTreeMap<String, Vec<u8>>, String> {
-    use emit::animation::{Anim, AnimationSet, Need, WeaponCode};
+    use emit::animation::{Anim, AnimationSet, AttackMode, Need, WeaponCode};
     let stand = emit::critter::CritterFrames {
         fps: 0,
         directions: std::array::from_fn(|_| vec![figure(index, 10, 30)]),
@@ -302,20 +304,22 @@ pub fn placeholder_set(index: u8) -> Result<BTreeMap<String, Vec<u8>>, String> {
         }),
     };
     let mut set = AnimationSet::new();
-    set.insert(
-        Anim::Stand,
-        WeaponCode::Unarmed,
-        emit::critter::critter_frm(&stand, 0).map_err(|e| e.to_string())?,
+    for code in WeaponCode::ALL {
+        for (anim, frames) in [(Anim::Stand, &stand), (Anim::Walk, &walk)] {
+            let frm = emit::critter::critter_frm(frames, 0).map_err(|e| e.to_string())?;
+            set.insert(anim, code, frm).map_err(|e| e.to_string())?;
+        }
+    }
+    let modes: Vec<AttackMode> = (0..=u8::MAX).filter_map(AttackMode::from_code).collect();
+    let weapons: Vec<(WeaponCode, [AttackMode; 2])> = WeaponCode::ALL
+        .iter()
+        .flat_map(|code| modes.iter().map(move |mode| (*code, [*mode; 2])))
+        .collect();
+    set.fill_placeholders(
+        &emit::animation::combat_requirements(&weapons),
+        Need::Required,
     )
     .map_err(|e| e.to_string())?;
-    set.insert(
-        Anim::Walk,
-        WeaponCode::Unarmed,
-        emit::critter::critter_frm(&walk, 0).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    set.fill_placeholders(&emit::animation::unarmed_requirements(), Need::Required)
-        .map_err(|e| e.to_string())?;
     let mut out = BTreeMap::new();
     for (suffix, spec) in set.by_suffix().map_err(|e| e.to_string())? {
         let bytes = emit::FormatWriters::frm(&emit::LocalWriters, spec)
@@ -418,6 +422,11 @@ mod tests {
         let set = placeholder_set(7).unwrap();
         assert!(set.contains_key("aa"));
         assert!(set.contains_key("ab"));
+        // Armed too: standing, walking and firing, single and burst.
+        for suffix in ["ha", "hb", "hj", "ia", "ib", "ik", "jj", "mj", "dg"] {
+            assert!(set.contains_key(suffix), "{suffix}: {:?}", set.keys());
+        }
+        assert_ne!(set["ha"], set["hb"], "the armed walk travels");
         for bytes in set.values() {
             vault_formats::frm::FrmArchive::parse(bytes).unwrap();
         }

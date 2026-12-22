@@ -206,11 +206,15 @@ pub enum Action {
     /// combat ends (the replay `fight` command, engine `3b6bc25`). Played,
     /// not a shortcut. `expect` is the result wanted ([`FIGHT_RESULTS`]), or
     /// [`FIGHT_ALIVE`] where no fight may start; without it one must, and
-    /// the player come out alive (`won` or `ended`).
+    /// the player come out alive (`won` or `ended`). `end_combat`: the player
+    /// then presses Enter ("end combat"), so that a fight nobody can reach
+    /// the other in may end; such a standstill is no failure, since another
+    /// fight of the same step follows.
     Fight {
         max_ticks: Option<u32>,
         wait_for_combat: Option<u32>,
         expect: Option<String>,
+        end_combat: bool,
     },
     /// On the town map: take the entrance labelled `label`.
     TownEntrance {
@@ -685,6 +689,9 @@ pub fn parse(text: &str) -> Result<Scenario, String> {
         }
         for k in 1..=times {
             let mut step = step.clone();
+            if let Action::Fight { end_combat, .. } = &mut step.action {
+                *end_combat &= k < times;
+            }
             if times > 1 {
                 step.number = steps.len() + 1;
                 step.name = Some(format!("{k}/{times} {}", step.name.unwrap_or_default()));
@@ -715,6 +722,13 @@ const MAX_FIGHT_REPEAT: u64 = 50;
 /// find nobody.
 fn repeated_fight(number: usize, value: &Value) -> Result<(Value, u64), String> {
     let mut value = value.clone();
+    let ends = value.get("do").and_then(Value::as_str) == Some("fight")
+        && value.get("end_combat").and_then(Value::as_bool) == Some(true);
+    if ends && value.get("repeat").and_then(Value::as_u64).unwrap_or(1) < 2 {
+        return Err(format!(
+            "step {number}: `end_combat` needs `repeat` 2 or more"
+        ));
+    }
     let Some(repeat) = value
         .as_object_mut()
         .filter(|o| o.get("do").and_then(Value::as_str) == Some("fight"))
@@ -852,6 +866,7 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
                 max_ticks: f.int("max_ticks", 1, 216_000)?.map(|v| v as u32),
                 wait_for_combat: f.int("wait_for_combat", 0, 216_000)?.map(|v| v as u32),
                 expect,
+                end_combat: f.bool("end_combat")?.unwrap_or(false),
             }
         }
         "town_entrance" => Action::TownEntrance {
@@ -1005,6 +1020,7 @@ mod tests {
                 max_ticks: Some(9000),
                 wait_for_combat: Some(600),
                 expect: Some("won".to_owned()),
+                end_combat: false,
             }
         );
         assert!(!s.steps[0].action.is_shortcut() && !s.steps[0].action.is_assertion());
@@ -1028,6 +1044,10 @@ mod tests {
         for (step, part) in [
             (r#"{"do": "fight", "repeat": 3}"#, "alive"),
             (
+                r#"{"do": "fight", "expect": "alive", "end_combat": true}"#,
+                "repeat",
+            ),
+            (
                 r#"{"do": "fight", "expect": "alive", "repeat": 0}"#,
                 "1 to 50",
             ),
@@ -1036,6 +1056,22 @@ mod tests {
             let err = parse(&format!(r#"{{"name": "t", "steps": [{step}]}}"#)).unwrap_err();
             assert!(err.contains(part), "{err}");
         }
+    }
+
+    #[test]
+    fn a_repeated_fight_may_end_combat_but_not_after_the_last() {
+        let s = parse(
+            r#"{"name": "t", "steps": [
+                {"do": "fight", "expect": "alive", "repeat": 3, "end_combat": true}
+            ]}"#,
+        )
+        .unwrap();
+        let ends: Vec<bool> = s
+            .steps
+            .iter()
+            .map(|step| matches!(step.action, Action::Fight { end_combat, .. } if end_combat))
+            .collect();
+        assert_eq!(ends, [true, true, false]);
     }
 
     #[test]
