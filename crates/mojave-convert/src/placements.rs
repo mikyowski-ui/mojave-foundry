@@ -910,12 +910,25 @@ pub fn build(
     maps: &[MapInput<'_>],
     referenced: &BTreeSet<String>,
 ) -> PlacementIndex {
+    build_with_ancestors(layer, game, maps, referenced, &[])
+}
+
+/// Like [`build`], also supplying enable-parent ancestors resolved from
+/// cells outside the layer's built maps so cross-cell enable groups keep
+/// their true root and initial state.
+pub fn build_with_ancestors(
+    layer: &str,
+    game: &str,
+    maps: &[MapInput<'_>],
+    referenced: &BTreeSet<String>,
+    extra_parents: &[GroupSource<'_>],
+) -> PlacementIndex {
     let all: BTreeMap<&str, &SourceRef> = maps
         .iter()
         .flat_map(|m| m.references.iter())
         .map(|r| (r.reference.as_str(), r))
         .collect();
-    let group_sources: Vec<GroupSource<'_>> = all
+    let mut group_sources: Vec<GroupSource<'_>> = all
         .values()
         .map(|r| GroupSource {
             form: &r.reference,
@@ -926,6 +939,11 @@ pub fn build(
             own_disabled: r.initially_disabled,
         })
         .collect();
+    for ancestor in extra_parents {
+        if !all.contains_key(ancestor.form) {
+            group_sources.push(*ancestor);
+        }
+    }
     let groups = group_members(&group_sources);
     let linked: BTreeSet<&str> = all
         .values()
@@ -2025,6 +2043,7 @@ pub fn write_for_stage(
     game: mir::GameVariant,
     maps: &[StageMap<'_>],
     referenced: &BTreeSet<mir::FormKey>,
+    records: Option<&mir::Records>,
 ) -> Result<PathBuf, PlacementError> {
     let (layer_name, written) = {
         let _t = crate::timings::span("read the written maps");
@@ -2086,7 +2105,52 @@ pub fn write_for_stage(
             key_pids: &o.key_pids,
         })
         .collect();
-    let mut index = build(&layer_name, game.id(), &inputs, &referenced);
+    type AncestorGroup = (String, Option<(String, bool)>, bool);
+    let mut ancestor_owned: Vec<AncestorGroup> = Vec::new();
+    if let Some(records) = records {
+        let mut seen: BTreeSet<String> = owned
+            .iter()
+            .flat_map(|o| o.references.iter().map(|r| r.reference.clone()))
+            .collect();
+        let mut queue: Vec<String> = owned
+            .iter()
+            .flat_map(|o| {
+                o.references
+                    .iter()
+                    .filter_map(|r| r.enable_parent.as_ref().map(|p| p.reference.clone()))
+            })
+            .filter(|k| !seen.contains(k))
+            .collect();
+        while let Some(key) = queue.pop() {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let Ok(fk) = key.parse::<mir::FormKey>() else {
+                continue;
+            };
+            let Ok(Some(state)) = records.placed_enable_state(&fk) else {
+                continue;
+            };
+            let parent_str = state.enable_parent.map(|(p, opp)| {
+                let ps = p.to_string();
+                if !seen.contains(&ps) {
+                    queue.push(ps.clone());
+                }
+                (ps, opp)
+            });
+            ancestor_owned.push((key, parent_str, state.initially_disabled));
+        }
+    }
+    let extra_parents: Vec<GroupSource<'_>> = ancestor_owned
+        .iter()
+        .map(|(form, parent, own)| GroupSource {
+            form,
+            parent: parent.as_ref().map(|(p, o)| (p.as_str(), *o)),
+            own_disabled: *own,
+        })
+        .collect();
+    let mut index =
+        build_with_ancestors(&layer_name, game.id(), &inputs, &referenced, &extra_parents);
     // The readability turn of each map, and the start map's in the header,
     // only when some map is turned: the file is otherwise as it was.
     for map in maps.iter().filter(|m| m.world_yaw_deg != 0.0) {
@@ -2395,6 +2459,117 @@ mod tests {
                 .any(|n| n.contains("1 markers") && n.contains("1 unplaced group members left out")),
             "{:?}",
             index.notes
+        );
+    }
+
+    #[test]
+    fn cross_cell_disabled_parent_via_ancestors_keeps_opposite_child_enabled() {
+        let mut base_door = SourceRef {
+            reference: "base.esm:000010".to_owned(),
+            base: Some("base.esm:000001".to_owned()),
+            base_kind: Some("DOOR".to_owned()),
+            enable_parent: Some(EnableParent {
+                reference: "dlc.esm:000099".to_owned(),
+                opposite: true,
+            }),
+            ..SourceRef::default()
+        };
+        base_door.initially_disabled = false;
+        let dlc_door = SourceRef {
+            reference: "dlc.esm:000020".to_owned(),
+            base: Some("base.esm:000001".to_owned()),
+            base_kind: Some("DOOR".to_owned()),
+            enable_parent: Some(EnableParent {
+                reference: "dlc.esm:000099".to_owned(),
+                opposite: false,
+            }),
+            initially_disabled: false,
+            ..SourceRef::default()
+        };
+        let refs = vec![base_door, dlc_door];
+        let objects = vec![
+            ObjectSpot {
+                reference: "base.esm:000010".to_owned(),
+                elevation: 0,
+                id: 1,
+                hex: 20_000,
+                pid: 0x0200_0001,
+            },
+            ObjectSpot {
+                reference: "dlc.esm:000020".to_owned(),
+                elevation: 0,
+                id: 2,
+                hex: 20_000,
+                pid: 0x0200_0001,
+            },
+        ];
+        let written = vec![
+            WrittenObject {
+                elevation: 0,
+                hex: 20_000,
+                id: 1,
+                pid: 0x0200_0001,
+                critter: false,
+                door: true,
+                exit_grid: false,
+                holds_items: false,
+                hidden: false,
+                locked: false,
+                team: None,
+                ai_packet: None,
+            },
+            WrittenObject {
+                elevation: 0,
+                hex: 20_000,
+                id: 2,
+                pid: 0x0200_0001,
+                critter: false,
+                door: true,
+                exit_grid: false,
+                holds_items: false,
+                hidden: true,
+                locked: false,
+                team: None,
+                ai_packet: None,
+            },
+        ];
+        let map = MapInput {
+            stem: "gate",
+            number: 151,
+            references: &refs,
+            objects: &objects,
+            skipped: &[],
+            written: &written,
+            copies: &[],
+            triggers: &[],
+            hostile: &BTreeSet::new(),
+            key_pids: &BTreeMap::new(),
+        };
+        let ancestors = [GroupSource {
+            form: "dlc.esm:000099",
+            parent: None,
+            own_disabled: true,
+        }];
+        let index = build_with_ancestors("test", "fo3", &[map], &BTreeSet::new(), &ancestors);
+        let base_g = index
+            .placed
+            .iter()
+            .find(|p| p.reference.as_deref() == Some("base.esm:000010"))
+            .and_then(|p| p.group.as_ref())
+            .expect("base door group");
+        let dlc_g = index
+            .placed
+            .iter()
+            .find(|p| p.reference.as_deref() == Some("dlc.esm:000020"))
+            .and_then(|p| p.group.as_ref())
+            .expect("dlc door group");
+        assert!(
+            base_g.initially_enabled,
+            "opposite child of disabled parent starts enabled"
+        );
+        assert!(
+            !dlc_g.initially_enabled,
+            "same-sense child of disabled parent starts disabled"
         );
     }
 }

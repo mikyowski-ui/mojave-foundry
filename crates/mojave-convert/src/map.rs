@@ -367,11 +367,13 @@ fn critter_inputs(
     inputs: &Inputs,
     cells: &[CellDoc],
     references: &[mir::Reference],
+    records: Option<&mir::Records>,
 ) -> Result<CritterInputs, ConvertError> {
     let mut sets: BTreeMap<String, usize> = BTreeMap::new();
     let mut art = Vec::new();
-    let (placements, skipped) =
-        critter_inputs_into(inputs, cells, references, &mut sets, &mut art, None)?;
+    let (placements, skipped) = critter_inputs_into(
+        inputs, cells, references, &mut sets, &mut art, None, records,
+    )?;
     Ok((art, placements, skipped))
 }
 
@@ -443,6 +445,7 @@ pub(crate) fn critter_inputs_into(
     sets: &mut BTreeMap<String, usize>,
     art: &mut Vec<map_builder::CritterArt>,
     mut creatures: Option<CreatureSink<'_>>,
+    records: Option<&mir::Records>,
 ) -> Result<(Vec<map_builder::CritterPlacement>, Vec<PersonSkip>), ConvertError> {
     let interior = inputs.slice.is_interior();
     // A whole-world layer's exterior (its slice has `world_exit`) places
@@ -456,7 +459,10 @@ pub(crate) fn critter_inputs_into(
     // placed hidden when the group starts it disabled, placed as usual
     // when the group starts it enabled whatever its own flag says.
     let members = if inputs.enable_groups_on() {
-        group_members_of(cells.iter().flat_map(|cell| cell.references.iter()))
+        group_members_with_records(
+            cells.iter().flat_map(|cell| cell.references.iter()),
+            records,
+        )
     } else {
         BTreeMap::new()
     };
@@ -1405,13 +1411,16 @@ pub(crate) struct GroupsReport {
 }
 
 /// The enable groups among `references` (`placements::group_members`),
-/// by form key.
-pub(crate) fn group_members_of<'a>(
+/// by form key, walking any cross-cell enable-parent ancestors through
+/// `records` (`placed_refs`) so a parent placed outside this map's cells
+/// keeps its real `initially_disabled` state and ancestor chain.
+pub(crate) fn group_members_with_records<'a>(
     references: impl IntoIterator<Item = &'a mir::Reference>,
+    records: Option<&mir::Records>,
 ) -> BTreeMap<String, crate::placements::Member> {
     let mut seen = BTreeSet::new();
     type Owned = (String, Option<(String, bool)>, bool);
-    let owned: Vec<Owned> = references
+    let mut owned: Vec<Owned> = references
         .into_iter()
         .filter(|r| !r.flags.deleted && seen.insert(r.form.to_string()))
         .map(|r| {
@@ -1424,6 +1433,32 @@ pub(crate) fn group_members_of<'a>(
             )
         })
         .collect();
+    if let Some(records) = records {
+        let mut queue: Vec<String> = owned
+            .iter()
+            .filter_map(|(_, parent, _)| parent.as_ref().map(|(k, _)| k.clone()))
+            .filter(|k| !seen.contains(k))
+            .collect();
+        while let Some(key) = queue.pop() {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let Ok(fk) = key.parse::<mir::FormKey>() else {
+                continue;
+            };
+            let Ok(Some(state)) = records.placed_enable_state(&fk) else {
+                continue;
+            };
+            let parent_str = state.enable_parent.map(|(p, opp)| {
+                let ps = p.to_string();
+                if !seen.contains(&ps) {
+                    queue.push(ps.clone());
+                }
+                (ps, opp)
+            });
+            owned.push((key, parent_str, state.initially_disabled));
+        }
+    }
     let sources: Vec<crate::placements::GroupSource<'_>> = owned
         .iter()
         .map(|(form, parent, own)| crate::placements::GroupSource {
@@ -1458,7 +1493,11 @@ pub(crate) fn apply_enable_groups(
     if !inputs.enable_groups_on() {
         return Ok(());
     }
-    let members = group_members_of(scene.cells.iter().flat_map(|cell| cell.references.iter()));
+    let records = mir.records().ok();
+    let members = group_members_with_records(
+        scene.cells.iter().flat_map(|cell| cell.references.iter()),
+        records.as_ref(),
+    );
     let tile_units = scene.projection.tile_units();
     let mut report = GroupsReport::default();
     let mut hidden: BTreeSet<String> = BTreeSet::new();
@@ -2596,7 +2635,9 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
         })
         .collect();
     let people_time = crate::timings::span("people and catalogue");
-    let (critter_art, critters, people_skipped) = critter_inputs(inputs, &cells, &references)?;
+    let records = mir.records().ok();
+    let (critter_art, critters, people_skipped) =
+        critter_inputs(inputs, &cells, &references, records.as_ref())?;
     // Either target: the people the player can talk to (contracts 12.4).
     if let Some(interaction) = build_options.interaction.as_mut() {
         interaction.talk = crate::backdrop_stage::talkers(&mir, &critters)?;
@@ -3042,12 +3083,14 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
             pocket: None,
             hub: None,
         };
+        let records = mir.records().ok();
         crate::placements::write_for_stage(
             &inputs.out,
             &mod_dir,
             inputs.game,
             &[stage_map],
             &referenced,
+            records.as_ref(),
         )
         .map_err(stage)?;
     }

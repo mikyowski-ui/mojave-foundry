@@ -243,6 +243,21 @@ pub fn probe_source(spec: &ProbeSpec) -> Result<String, AsmError> {
         let _ = writeln!(s, ".literal l_k \"k \"");
         let _ = writeln!(s, ".literal l_k0 \" 0\"");
     }
+    // Static " <key> " literals so `value_line` associates right-to-left:
+    // `("g " + n) + (" <key> " + val)` interns `" <key> <val>"` once across
+    // all probes instead of interning three unique `(n, key)` strings per
+    // press against the VM's 8 MiB dynamic string storage cap.
+    let key_literals: std::collections::BTreeSet<u32> = spec
+        .globals
+        .iter()
+        .chain(&spec.items)
+        .chain(&spec.skills)
+        .chain(&spec.areas)
+        .copied()
+        .collect();
+    for key in key_literals {
+        let _ = writeln!(s, ".literal l_k_{key} \" {key} \"");
+    }
     let _ = writeln!(s, ".entry init");
     let _ = writeln!(s, "init:");
     let _ = writeln!(s, "    global_area");
@@ -692,12 +707,17 @@ fn sep_int(s: &mut String, value: &str) {
 }
 
 /// `<prefix><n> <key> <value>` to the log.
+///
+/// Associates right-to-left as `(<prefix> + n) + (" <key> " + value)` so the
+/// key+value suffix is independent of `n` and interned once across presses.
 fn value_line(s: &mut String, prefix: &str, key: u32, value: &str) {
     let _ = writeln!(s, "    push.s {prefix}");
     push_n(s);
     let _ = writeln!(s, "    add");
-    sep_int(s, &format!("    push.i {key}"));
-    sep_int(s, value);
+    let _ = writeln!(s, "    push.s l_k_{key}");
+    let _ = writeln!(s, "{value}");
+    let _ = writeln!(s, "    add");
+    let _ = writeln!(s, "    add");
     let _ = writeln!(s, "    mod_log");
 }
 
@@ -1111,5 +1131,26 @@ mod tests {
             ..ProbeSpec::default()
         };
         assert!(probe_source(&spec).is_err());
+    }
+
+    #[test]
+    fn value_lines_associate_right_to_left_with_static_key_literals() {
+        let spec = ProbeSpec {
+            globals: vec![700, 1042],
+            items: vec![700],
+            skills: vec![12],
+            areas: vec![54],
+            ..ProbeSpec::default()
+        };
+        let source = probe_source(&spec).unwrap();
+        assert_eq!(
+            source.matches(".literal l_k_700 \" 700 \"").count(),
+            1,
+            "shared key literals are emitted once"
+        );
+        assert!(source.contains(
+            "push.s l_k_1042\n    push.i 1042\n    global_var\n    add\n    add\n    mod_log"
+        ));
+        assert!(probe_program(&spec).is_ok());
     }
 }

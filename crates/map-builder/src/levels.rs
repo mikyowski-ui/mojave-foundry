@@ -41,7 +41,10 @@
 //!    on (order aside: it may stand on a lower elevation than a surface it
 //!    lies over), else to one where every region in its way can move to a
 //!    level free of conflicts, else stays unplaced ([`LevelSplit::unplaced`]):
-//!    its triangles are walked on no elevation.
+//!    its triangles are walked on no elevation. A region that shares no
+//!    edge with any other (a nook behind a door the navmesh stops at) takes
+//!    the level of the nearest larger region at its height within
+//!    [`LevelOptions::link_radius`], when that keeps the order.
 //! 5. **Transitions.** Wherever two neighbouring triangles are on different
 //!    levels the walker crosses an elevation: their contact points (the
 //!    corners of one lying on the other, within the tolerance in plan and
@@ -299,6 +302,32 @@ fn box_neighbours(tris: &[Tri], class: &[Class], tolerance: f32, step_z: f32) ->
 
 /// Per hex: the triangles covering it and their heights there.
 type HexCover = BTreeMap<u32, Vec<(usize, f32)>>;
+
+/// The plan distance between two regions' triangles where their corners'
+/// heights lie within [`LevelOptions::step_z`]; `None` beyond
+/// [`LevelOptions::link_radius`].
+fn region_gap(tris: &[Tri], a: &[usize], b: &[usize], options: &LevelOptions) -> Option<f64> {
+    let reach = f64::from(options.link_radius);
+    let mut best = f64::INFINITY;
+    for (from, to) in [(a, b), (b, a)] {
+        for &i in from {
+            for c in &tris[i].corners {
+                let p = [f64::from(c[0]), f64::from(c[1])];
+                for &j in to {
+                    let t = &tris[j];
+                    if (clamped_z(t, c[0], c[1]) - c[2]).abs() > options.step_z {
+                        continue;
+                    }
+                    let q = plan(t);
+                    for (s, e) in [(0, 1), (1, 2), (2, 0)] {
+                        best = best.min(segment_distance(p, q[s], q[e]));
+                    }
+                }
+            }
+        }
+    }
+    (best <= reach).then_some(best)
+}
 
 /// Whether `members` lie over themselves somewhere (more than `clearance`
 /// between two of their heights on one hex).
@@ -606,6 +635,34 @@ pub fn split_levels(
         }
         if !changed {
             break;
+        }
+    }
+    // Detached regions (no shared edge with any other: a nook behind a door
+    // the navmesh stops at): the level of the nearest larger region at the
+    // same height within reach, when that keeps every conflict ordered.
+    for &r in &by_size {
+        if !neighbours_of[r].is_empty() {
+            continue;
+        }
+        let nearest = by_size
+            .iter()
+            .take_while(|o| **o != r)
+            .filter(|o| level[**o].is_some())
+            .filter_map(|&o| {
+                let gap = region_gap(
+                    &tris,
+                    groups[r].0.as_slice(),
+                    groups[o].0.as_slice(),
+                    options,
+                );
+                gap.map(|d| (d, o))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        if let Some(k) = nearest.and_then(|(_, o)| level[o])
+            && level[r] != Some(k)
+            && fits(&level, r, k)
+        {
+            level[r] = Some(k);
         }
     }
     // Still unplaced (a chain longer than the levels): any level where
@@ -1435,6 +1492,37 @@ mod tests {
         assert_eq!(split.level_of_point([1300.0, 1300.0, 310.0]), Some(1));
         assert_eq!(split.reference_level([1300.0, 1300.0, 650.0]), Some(2));
         assert_eq!(split.level_of_point([5000.0, 5000.0, 0.0]), None);
+    }
+
+    #[test]
+    fn a_nook_behind_a_door_joins_the_floor_beside_it() {
+        // A lower hall; over part of it an upper floor; past the upper
+        // floor's wall, over solid ground, a nook at its height that shares
+        // no edge with it.
+        let split_with = |gap: f32, z: f32| {
+            let tris: Vec<_> = square(1000.0, 1600.0, 0.0)
+                .into_iter()
+                .chain(square(1000.0, 1650.0, 300.0))
+                .chain(square(1650.0 + gap, 1750.0 + gap, z))
+                .collect();
+            split_levels(
+                &[cell(&tris)],
+                &frame(),
+                &GroundSampler::default(),
+                &LevelOptions::default(),
+            )
+        };
+        let level = |split: &LevelSplit, x: f32, z: f32| {
+            split
+                .regions
+                .iter()
+                .find(|r| r.min[0] == x && r.z_range[0] == z)
+                .and_then(|r| r.level)
+        };
+        assert_eq!(level(&split_with(60.0, 300.0), 1710.0, 300.0), Some(1));
+        // Too far away, or at another height: the ground level, as before.
+        assert_eq!(level(&split_with(400.0, 300.0), 2050.0, 300.0), Some(0));
+        assert_eq!(level(&split_with(60.0, 500.0), 1710.0, 500.0), Some(0));
     }
 
     #[test]

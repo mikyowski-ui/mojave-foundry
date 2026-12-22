@@ -451,6 +451,15 @@ pub struct PlacedRow {
     pub teleport_door: Option<FormKey>,
 }
 
+/// Enable-group state of a non-deleted placed reference in `placed_refs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedEnableState {
+    /// Whether the reference's own `initially_disabled` flag is set.
+    pub initially_disabled: bool,
+    /// Its enable parent `(reference, opposite)`, when set.
+    pub enable_parent: Option<(FormKey, bool)>,
+}
+
 /// A script and its source text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptRow {
@@ -759,6 +768,34 @@ impl Records {
                         rotation: triple(r.get(8)?, r.get(9)?, r.get(10)?),
                         scale: r.get::<_, Option<f64>>(11)?.unwrap_or(1.0),
                         teleport_door: form(r.get(12)?),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Enable-group state of a non-deleted placed reference in `placed_refs`.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors.
+    pub fn placed_enable_state(
+        &self,
+        key: &FormKey,
+    ) -> Result<Option<PlacedEnableState>, MirError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT initially_disabled, enable_parent, enable_opposite \
+                 FROM placed_refs WHERE form = ?1 AND deleted = 0",
+                [key.to_string()],
+                |r| {
+                    let initially_disabled = r.get::<_, i64>(0)? != 0;
+                    let parent = form(r.get(1)?);
+                    let opposite = r.get::<_, Option<i64>>(2)?.unwrap_or(0) != 0;
+                    Ok(PlacedEnableState {
+                        initially_disabled,
+                        enable_parent: parent.map(|p| (p, opposite)),
                     })
                 },
             )

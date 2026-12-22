@@ -1535,17 +1535,47 @@ pub const DISCOVERY_SCRIPT: &str = "mfworld.int";
 /// Discovery (contracts 14.4, "Discovery"): for every built exterior map,
 /// by map number, the area numbers arriving there makes known: every area
 /// that has the map among its entrances, and every marker-backed area
-/// (`!other.markers.is_empty()`) whose world position lies within
-/// `discovery_radius` of the position of an area the map belongs to
-/// (`areas`: the written city table's numbers, in the partition's area
-/// order). A child-worldspace area with no source map marker becomes known
-/// only when arriving on one of its own exterior maps, never by proximity
-/// across worldspaces. Sorted, deterministic.
+/// (`!other.markers.is_empty()`) in the same overland campaign whose world
+/// position lies within `discovery_radius` of the position of an area the
+/// map belongs to (`areas`: the written city table's numbers, in the
+/// partition's area order). A child-worldspace area with no source map
+/// marker becomes known only when arriving on one of its own exterior maps,
+/// never by proximity across worldspaces; and two different worldspaces
+/// whose defining plugins differ (for example, the Mojave Wasteland and a
+/// separate DLC expedition worldspace whose stitched coordinates overlap)
+/// never discover each other by proximity. Sorted, deterministic.
 pub fn discovery(
     p: &Partition,
     by_stem: &BTreeMap<String, (u32, i32, i32)>,
     areas: &[u32],
 ) -> BTreeMap<u32, Vec<u32>> {
+    let mut ws_plugin: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut all_plugins: BTreeSet<&str> = BTreeSet::new();
+    for area in &p.areas {
+        if let Some((plug, _)) = area.markers.first().and_then(|m| m.split_once(':')) {
+            all_plugins.insert(plug);
+            ws_plugin.entry(area.worldspace.as_str()).or_insert(plug);
+        }
+    }
+    for map in &p.maps {
+        if let (Some(idx), Some((plug, _))) = (
+            map.area,
+            map.interior_form.as_deref().and_then(|f| f.split_once(':')),
+        ) {
+            all_plugins.insert(plug);
+            ws_plugin
+                .entry(p.areas[idx].worldspace.as_str())
+                .or_insert(plug);
+        }
+    }
+    let same_campaign_world = |ws_a: &str, ws_b: &str| -> bool {
+        ws_a == ws_b
+            || all_plugins.len() <= 1
+            || matches!(
+                (ws_plugin.get(ws_a), ws_plugin.get(ws_b)),
+                (Some(pa), Some(pb)) if pa == pb
+            )
+    };
     let mut out: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for m in p.maps.iter().filter(|m| m.is_exterior()) {
         let Some(&(number, _, _)) = by_stem.get(&m.stem) else {
@@ -1559,8 +1589,10 @@ pub fn discovery(
             let Some(at) = p.areas[a].world_xy else {
                 continue;
             };
+            let ws_a = p.areas[a].worldspace.as_str();
             for (b, other) in p.areas.iter().enumerate() {
                 if !other.markers.is_empty()
+                    && same_campaign_world(ws_a, other.worldspace.as_str())
                     && let Some(bt) = other.world_xy
                     && (bt[0] - at[0]).hypot(bt[1] - at[1]) <= p.discovery_radius
                     && let Some(n) = areas.get(b)

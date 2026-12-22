@@ -698,7 +698,7 @@
     {
       "do": "assert_area_known",
       "name": "The Strip not known",
-      "area": 184,
+      "area": "The Strip",
       "known": false
     },
     {

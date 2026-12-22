@@ -531,8 +531,10 @@ impl Builder<'_> {
         for (form, topic) in &source.topics {
             let id = SimId::of(SimKind::Topic, form);
             // A name that is only a note keeps it: an option needs a text.
+            // The player giving their name (a message cannot hold it) says
+            // "Stranger", where other texts say "you" (`emit::text`).
             let name = topic.name.as_deref().map(|name| {
-                let spoken = without_directions(name);
+                let spoken = without_directions(name).replace("&PCName;", "Stranger");
                 if spoken.is_empty() {
                     name.to_owned()
                 } else {

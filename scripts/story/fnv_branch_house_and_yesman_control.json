@@ -176,6 +176,14 @@
    "times": 3
   },
   {
+    "do": "fight",
+    "name": "House's Securitrons in the same room, if they attack (the lift stands with them since layer-34)",
+    "wait_for_combat": 300,
+    "max_ticks": 12000,
+    "expect": "alive",
+    "repeat": 6
+  },
+  {
    "do": "teleport",
    "name": "beside Mr. House's private elevator (setup)",
    "near": "falloutnv.esm:14b266"

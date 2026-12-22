@@ -96,10 +96,89 @@ fn fold_char(c: char) -> Option<&'static str> {
     })
 }
 
+/// `text` with the source engine's `&Code;` placeholders in words. The
+/// source fills them in as it draws: `&sUActnVats;` with "press" and the key
+/// of a control, `&-sUActnVats;` with the key alone, `&PCName;` with the
+/// player's name. Fallout 2 draws a message as it is written, so the codes
+/// become its own controls, the player "you", and what it has no word for
+/// (`&PCRace;`) a dash. Anything else after `&` is left alone.
+pub fn plain_codes(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('&') {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    // Whether the text so far ends with the walking control.
+    let mut walked = false;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        walked &= at == 0;
+        let code = &rest[at + 1..];
+        let end = code
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter(|&e| code[e..].starts_with(';'));
+        let Some((words, end)) = end.and_then(|e| Some((code_words(&code[..e])?, e))) else {
+            out.push('&');
+            rest = code;
+            continue;
+        };
+        // "&-sUActnForward;&-sUActnBack;...": one way to walk.
+        if !(walked && words == WALK) {
+            out.push_str(words);
+        }
+        walked = words == WALK;
+        rest = &code[end + 1..];
+    }
+    out.push_str(rest);
+    out.into()
+}
+
+const WALK: &str = "a click on the ground";
+
+/// The words for one code, `None` for a name the source does not use.
+fn code_words(name: &str) -> Option<&str> {
+    let (key_only, name) = match name.strip_prefix('-') {
+        Some(n) => (true, n),
+        None => (false, name),
+    };
+    if let Some(action) = name.strip_prefix("sUActn") {
+        // The words after "To do that,", and the key or button alone.
+        let (phrase, key) = match action.to_ascii_lowercase().as_str() {
+            "forward" | "back" | "sldleft" | "sldright" => ("click on the ground", WALK),
+            "use" => ("click on the target", "the left mouse button"),
+            "block" => (
+                "right-click the weapon for an aimed shot",
+                "the right mouse button",
+            ),
+            "vats" => ("press A to start a fight and aim your shots", "A"),
+            "crouch" => ("press 1", "1"),
+            "run" | "togglerun" => ("hold Shift", "Shift"),
+            "menumode" => ("press P", "P"),
+            "grab" | "activate" => ("click on it", "the left mouse button"),
+            "jump" => ("just walk", WALK),
+            "rdyitem" => ("right-click the weapon", "the right mouse button"),
+            _ => ("use its button", "its button"),
+        };
+        return Some(if key_only { key } else { phrase });
+    }
+    if let Some(key) = name.strip_prefix("sKB").filter(|k| !k.is_empty()) {
+        return Some(key);
+    }
+    match name {
+        "PCName" => Some("you"),
+        "PCRace" | "PCSex" | "PCClass" => Some("-"),
+        "sMouseLeftButton" => Some("the left mouse button"),
+        "sMouseRightButton" => Some("the right mouse button"),
+        "sDeviceMouse" => Some("the mouse"),
+        _ => name.starts_with("sXB").then_some("a gamepad button"),
+    }
+}
+
 /// `text` as bytes the message format carries (see the module notes), at
 /// most `max` bytes, with leading and trailing spaces removed. Zero-width
 /// and control characters other than line breaks and tabs are dropped.
 pub fn fold_text(text: &str, max: usize) -> Vec<u8> {
+    let text = &*plain_codes(text);
     let mut out = Vec::with_capacity(text.len().min(max));
     for c in text.chars() {
         match c {
@@ -197,4 +276,38 @@ pub fn describe(prototype: Prototype, text: &ProtoText) -> Result<Described, Emi
         prototype,
         messages,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sources_codes_become_words() {
+        for (from, to) in [
+            (
+                "To jump up on the chair, &sUActnJump;.",
+                "To jump up on the chair, just walk.",
+            ),
+            (
+                "Press and hold &-sUActnMenumode; to activate",
+                "Press and hold P to activate",
+            ),
+            (
+                "Use &-sUActnForward;&-sUActnBack;&-sUActnSldleft;&-sUActnSldright; to move.",
+                "Use a click on the ground to move.",
+            ),
+            (
+                "Press &sKBSpace; or &sXBABtn;",
+                "Press Space or a gamepad button",
+            ),
+            ("Researcher: &PCName;", "Researcher: you"),
+            ("Race: &PCRace;", "Race: -"),
+            ("H&H Tools; R&D & more", "H&H Tools; R&D & more"),
+            ("&Unknown; stays", "&Unknown; stays"),
+        ] {
+            assert_eq!(plain_codes(from), to);
+        }
+        assert_eq!(fold_text("Kill &PCName;!", 100), b"Kill you!");
+    }
 }
