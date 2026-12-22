@@ -195,6 +195,11 @@ pub struct SliceSpec {
     /// the town map and the world map. Default off: nothing changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_exit: Option<bool>,
+    /// A whole-world layer's interior that the player enters from the town
+    /// map, its doors out leading into land no map is built from: the same
+    /// town-map exit beside its entrance, or nobody could leave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub town_exit: Option<bool>,
     /// Exterior only: the darkest a land vertex colour may make the
     /// ground, 0 to 1 (`map_terrain::TerrainOptions::vertex_color_floor`;
     /// 0.4 on Megaton, whose crater's vertex shade quantizes to black).
@@ -339,6 +344,7 @@ impl Default for SliceSpec {
             entrance_sight: None,
             navmesh_only: None,
             world_exit: None,
+            town_exit: None,
             vertex_color_floor: None,
             coverage_bridges: None,
             close_unreached: None,

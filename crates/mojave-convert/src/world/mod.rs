@@ -1003,6 +1003,13 @@ pub fn layer_text(
                 t.insert("interior_depth".into(), toml::Value::Integer(1));
                 t.insert("place_disabled".into(), toml::Value::Boolean(true));
                 t.insert("storeys".into(), toml::Value::String("auto".into()));
+                // Entered from the town map, its doors out leading into
+                // land no window holds: without a town-map exit of its own
+                // the player could never leave.
+                let entered = p.areas.iter().any(|a| a.entrances.contains(&m.stem));
+                if m.entry == Some(partition::Entry::Remote) && entered {
+                    t.insert("town_exit".into(), toml::Value::Boolean(true));
+                }
             }
         }
         // An interior's window placed so that its walkable extent is

@@ -1686,7 +1686,12 @@ pub(crate) fn apply_slice_keys(slice: &crate::SliceSpec, scene: &mut Scene) {
     if !slice.is_interior() && slice.navmesh_only == Some(true) {
         scene.build_options.navmesh_only = true;
     }
-    if !slice.is_interior() && slice.world_exit == Some(true) {
+    let way_out = if slice.is_interior() {
+        slice.town_exit
+    } else {
+        slice.world_exit
+    };
+    if way_out == Some(true) {
         scene.build_options.world_exit = true;
     }
     if let Some(bridges) = slice.coverage_bridges {

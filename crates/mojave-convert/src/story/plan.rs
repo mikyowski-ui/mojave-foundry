@@ -156,8 +156,9 @@ pub struct StepPlan {
     /// For an item put on (`true`) or taken off: its PID.
     pub equip: Option<(u32, bool)>,
     /// For a fight: the log record's `command_id`, and the result wanted
-    /// (`None`: the player comes out alive, `won` or `ended`).
-    pub fight: Option<(u64, Option<String>)>,
+    /// (`None`: the player comes out alive, `won` or `ended`), and whether
+    /// the player asks to end combat after it.
+    pub fight: Option<(u64, Option<String>, bool)>,
 }
 
 /// The compiled run.
@@ -819,6 +820,7 @@ fn compile_step(
             max_ticks,
             wait_for_combat,
             expect,
+            end_combat,
         } => {
             let mut action = json!({"op": "fight"});
             if let Some(t) = max_ticks {
@@ -829,9 +831,14 @@ fn compile_step(
             }
             log.bot(action);
             // The engine shifts later ticks by the fight's own time.
-            plan.fight = Some((log.lines.len() as u64, expect.clone()));
+            plan.fight = Some((log.lines.len() as u64, expect.clone(), *end_combat));
             log.ticks(wait(30));
             plan.sent = "fight (the autoplay tactician plays the player's turns)".to_owned();
+            if *end_combat {
+                log.key("Enter");
+                log.ticks(30);
+                plan.sent.push_str(", then Enter (end combat)");
+            }
         }
         Action::Key(key) => {
             log.key(key);
