@@ -75,3 +75,9 @@ wrote, and skips work whose inputs have not changed.
 - [`docs/contracts.md`](docs/contracts.md): the interfaces the crates share.
 - [`docs/handoff-pass-1.md`](docs/handoff-pass-1.md): what has been built,
   what each area needed, and what is known to be wrong.
+
+## Licence
+
+The code in this repository is under the [Apache License 2.0](LICENSE). It
+covers no game data: the converter reads your own installs, and the layers
+it writes contain those games' copyrighted material, so do not share them.
