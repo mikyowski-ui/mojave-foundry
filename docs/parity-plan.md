@@ -576,7 +576,8 @@ word table has `0x830F` to `0x8314`.
 | 2026-12-22 | Lane B patch 9 (F1.1 and gap U): Vault 101 split per wing, the party solid and visible, CG02 stage 42. New Vegas v10 to Caesar at the Fort (VMQ02 5). `SetEnemy` with the neutral flag makes peace (the very aggressive still attack); voice notes hidden in dialogue; an outdoor map with a door joins the area its interior belongs to (the Fort's weather station, three Hoover Dam maps, two others); `layer-32`, fix21 | `7a4c57e` (pull request 4) | PASS, 1,831 tests, 25/25 |
 | 2026-12-22 | New Vegas v11: the Fort's bunker, Benny and Caesar's next order (`VMQ02` 10). `fight` steps take `expect` `alive` and `repeat` | `7e32b14` (pull request 5) | gate PASS (1,832 tests), 25/25 on the worlds of pull request 4 |
 | 2026-12-22 | Lane B patch 10 (P1.5): all 25 scenarios pass with every DLC loaded in both games; enable parents in other cells, quest polls free of the load order. New Vegas v12: Mr. House cut off, the Boomers next (`VMQ02` 20). Nooks behind doors on their room's floor; key codes in words. `layer-34`, fix23 | `773037e` (pull request 6) | gate PASS (1,838 tests), 25/25 |
-| 2026-12-22 | A way out of the 17 interiors entered from the town map (8 New Vegas, 9 Fallout 3); test-build enemies can use their weapons; `fight` steps may end a standstill by key. New Vegas v13. `layer-36`, `logic-only-3` | this pull request | see the pull request |
+| 2026-12-22 | A way out of the 17 interiors entered from the town map (8 New Vegas, 9 Fallout 3); test-build enemies can use their weapons; `fight` steps may end a standstill by key. New Vegas v13. `layer-36`, `logic-only-3` | `3d3c263` (pull request 7) | gate PASS (1,839 tests), 25/25 |
+| 2026-12-22 | New Vegas v14: the Boomers' trust earned (`VMS15` 30), Pearl, Loyal and the ballast (objective 40). Only the played run changed | this pull request | see the pull request |
 
 ## 11. Risks
 
