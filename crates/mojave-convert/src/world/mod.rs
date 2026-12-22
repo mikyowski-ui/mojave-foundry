@@ -1860,6 +1860,32 @@ pub fn built_counts(out: &Path, p: &Partition) -> Result<report::BuiltCounts, Co
             "left out after its one-elevation build failed too: {stem}: {error}"
         ));
     }
+    if let Some(vidx) = voice::read_world_voice_index(out) {
+        let total: u64 = vidx.plugins.values().map(|p| p.total_responses).sum();
+        let voiced: u64 = vidx.plugins.values().map(|p| p.voiced_responses).sum();
+        lines.push(format!(
+            "voice index: {voiced}/{total} source response lines voiced ({} indexed INFO responses)",
+            vidx.responses.len()
+        ));
+    }
+    if let Some(audio) = voice::read_world_audio_summary(out) {
+        lines.push(format!(
+            "audio files: {} speech .ogg ({} copied, {} reused), {} narrator .ogg ({} single, {} chained, {} reused, {} missing), {} music ({} .ogg, {} .mp3, {} reused, {} skipped)",
+            audio.voice.matched,
+            audio.voice.copied,
+            audio.voice.reused,
+            audio.narration.copied_single + audio.narration.chained + audio.narration.reused,
+            audio.narration.copied_single,
+            audio.narration.chained,
+            audio.narration.reused,
+            audio.narration.missing,
+            audio.music.copied_ogg + audio.music.copied_mp3 + audio.music.reused,
+            audio.music.copied_ogg,
+            audio.music.copied_mp3,
+            audio.music.reused,
+            audio.music.missing
+        ));
+    }
     Ok(report::BuiltCounts { lines })
 }
 

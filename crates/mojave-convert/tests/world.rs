@@ -2063,6 +2063,8 @@ fn slides_populate_mod_dir_reads_sim_cache_manifest_and_writes_slides_and_portra
     assert_eq!(summary.slides_report.from_video, 0);
     assert_eq!(summary.slides_report.placeholders, 1);
     assert_eq!(summary.narration_stems_deferred, 2);
+    assert_eq!(summary.narration_report.requested, 2);
+    assert_eq!(summary.narration_report.missing, 2);
     let portraits = summary.portraits_report.expect("portraits written");
     assert_eq!(portraits.from_texture + portraits.fallback, 3);
 

@@ -68,6 +68,16 @@ pub fn all(inputs: &Inputs) -> Result<AllSummary, ConvertError> {
         let _t = crate::timings::span("extract");
         extract(inputs)?
     };
+    let is_world = inputs.layer.as_ref().is_some_and(|l| l.world.is_some());
+    if is_world {
+        let _t = crate::timings::span("voice index");
+        crate::world::voice::index_world_voices(
+            &inputs.data_dir,
+            &inputs.mir_dir(),
+            inputs.game,
+            &inputs.out,
+        )?;
+    }
     if inputs.logic_only {
         return logic_only(inputs, extract);
     }
@@ -96,6 +106,10 @@ pub fn all(inputs: &Inputs) -> Result<AllSummary, ConvertError> {
     } else {
         None
     };
+    if is_world {
+        let _t = crate::timings::span("audio");
+        crate::world::voice::emit_world_audio(inputs)?;
+    }
     Ok(AllSummary {
         extract,
         sprites,

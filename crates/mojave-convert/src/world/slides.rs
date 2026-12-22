@@ -980,6 +980,36 @@ impl VoiceSource {
         self.index.keys().map(|(p, id)| (p.as_str(), *id))
     }
 
+    /// Returns every indexed clip across all `VTYP` folders for an `INFO` form
+    /// key (e.g. `falloutnv.esm:15baff`), sorted by `(voice_type,
+    /// response_index, ogg_path)`.
+    pub fn all_clips_for_info(&self, info_form_key: &str) -> Vec<VoiceClip> {
+        let Some((plugin, hex)) = info_form_key.split_once(':') else {
+            return Vec::new();
+        };
+        let clean_hex = hex
+            .trim()
+            .strip_prefix("0x")
+            .or_else(|| hex.trim().strip_prefix("0X"))
+            .unwrap_or(hex.trim());
+        let Ok(raw_id) = u32::from_str_radix(clean_hex, 16) else {
+            return Vec::new();
+        };
+        let key = (plugin.trim().to_ascii_lowercase(), raw_id & 0x00ff_ffff);
+        let Some(cands) = self.index.get(&key) else {
+            return Vec::new();
+        };
+        let mut clips = cands.clone();
+        clips.sort_by(|a, b| {
+            a.voice_type
+                .cmp(&b.voice_type)
+                .then_with(|| a.response_index.cmp(&b.response_index))
+                .then_with(|| a.ogg_path.cmp(&b.ogg_path))
+        });
+        clips.dedup_by(|a, b| a.ogg_path == b.ogg_path);
+        clips
+    }
+
     /// Resolves an `INFO` form key (e.g. `falloutnv.esm:15baff`) to its ordered
     /// `.ogg` response clips.
     ///
@@ -1388,14 +1418,18 @@ pub struct SlidesCliSummary {
     /// Total `.ogg` voice clips resolved across the manifest (from explicit
     /// `voice_files` or via [`VoiceSource::resolve_info`] on `info`).
     pub resolved_voice_clips: usize,
-    /// Distinct narration stems carrying resolved voice `.ogg` clips or a
-    /// decodable `.bik` video whose `.acm` encoding is currently deferred.
+    /// Distinct narration stems that could not be emitted without transcoding
+    /// (video-only or absent in the install's voice archives).
     pub narration_stems_deferred: usize,
+    /// Summary of emitted ending-slide narration `.ogg` files
+    /// (`sound/speech/narrator/<narration>.ogg`, single-clip or chained).
+    pub narration_report: crate::world::voice::NarrationEmitReport,
 }
 
 /// Reads `manifest_path`, decodes source textures/videos from `data_dir`, and
-/// writes `art/intrface/<stem>.{frm,pal}` (and, when `color_pal_bytes` is
-/// supplied, `art/intrface/{combat,stealth,diplomat}.frm`) into `mod_dir`.
+/// writes `art/intrface/<stem>.{frm,pal}`, `sound/speech/narrator/<narration>.ogg`
+/// (and, when `color_pal_bytes` is supplied,
+/// `art/intrface/{combat,stealth,diplomat}.frm`) into `mod_dir`.
 pub fn populate_mod_dir_from_manifest(
     data_dir: &Path,
     manifest_path: &Path,
@@ -1420,7 +1454,6 @@ pub fn populate_mod_dir_from_manifest(
     let source = TextureSource::open(data_dir)?;
     let voice_source = VoiceSource::open(data_dir)?;
     let mut resolved_voice_clips = 0usize;
-    let mut deferred_stems: BTreeSet<&str> = BTreeSet::new();
     for entry in &manifest.slides {
         let clips = if !entry.voice_files.is_empty() {
             entry.voice_files.len()
@@ -1430,19 +1463,12 @@ pub fn populate_mod_dir_from_manifest(
             0
         };
         resolved_voice_clips += clips;
-        let has_video_audio = entry
-            .source_video
-            .as_deref()
-            .is_some_and(|v| source.find_video(v).is_some() || !v.is_empty());
-        if (clips > 0 || has_video_audio)
-            && let Some(narr) = entry.narration.as_deref()
-        {
-            deferred_stems.insert(narr);
-        }
     }
-    let narration_stems_deferred = deferred_stems.len();
 
     let slides_report = build_slides_into_dir(&source, &manifest, mod_dir)?;
+    let narration_report =
+        crate::world::voice::emit_slide_narrations(&voice_source, &manifest.slides, mod_dir)?;
+    let narration_stems_deferred = narration_report.missing;
     let portraits_report = if let Some(pal_bytes) = color_pal_bytes {
         let palette = Palette::parse(pal_bytes).map_err(|e| fail(format!("color.pal: {e}")))?;
         let palette_map =
@@ -1466,6 +1492,7 @@ pub fn populate_mod_dir_from_manifest(
         portraits_report,
         resolved_voice_clips,
         narration_stems_deferred,
+        narration_report,
     })
 }
 

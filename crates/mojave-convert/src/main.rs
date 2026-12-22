@@ -1320,11 +1320,15 @@ fn install_cli(args: &InstallArgs) -> Result<(), String> {
             })
             .map_err(|e| e.to_string())?;
             println!(
-                "  slides: {} distinct stems ({} texture, {} video, {} placeholder); {} voice clips resolved",
+                "  slides: {} distinct stems ({} texture, {} video, {} placeholder); narration: {} single, {} chained, {} reused, {} unnarrated ({} voice clips resolved)",
                 summary.distinct_stems,
                 summary.slides_report.from_texture,
                 summary.slides_report.from_video,
                 summary.slides_report.placeholders,
+                summary.narration_report.copied_single,
+                summary.narration_report.chained,
+                summary.narration_report.reused,
+                summary.narration_report.missing,
                 summary.resolved_voice_clips
             );
             if let Some(p) = &summary.portraits_report {
@@ -1453,10 +1457,14 @@ fn slides_cli(args: &SlidesArgs) -> Result<(), String> {
             portraits.from_texture, portraits.fallback
         );
     }
-    if summary.narration_stems_deferred > 0 || summary.resolved_voice_clips > 0 {
+    if summary.narration_report.requested > 0 || summary.resolved_voice_clips > 0 {
         println!(
-            "narration: {} voice clips resolved; {} stems deferred (engine reads .acm narration; slides display stills + subtitles)",
-            summary.resolved_voice_clips, summary.narration_stems_deferred
+            "narration: {} single, {} chained, {} reused, {} unnarrated ({} voice clips resolved)",
+            summary.narration_report.copied_single,
+            summary.narration_report.chained,
+            summary.narration_report.reused,
+            summary.narration_report.missing,
+            summary.resolved_voice_clips
         );
     }
     println!("manifest: {}", summary.manifest_path.display());

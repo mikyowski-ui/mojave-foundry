@@ -233,6 +233,20 @@ with the lead and Lane DLC).
 
   Find the general cause and fix it. Proof: Jonas (reactor level, hex
   30495) can be reached on foot.
+
+  Found 2026-12-21:
+  - The reactor floor (source z 7040) is built: it is merged onto
+    elevation 1, and Jonas stands there (hex 30295). What fails is the way
+    to it: the played run ends on elevation 0, hex 29503.
+  - **The birthday diner is too small at this scale.** The cell is built at
+    127 units per hex, which leaves the diner about a dozen walkable hexes
+    for a dozen guests. `fo3_beta_played_opening` passes only because the
+    guests are still hidden after `CG02DadREF.enable`, so the player walks
+    through them. With gap U they are solid: Amata stands in the one-hex
+    corridor and Palmer cannot be reached. Gap U for this map therefore
+    needs a larger scale for the diner first (a district split of the
+    cell, as F1.3 does elsewhere). Work so far:
+    `out/collab/lane-a-gap-u-wip.patch`.
 - **F1.2 The same class in both worlds:**
   - 77 Fallout 3 "stairs from a cut-off island" (69 on `rockcree`);
   - the sealed regions (52 Fallout 3, 53 New Vegas);
@@ -562,9 +576,9 @@ word table has `0x830F` to `0x8314`.
 | 2026-12-20 | Baseline (base masters only) | `4f147e0` | gate PASS (1,747 tests), 25/25 scenarios | §2 |
 | 2026-12-20 | Re-pin to engine `132c0b0` (owner go-ahead) | uncommitted | gate PASS on HEAD plus the re-pin alone (1,747 tests, Goodsprings 6,866 and Saloon 1,117 files identical); 25/25 committed scenarios pass on rebuilt worlds | unchanged |
 | 2026-12-20 | Re-pin to engine `4fd9999` (owner go-ahead) | uncommitted | gate PASS on HEAD plus the re-pin alone (1,747 tests, Goodsprings 6,866 and Saloon 1,117 files identical); 25/25 scenarios pass with the 2B-7 engine on the layer-17 worlds | unchanged |
-| 2026-12-21 | Parity wave 1: P0, P1.1 and P1.4 in code (base-only default), lanes FO3-map and DLC, transpiler fix16, `layer-19` | uncommitted (owner) | gate PASS (1,795 tests, Goodsprings 6,866 and Saloon 1,117 files identical); 25/25 scenarios on rebuilt worlds with engine `4fd9999` (`out/wave-n3b/lead/n9c`); full-load worlds build with 0 errors (FO3 739 maps, FNV 705), every base map keeps its stem; three scenario checks corrected to the source (the Primm deserters spawn two days after the new sheriff; Captain Graham waits in the observation deck), each with its reason in the step | reached placements FO3 612 → 614, NV 721 → 731 of the dimension-8 sample; dimension 4: NV 135 of 769 steps, FO3 177 of 817 |
-| 2026-12-21 | Lane B's five patches (P1.2 world-map skips and markers, F3.x DLC rigs, P8 copy-only voice, F1.2's rest, sandbox flag names) on top of `9a0403c`; `layer-20` | uncommitted (owner) | gate PASS (1,808 tests, byte identity unchanged); 25/25 on rebuilt `layer-20` worlds (run n10, superseded by n11) | |
-| 2026-12-21 | Re-pin to engine `f4ca1e8` (Wave 2B-8: chained Ogg, MP3); P8 chains narration clips and copies MP3 music | uncommitted (owner) | gate PASS (1,811 tests, byte identity unchanged); 25/25 on rebuilt `layer-21` worlds with Lane B's F1.3 district split (`out/wave-n3b/lead/n11`) | every `.mp3` track opens in the engine (FO3 124, NV 252); a three-clip NV narration chains to the sum of its clips |
+| 2026-12-21 | Parity wave 1: P0, P1.1 and P1.4 in code (base-only default), lanes FO3-map and DLC, transpiler fix16, `layer-19` | `9a0403c` | gate PASS (1,795 tests, Goodsprings 6,866 and Saloon 1,117 files identical); 25/25 scenarios on rebuilt worlds with engine `4fd9999` (`out/wave-n3b/lead/n9c`); full-load worlds build with 0 errors (FO3 739 maps, FNV 705), every base map keeps its stem; three scenario checks corrected to the source (the Primm deserters spawn two days after the new sheriff; Captain Graham waits in the observation deck), each with its reason in the step | reached placements FO3 612 → 614, NV 721 → 731 of the dimension-8 sample; dimension 4: NV 135 of 769 steps, FO3 177 of 817 |
+| 2026-12-21 | Lane B's five patches (P1.2 world-map skips and markers, F3.x DLC rigs, P8 copy-only voice, F1.2's rest, sandbox flag names) on top of `9a0403c`; `layer-20` | `a09c4e2` | gate PASS (1,808 tests, byte identity unchanged); 25/25 on rebuilt `layer-20` worlds (run n10, superseded by n11) | |
+| 2026-12-21 | Re-pin to engine `f4ca1e8` (Wave 2B-8: chained Ogg, MP3); P8 chains narration clips and copies MP3 music | `a09c4e2` | gate PASS (1,811 tests, byte identity unchanged); 25/25 on rebuilt `layer-21` worlds with Lane B's F1.3 district split (`out/wave-n3b/lead/n11`) | every `.mp3` track opens in the engine (FO3 124, NV 252); a three-clip NV narration chains to the sum of its clips |
 
 ## 11. Risks
 

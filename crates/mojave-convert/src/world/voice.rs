@@ -29,12 +29,37 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use mir::{GameVariant, Mir};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vault_formats::vorbis::VorbisReader;
 
-use crate::config::ConvertError;
-use crate::world::slides::{SlideEntry, VoiceClip, VoiceSource, validate_stem};
+use crate::config::{ConvertError, Inputs};
+use crate::world::slides::{
+    SIM_SLIDES_MANIFEST_REL, SlideEntry, SlidesManifest, VoiceClip, VoiceSource, validate_stem,
+};
+
+/// File written under `<out>/` with the world's resolved voice sound keys and
+/// per-plugin source-voiced response counts (before `sim` runs).
+pub const WORLD_VOICE_FILE: &str = "world-voice.json";
+
+/// Schema version of [`WorldVoiceIndex`].
+pub const WORLD_VOICE_SCHEMA_VERSION: u32 = 1;
+
+/// File written under `<out>/` recording emitted speech, ending-narration, and
+/// music/radio audio files for a full world build.
+pub const WORLD_AUDIO_FILE: &str = "world-audio.json";
+
+/// Schema version of [`WorldAudioSummary`].
+pub const WORLD_AUDIO_SCHEMA_VERSION: u32 = 1;
+
+/// Returns the short engine speech-folder prefix (`"fo3"` or `"fnv"`) for `game`.
+pub fn game_prefix(game: GameVariant) -> &'static str {
+    match game {
+        GameVariant::Fallout3 => "fo3",
+        GameVariant::FalloutNewVegas => "fnv",
+    }
+}
 
 fn fail(reason: impl Into<String>) -> ConvertError {
     ConvertError::stage("voice", reason.into())
@@ -131,20 +156,26 @@ pub struct ResolvedVoice {
 /// Summary of [`emit_voice_clips`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceEmitReport {
-    /// Unique `(info, response_index)` requests processed.
+    /// Unique `(info, response_index, voice_type)` requests processed.
     pub requested: usize,
-    /// Requests matched to a source `.ogg` clip.
+    /// Requests matched to a valid engine `.ogg` clip.
     pub matched: usize,
     /// Layer `.ogg` files newly written (or updated).
     pub copied: usize,
     /// Layer `.ogg` files already up to date on disk and skipped.
     pub reused: usize,
-    /// Requests with no matching clip in [`VoiceSource`].
+    /// Requests with no matching or engine-decodable clip in [`VoiceSource`].
     pub missing: usize,
-    /// Resolved clips keyed by `(normalized_info_key, response_index)`.
+    /// First resolved clip per `(normalized_info_key, response_index)`.
     pub entries: BTreeMap<(String, u32), ResolvedVoice>,
-    /// Unmatched `(normalized_info_key, response_index)` pairs.
+    /// Resolved clips keyed by `(normalized_info_key, response_index, voice_type_lower)`.
+    #[serde(default)]
+    pub by_voice_type: BTreeMap<(String, u32, String), ResolvedVoice>,
+    /// Unmatched or refused `(normalized_info_key, response_index)` pairs.
     pub missing_keys: Vec<(String, u32)>,
+    /// Non-fatal diagnostics (e.g. a clip refused by `vault_formats::vorbis`).
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 /// Summary of [`emit_slide_narrations`].
@@ -396,17 +427,26 @@ fn write_ogg_incremental(path: &Path, bytes: &[u8]) -> Result<bool, ConvertError
 /// Resolves and copies requested `.ogg` dialogue/bark clips into `layer_root`
 /// without transcoding (`P8.1`).
 ///
-/// Duplicate `(info, response_index)` requests are deduplicated in first-seen
-/// order. Existing target files with identical bytes are reused incrementally.
+/// Duplicate `(info, response_index, voice_type)` requests are deduplicated in
+/// first-seen order so distinct speaker voice types on shared `INFO` lines each
+/// get their own clip. Every clip is checked with [`validate_engine_ogg`]
+/// before writing; refused streams are skipped with a note. Existing target
+/// files with identical bytes are reused incrementally.
 pub fn emit_voice_clips(
     source: &VoiceSource,
     game_prefix: &str,
     requests: &[VoiceRequest],
     layer_root: &Path,
 ) -> Result<VoiceEmitReport, ConvertError> {
-    let mut dedup: BTreeMap<(String, u32), &VoiceRequest> = BTreeMap::new();
+    let mut dedup: BTreeMap<(String, u32, String), &VoiceRequest> = BTreeMap::new();
     for req in requests {
-        let key = (normalize_info_key(&req.info), req.response_index);
+        let vtyp = req
+            .voice_type
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let key = (normalize_info_key(&req.info), req.response_index, vtyp);
         dedup.entry(key).or_insert(req);
     }
 
@@ -415,14 +455,23 @@ pub fn emit_voice_clips(
         ..VoiceEmitReport::default()
     };
 
-    for (key, req) in dedup {
+    for ((info_key, response_index, _vtyp), req) in dedup {
         let clips = source.resolve_info(&req.info, req.voice_type.as_deref(), req.prefer_narrator);
         let Some(clip) = pick_clip(&clips, req.response_index) else {
             report.missing += 1;
-            report.missing_keys.push(key);
+            report.missing_keys.push((info_key, response_index));
             continue;
         };
         let bytes = source.read_ogg(clip)?;
+        if let Err(e) = validate_engine_ogg(&bytes) {
+            report.missing += 1;
+            report.missing_keys.push((info_key.clone(), response_index));
+            report.notes.push(format!(
+                "voice {info_key} resp {response_index}: {} refused by the engine's decoder: {e}",
+                clip.ogg_path
+            ));
+            continue;
+        }
         let (sound_key, layer_rel_path) = voice_sound_key(game_prefix, &clip.ogg_path)?;
         let dest = layer_root.join(&layer_rel_path);
         if write_ogg_incremental(&dest, &bytes)? {
@@ -431,14 +480,19 @@ pub fn emit_voice_clips(
             report.reused += 1;
         }
         report.matched += 1;
-        report.entries.insert(
-            key,
-            ResolvedVoice {
-                sound_key,
-                layer_rel_path,
-                source_ogg_path: clip.ogg_path.clone(),
-                bytes: bytes.len(),
-            },
+        let resolved = ResolvedVoice {
+            sound_key,
+            layer_rel_path,
+            source_ogg_path: clip.ogg_path.clone(),
+            bytes: bytes.len(),
+        };
+        report
+            .entries
+            .entry((info_key.clone(), response_index))
+            .or_insert_with(|| resolved.clone());
+        report.by_voice_type.insert(
+            (info_key, response_index, clip.voice_type.clone()),
+            resolved,
         );
     }
 
@@ -507,11 +561,28 @@ pub fn emit_slide_narrations(
         }
 
         let (bytes, chained) = if raw_clips.len() == 1 {
+            if let Err(e) = validate_engine_ogg(&raw_clips[0]) {
+                report.missing += 1;
+                report.notes.push(format!(
+                    "slide {}: narration {narration:?} refused by the engine's decoder: {e}",
+                    slide.stem
+                ));
+                continue;
+            }
             (raw_clips.swap_remove(0), false)
         } else {
             match chain_engine_oggs(&raw_clips) {
                 Ok(chain) => (chain, true),
                 Err(e) => {
+                    if let Err(e1) = validate_engine_ogg(&raw_clips[0]) {
+                        report.missing += 1;
+                        report.notes.push(format!(
+                            "slide {}: {narration} has {} clips that cannot be chained ({e}) and clip 1 is refused ({e1})",
+                            slide.stem,
+                            raw_clips.len()
+                        ));
+                        continue;
+                    }
                     report.notes.push(format!(
                         "slide {}: {narration} has {} clips that cannot be chained ({e}); copied clip 1",
                         slide.stem,
@@ -611,6 +682,512 @@ pub fn emit_music_tracks(
     Ok(report)
 }
 
+/// Per-plugin response-line counts recorded in [`WorldVoiceIndex`] (for parity
+/// Dimension 7: lines with a voice file in the install vs total source
+/// responses).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldVoicePluginCounts {
+    /// Total `info_responses` rows belonging to this plugin in `records.sqlite`.
+    pub total_responses: u64,
+    /// Rows with at least one matching `.ogg` clip in the install's voice archives.
+    pub voiced_responses: u64,
+}
+
+/// One indexed `(info, response_index)` entry in [`WorldVoiceIndex`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldVoiceResponse {
+    /// Normalized `INFO` form key (`<plugin>:<6hex>`).
+    pub info: String,
+    /// 1-based response number (`info_responses.number`).
+    pub response_index: u32,
+    /// Default engine sound key (`<game_prefix>/v_<12hex>`), preferring the
+    /// `INFO`'s explicit speaker voice type when known.
+    pub default_sound: String,
+    /// Engine sound key per speaker `VTYP` folder (lowercased `VTYP` editor id).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub by_voice_type: BTreeMap<String, String>,
+}
+
+/// World-level voice index written to `<out>/world-voice.json` after `extract`
+/// and before `sim`, using BSA headers only (zero `.ogg` decoding or copying).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldVoiceIndex {
+    pub schema_version: u32,
+    pub game_prefix: String,
+    pub plugins: BTreeMap<String, WorldVoicePluginCounts>,
+    /// Actor base form key (lowercased) -> lowercased `VTYP` editor id.
+    pub actors_voice_types: BTreeMap<String, String>,
+    /// Sorted voiced `(info, response_index)` entries.
+    pub responses: Vec<WorldVoiceResponse>,
+}
+
+/// Compact voice-copy summary serialized inside [`WorldAudioSummary`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldVoiceSummary {
+    pub requested: usize,
+    pub matched: usize,
+    pub copied: usize,
+    pub reused: usize,
+    pub missing: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// One emitted background music or radio track recorded in [`WorldAudioSummary`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldMusicTrack {
+    /// Target `1..=8` lowercase ASCII stem (`sound/music/<stem>.{ogg,mp3}`).
+    pub stem: String,
+    /// `"music"` (`music/...`) or `"radio"` (`sound/songs/...`).
+    pub kind: String,
+    /// Normalized archive/loose source path.
+    pub source_path: String,
+}
+
+/// World-level audio emission summary written to `<out>/world-audio.json` on
+/// non-`--logic-only` whole-world builds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldAudioSummary {
+    pub schema_version: u32,
+    pub game_prefix: String,
+    pub voice: WorldVoiceSummary,
+    pub narration: NarrationEmitReport,
+    pub music: MusicEmitReport,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub music_tracks: Vec<WorldMusicTrack>,
+}
+
+fn write_json_incremental<T: Serialize>(path: &Path, value: &T) -> Result<(), ConvertError> {
+    let mut text = serde_json::to_string_pretty(value)
+        .map_err(|e| fail(format!("serialize {}: {e}", path.display())))?;
+    text.push('\n');
+    let bytes = text.as_bytes();
+    if let Ok(existing) = std::fs::read(path)
+        && existing == bytes
+    {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| fail(format!("mkdir {}: {e}", parent.display())))?;
+    }
+    std::fs::write(path, bytes).map_err(|e| fail(format!("write {}: {e}", path.display())))?;
+    Ok(())
+}
+
+/// Indexes every voiced `INFO` response in `<mir_dir>/records.sqlite` against
+/// the install's voice archives (`VoiceSource::open`) and writes deterministic
+/// `<out>/world-voice.json`.
+///
+/// Reads BSA directory headers only (zero `.ogg` decompression or disk copy),
+/// so it runs fast on both full and `--logic-only` world builds before `sim`.
+pub fn index_world_voices(
+    data_dir: &Path,
+    mir_dir: &Path,
+    game: GameVariant,
+    out: &Path,
+) -> Result<WorldVoiceIndex, ConvertError> {
+    let prefix = game_prefix(game);
+    let voice_source = VoiceSource::open(data_dir)?;
+    let mir =
+        Mir::open(mir_dir).map_err(|e| fail(format!("open MIR {}: {e}", mir_dir.display())))?;
+    let records = mir
+        .records()
+        .map_err(|e| fail(format!("open records.sqlite: {e}")))?;
+    let conn = records.connection();
+
+    // 1. VTYP form -> lowercased editor id.
+    let mut vtyp_names: BTreeMap<String, String> = BTreeMap::new();
+    {
+        let mut st = conn
+            .prepare(
+                "SELECT form, editor_id FROM records WHERE sig = 'VTYP' AND editor_id IS NOT NULL ORDER BY form",
+            )
+            .map_err(|e| fail(format!("query VTYP records: {e}")))?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| fail(format!("read VTYP records: {e}")))?;
+        for row in rows {
+            let (form, editor_id) = row.map_err(|e| fail(format!("row VTYP: {e}")))?;
+            let folded = editor_id.trim().to_ascii_lowercase();
+            if !folded.is_empty() {
+                vtyp_names.insert(form.to_ascii_lowercase(), folded);
+            }
+        }
+    }
+
+    // 2. Actor base form -> lowercased VTYP editor id (actor_ai resolved via templates, plus npcs fallback).
+    let mut actors_voice_types: BTreeMap<String, String> = BTreeMap::new();
+    for query in [
+        "SELECT actor, voice FROM actor_ai WHERE voice IS NOT NULL ORDER BY actor",
+        "SELECT form, voice FROM npcs WHERE voice IS NOT NULL ORDER BY form",
+    ] {
+        let mut st = conn
+            .prepare(query)
+            .map_err(|e| fail(format!("query actor voice types: {e}")))?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| fail(format!("read actor voice types: {e}")))?;
+        for row in rows {
+            let (actor, voice_form) = row.map_err(|e| fail(format!("row actor voice: {e}")))?;
+            if let Some(vtyp) = vtyp_names.get(&voice_form.to_ascii_lowercase()) {
+                actors_voice_types
+                    .entry(actor.to_ascii_lowercase())
+                    .or_insert_with(|| vtyp.clone());
+            }
+        }
+    }
+
+    // 3. INFO explicit speaker (ANAM) -> speaker's VTYP editor id when known.
+    let mut info_speaker_vtyp: BTreeMap<String, String> = BTreeMap::new();
+    {
+        let mut st = conn
+            .prepare("SELECT form, speaker FROM infos WHERE speaker IS NOT NULL ORDER BY form")
+            .map_err(|e| fail(format!("query info speakers: {e}")))?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| fail(format!("read info speakers: {e}")))?;
+        for row in rows {
+            let (info, speaker) = row.map_err(|e| fail(format!("row info speaker: {e}")))?;
+            if let Some(vtyp) = actors_voice_types.get(&speaker.to_ascii_lowercase()) {
+                info_speaker_vtyp.insert(info.to_ascii_lowercase(), vtyp.clone());
+            }
+        }
+    }
+
+    // 4. Enumerate all info_responses and match against VoiceSource headers.
+    let mut plugins: BTreeMap<String, WorldVoicePluginCounts> = BTreeMap::new();
+    let mut responses: Vec<WorldVoiceResponse> = Vec::new();
+    let mut seen_response_keys: BTreeSet<(String, u32)> = BTreeSet::new();
+    let mut cached_info: Option<(String, Vec<VoiceClip>)> = None;
+
+    {
+        let mut st = conn
+            .prepare("SELECT info, seq, number FROM info_responses ORDER BY info, seq")
+            .map_err(|e| fail(format!("query info_responses: {e}")))?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            })
+            .map_err(|e| fail(format!("read info_responses: {e}")))?;
+        for row in rows {
+            let (info_raw, seq, number) =
+                row.map_err(|e| fail(format!("row info_responses: {e}")))?;
+            let info_lower = normalize_info_key(&info_raw);
+            let response_index = number
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| u32::try_from(seq.max(0)).unwrap_or(0) + 1);
+            let plugin = info_lower
+                .split_once(':')
+                .map(|(p, _)| p.to_owned())
+                .unwrap_or_default();
+            let counts = plugins.entry(plugin).or_default();
+            counts.total_responses += 1;
+
+            let clips: &[VoiceClip] = match &cached_info {
+                Some((prev, clips)) if prev == &info_lower => clips.as_slice(),
+                _ => {
+                    let loaded = voice_source.all_clips_for_info(&info_lower);
+                    cached_info = Some((info_lower.clone(), loaded));
+                    cached_info
+                        .as_ref()
+                        .map(|(_, c)| c.as_slice())
+                        .unwrap_or(&[])
+                }
+            };
+
+            if clips.is_empty() {
+                continue;
+            }
+
+            // Group clips by voice_type so pick_clip semantics match emit_voice_clips.
+            let mut per_vtyp: BTreeMap<&str, Vec<&VoiceClip>> = BTreeMap::new();
+            for clip in clips {
+                per_vtyp
+                    .entry(clip.voice_type.as_str())
+                    .or_default()
+                    .push(clip);
+            }
+
+            let mut by_voice_type: BTreeMap<String, String> = BTreeMap::new();
+            for (vtyp, vclips) in per_vtyp {
+                let chosen = vclips
+                    .iter()
+                    .copied()
+                    .find(|c| c.response_index == response_index)
+                    .or_else(|| (response_index == 1 && vclips.len() == 1).then(|| vclips[0]));
+                if let Some(clip) = chosen {
+                    let (sound_key, _) = voice_sound_key(prefix, &clip.ogg_path)?;
+                    by_voice_type.insert(vtyp.to_owned(), sound_key);
+                }
+            }
+
+            if by_voice_type.is_empty() {
+                continue;
+            }
+            counts.voiced_responses += 1;
+
+            if !seen_response_keys.insert((info_lower.clone(), response_index)) {
+                continue;
+            }
+
+            let default_sound = info_speaker_vtyp
+                .get(&info_lower)
+                .and_then(|vtyp| by_voice_type.get(vtyp))
+                .or_else(|| by_voice_type.values().next())
+                .cloned()
+                .unwrap_or_default();
+
+            responses.push(WorldVoiceResponse {
+                info: info_lower,
+                response_index,
+                default_sound,
+                by_voice_type,
+            });
+        }
+    }
+
+    responses.sort_by(|a, b| {
+        a.info
+            .cmp(&b.info)
+            .then_with(|| a.response_index.cmp(&b.response_index))
+    });
+
+    let index = WorldVoiceIndex {
+        schema_version: WORLD_VOICE_SCHEMA_VERSION,
+        game_prefix: prefix.to_owned(),
+        plugins,
+        actors_voice_types,
+        responses,
+    };
+    write_json_incremental(&out.join(WORLD_VOICE_FILE), &index)?;
+    Ok(index)
+}
+
+/// Reads `<out>/world-voice.json` if present and valid.
+pub fn read_world_voice_index(out: &Path) -> Option<WorldVoiceIndex> {
+    let text = std::fs::read_to_string(out.join(WORLD_VOICE_FILE)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Reads `<out>/world-audio.json` if present and valid.
+pub fn read_world_audio_summary(out: &Path) -> Option<WorldAudioSummary> {
+    let text = std::fs::read_to_string(out.join(WORLD_AUDIO_FILE)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Discovers background music (`music/...`) and radio tracks (`sound/songs/...`)
+/// in `source` whose extension the engine plays (`.ogg` or `.mp3`), assigning
+/// deterministic `1..=8` lowercase ASCII stems (`m_<6hex>` / `r_<6hex>`).
+pub fn discover_music_tracks(
+    source: &SoundSource,
+) -> Result<Vec<(WorldMusicTrack, MusicTrackRequest)>, ConvertError> {
+    let mut used_stems: BTreeSet<String> = BTreeSet::new();
+    let mut out = Vec::new();
+    for path in source.paths() {
+        if !(path.ends_with(".ogg") || path.ends_with(".mp3")) {
+            continue;
+        }
+        let (kind, prefix) = if path.starts_with("music/") {
+            ("music", 'm')
+        } else if path.starts_with("sound/songs/") {
+            ("radio", 'r')
+        } else {
+            continue;
+        };
+        let digest = Sha256::digest(path.as_bytes());
+        let mut stem = format!(
+            "{prefix}_{:02x}{:02x}{:02x}",
+            digest[0], digest[1], digest[2]
+        );
+        if !used_stems.insert(stem.clone()) {
+            let mut bump = 1u32;
+            loop {
+                let candidate = format!(
+                    "{prefix}{:02x}{:02x}{:03x}",
+                    digest[0],
+                    digest[1],
+                    bump & 0xfff
+                );
+                if used_stems.insert(candidate.clone()) {
+                    stem = candidate;
+                    break;
+                }
+                bump += 1;
+            }
+        }
+        validate_stem(&stem)?;
+        out.push((
+            WorldMusicTrack {
+                stem: stem.clone(),
+                kind: kind.to_owned(),
+                source_path: path.clone(),
+            },
+            MusicTrackRequest {
+                stem,
+                source_path: path.clone(),
+            },
+        ));
+    }
+    Ok(out)
+}
+
+/// Scans `<layer_root>/text/english/dialog/*.msg` for sound keys matching
+/// `<game_prefix>/v_<12hex>` in `{number}{sound}{text}` lines.
+fn scan_referenced_msg_sound_keys(layer_root: &Path, prefix: &str) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    let dialog_dir = layer_root.join("text/english/dialog");
+    let Ok(entries) = std::fs::read_dir(&dialog_dir) else {
+        return keys;
+    };
+    let needle = format!("{prefix}/v_");
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file()
+            || !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("msg"))
+        {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            let Some(after_first) = trimmed
+                .strip_prefix('{')
+                .and_then(|s| s.split_once('}'))
+                .map(|(_, rest)| rest)
+            else {
+                continue;
+            };
+            let Some((sound_field, _)) = after_first
+                .strip_prefix('{')
+                .and_then(|s| s.split_once('}'))
+            else {
+                continue;
+            };
+            let folded = sound_field.trim().to_ascii_lowercase();
+            if folded.starts_with(&needle) {
+                keys.insert(folded);
+            }
+        }
+    }
+    keys
+}
+
+/// Emits world speech (`.ogg`), ending-slide narration (`.ogg`, single and
+/// chained), and music/radio (`.ogg`/`.mp3`) files into `inputs.mod_dir()` and
+/// writes `<out>/world-audio.json`.
+pub fn emit_world_audio(inputs: &Inputs) -> Result<WorldAudioSummary, ConvertError> {
+    emit_world_audio_at(
+        &inputs.data_dir,
+        &inputs.mir_dir(),
+        inputs.game,
+        &inputs.out,
+        &inputs.mod_dir(),
+    )
+}
+
+/// Inner worker for [`emit_world_audio`], callable directly on synthetic
+/// fixtures without requiring a full Fallout 2 install.
+pub fn emit_world_audio_at(
+    data_dir: &Path,
+    mir_dir: &Path,
+    game: GameVariant,
+    out: &Path,
+    layer_root: &Path,
+) -> Result<WorldAudioSummary, ConvertError> {
+    let prefix = game_prefix(game);
+    let voice_index = match read_world_voice_index(out) {
+        Some(existing) if existing.schema_version == WORLD_VOICE_SCHEMA_VERSION => existing,
+        _ => index_world_voices(data_dir, mir_dir, game, out)?,
+    };
+
+    let voice_source = VoiceSource::open(data_dir)?;
+
+    // Scope emitted speech clips to voice types of actors placed in the built
+    // world (plus narrator folders and any sound key already referenced by
+    // lowered `.msg` files), falling back to all indexed voice types when no
+    // placement index exists yet.
+    let mut active_vtyps: BTreeSet<String> = BTreeSet::new();
+    if let Ok(Some(placements)) = crate::placements::read(out) {
+        for placed in &placements.placed {
+            if let Some(base) = placed.base.as_deref()
+                && let Some(vtyp) = voice_index
+                    .actors_voice_types
+                    .get(&base.to_ascii_lowercase())
+            {
+                active_vtyps.insert(vtyp.clone());
+            }
+        }
+    }
+    let referenced_keys = scan_referenced_msg_sound_keys(layer_root, prefix);
+    let scope_by_vtyp = !active_vtyps.is_empty();
+
+    let mut voice_requests: Vec<VoiceRequest> = Vec::new();
+    for entry in &voice_index.responses {
+        for (vtyp, sound_key) in &entry.by_voice_type {
+            if !scope_by_vtyp
+                || active_vtyps.contains(vtyp)
+                || vtyp.contains("narrator")
+                || referenced_keys.contains(sound_key)
+            {
+                voice_requests.push(VoiceRequest {
+                    info: entry.info.clone(),
+                    response_index: entry.response_index,
+                    voice_type: Some(vtyp.clone()),
+                    prefer_narrator: false,
+                });
+            }
+        }
+    }
+
+    let voice_report = emit_voice_clips(&voice_source, prefix, &voice_requests, layer_root)?;
+
+    let manifest_path = out.join(SIM_SLIDES_MANIFEST_REL);
+    let narration = if manifest_path.is_file() {
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| fail(format!("read {}: {e}", manifest_path.display())))?;
+        let manifest = SlidesManifest::from_json_str(&text)?;
+        emit_slide_narrations(&voice_source, &manifest.slides, layer_root)?
+    } else {
+        NarrationEmitReport::default()
+    };
+
+    let sound_source = SoundSource::open(data_dir)?;
+    let discovered = discover_music_tracks(&sound_source)?;
+    let music_tracks: Vec<WorldMusicTrack> = discovered.iter().map(|(m, _)| m.clone()).collect();
+    let music_requests: Vec<MusicTrackRequest> =
+        discovered.into_iter().map(|(_, req)| req).collect();
+    let music = emit_music_tracks(&sound_source, &music_requests, layer_root)?;
+
+    let summary = WorldAudioSummary {
+        schema_version: WORLD_AUDIO_SCHEMA_VERSION,
+        game_prefix: prefix.to_owned(),
+        voice: WorldVoiceSummary {
+            requested: voice_report.requested,
+            matched: voice_report.matched,
+            copied: voice_report.copied,
+            reused: voice_report.reused,
+            missing: voice_report.missing,
+            notes: voice_report.notes,
+        },
+        narration,
+        music,
+        music_tracks,
+    };
+    write_json_incremental(&out.join(WORLD_AUDIO_FILE), &summary)?;
+    Ok(summary)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,21 +1229,27 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data = tmp.path().join("data");
         let layer = tmp.path().join("layer");
+        let (a, c) = (tone_a(), click());
 
         write_loose_file(
             &data,
             "Sound/Voice/sample.esm/VoiceAlpha/Quest_Topic_00000100_1.ogg",
-            b"OggS-alpha-1",
+            &a,
         );
         write_loose_file(
             &data,
             "Sound/Voice/sample.esm/VoiceBeta/Quest_Topic_00000100_1.ogg",
-            b"OggS-beta-1",
+            &c,
         );
         write_loose_file(
             &data,
             "Sound/Voice/sample.esm/VoiceBeta/Quest_Topic_00000100_2.ogg",
-            b"OggS-beta-2",
+            &a,
+        );
+        write_loose_file(
+            &data,
+            "Sound/Voice/sample.esm/VoiceBeta/Quest_Topic_00000101_1.ogg",
+            b"OggS-not-valid-vorbis",
         );
 
         let source = VoiceSource::open(&data).unwrap();
@@ -677,16 +1260,30 @@ mod tests {
                 voice_type: Some("VoiceBeta".to_owned()),
                 prefer_narrator: false,
             },
-            // Duplicate request must deduplicate cleanly.
+            // Duplicate (info, resp, voice_type) request must deduplicate cleanly.
             VoiceRequest {
                 info: "SAMPLE.ESM:000100".to_owned(),
                 response_index: 1,
                 voice_type: Some("VoiceBeta".to_owned()),
                 prefer_narrator: false,
             },
+            // Same (info, resp) with a distinct VTYP emits its own clip too.
+            VoiceRequest {
+                info: "sample.esm:000100".to_owned(),
+                response_index: 1,
+                voice_type: Some("VoiceAlpha".to_owned()),
+                prefer_narrator: false,
+            },
             VoiceRequest {
                 info: "sample.esm:000100".to_owned(),
                 response_index: 2,
+                voice_type: Some("VoiceBeta".to_owned()),
+                prefer_narrator: false,
+            },
+            // Corrupted stream is refused by validate_engine_ogg and not written.
+            VoiceRequest {
+                info: "sample.esm:000101".to_owned(),
+                response_index: 1,
                 voice_type: Some("VoiceBeta".to_owned()),
                 prefer_narrator: false,
             },
@@ -699,34 +1296,237 @@ mod tests {
         ];
 
         let first = emit_voice_clips(&source, "fo3", &reqs, &layer).unwrap();
-        assert_eq!(first.requested, 3);
-        assert_eq!(first.matched, 2);
-        assert_eq!(first.copied, 2);
+        assert_eq!(first.requested, 5);
+        assert_eq!(first.matched, 3);
+        assert_eq!(first.copied, 3);
         assert_eq!(first.reused, 0);
-        assert_eq!(first.missing, 1);
-        assert_eq!(
-            first.missing_keys,
-            vec![("sample.esm:000999".to_owned(), 1)]
+        assert_eq!(first.missing, 2);
+        assert!(
+            first
+                .notes
+                .iter()
+                .any(|n| n.contains("sample.esm:000101") && n.contains("refused")),
+            "refused ogg must be noted: {:?}",
+            first.notes
         );
 
-        let r1 = &first.entries[&("sample.esm:000100".to_owned(), 1)];
-        assert!(r1.source_ogg_path.contains("/voicebeta/"));
+        let r_alpha =
+            &first.by_voice_type[&("sample.esm:000100".to_owned(), 1, "voicealpha".to_owned())];
+        let r_beta =
+            &first.by_voice_type[&("sample.esm:000100".to_owned(), 1, "voicebeta".to_owned())];
+        assert_ne!(r_alpha.sound_key, r_beta.sound_key);
         assert_eq!(
-            std::fs::read(layer.join(&r1.layer_rel_path)).unwrap(),
-            b"OggS-beta-1"
+            std::fs::read(layer.join(&r_alpha.layer_rel_path)).unwrap(),
+            a
+        );
+        assert_eq!(
+            std::fs::read(layer.join(&r_beta.layer_rel_path)).unwrap(),
+            c
         );
 
         let r2 = &first.entries[&("sample.esm:000100".to_owned(), 2)];
-        assert_eq!(
-            std::fs::read(layer.join(&r2.layer_rel_path)).unwrap(),
-            b"OggS-beta-2"
-        );
+        assert_eq!(std::fs::read(layer.join(&r2.layer_rel_path)).unwrap(), a);
 
-        // Second run reuses both written files incrementally.
+        // Second run reuses all three written files incrementally.
         let second = emit_voice_clips(&source, "fo3", &reqs, &layer).unwrap();
         assert_eq!(second.copied, 0);
-        assert_eq!(second.reused, 2);
-        assert_eq!(second.entries, first.entries);
+        assert_eq!(second.reused, 3);
+        assert_eq!(second.by_voice_type, first.by_voice_type);
+    }
+
+    #[test]
+    fn world_voice_index_and_audio_orchestrator_emit_speech_narration_and_music() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fixture_dir = tmp.path().join("fixture");
+        let out = tmp.path().join("out");
+        let mir_dir = out.join("mir");
+        let layer = out.join("mods/mojave");
+
+        let town = mir::fixture::mini_town(&fixture_dir);
+        mir::extract(&town.options(&mir_dir, 1)).unwrap();
+
+        let (a, c, mp3) = (tone_a(), click(), tone_c_mp3());
+        let data = &town.data_dir;
+        // `mini_town` places a 14-byte placeholder `MiniTown - Sounds.bsa` to
+        // test that MIR skips sound BSAs; remove it so `SoundSource` scans the
+        // loose synthetic tracks below cleanly.
+        let _ = std::fs::remove_file(data.join("MiniTown - Sounds.bsa"));
+        // INFO 0x867 in minitown.esm has response 1 ("Welcome to town.").
+        write_loose_file(
+            data,
+            "Sound/Voice/minitown.esm/VoiceOne/MTGreeting_00000867_1.ogg",
+            &a,
+        );
+        write_loose_file(
+            data,
+            "Sound/Voice/minitown.esm/VoiceTwo/MTGreeting_00000867_1.ogg",
+            &c,
+        );
+        // Synthetic ending-slide narrations (1 single-clip + 1 two-clip chain).
+        write_loose_file(
+            data,
+            "Sound/Voice/minitown.esm/UniqueNarrator/End_00000901_1.ogg",
+            &a,
+        );
+        write_loose_file(
+            data,
+            "Sound/Voice/minitown.esm/UniqueNarrator/End_00000902_1.ogg",
+            &a,
+        );
+        write_loose_file(
+            data,
+            "Sound/Voice/minitown.esm/UniqueNarrator/End_00000902_2.ogg",
+            &c,
+        );
+        // Synthetic map music (.mp3) and radio song (.ogg).
+        write_loose_file(data, "Music/Explore/synth_theme.mp3", &mp3);
+        write_loose_file(data, "Sound/Songs/Radio/synth_ballad.ogg", &a);
+        write_loose_file(data, "Sound/Songs/Radio/synth_skip.wav", b"RIFF-skip");
+
+        let slides_manifest = out.join(SIM_SLIDES_MANIFEST_REL);
+        std::fs::create_dir_all(slides_manifest.parent().unwrap()).unwrap();
+        std::fs::write(
+            &slides_manifest,
+            r#"{
+                "slides": [
+                    {"stem": "s001", "narration": "n001", "info": "minitown.esm:000901"},
+                    {"stem": "s002", "narration": "n002", "info": "minitown.esm:000902"}
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        // 1. Voice index runs before sim (header-only, no audio bytes written yet).
+        let vidx = index_world_voices(data, &mir_dir, GameVariant::FalloutNewVegas, &out).unwrap();
+        assert_eq!(vidx.schema_version, WORLD_VOICE_SCHEMA_VERSION);
+        assert_eq!(vidx.game_prefix, "fnv");
+        let counts = &vidx.plugins["minitown.esm"];
+        assert!(counts.total_responses >= 1);
+        assert_eq!(counts.voiced_responses, 1);
+        let resp = vidx
+            .responses
+            .iter()
+            .find(|r| r.info == "minitown.esm:000867" && r.response_index == 1)
+            .expect("indexed mini_town INFO 0x867");
+        assert_eq!(resp.by_voice_type.len(), 2);
+        assert!(resp.by_voice_type.contains_key("voiceone"));
+        assert!(resp.by_voice_type.contains_key("voicetwo"));
+        assert!(read_world_voice_index(&out).is_some());
+        assert!(
+            !layer.join("sound").exists(),
+            "index_world_voices must not copy audio bytes"
+        );
+
+        // 2. World audio emitter copies speech, chains narrations, and copies music/radio.
+        let summary =
+            emit_world_audio_at(data, &mir_dir, GameVariant::FalloutNewVegas, &out, &layer)
+                .unwrap();
+        assert_eq!(summary.voice.matched, 2);
+        assert_eq!(summary.voice.copied, 2);
+        assert_eq!(summary.narration.copied_single, 1);
+        assert_eq!(summary.narration.chained, 1);
+        assert_eq!(summary.music.copied_ogg, 1);
+        assert_eq!(summary.music.copied_mp3, 1);
+        assert_eq!(summary.music_tracks.len(), 2);
+        assert!(read_world_audio_summary(&out).is_some());
+
+        // Verify emitted files decode cleanly with the engine's decoders.
+        let n1 = std::fs::read(layer.join("sound/speech/narrator/n001.ogg")).unwrap();
+        let n2 = std::fs::read(layer.join("sound/speech/narrator/n002.ogg")).unwrap();
+        assert_eq!(n1, a);
+        assert_eq!(n2, [a.as_slice(), c.as_slice()].concat());
+        assert!(
+            !vault_formats::vorbis::decode_to_mixer(&n2, 1)
+                .unwrap()
+                .is_empty()
+        );
+
+        for trk in &summary.music_tracks {
+            if trk.kind == "music" {
+                assert!(trk.stem.starts_with("m_"));
+                let bytes =
+                    std::fs::read(layer.join(format!("sound/music/{}.mp3", trk.stem))).unwrap();
+                assert_eq!(validate_engine_mp3(&bytes).unwrap(), (1, 22050));
+            } else {
+                assert_eq!(trk.kind, "radio");
+                assert!(trk.stem.starts_with("r_"));
+                let bytes =
+                    std::fs::read(layer.join(format!("sound/music/{}.ogg", trk.stem))).unwrap();
+                assert_eq!(validate_engine_ogg(&bytes).unwrap(), (1, 22050));
+            }
+        }
+
+        // 3. Re-running reuses every emitted audio file incrementally.
+        let second =
+            emit_world_audio_at(data, &mir_dir, GameVariant::FalloutNewVegas, &out, &layer)
+                .unwrap();
+        assert_eq!(second.voice.copied, 0);
+        assert_eq!(second.voice.reused, 2);
+        assert_eq!(second.narration.copied_single, 0);
+        assert_eq!(second.narration.chained, 0);
+        assert_eq!(second.narration.reused, 2);
+        assert_eq!(second.music.copied_ogg, 0);
+        assert_eq!(second.music.copied_mp3, 0);
+        assert_eq!(second.music.reused, 2);
+    }
+
+    #[test]
+    fn slides_populate_mod_dir_emits_single_and_chained_narrator_oggs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let mod_dir = tmp.path().join("mod");
+        let manifest_path = tmp.path().join("endgame-slides.json");
+        let (a, c) = (tone_a(), click());
+
+        write_loose_file(
+            &data,
+            "Sound/Voice/sample.esm/UniqueNarrator/End_00000301_1.ogg",
+            &a,
+        );
+        write_loose_file(
+            &data,
+            "Sound/Voice/sample.esm/UniqueNarrator/End_00000302_1.ogg",
+            &a,
+        );
+        write_loose_file(
+            &data,
+            "Sound/Voice/sample.esm/UniqueNarrator/End_00000302_2.ogg",
+            &c,
+        );
+        std::fs::write(
+            &manifest_path,
+            r#"{
+                "slides": [
+                    {"stem": "s301", "narration": "n301", "info": "sample.esm:000301"},
+                    {"stem": "s302", "narration": "n302", "info": "sample.esm:000302"},
+                    {"stem": "s303", "narration": "n303", "source_video": "Video/missing.bik"}
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let summary = crate::world::slides::populate_mod_dir_from_manifest(
+            &data,
+            &manifest_path,
+            &mod_dir,
+            None,
+            crate::world::slides::DEFAULT_PORTRAIT_SIZE,
+        )
+        .unwrap();
+        assert_eq!(summary.narration_report.requested, 3);
+        assert_eq!(summary.narration_report.copied_single, 1);
+        assert_eq!(summary.narration_report.chained, 1);
+        assert_eq!(summary.narration_report.missing, 1);
+        assert_eq!(summary.narration_stems_deferred, 1);
+        assert!(mod_dir.join("art/intrface/s301.frm").is_file());
+        assert_eq!(
+            std::fs::read(mod_dir.join("sound/speech/narrator/n301.ogg")).unwrap(),
+            a
+        );
+        assert_eq!(
+            std::fs::read(mod_dir.join("sound/speech/narrator/n302.ogg")).unwrap(),
+            [a.as_slice(), c.as_slice()].concat()
+        );
     }
 
     /// Offset-addressed hex (`<offset>: <bytes>`) of a synthetic fixture.
