@@ -1,6 +1,6 @@
 {
   "name": "fnv_beta_played_opening",
-  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to the Strip and Benny's flight from the Tops (v9). The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player reshapes premade 0 by clicks (v9: Gifted traded for Skilled, Agility 8 and Luck 3, tags Melee Weapons, Speech and Barter in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points) and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac. v8 (2026-12-20, layer-16): Novac and Manny's terminal, Boulder City (Lieutenant Monroe's greeting), the ruins and Jessup (VMQ01 100, VMQTops 10), Freeside and the Strip's North Gate, to the gate's Securitron. v9 (2026-12-20, layer-17, whose hidden people carry their kit): the character is made in the editor by `click` steps; with it the Bison Steve convicts are beaten in two fights. The gate's 2,000-cap credit check is passed with a passport, played: Francine Garret's Debt Collector job ([Barter 35] for a 50/50 cut), Grecks' 138 caps (his debt lines show while he carries his bag), Santiago's 256 ([Speech 50]), then Ralph's counterfeit passport ([Speech 50], [Barter 50] for 375 caps). Areas are entered as the engine does: a first entry loads the area's first map, a later one shows its town map. Then through the gate onto the Strip, into the Tops, Benny (VMQTops 20, the Presidential Suite key) and the inner door (Benny flees, VMQTops objective 40). v10 (2026-12-21): on the Strip Vulpes Inculta brings Caesar's invitation (VMQ02 1) and an NCR courier Ambassador Crocker's note; world map travel to Cottonwood Cove, down to the dock, and Cursor Lucullus's barge to the Fort (VMQ02 2); disarmed at the gate, on foot through the camp to Caesar, who orders the old bunker destroyed and hands over the Platinum Chip (VMQ02 5). v11 (2026-12-22): out of the tent and by the Fort's town map to the old building, his weapons back from the guard, the chip in its console; down into the bunker, fighting its robots, to the main console, which upgrades the Securitrons (VMQ02 7); back to Caesar, who takes the tremor for the bunker's end and gives him Benny; Benny crucified; Caesar orders Mr. House killed (VMQ02 10). v12 (2026-12-22): world map travel to the H&H Tools Factory, whose office holds the Lucky 38 VIP keycard; up the Strip to the Lucky 38 and its penthouse; the keycard opens the wall terminal, the antechamber and Mr. House's private lift; in the control room his chamber is unsealed and he is cut off (VMQ02 15); back at the Fort, Caesar sends the player to the Boomers (VMQ02 20). v13 (2026-12-22): against enemies that can use their weapons (contracts 14.21); the player rests until noon before calling on Francine Garret, who sleeps from midnight to six, and ends combat by key where neither side can reach the other.",
+  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to the Strip and Benny's flight from the Tops (v9). The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player reshapes premade 0 by clicks (v9: Gifted traded for Skilled, Agility 8 and Luck 3, tags Melee Weapons, Speech and Barter in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points) and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac. v8 (2026-12-20, layer-16): Novac and Manny's terminal, Boulder City (Lieutenant Monroe's greeting), the ruins and Jessup (VMQ01 100, VMQTops 10), Freeside and the Strip's North Gate, to the gate's Securitron. v9 (2026-12-20, layer-17, whose hidden people carry their kit): the character is made in the editor by `click` steps; with it the Bison Steve convicts are beaten in two fights. The gate's 2,000-cap credit check is passed with a passport, played: Francine Garret's Debt Collector job ([Barter 35] for a 50/50 cut), Grecks' 138 caps (his debt lines show while he carries his bag), Santiago's 256 ([Speech 50]), then Ralph's counterfeit passport ([Speech 50], [Barter 50] for 375 caps). Areas are entered as the engine does: a first entry loads the area's first map, a later one shows its town map. Then through the gate onto the Strip, into the Tops, Benny (VMQTops 20, the Presidential Suite key) and the inner door (Benny flees, VMQTops objective 40). v10 (2026-12-21): on the Strip Vulpes Inculta brings Caesar's invitation (VMQ02 1) and an NCR courier Ambassador Crocker's note; world map travel to Cottonwood Cove, down to the dock, and Cursor Lucullus's barge to the Fort (VMQ02 2); disarmed at the gate, on foot through the camp to Caesar, who orders the old bunker destroyed and hands over the Platinum Chip (VMQ02 5). v11 (2026-12-22): out of the tent and by the Fort's town map to the old building, his weapons back from the guard, the chip in its console; down into the bunker, fighting its robots, to the main console, which upgrades the Securitrons (VMQ02 7); back to Caesar, who takes the tremor for the bunker's end and gives him Benny; Benny crucified; Caesar orders Mr. House killed (VMQ02 10). v12 (2026-12-22): world map travel to the H&H Tools Factory, whose office holds the Lucky 38 VIP keycard; up the Strip to the Lucky 38 and its penthouse; the keycard opens the wall terminal, the antechamber and Mr. House's private lift; in the control room his chamber is unsealed and he is cut off (VMQ02 15); back at the Fort, Caesar sends the player to the Boomers (VMQ02 20). v13 (2026-12-22): against enemies that can use their weapons (contracts 14.21); the player rests until noon before calling on Francine Garret, who sleeps from midnight to six, and ends combat by key where neither side can reach the other. v14 (2026-12-22): the Boomers' trust (VMS15 30): scrap metal from the Fort and Cerulean Robotics, past the gate of Nellis to Mother Pearl, the scrap to Jack in his hangar (35 points), 11 of the unspent skill points into Doctor in the character screen, and the first of Argyll's patients treated (45 points). Back to Mother Pearl, who sends the player to Loyal; he explains the plan to raise the bomber from Lake Mead and hands over the ballast and the detonator (VMS15 objective 40).",
   "game": "fnv",
   "start_map": "gsdocmit",
   "premade": 0,
@@ -4749,8 +4749,1761 @@
       "stage": 20
     },
     {
+      "do": "walk",
+      "name": "out of Caesar's tent: hop to hex 20101",
+      "hex": 20101,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "out of Caesar's tent: hop to hex 20694",
+      "hex": 20694,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "out of Caesar's tent: hop to hex 20682",
+      "hex": 20682,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "out of Caesar's tent: hop to hex 20680",
+      "hex": 20680,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in the camp",
+      "map": "thefort"
+    },
+    {
+      "do": "walk",
+      "name": "to the camp's edge: hop to hex 15936",
+      "hex": 15936,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the camp's edge: hop to hex 17932",
+      "hex": 17932,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the camp's edge: hop to hex 19325",
+      "hex": 19325,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the camp's edge: hop to hex 18913",
+      "hex": 18913,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "onto the town-map grid: hop to hex 19902",
+      "hex": 19902,
+      "wait": 600
+    },
+    {
+      "do": "travel_area",
+      "name": "the World button, and into the Fort from the world map (engine request C)",
+      "area": "The Fort",
+      "wait": 900
+    },
+    {
+      "do": "exit",
+      "name": "off the camp by its town-map grid",
+      "to": "town_map",
+      "wait": 240
+    },
+    {
+      "do": "town_entrance",
+      "name": "the Fort's town map: The Fort 2 (the old building down the hill)",
+      "label": "The Fort 2",
+      "wait": 600
+    },
+    {
+      "do": "assert_map",
+      "name": "by the old building",
+      "map": "thefor02"
+    },
+    {
+      "do": "walk",
+      "name": "to the scrap by the rocks: hop to hex 18664",
+      "hex": 18664,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the scrap by the rocks: hop to hex 19062",
+      "hex": 19062,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the scrap by the rocks: hop to hex 19460",
+      "hex": 19460,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the scrap by the rocks: hop to hex 19457",
+      "hex": 19457,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the scrap by the rocks: hop to hex 19454",
+      "hex": 19454,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the scrap by the rocks: hop to hex 20048",
+      "hex": 20048,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the scrap by the rocks: hop to hex 20642",
+      "hex": 20642,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the scrap by the rocks: hop to hex 21236",
+      "hex": 21236,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the scrap by the rocks: hop to hex 21633",
+      "hex": 21633,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the scrap by the rocks: hop to hex 21230",
+      "hex": 21230,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the scrap by the rocks: hop to hex 21427",
+      "hex": 21427,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the scrap by the rocks: hop to hex 21823",
+      "hex": 21823,
+      "wait": 500
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 21822)",
+      "target": "falloutnv.esm:13513c",
+      "wait": 500
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 21822)",
+      "target": "falloutnv.esm:13513d",
+      "wait": 500
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "2 pieces of scrap metal",
+      "item": "falloutnv.esm:031944",
+      "count": 2
+    },
+    {
+      "do": "walk",
+      "name": "back to the town-map grid: hop to hex 21624",
+      "hex": 21624,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back to the town-map grid: hop to hex 21832",
+      "hex": 21832,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back to the town-map grid: hop to hex 21040",
+      "hex": 21040,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back to the town-map grid: hop to hex 20448",
+      "hex": 20448,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back to the town-map grid: hop to hex 19656",
+      "hex": 19656,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back to the town-map grid: hop to hex 19260",
+      "hex": 19260,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back to the town-map grid: hop to hex 18863",
+      "hex": 18863,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "onto the town-map grid: hop to hex 18463",
+      "hex": 18463,
+      "wait": 600
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to Freeside",
+      "area": "Freeside",
+      "wait": 6000
+    },
+    {
+      "do": "assert_map",
+      "name": "in Freeside",
+      "map": "freeside"
+    },
+    {
+      "do": "exit",
+      "name": "onto the town map",
+      "to": "town_map",
+      "wait": 240
+    },
+    {
+      "do": "town_entrance",
+      "name": "the town map: Cerulean Robotics",
+      "label": "Cerulean Robotics",
+      "wait": 600
+    },
+    {
+      "do": "assert_map",
+      "name": "in Cerulean Robotics",
+      "map": "freesi06"
+    },
+    {
+      "do": "fight",
+      "name": "the giant rats, as they come",
+      "wait_for_combat": 600,
+      "max_ticks": 1500,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 8
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 18097",
+      "hex": 18097,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 20098",
+      "hex": 20098,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 21702",
+      "hex": 21702,
+      "wait": 600
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 21904)",
+      "target": "falloutnv.esm:124d3e",
+      "wait": 500
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 21902)",
+      "target": "falloutnv.esm:124d3f",
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 21703",
+      "hex": 21703,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 21906",
+      "hex": 21906,
+      "wait": 600
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 22107)",
+      "target": "falloutnv.esm:124d3d",
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 21706",
+      "hex": 21706,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 21310",
+      "hex": 21310,
+      "wait": 600
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 21511)",
+      "target": "falloutnv.esm:124d42",
+      "wait": 500
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 21511)",
+      "target": "falloutnv.esm:124d43",
+      "wait": 500
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 21711)",
+      "target": "falloutnv.esm:124d41",
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 21511",
+      "hex": 21511,
+      "wait": 600
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 21312)",
+      "target": "falloutnv.esm:124d48",
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 21312",
+      "hex": 21312,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 21313",
+      "hex": 21313,
+      "wait": 600
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 21314)",
+      "target": "falloutnv.esm:124d44",
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 21113",
+      "hex": 21113,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 20913",
+      "hex": 20913,
+      "wait": 600
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 20714)",
+      "target": "falloutnv.esm:124d47",
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 20712",
+      "hex": 20712,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 20512",
+      "hex": 20512,
+      "wait": 600
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 20312)",
+      "target": "falloutnv.esm:124d64",
+      "wait": 500
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 20112)",
+      "target": "falloutnv.esm:124d63",
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 20312",
+      "hex": 20312,
+      "wait": 600
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 20313)",
+      "target": "falloutnv.esm:124d62",
+      "wait": 500
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 20313)",
+      "target": "falloutnv.esm:124d65",
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 20311",
+      "hex": 20311,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 20900",
+      "hex": 20900,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 21692",
+      "hex": 21692,
+      "wait": 600
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 21892)",
+      "target": "falloutnv.esm:124d40",
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 21691",
+      "hex": 21691,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 21085",
+      "hex": 21085,
+      "wait": 600
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 20884)",
+      "target": "falloutnv.esm:124dac",
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 20885",
+      "hex": 20885,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the workshop: hop to hex 20485",
+      "hex": 20485,
+      "wait": 600
+    },
+    {
+      "do": "pickup",
+      "name": "take the scrap metal (hex 20284)",
+      "target": "falloutnv.esm:124dab",
+      "wait": 500
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "18 pieces of scrap metal",
+      "item": "falloutnv.esm:031944",
+      "count": 18
+    },
+    {
+      "do": "walk",
+      "name": "to the door: hop to hex 20286",
+      "hex": 20286,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the door: hop to hex 18894",
+      "hex": 18894,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the door: hop to hex 18094",
+      "hex": 18094,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "onto the town-map grid: hop to hex 18095",
+      "hex": 18095,
+      "wait": 600
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to Nellis Air Force Base",
+      "area": "Nellis Air Force Base",
+      "wait": 6000
+    },
+    {
+      "do": "assert_map",
+      "name": "before Nellis",
+      "map": "nellis"
+    },
+    {
+      "do": "walk",
+      "name": "up to the gate: hop to hex 20299",
+      "hex": 20299,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up to the gate: hop to hex 18892",
+      "hex": 18892,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up to the gate: hop to hex 17286",
+      "hex": 17286,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up to the gate: hop to hex 15486",
+      "hex": 15486,
+      "wait": 900
+    },
+    {
+      "do": "wait",
+      "name": "the guard comes out",
+      "wait": 900
+    },
+    {
+      "do": "assert_visible",
+      "name": "the gate's guard",
+      "target": "editor:BoomerFrontGateGuard1REF"
+    },
+    {
+      "do": "talk",
+      "name": "talk to the gate's guard",
+      "target": "editor:BoomerFrontGateGuard1REF",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Who's in charge here?)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (I didn't come here to attack you.)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 600
+    },
+    {
+      "do": "assert_visible",
+      "name": "Raquel",
+      "target": "editor:NellisRaquelREF"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Raquel",
+      "target": "editor:NellisRaquelREF",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (All right. Lead the way.)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 600
+    },
+    {
+      "do": "wait",
+      "name": "Raquel takes the player to Mother Pearl",
+      "wait": 600
+    },
+    {
+      "do": "assert_visible",
+      "name": "Mother Pearl",
+      "target": "editor:NellisPearlREF"
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (How might I be of assistance?)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (Where do I start?)",
+      "choice": 2,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMS15 20 (earn the Boomers' trust)",
+      "quest": "VMS15",
+      "stage": 20
+    },
+    {
+      "do": "walk",
+      "name": "out of Pearl's barracks: hop to hex 20491",
+      "hex": 20491,
+      "wait": 500
+    },
+    {
+      "do": "key",
+      "name": "the Pip-Boy's alarm clock (Z): Jack works from six to five",
+      "key": "KeyZ",
+      "wait": 60
+    },
+    {
+      "do": "click",
+      "name": "Rest until noon",
+      "x": 300,
+      "y": 280,
+      "wait": 1500
+    },
+    {
+      "do": "key",
+      "name": "close the Pip-Boy",
+      "key": "Escape",
+      "wait": 60
+    },
+    {
+      "do": "walk",
+      "name": "to Jack's hangar: hop to hex 23956",
+      "hex": 23956,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Jack's hangar: hop to hex 22155",
+      "hex": 22155,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Jack's hangar: hop to hex 20549",
+      "hex": 20549,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Jack's hangar: hop to hex 18943",
+      "hex": 18943,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Jack's hangar: hop to hex 18337",
+      "hex": 18337,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Jack's hangar: hop to hex 18937",
+      "hex": 18937,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "into Jack's hangar: hop to hex 18936",
+      "hex": 18936,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in Jack's hangar",
+      "map": "nellis03"
+    },
+    {
+      "do": "walk",
+      "name": "to Jack: hop to hex 14869",
+      "hex": 14869,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Jack: hop to hex 16276",
+      "hex": 16276,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Jack: hop to hex 18477",
+      "hex": 18477,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Jack: hop to hex 19885",
+      "hex": 19885,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Jack: hop to hex 20696",
+      "hex": 20696,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Jack: hop to hex 20098",
+      "hex": 20098,
+      "wait": 500
+    },
+    {
+      "do": "assert_visible",
+      "name": "Jack",
+      "target": "editor:NellisJackREF"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Jack",
+      "target": "editor:NellisJackREF",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (I'm looking for ways to help out.)",
+      "choice": 2,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 ([Speech 35] Where I come from, we discuss personal matters all the time.)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (I've got scrap metal for you.), gift 1",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (I can spare 2.), gift 1",
+      "choice": 2,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (That's all for now.), gift 1",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (I've got scrap metal for you.), gift 2",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (I can spare 2.), gift 2",
+      "choice": 2,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (That's all for now.), gift 2",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (I've got scrap metal for you.), gift 3",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (I can spare 2.), gift 3",
+      "choice": 2,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (That's all for now.), gift 3",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (I've got scrap metal for you.), gift 4",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (I can spare 2.), gift 4",
+      "choice": 2,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (That's all for now.), gift 4",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (I've got scrap metal for you.), gift 5",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (I can spare 2.), gift 5",
+      "choice": 2,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (That's all for now.), gift 5",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "assert_gvar",
+      "name": "15 points of the Boomers' trust",
+      "global": "MF_RT_REP_REPNVBOOMER_FAME",
+      "value": 15,
+      "compare": "ge"
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (I've got scrap metal for you.), the last 8",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 4 (Just take all of it.)",
+      "choice": 4,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (That's all for now.)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 300
+    },
+    {
+      "do": "assert_gvar",
+      "name": "35 points of the Boomers' trust",
+      "global": "MF_RT_REP_REPNVBOOMER_FAME",
+      "value": 35,
+      "compare": "ge"
+    },
+    {
+      "do": "key",
+      "name": "the character screen (C): 26 skill points to spend",
+      "key": "KeyC",
+      "wait": 120
+    },
+    {
+      "do": "click",
+      "name": "skill row Doctor",
+      "x": 420,
+      "y": 108,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "Doctor plus, 1 of 11 (29 to 40)",
+      "x": 620,
+      "y": 103,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "Doctor plus, 2 of 11 (29 to 40)",
+      "x": 620,
+      "y": 103,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "Doctor plus, 3 of 11 (29 to 40)",
+      "x": 620,
+      "y": 103,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "Doctor plus, 4 of 11 (29 to 40)",
+      "x": 620,
+      "y": 103,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "Doctor plus, 5 of 11 (29 to 40)",
+      "x": 620,
+      "y": 103,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "Doctor plus, 6 of 11 (29 to 40)",
+      "x": 620,
+      "y": 103,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "Doctor plus, 7 of 11 (29 to 40)",
+      "x": 620,
+      "y": 103,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "Doctor plus, 8 of 11 (29 to 40)",
+      "x": 620,
+      "y": 103,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "Doctor plus, 9 of 11 (29 to 40)",
+      "x": 620,
+      "y": 103,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "Doctor plus, 10 of 11 (29 to 40)",
+      "x": 620,
+      "y": 103,
+      "wait": 20
+    },
+    {
+      "do": "click",
+      "name": "Doctor plus, 11 of 11 (29 to 40)",
+      "x": 620,
+      "y": 103,
+      "wait": 20
+    },
+    {
+      "do": "key",
+      "name": "Done in the character screen (Enter)",
+      "key": "Enter",
+      "wait": 120
+    },
+    {
+      "do": "walk",
+      "name": "out of the hangar: hop to hex 20297",
+      "hex": 20297,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "out of the hangar: hop to hex 21488",
+      "hex": 21488,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "out of the hangar: hop to hex 22681",
+      "hex": 22681,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "out of the hangar: hop to hex 23670",
+      "hex": 23670,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "out of the hangar: hop to hex 24069",
+      "hex": 24069,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "out of the hangar: hop to hex 23868",
+      "hex": 23868,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in the hangars' yard",
+      "map": "nellisha"
+    },
+    {
+      "do": "walk",
+      "name": "to the town-map grid: hop to hex 22692",
+      "hex": 22692,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the town-map grid: hop to hex 21097",
+      "hex": 21097,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the town-map grid: hop to hex 19898",
+      "hex": 19898,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "onto the town-map grid: hop to hex 19899",
+      "hex": 19899,
+      "wait": 500
+    },
+    {
+      "do": "travel_area",
+      "name": "the World button, and into the Hangars from the world map (engine request C)",
+      "area": "Nellis Hangars",
+      "wait": 3000
+    },
+    {
+      "do": "exit",
+      "name": "off the yard by its town-map grid",
+      "to": "town_map",
+      "wait": 240
+    },
+    {
+      "do": "town_entrance",
+      "name": "the Hangars' town map: Nellis Hangars 2 (the other side)",
+      "label": "Nellis Hangars 2",
+      "wait": 600
+    },
+    {
+      "do": "assert_map",
+      "name": "on the far side of the base",
+      "map": "nellis02"
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 20308",
+      "hex": 20308,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 20310",
+      "hex": 20310,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 20111",
+      "hex": 20111,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 19710",
+      "hex": 19710,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 19508",
+      "hex": 19508,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 19307",
+      "hex": 19307,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 18907",
+      "hex": 18907,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 18507",
+      "hex": 18507,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 18107",
+      "hex": 18107,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 17707",
+      "hex": 17707,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 17307",
+      "hex": 17307,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 16907",
+      "hex": 16907,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 16707",
+      "hex": 16707,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 16307",
+      "hex": 16307,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 14107",
+      "hex": 14107,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 12699",
+      "hex": 12699,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 11488",
+      "hex": 11488,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 10477",
+      "hex": 10477,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 9266",
+      "hex": 9266,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 8455",
+      "hex": 8455,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 9444",
+      "hex": 9444,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 10633",
+      "hex": 10633,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 11622",
+      "hex": 11622,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 13216",
+      "hex": 13216,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 15416",
+      "hex": 15416,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 15616",
+      "hex": 15616,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 16216",
+      "hex": 16216,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 16816",
+      "hex": 16816,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "across the base: hop to hex 17416",
+      "hex": 17416,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "into the clinic: hop to hex 17812",
+      "hex": 17812,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in the clinic",
+      "map": "nellisme"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Argyll",
+      "target": "editor:NellisArgyllREF"
+    },
+    {
+      "do": "walk",
+      "name": "to Argyll",
+      "near": "editor:NellisArgyllREF",
+      "wait": 500
+    },
+    {
+      "do": "talk",
+      "name": "talk to Argyll",
+      "target": "editor:NellisArgyllREF",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (I'm looking for ways to make myself useful.)",
+      "choice": 1,
+      "wait": 400
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 ([Medicine 40] I have extensive medical knowledge.)",
+      "choice": 1,
+      "wait": 400
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "to the first patient",
+      "near": "editor:InjuredBoomerREF",
+      "wait": 500
+    },
+    {
+      "do": "assert_visible",
+      "name": "the first patient",
+      "target": "editor:InjuredBoomerREF"
+    },
+    {
+      "do": "talk",
+      "name": "examine the first patient",
+      "target": "editor:InjuredBoomerREF",
+      "wait": 400
+    },
+    {
+      "do": "reader",
+      "name": "entry 2 (Treat the infection.)",
+      "entry": 2,
+      "wait": 600
+    },
+    {
+      "do": "assert_gvar",
+      "name": "40 points of the Boomers' trust",
+      "global": "MF_RT_REP_REPNVBOOMER_FAME",
+      "value": 40,
+      "compare": "ge"
+    },
+    {
+      "do": "wait",
+      "name": "the quest takes note",
+      "wait": 1200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMS15 30 (the Boomers' trust earned)",
+      "quest": "VMS15",
+      "stage": 30
+    },
+    {
+      "do": "walk",
+      "name": "out of the clinic: hop to hex 20498",
+      "hex": 20498,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "out of the clinic: hop to hex 18698",
+      "hex": 18698,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "out of the clinic: hop to hex 18498",
+      "hex": 18498,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "on the far side of the base",
+      "map": "nellis02"
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 24245",
+      "hex": 24245,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 23234",
+      "hex": 23234,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 21826",
+      "hex": 21826,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 19626",
+      "hex": 19626,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 17426",
+      "hex": 17426,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 15226",
+      "hex": 15226,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 13026",
+      "hex": 13026,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 11229",
+      "hex": 11229,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 10040",
+      "hex": 10040,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 9450",
+      "hex": 9450,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 10661",
+      "hex": 10661,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 11672",
+      "hex": 11672,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 12883",
+      "hex": 12883,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 13294",
+      "hex": 13294,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 13305",
+      "hex": 13305,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 15307",
+      "hex": 15307,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 17507",
+      "hex": 17507,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "back across the base: hop to hex 19707",
+      "hex": 19707,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "onto the town-map grid: hop to hex 19907",
+      "hex": 19907,
+      "wait": 500
+    },
+    {
+      "do": "travel_area",
+      "name": "the World button, and into the Hangars from the world map (engine request C)",
+      "area": "Nellis Hangars",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in the hangars' yard",
+      "map": "nellisha"
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 20301",
+      "hex": 20301,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 20312",
+      "hex": 20312,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 19523",
+      "hex": 19523,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 18334",
+      "hex": 18334,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 18543",
+      "hex": 18543,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 20347",
+      "hex": 20347,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 21755",
+      "hex": 21755,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 23757",
+      "hex": 23757,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 25759",
+      "hex": 25759,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 26968",
+      "hex": 26968,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 29168",
+      "hex": 29168,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 30973",
+      "hex": 30973,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 32975",
+      "hex": 32975,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Pearl's barracks: hop to hex 33777",
+      "hex": 33777,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "into Pearl's barracks: hop to hex 33977",
+      "hex": 33977,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in Pearl's barracks",
+      "map": "nellis04"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Mother Pearl",
+      "target": "editor:NellisPearlREF"
+    },
+    {
+      "do": "walk",
+      "name": "to Mother Pearl",
+      "near": "editor:NellisPearlREF",
+      "wait": 500
+    },
+    {
+      "do": "talk",
+      "name": "talk to Mother Pearl",
+      "target": "editor:NellisPearlREF",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Well, I think. I've done everything I can to help out.)",
+      "choice": 1,
+      "wait": 400
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Done)",
+      "choice": 1,
+      "wait": 400
+    },
+    {
+      "do": "assert_gvar",
+      "name": "Pearl sends the player to Loyal (VMS15 objective 35)",
+      "global": "MF_QUEST_VMS15_OBJ35",
+      "value": 1
+    },
+    {
+      "do": "walk",
+      "name": "out of Pearl's barracks: hop to hex 20491",
+      "hex": 20491,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the first hangar: hop to hex 23956",
+      "hex": 23956,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the first hangar: hop to hex 22155",
+      "hex": 22155,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the first hangar: hop to hex 20549",
+      "hex": 20549,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the first hangar: hop to hex 18943",
+      "hex": 18943,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the first hangar: hop to hex 18337",
+      "hex": 18337,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the first hangar: hop to hex 18937",
+      "hex": 18937,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "into the first hangar: hop to hex 18936",
+      "hex": 18936,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in the first hangar",
+      "map": "nellis03"
+    },
+    {
+      "do": "walk",
+      "name": "to Loyal: hop to hex 14869",
+      "hex": 14869,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Loyal: hop to hex 16276",
+      "hex": 16276,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to Loyal: hop to hex 18477",
+      "hex": 18477,
+      "wait": 500
+    },
+    {
+      "do": "assert_visible",
+      "name": "Loyal",
+      "target": "editor:NellisLoyalREF"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Loyal",
+      "target": "editor:NellisLoyalREF",
+      "wait": 900
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Lady in the water? What's that?)",
+      "choice": 1,
+      "wait": 400
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Where is the bomber located?)",
+      "choice": 1,
+      "wait": 400
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (How do you expect to raise a bomber from the bottom of a lake?)",
+      "choice": 1,
+      "wait": 400
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (All right. I'm game.)",
+      "choice": 2,
+      "wait": 400
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 300
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the two deployable ballasts",
+      "item": "falloutnv.esm:100634",
+      "count": 2
+    },
+    {
+      "do": "assert_gvar",
+      "name": "attach the ballast (VMS15 objective 40)",
+      "global": "MF_QUEST_VMS15_OBJ40",
+      "value": 1
+    },
+    {
+      "do": "assert_area_known",
+      "name": "the crash site is on the world map",
+      "known": true,
+      "area": "Crashed B-29"
+    },
+    {
       "do": "assert_zero_refusals",
-      "name": "no refusal through the Lucky 38 and back"
+      "name": "no refusal through Nellis"
     }
   ]
 }
