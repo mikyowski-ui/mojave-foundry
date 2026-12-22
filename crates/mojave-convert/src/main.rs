@@ -738,7 +738,7 @@ struct TestStoryArgs {
     #[arg(long)]
     jobs: Option<usize>,
     /// Seconds the engine run may take.
-    #[arg(long, default_value_t = 300)]
+    #[arg(long, default_value_t = 900)]
     timeout: u64,
 }
 

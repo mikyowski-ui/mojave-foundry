@@ -10,6 +10,7 @@ use emit::probe::{FLAG_HIDDEN, NO_SLOT, ProbeLine, parse_line};
 use serde::{Deserialize, Serialize};
 
 use super::plan::{Check, RunPlan};
+use super::scenario::FIGHT_ALIVE;
 
 /// The layer id the probe's log lines carry.
 pub const PROBE_LAYER: &str = "story-probe";
@@ -138,6 +139,7 @@ fn fight_row(id: u64, expect: Option<&str>, evidence: &Evidence) -> (Verdict, St
         );
     };
     let ok = match expect {
+        Some(FIGHT_ALIVE) => matches!(f.result.as_str(), "won" | "ended" | "no_combat"),
         Some(want) => f.result == want,
         None => matches!(f.result.as_str(), "won" | "ended"),
     };
@@ -1472,6 +1474,11 @@ mod tests {
         assert_eq!(fight_row(7, None, &e).0, Verdict::Fail, "a death fails");
         assert_eq!(fight_row(7, Some("died"), &e).0, Verdict::Pass);
         assert_eq!(fight_row(4, Some("no_combat"), &e).0, Verdict::Fail);
+        assert_eq!(fight_row(4, Some(FIGHT_ALIVE), &e).0, Verdict::Pass);
+        assert_eq!(fight_row(7, Some(FIGHT_ALIVE), &e).0, Verdict::Fail);
+        e.fights.get_mut(&4).unwrap().result = "no_combat".into();
+        assert_eq!(fight_row(4, Some(FIGHT_ALIVE), &e).0, Verdict::Pass);
+        assert_eq!(fight_row(4, None, &e).0, Verdict::Fail, "none started");
         e.fights.clear();
         let (v, detail) = fight_row(4, None, &e);
         assert_eq!(v, Verdict::Fail);
