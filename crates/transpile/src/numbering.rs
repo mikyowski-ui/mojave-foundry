@@ -640,6 +640,15 @@ pub fn number(
                 })
                 .cloned(),
         )
+        // Maps holding containers with runtime `AddItemToLeveledList` restocks
+        // (`crate::list_injection`).
+        .chain(maps.iter().filter_map(|(map, &num)| {
+            module
+                .list_injection
+                .restocks_for_map(num)
+                .next()
+                .map(|_| map.clone())
+        }))
         .filter(|map| maps.contains_key(map))
         .collect();
     for map in map_needs {

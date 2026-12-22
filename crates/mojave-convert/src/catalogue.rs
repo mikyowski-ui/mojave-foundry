@@ -163,19 +163,260 @@ fn f32_at(data: &[u8], at: usize) -> Option<f32> {
     u32_at(data, at).map(f32::from_bits)
 }
 
+/// Loads provable game-start `AddFormToFormList` and `AddItemToLeveledList`
+/// additions from `records.sqlite` so placed containers, vendor chests, actor
+/// inventories, and weapon ammo form lists see the same startup additions as
+/// `transpile::source::startup` (contracts §14.12).
+///
+/// Only runs on multi-master builds (`plugins.len() > 1`). Returns
+/// `(form_list_additions, leveled_list_additions)` in load/line order.
+#[allow(clippy::type_complexity)]
+fn load_startup_list_additions(
+    records: &Records,
+    plugins: &[String],
+) -> (
+    BTreeMap<FormKey, Vec<FormKey>>,
+    BTreeMap<FormKey, Vec<(i16, FormKey, i16)>>,
+) {
+    let conn = records.connection();
+    let mut start_quests: Vec<(usize, FormKey, String)> = Vec::new();
+    let Ok(mut st) = conn.prepare(
+        "SELECT q.form, s.source \
+         FROM quests q JOIN scripts s ON q.script = s.form \
+         WHERE (q.flags & 1) != 0 AND s.source IS NOT NULL \
+         ORDER BY q.form",
+    ) else {
+        return (BTreeMap::new(), BTreeMap::new());
+    };
+    let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+    else {
+        return (BTreeMap::new(), BTreeMap::new());
+    };
+    for row in rows.flatten() {
+        let (quest_raw, source) = row;
+        let low = source.to_ascii_lowercase();
+        if !low.contains("addformtoformlist") && !low.contains("additemtoleveledlist") {
+            continue;
+        }
+        let Ok(form) = quest_raw.parse::<FormKey>() else {
+            continue;
+        };
+        let plugin = quest_raw
+            .rsplit_once(':')
+            .map_or("", |(p, _)| p)
+            .to_ascii_lowercase();
+        let order = plugins
+            .iter()
+            .position(|p| p == &plugin)
+            .unwrap_or(usize::MAX);
+        start_quests.push((order, form, source));
+    }
+    if start_quests.is_empty() {
+        return (BTreeMap::new(), BTreeMap::new());
+    }
+    start_quests.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    // Unique editor id -> (FormKey, sig).
+    let mut by_name: BTreeMap<String, Vec<(FormKey, String)>> = BTreeMap::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT form, sig, editor_id FROM records WHERE editor_id IS NOT NULL ORDER BY form",
+    ) && let Ok(rows) = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    }) {
+        for (form_raw, sig, edid) in rows.flatten() {
+            if let Ok(form) = form_raw.parse::<FormKey>() {
+                let key = edid.to_ascii_lowercase();
+                let entry = by_name.entry(key).or_default();
+                if !entry.iter().any(|(f, _)| f == &form) {
+                    entry.push((form, sig));
+                }
+            }
+        }
+    }
+    let one = |word: &str| -> Option<&(FormKey, String)> {
+        match by_name.get(&word.to_ascii_lowercase())?.as_slice() {
+            [single] => Some(single),
+            _ => None,
+        }
+    };
+
+    let mut form_lists: BTreeMap<FormKey, Vec<FormKey>> = BTreeMap::new();
+    let mut leveled_lists: BTreeMap<FormKey, Vec<(i16, FormKey, i16)>> = BTreeMap::new();
+
+    for (_, _, text) in start_quests {
+        let mut declared: Vec<String> = Vec::new();
+        let mut set: Vec<String> = Vec::new();
+        let mut block: Option<(bool, bool)> = None;
+        let mut guards: Vec<bool> = Vec::new();
+        for raw in text.lines() {
+            let line = raw.split(';').next().unwrap_or("").trim();
+            let w: Vec<&str> = line
+                .split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')')
+                .filter(|s| !s.is_empty())
+                .collect();
+            let Some(first) = w.first().map(|f| f.to_ascii_lowercase()) else {
+                continue;
+            };
+            match first.as_str() {
+                "short" | "int" | "long" | "float" | "ref" | "reference" => {
+                    if let Some(name) = w.get(1) {
+                        declared.push(name.to_ascii_lowercase());
+                    }
+                    continue;
+                }
+                "begin" => {
+                    let gm = w.get(1).is_some_and(|b| b.eq_ignore_ascii_case("gamemode"));
+                    block = Some((gm, false));
+                    guards.clear();
+                    continue;
+                }
+                "end" => {
+                    block = None;
+                    guards.clear();
+                    continue;
+                }
+                "if" => {
+                    let guard = guards.is_empty()
+                        && matches!(
+                            w.as_slice(),
+                            [_, var, "==", "0"]
+                                if declared.contains(&var.to_ascii_lowercase())
+                                    && !set.contains(&var.to_ascii_lowercase())
+                        );
+                    guards.push(guard);
+                    continue;
+                }
+                "elseif" | "else" => {
+                    if let Some(last) = guards.last_mut() {
+                        *last = false;
+                    }
+                    continue;
+                }
+                "endif" => {
+                    guards.pop();
+                    continue;
+                }
+                "return" => {
+                    if let Some(b) = block.as_mut() {
+                        b.1 = true;
+                    }
+                    continue;
+                }
+                "set" => {
+                    if let Some(var) = w.get(1) {
+                        set.push(var.to_ascii_lowercase());
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            if first.contains('.') {
+                continue;
+            }
+            let in_startup =
+                matches!(block, Some((true, false))) && matches!(guards.as_slice(), [] | [true]);
+            if !in_startup {
+                continue;
+            }
+            if first == "addformtoformlist" {
+                if w.len() != 3 {
+                    continue;
+                }
+                let (Some((list, list_sig)), Some((member, _))) = (one(w[1]), one(w[2])) else {
+                    continue;
+                };
+                if list_sig == "FLST" {
+                    form_lists
+                        .entry(list.clone())
+                        .or_default()
+                        .push(member.clone());
+                }
+            } else if first == "additemtoleveledlist" {
+                if !(4..=6).contains(&w.len()) {
+                    continue;
+                }
+                let (Some((list, list_sig)), Some((item, _))) = (one(w[1]), one(w[2])) else {
+                    continue;
+                };
+                if !matches!(list_sig.as_str(), "LVLI" | "LVLN" | "LVLC") {
+                    continue;
+                }
+                let Ok(level) = w[3].parse::<i16>() else {
+                    continue;
+                };
+                let count = match w.get(4) {
+                    Some(s) => match s.parse::<i16>() {
+                        Ok(n) => n,
+                        Err(_) => continue,
+                    },
+                    None => 1,
+                };
+                if let Some(health) = w.get(5) {
+                    let Ok(h) = health.parse::<f64>() else {
+                        continue;
+                    };
+                    if !h.is_finite() || h < 0.0 {
+                        continue;
+                    }
+                }
+                leveled_lists
+                    .entry(list.clone())
+                    .or_default()
+                    .push((level, item.clone(), count));
+            }
+        }
+    }
+
+    (form_lists, leveled_lists)
+}
+
 /// Typed and raw access to `records.sqlite`, with the raw store cached.
 pub(crate) struct Source<'a> {
     records: &'a Records,
     /// The plugin list, lowercase, in load order.
     plugins: Vec<String>,
+    /// Each plugin's own master list (`records.plugin_masters`), lowercase,
+    /// so raw form IDs decoded from `raw_subrecords` resolve through the
+    /// owning plugin's own master table rather than the merged load order.
+    masters: BTreeMap<String, Vec<String>>,
+    /// Provable game-start `AddFormToFormList` additions (prepended at index 0
+    /// in load/line order, deduplicated), populated on multi-master builds.
+    startup_form_lists: BTreeMap<FormKey, Vec<FormKey>>,
+    /// Provable game-start `AddItemToLeveledList` additions (`(level, form,
+    /// count)`), populated on multi-master builds.
+    startup_leveled_lists: BTreeMap<FormKey, Vec<(i16, FormKey, i16)>>,
     raw: RefCell<BTreeMap<FormKey, Option<Rc<Raw>>>>,
 }
 
 impl<'a> Source<'a> {
     pub(crate) fn new(records: &'a Records, plugins: &[String]) -> Self {
+        let plugins_lower: Vec<String> = plugins.iter().map(|p| p.to_lowercase()).collect();
+        let masters: BTreeMap<String, Vec<String>> = records
+            .plugin_masters()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(plugin, list)| {
+                (
+                    plugin.to_ascii_lowercase(),
+                    list.into_iter().map(|m| m.to_ascii_lowercase()).collect(),
+                )
+            })
+            .collect();
+        let (startup_form_lists, startup_leveled_lists) = if plugins_lower.len() > 1 {
+            load_startup_list_additions(records, &plugins_lower)
+        } else {
+            (BTreeMap::new(), BTreeMap::new())
+        };
         Source {
             records,
-            plugins: plugins.iter().map(|p| p.to_lowercase()).collect(),
+            plugins: plugins_lower,
+            masters,
+            startup_form_lists,
+            startup_leveled_lists,
             raw: RefCell::new(BTreeMap::new()),
         }
     }
@@ -201,23 +442,26 @@ impl<'a> Source<'a> {
         Ok(found)
     }
 
-    /// A form id as stored in a record of `plugin`: the masters of a
-    /// plugin are taken to be the plugins before it in the load order (the
-    /// usual case, and exact for a single master).
+    /// A form id as stored in a record of `plugin`, resolved through
+    /// `plugin`'s own master list (`records.plugin_masters`, contracts §14.12);
+    /// falls back to the plugins before `plugin` in the load order only for
+    /// pre-revision-3 MIRs without `plugin_masters`.
     fn resolve(&self, plugin: &str, raw: u32) -> FormKey {
         let index = (raw >> 24) as usize;
-        let own = self
-            .plugins
-            .iter()
-            .position(|p| p == plugin)
-            .unwrap_or(self.plugins.len().saturating_sub(1));
-        let owner = if index < own {
-            self.plugins[index].clone()
+        let plugin_lower = plugin.to_ascii_lowercase();
+        let owner = if let Some(own_masters) = self.masters.get(&plugin_lower) {
+            own_masters.get(index).cloned().unwrap_or(plugin_lower)
         } else {
-            self.plugins
-                .get(own)
-                .cloned()
-                .unwrap_or_else(|| plugin.to_owned())
+            let own = self
+                .plugins
+                .iter()
+                .position(|p| p == &plugin_lower)
+                .unwrap_or(self.plugins.len().saturating_sub(1));
+            if index < own {
+                self.plugins[index].clone()
+            } else {
+                self.plugins.get(own).cloned().unwrap_or(plugin_lower)
+            }
         };
         FormKey::new(&owner, raw & 0x00FF_FFFF)
     }
@@ -250,25 +494,57 @@ impl<'a> Source<'a> {
         Ok(Some((raw, record)))
     }
 
+    /// The resolved `(level, form, count)` entries of a leveled list, with any
+    /// provable game-start `AddItemToLeveledList` additions merged in level
+    /// order (contracts §14.12).
+    fn effective_leveled_entries(
+        &self,
+        key: &FormKey,
+        raw: &Raw,
+        list: &fnv_esm::LeveledList,
+    ) -> Vec<(i16, FormKey, i64)> {
+        let mut entries: Vec<(i16, FormKey, i64)> = list
+            .entries
+            .iter()
+            .map(|e| {
+                (
+                    e.level,
+                    self.resolve(&raw.plugin, e.form.0),
+                    i64::from(e.count.max(1)),
+                )
+            })
+            .collect();
+        if let Some(added) = self.startup_leveled_lists.get(key) {
+            for &(level, ref form, count) in added {
+                let at = entries
+                    .iter()
+                    .rposition(|(l, _, _)| *l <= level)
+                    .map_or(0, |i| i + 1);
+                entries.insert(at, (level, form.clone(), i64::from(count.max(1))));
+            }
+        }
+        entries
+    }
+
     /// The first entry at the lowest level of a leveled list (the actor
     /// documents' rule), or every entry of a "use all" item list.
-    fn figure_entries(&self, raw: &Raw, list: &fnv_esm::LeveledList) -> Vec<(FormKey, i64)> {
-        let resolve = |e: &fnv_esm::LeveledEntry| {
-            (
-                self.resolve(&raw.plugin, e.form.0),
-                i64::from(e.count.max(1)),
-            )
-        };
+    fn figure_entries(
+        &self,
+        key: &FormKey,
+        raw: &Raw,
+        list: &fnv_esm::LeveledList,
+    ) -> Vec<(FormKey, i64)> {
+        let entries = self.effective_leveled_entries(key, raw, list);
         if list.kind == fnv_esm::LeveledKind::Item && list.uses_all() {
-            return list.entries.iter().map(resolve).collect();
+            return entries.into_iter().map(|(_, k, c)| (k, c)).collect();
         }
-        let Some(low) = list.entries.iter().map(|e| e.level).min() else {
+        let Some(low) = entries.iter().map(|(l, _, _)| *l).min() else {
             return Vec::new();
         };
-        list.entries
-            .iter()
-            .find(|e| e.level == low)
-            .map(resolve)
+        entries
+            .into_iter()
+            .find(|(l, _, _)| *l == low)
+            .map(|(_, k, c)| (k, c))
             .into_iter()
             .collect()
     }
@@ -301,7 +577,7 @@ impl<'a> Source<'a> {
                     }
                 }
                 fnv_esm::Record::Leveled(list) => {
-                    match self.figure_entries(&raw, &list).into_iter().next() {
+                    match self.figure_entries(&key, &raw, &list).into_iter().next() {
                         Some((next, _)) => key = next,
                         None => return Ok(None),
                     }
@@ -312,11 +588,24 @@ impl<'a> Source<'a> {
         Ok(None)
     }
 
-    /// The first form of a form list.
+    /// The first form of a form list (with any provable game-start
+    /// `AddFormToFormList` additions prepended in order).
     fn first_of_list(&self, key: &FormKey) -> Result<Option<FormKey>, ConvertError> {
         match self.decode(key)? {
             Some((raw, fnv_esm::Record::FormList(list))) => {
-                Ok(list.forms.first().map(|f| self.resolve(&raw.plugin, f.0)))
+                let mut forms: Vec<FormKey> = list
+                    .forms
+                    .iter()
+                    .map(|f| self.resolve(&raw.plugin, f.0))
+                    .collect();
+                if let Some(added) = self.startup_form_lists.get(key) {
+                    for member in added {
+                        if !forms.contains(member) {
+                            forms.insert(0, member.clone());
+                        }
+                    }
+                }
+                Ok(forms.into_iter().next())
             }
             _ => Ok(None),
         }
@@ -1031,7 +1320,7 @@ impl Source<'_> {
         tally.lists += 1;
         let entries: Vec<(FormKey, i64)> = match draw {
             Draw::Figure => self
-                .figure_entries(&raw, &list)
+                .figure_entries(key, &raw, &list)
                 .into_iter()
                 .map(|(k, c)| (k, c.saturating_mul(count)))
                 .collect(),
@@ -1041,33 +1330,19 @@ impl Source<'_> {
                     tally.empty += 1;
                     return Ok(());
                 }
-                let resolve = |e: &fnv_esm::LeveledEntry| {
-                    (
-                        self.resolve(&raw.plugin, e.form.0),
-                        i64::from(e.count.max(1)),
-                    )
-                };
+                let eff = self.effective_leveled_entries(key, &raw, &list);
                 if list.uses_all() {
-                    list.entries
-                        .iter()
-                        .map(|e| {
-                            let (k, c) = resolve(e);
-                            (k, c.saturating_mul(count))
-                        })
+                    eff.into_iter()
+                        .map(|(_, k, c)| (k, c.saturating_mul(count)))
                         .collect()
                 } else {
-                    let mut eligible: Vec<&fnv_esm::LeveledEntry> = list
-                        .entries
+                    let mut eligible: Vec<&(i16, FormKey, i64)> = eff
                         .iter()
-                        .filter(|e| i32::from(e.level) <= level)
+                        .filter(|(l, _, _)| i32::from(*l) <= level)
                         .collect();
                     if eligible.is_empty() {
-                        let low = list.entries.iter().map(|e| e.level).min();
-                        eligible = list
-                            .entries
-                            .iter()
-                            .filter(|e| Some(e.level) == low)
-                            .collect();
+                        let low = eff.iter().map(|(l, _, _)| *l).min();
+                        eligible = eff.iter().filter(|(l, _, _)| Some(*l) == low).collect();
                     }
                     if eligible.is_empty() {
                         tally.empty += 1;
@@ -1077,10 +1352,12 @@ impl Source<'_> {
                     let picks = if each { count.min(100) } else { 1 };
                     (0..picks)
                         .map(|k| {
-                            let e = eligible
+                            let (_, form, c) = eligible
                                 [(roll(seed, key, k as u64) % eligible.len() as u64) as usize];
-                            let (form, c) = resolve(e);
-                            (form, if each { c } else { c.saturating_mul(count) })
+                            (
+                                form.clone(),
+                                if each { *c } else { c.saturating_mul(count) },
+                            )
                         })
                         .collect()
                 }
@@ -2726,5 +3003,195 @@ mod tests {
         let c: Vec<u64> = (0..8).map(|k| roll("a.esm:000101", &list, k)).collect();
         assert_eq!(a, b);
         assert_ne!(a, c);
+    }
+
+    #[test]
+    fn multi_master_resolve_uses_owning_plugins_master_list_and_startup_additions() {
+        use fnv_esm::fixture::{PluginBuilder, WorldSpec};
+        use fnv_esm::{
+            FormId, FormList, LeveledEntry, LeveledKind, LeveledList, MiscItem, Quest, QuestData,
+            Script, World,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("Data");
+        let mir_dir = tmp.path().join("mir");
+        std::fs::create_dir_all(&data).unwrap();
+
+        // Base master defines a base item (0x800), a base LVLI (0x801), and a
+        // base FLST (0x802).
+        let mut base = PluginBuilder::new();
+        base.master_file(true).version(1.34);
+        base.add(MiscItem::new(
+            0x800,
+            "BaseToken",
+            "Base Token",
+            "base\\tok.nif",
+            1,
+            0.1,
+        ));
+        let mut base_lvli = LeveledList::new(
+            LeveledKind::Item,
+            0x801,
+            "BaseLootList",
+            vec![LeveledEntry::new(1, 0x800, 1)],
+        );
+        base_lvli.flags = Some(LeveledList::FLAG_USE_ALL);
+        base.add(base_lvli);
+        base.add(FormList::new(0x802, "BaseAmmoList", vec![FormId(0x800)]));
+        base.world(WorldSpec::new(World::new(0x803, "TestWorld")));
+        std::fs::write(data.join("BaseMaster.esm"), base.build()).unwrap();
+
+        // Add-on A depends only on BaseMaster.esm (load slot 1).
+        let mut addon_a = PluginBuilder::new();
+        addon_a
+            .master_file(true)
+            .version(1.34)
+            .master("BaseMaster.esm");
+        addon_a.add(MiscItem::new(
+            0x0100_0900,
+            "AddonAToken",
+            "Addon A Token",
+            "addona\\tok.nif",
+            1,
+            0.1,
+        ));
+        std::fs::write(data.join("AddonA.esm"), addon_a.build()).unwrap();
+
+        // Add-on B also depends ONLY on BaseMaster.esm (load slot 2, own master
+        // index 1 == AddonB.esm, NOT AddonA.esm!).
+        let mut addon_b = PluginBuilder::new();
+        addon_b
+            .master_file(true)
+            .version(1.34)
+            .master("BaseMaster.esm");
+        addon_b.add(MiscItem::new(
+            0x0100_0900,
+            "AddonBToken",
+            "Addon B Token",
+            "addonb\\tok.nif",
+            1,
+            0.1,
+        ));
+        addon_b.add(MiscItem::new(
+            0x0100_0901,
+            "AddonBAmmo",
+            "Addon B Ammo",
+            "addonb\\ammo.nif",
+            1,
+            0.1,
+        ));
+        addon_b.add(MiscItem::new(
+            0x0100_0902,
+            "AddonBPunga",
+            "Addon B Punga",
+            "addonb\\punga.nif",
+            1,
+            0.1,
+        ));
+        // AddonB's own LVLI referencing its own 0x0100_0900 item!
+        let mut addon_b_lvli = LeveledList::new(
+            LeveledKind::Item,
+            0x0100_0910,
+            "AddonBLoot",
+            vec![LeveledEntry::new(1, 0x0100_0900, 2)],
+        );
+        addon_b_lvli.flags = Some(LeveledList::FLAG_USE_ALL);
+        addon_b.add(addon_b_lvli);
+        // Start-game-enabled quest adding AddonBAmmo to BaseAmmoList and
+        // AddonBPunga (5-operand float health .25) to BaseLootList.
+        addon_b.add(Script::new(
+            0x0100_0920,
+            "AddonBStartScript",
+            "scn AddonBStartScript\n\
+             short done\n\
+             begin GameMode\n\
+             \x20 if done == 0\n\
+             \x20   AddFormToFormList BaseAmmoList AddonBAmmo\n\
+             \x20   AddItemToLeveledList BaseLootList AddonBPunga 1 3 .25\n\
+             \x20   set done to 1\n\
+             \x20 endif\n\
+             end\n",
+        ));
+        let mut q = Quest::new(0x0100_0921, "AddonBStartQuest", "Addon B Start");
+        q.common.script = Some(FormId(0x0100_0920));
+        q.data = Some(QuestData {
+            flags: 0x01,
+            priority: 50,
+            delay: None,
+        });
+        addon_b.add(q);
+        std::fs::write(data.join("AddonB.esm"), addon_b.build()).unwrap();
+
+        let plugins = vec![
+            "BaseMaster.esm".to_owned(),
+            "AddonA.esm".to_owned(),
+            "AddonB.esm".to_owned(),
+        ];
+        mir::extract(&mir::ExtractOptions {
+            data_dir: data,
+            plugins: plugins.clone(),
+            out: mir_dir.clone(),
+            slice: mir::Slice {
+                name: "test".to_owned(),
+                worldspace: "TestWorld".to_owned(),
+                x: 0..=0,
+                y: 0..=0,
+                interior_depth: 0,
+            },
+            jobs: 1,
+            raw_store: mir::RawStore::All,
+        })
+        .unwrap();
+
+        let mir = Mir::open(&mir_dir).unwrap();
+        let records = mir.records().unwrap();
+        let source = Source::new(&records, &plugins);
+
+        // 1. AddonB's LVLI entry 0x0100_0900 must resolve to addonb.esm:000900,
+        // NOT addona.esm:000900!
+        let mut out = Vec::new();
+        let mut tally = DrawTally::default();
+        source
+            .expand(
+                &FormKey::new("addonb.esm", 0x910),
+                1,
+                Draw::Seeded("seed"),
+                1,
+                0,
+                &mut out,
+                &mut tally,
+            )
+            .unwrap();
+        assert_eq!(out, vec![(FormKey::new("addonb.esm", 0x900), 2)]);
+
+        // 2. Startup 5-operand AddItemToLeveledList reaches BaseLootList in catalogue!
+        let mut base_out = Vec::new();
+        source
+            .expand(
+                &FormKey::new("basemaster.esm", 0x801),
+                1,
+                Draw::Seeded("seed"),
+                1,
+                0,
+                &mut base_out,
+                &mut tally,
+            )
+            .unwrap();
+        assert_eq!(
+            base_out,
+            vec![
+                (FormKey::new("basemaster.esm", 0x800), 1),
+                (FormKey::new("addonb.esm", 0x902), 3),
+            ]
+        );
+
+        // 3. Startup AddFormToFormList prepends AddonBAmmo at index 0 of BaseAmmoList!
+        assert_eq!(
+            source
+                .first_of_list(&FormKey::new("basemaster.esm", 0x802))
+                .unwrap(),
+            Some(FormKey::new("addonb.esm", 0x901))
+        );
     }
 }

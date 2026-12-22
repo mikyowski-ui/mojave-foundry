@@ -22,11 +22,12 @@ use crate::ir::{Call, Expr, FormKey, Func, Module, SimConfig, SimSlice};
 use crate::numbering::Walk;
 use crate::source::SourceLeveled;
 
-/// The functions whose first argument is an item base: what `AddItem`
-/// gives, `RemoveItem` takes, `GetItemCount` counts, `GetEquipped` and the
-/// equip words test or use, `Drop` drops.
+/// The functions whose first argument is an item base: what `AddItem` /
+/// `AddItemHealthPercent` gives, `RemoveItem` takes, `GetItemCount` counts,
+/// `GetEquipped` and the equip words test or use, `Drop` drops.
 pub const ITEM_FUNCTIONS: &[&str] = &[
     "AddItem",
+    "AddItemHealthPercent",
     "RemoveItem",
     "GetItemCount",
     "GetEquipped",
@@ -35,8 +36,8 @@ pub const ITEM_FUNCTIONS: &[&str] = &[
     "Drop",
 ];
 
-fn first_form(call: &Call) -> Option<&FormKey> {
-    match call.args.first() {
+fn form_at(call: &Call, index: usize) -> Option<&FormKey> {
+    match call.args.get(index) {
         Some(Expr::Form(form)) => Some(form),
         _ => None,
     }
@@ -49,17 +50,27 @@ fn named_by<'a>(call: &'a Call, names: &[&str]) -> Option<&'a FormKey> {
     if !names.iter().any(|n| n.eq_ignore_ascii_case(id.name())) {
         return None;
     }
-    first_form(call)
+    form_at(call, 0)
 }
 
-/// Every form the module's item calls ([`ITEM_FUNCTIONS`]) name: item
-/// bases and leveled lists alike, sorted.
+/// Every form the module's item calls ([`ITEM_FUNCTIONS`], plus the second
+/// argument of `AddItemToLeveledList`) name: item bases and leveled lists
+/// alike, sorted.
 pub fn item_call_forms(module: &Module) -> BTreeSet<FormKey> {
     Walk::module(module)
         .calls
         .iter()
-        .filter_map(|call| named_by(call, ITEM_FUNCTIONS))
-        .cloned()
+        .filter_map(|call| {
+            if let Some(form) = named_by(call, ITEM_FUNCTIONS) {
+                return Some(form.clone());
+            }
+            if let Func::Known(id) = &call.func
+                && id.name().eq_ignore_ascii_case("AddItemToLeveledList")
+            {
+                return form_at(call, 1).cloned();
+            }
+            None
+        })
         .collect()
 }
 

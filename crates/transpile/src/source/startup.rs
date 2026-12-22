@@ -3,7 +3,7 @@
 //!
 //! A DLC (and the base game) adds to existing lists by script, not by
 //! record: `AddFormToFormList <list> <form>` and
-//! `AddItemToLeveledList <list> <item> <level> [<count>]`. Only a call
+//! `AddItemToLeveledList <list> <item> <level> [<count> [<health>]]`. Only a call
 //! that provably runs once when a new game starts is applied:
 //!
 //! - it is in the script of a quest flagged start-game-enabled (`DATA`
@@ -14,7 +14,8 @@
 //!   before that `if` (a do-once guard: a quest variable starts at 0);
 //! - its operands are editor ids naming one form each, the list a form
 //!   list (`AddFormToFormList`) or a leveled list (`AddItemToLeveledList`),
-//!   and a level and a count written as whole numbers.
+//!   level and optional count written as whole numbers, and optional health
+//!   percentage as a finite non-negative number.
 //!
 //! Every other call is a fallback: it is listed by [`startup_calls`] with
 //! the reason, and the list is left as its records give it.
@@ -156,7 +157,8 @@ pub fn apply_startup_calls(source: &mut SimSource) -> Vec<StartupCall> {
                         .iter()
                         .rposition(|(l, _, _)| *l <= level)
                         .map_or(0, |i| i + 1);
-                    target.entries.insert(at, (level, item, count));
+                    target.entries.insert(at, (level, item.clone(), count));
+                    source.startup_leveled_applied.insert((list, item));
                 }
             }
         }
@@ -327,11 +329,21 @@ fn operands(
                 }
             }
             StartupKind::LeveledList => {
-                if !(4..=5).contains(&w.len()) {
-                    return Err("not three or four operands".to_owned());
+                if !(4..=6).contains(&w.len()) {
+                    return Err("not three to five operands".to_owned());
                 }
-                if w[3..].iter().any(|n| n.parse::<i16>().is_err()) {
+                if w[3].parse::<i16>().is_err()
+                    || w.get(4).is_some_and(|n| n.parse::<i16>().is_err())
+                {
                     return Err("a level or count is not a whole number".to_owned());
+                }
+                if let Some(health) = w.get(5) {
+                    let ok = health
+                        .parse::<f64>()
+                        .is_ok_and(|h| h.is_finite() && h >= 0.0);
+                    if !ok {
+                        return Err("health is not a finite non-negative number".to_owned());
+                    }
                 }
                 if !source.leveled.contains_key(list) && !source.leveled_actors.contains_key(list) {
                     return Err(format!("{} is not a leveled list", w[1]));
@@ -500,6 +512,48 @@ mod tests {
         let before = s.clone();
         assert!(apply_startup_calls(&mut s).is_empty());
         assert_eq!(s, before);
+    }
+
+    #[test]
+    fn five_operand_add_item_to_leveled_list_with_float_health_is_applied() {
+        let mut s = source();
+        s.scripts.clear();
+        script(
+            &mut s,
+            key(0x30),
+            "scn AddOnFiveArg\n\
+             short done\n\
+             begin GameMode\n\
+             \x20 if done == 0\n\
+             \x20   AddItemToLeveledList BaseLoot AddOnCoin 1 4 .25\n\
+             \x20   AddItemToLeveledList BaseLoot AddOnGem 5 2 100\n\
+             \x20   AddItemToLeveledList BaseLoot AddOnGem 5 2 -1\n\
+             \x20   set done to 1\n\
+             \x20 endif\n\
+             end\n",
+        );
+        let calls = apply_startup_calls(&mut s);
+        let summary: Vec<(usize, Option<&str>)> = calls
+            .iter()
+            .map(|c| (c.line, c.fallback.as_deref()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (5, None),
+                (6, None),
+                (7, Some("health is not a finite non-negative number")),
+            ]
+        );
+        assert_eq!(
+            s.leveled[&base(0x12)].entries,
+            [
+                (1, base(0x11), 1),
+                (1, key(0x22), 4),
+                (5, key(0x23), 2),
+                (10, base(0x11), 2),
+            ]
+        );
     }
 
     /// A probe on a real MIR (not run by default): `MF_STARTUP_MIR=<mir dir>

@@ -90,10 +90,12 @@ pub fn build_module(
             list.push(object.clone());
         }
     }
+    let mut names = source.name_table();
+    crate::list_injection::seed_dynamic_form_lists(source, &mut names);
     let mut builder = Builder {
         source,
         config,
-        names: source.name_table(),
+        names,
         texts: TextTable::with_labels(),
         module: Module::default(),
         placed,
@@ -125,6 +127,7 @@ pub fn build_module(
     crate::quest::compile(&mut pass);
     crate::state::compile(&mut pass);
     crate::terminals::compile(&mut pass);
+    crate::list_injection::compile(&mut pass);
     crate::dialogue::compile(&mut pass);
     crate::packages::compile(&mut pass);
     crate::conversation::compile(&mut pass);

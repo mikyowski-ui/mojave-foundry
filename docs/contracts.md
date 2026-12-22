@@ -5830,18 +5830,42 @@ Lane B's text, as posted:
   from the merged plan or has a different cell or window, or if two maps
   share a stem.
 
-**Start-up lists** (transpiler, `source::startup`):
-- `AddFormToFormList` and `AddItemToLeveledList` are applied at build time
-  only when they provably run once at game start: in the script of a
-  start-game-enabled quest, in a `GameMode` block before any `Return`,
-  either unconditional or in the first branch of `if <var> == 0` with that
-  variable not set earlier.
-- Operands must be unique editor ids of the right list type, with integer
-  level and count.
-- A form-list entry goes in at index 0, with no duplicates. A leveled
-  entry goes after the last entry whose level is at most its own.
-- Every other call (quest-stage results, dialogue results, conditional or
-  repeated scripts) is reported as a fallback and not applied.
+**Start-up and runtime lists, and multi-master item reach (P1.3):**
+- **Per-plugin catalogue resolution** (`mojave_convert::catalogue::Source::resolve`):
+  raw form ids inside an item, leveled list, container inventory or actor
+  record resolve their high byte through the owning plugin's master list
+  (`records.plugin_masters()`), mapped into the merged load order, and fold
+  build-time start-up list additions (`AddFormToFormList` and 3..=5-operand
+  `AddItemToLeveledList`) before resolving leveled-list draws and form-list
+  lookups.
+- **Start-up lists** (`transpile::source::startup`): `AddFormToFormList` and
+  `AddItemToLeveledList` (3 to 5 operands: list, item, integer level, optional
+  integer count, optional non-negative float health) are applied at build time
+  when they provably run once at game start in a start-game-enabled quest's
+  `GameMode` block before any `Return`, unconditionally or in the first branch
+  of `if <var> == 0` with that variable unset earlier. A form-list entry goes
+  at index 0 without duplicates; a leveled entry goes after the last entry
+  whose level is at most its own. Startup-applied calls compile as zero-global,
+  zero-instruction no-ops.
+- **Multi-master start-game quests and item collection** (`build::records`,
+  `source::load`, `items.rs`): when more than one plugin is loaded, start-game-
+  enabled quests whose winning plugin is an add-on (`owner > 0` or non-base
+  form key) are seeded into the module even without placed references;
+  `AddItemHealthPercent` and the item operand of `AddItemToLeveledList` are
+  collected as named items. Single-master builds are unchanged.
+- **Runtime list injection** (`transpile::list_injection`, `cond`, `codegen`):
+  non-startup `AddFormToFormList` calls (quest stages, dialogue results,
+  conditional scripts) allocate a runtime flag global (`0x0003_0000` range)
+  checked alongside static members in `IsInList` conditions (inactive flags are
+  pruned back to `Cond::False` so slices without callers stay unchanged).
+  Non-startup `AddItemToLeveledList` calls allocate a trigger global
+  (`0x0003_4000` range) and a 31-bit-packed applied bitset (`0x0003_8000`
+  range) per matching placed container whose base transitively draws the target
+  leveled list; on map entry/update (`codegen::travel::apply_list_restocks`),
+  once the trigger is set, each matching container is stocked once via
+  `TILE_CONTAINS_PID_OBJ` + `CREATE_OBJECT_SID` + `ADD_MULT_OBJS_TO_INVEN`.
+  Maps with restocks allocate a map script; maps without emit no instructions.
+- Every other start-up call shape is reported as a fallback and not applied.
 
 ### 14.13 Voice, narration and music files (parity P8, 2026-12-21, engine `f4ca1e8`)
 
@@ -5863,6 +5887,8 @@ Lane B's text, as posted:
   engine plays none from a layer.
 - **Not decoded.** Narration that exists only inside an ending video stays
   unnarrated (an accepted difference, plan §7).
+- **World voice index (`world-voice.json`):** on every whole-world build (`--logic-only` included), after `extract` and before `sim`, `world::voice::index_world_voices` scans `records.sqlite` (`info_responses`, `infos`, `actor_ai`/`npcs`, `VTYP`) against `VoiceSource` BSA headers only and writes `<out>/world-voice.json` (`schema_version = 1`) with per-plugin `total_responses`/`voiced_responses` counts, `actors_voice_types`, and per-`VTYP` `<game>/v_<12hex>` sound keys.
+- **World audio emission (`world-audio.json`):** on non-`--logic-only` whole-world builds, after `sim`, `world::voice::emit_world_audio` calls `emit_voice_clips` (scoped to placed actors' `VTYP`s, narrator folders, and sound keys referenced in `text/english/dialog/*.msg`), `emit_slide_narrations` (when `cache/sim/endgame-slides.json` exists), and `emit_music_tracks` (`music/` as `m_<6hex>`, `sound/songs/` as `r_<6hex>`), and records counts and track stems in `<out>/world-audio.json` and `world-report.md`. `mojave-convert slides` and `mojave-convert install` also call `emit_slide_narrations` directly. Non-world slices do not run either step.
 - **Proof:** on both installs every `.mp3` track (Fallout 3: 124; New
   Vegas: 252) opens in the engine's decoder, and a three-clip New Vegas
   narration chains to 380,654 mixer samples, the sum of its clips.

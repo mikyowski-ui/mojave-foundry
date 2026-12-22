@@ -328,10 +328,14 @@ fn term(
 /// flattening) is a reported fallback of 0.
 pub const MAX_LIST_MEMBERS: usize = 512;
 
-/// The members of a form list, nested lists flattened (each list once),
-/// in order, without repeats; `None` when `list` is not a known list.
-fn list_members(list: &FormKey, names: &NameTable) -> Option<Vec<FormKey>> {
+type ListMembers = (Vec<FormKey>, Vec<(FormKey, SimId)>);
+
+/// The static and dynamic members of a form list, nested lists flattened
+/// (each list once), in order, without repeats; `None` when `list` is not a
+/// known list.
+fn list_members(list: &FormKey, names: &NameTable) -> Option<ListMembers> {
     let mut out: Vec<FormKey> = Vec::new();
+    let mut dynamic: Vec<(FormKey, SimId)> = Vec::new();
     let mut seen: BTreeSet<FormKey> = BTreeSet::new();
     let mut pending: Vec<FormKey> = vec![list.clone()];
     names.form_list(list)?;
@@ -345,14 +349,22 @@ fn list_members(list: &FormKey, names: &NameTable) -> Option<Vec<FormKey>> {
             }
             continue;
         };
+        for (dyn_member, flag) in names.dynamic_form_list(&current) {
+            if !out.contains(dyn_member) && !dynamic.iter().any(|(m, _)| m == dyn_member) {
+                dynamic.push((dyn_member.clone(), flag.clone()));
+            }
+        }
         pending.extend(members.iter().rev().cloned());
     }
-    Some(out)
+    dynamic.retain(|(m, _)| !out.contains(m));
+    Some((out, dynamic))
 }
 
 /// `IsInList list op value`: the function is 1 when the run-on's base is
 /// a member and 0 otherwise, so the comparison decides which of the two
-/// passes; the member test is one `GetIsID == 1` per member.
+/// passes; the member test is one `GetIsID == 1` per static member, plus
+/// `(flag != 0 && GetIsID == 1)` for any member dynamically added at run
+/// time by `AddFormToFormList`.
 fn in_list(
     condition: &SourceCondition,
     op: CmpOp,
@@ -366,7 +378,7 @@ fn in_list(
         .param1_form
         .as_ref()
         .and_then(|list| list_members(list, names));
-    let (Some(members), Some(value)) = (members, literal(rhs)) else {
+    let (Some((static_members, dynamic_members)), Some(value)) = (members, literal(rhs)) else {
         uses.diags.push(
             Diag::warning(
                 Category::ConditionBadParameter,
@@ -377,22 +389,35 @@ fn in_list(
         );
         return fallback_term(condition, op, rhs, 0.0, true, owner, uses);
     };
-    if members.len() > MAX_LIST_MEMBERS {
+    if static_members.len() + dynamic_members.len() > MAX_LIST_MEMBERS {
         return fallback_term(condition, op, rhs, 0.0, true, owner, uses);
     }
     let Some(is_id) = functions::by_index(72) else {
         unreachable!("GetIsID is in the table")
     };
-    let member = Cond::Any(
-        members
-            .into_iter()
-            .map(|m| Cond::Cmp {
+    let mut terms: Vec<Cond> = static_members
+        .into_iter()
+        .map(|m| Cond::Cmp {
+            lhs: runtime_call(is_id, on.clone(), vec![Expr::Form(m)]),
+            op: CmpOp::Eq,
+            rhs: Expr::Int(1),
+        })
+        .collect();
+    for (m, flag) in dynamic_members {
+        terms.push(Cond::All(vec![
+            Cond::Cmp {
+                lhs: Expr::Var(VarRef::Global(flag)),
+                op: CmpOp::Ne,
+                rhs: Expr::Int(0),
+            },
+            Cond::Cmp {
                 lhs: runtime_call(is_id, on.clone(), vec![Expr::Form(m)]),
                 op: CmpOp::Eq,
                 rhs: Expr::Int(1),
-            })
-            .collect(),
-    );
+            },
+        ]));
+    }
+    let member = Cond::Any(terms);
     let cond = match (op.holds(1.0, value), op.holds(0.0, value)) {
         (true, true) => Cond::True,
         (false, false) => Cond::False,

@@ -365,7 +365,27 @@ impl Builder<'_> {
     }
 
     /// The quests the slice names, then `quest_depth` more levels.
+    ///
+    /// On multi-master builds, every start-game-enabled quest with a script
+    /// from an add-on plugin (non-base master) is seeded at level 0 so
+    /// item-pack and DLC startup quests compile even when they place no
+    /// references of their own.
     pub(super) fn quests(&mut self) {
+        if self.source.plugins.len() > 1 {
+            let base = self.source.plugins[0].as_str();
+            for (form, quest) in &self.source.quests {
+                let non_base_key = form
+                    .as_str()
+                    .split_once(':')
+                    .is_some_and(|(plugin, _)| plugin != base);
+                if quest.flags & 0x01 != 0
+                    && quest.script.is_some()
+                    && (non_base_key || self.source.addon_quests.contains(form))
+                {
+                    self.uses.quests.insert(form.clone());
+                }
+            }
+        }
         let mut done: BTreeSet<FormKey> = BTreeSet::new();
         let mut level = 0;
         loop {

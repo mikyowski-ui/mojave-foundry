@@ -169,6 +169,9 @@ pub static TABLE: &[Signature] = &[
     c("AddNote", &[Form]),
     c("GetHasNote", &[Form]).cond(382),
     c("RemoveNote", &[Form]),
+    // ---- form lists and leveled lists (`crate::list_injection`)
+    c("AddFormToFormList", &[Form, Form]),
+    co("AddItemToLeveledList", &[Form, Form, Int, Int, Float], 3),
     // ---- messages
     co("ShowMessage", SHOW_MESSAGE, 1),
     c("GetButtonPressed", &[]),

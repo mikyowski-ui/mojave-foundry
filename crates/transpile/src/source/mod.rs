@@ -13,7 +13,7 @@ mod load;
 mod resolve_form;
 mod startup;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -635,6 +635,21 @@ pub struct SimSource {
     /// `PlaceLeveledActorAtMe` and `PlaceAtMe` of a list.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub leveled_actors: BTreeMap<FormKey, SourceLeveled>,
+    /// Every `(list, item)` pair already applied to [`Self::leveled`] or
+    /// [`Self::leveled_actors`] by [`apply_startup_calls`], so runtime
+    /// lowering treats those startup calls as compiled no-ops.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub startup_leveled_applied: BTreeSet<(FormKey, FormKey)>,
+    /// The inventory items and leveled lists of each placed container base
+    /// (`CONT`) in the slice, in record order, for runtime
+    /// `AddItemToLeveledList` vendor restocking ([`crate::list_injection`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub container_inventories: BTreeMap<FormKey, Vec<FormKey>>,
+    /// Every quest record defined or overridden by a non-base plugin
+    /// (`owner > 0` in load order), including master-0-injected add-on quests
+    /// whose [`FormKey`] carries the base master's plugin prefix.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub addon_quests: BTreeSet<FormKey>,
 }
 
 /// A reputation (`REPU`).

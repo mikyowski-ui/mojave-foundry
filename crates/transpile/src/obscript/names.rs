@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::ir::{FormKey, VarDecl};
+use crate::ir::{FormKey, SimId, VarDecl};
 
 /// A form an editor id names, with its record signature.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -39,6 +39,7 @@ pub struct NameTable {
     base_scripts: BTreeMap<FormKey, FormKey>,
     unique_refs: BTreeMap<FormKey, FormKey>,
     form_lists: BTreeMap<FormKey, Vec<FormKey>>,
+    dynamic_form_lists: BTreeMap<FormKey, Vec<(FormKey, SimId)>>,
     plugins: Vec<String>,
 }
 
@@ -187,5 +188,31 @@ impl NameTable {
     /// a known list.
     pub fn form_list(&self, list: &FormKey) -> Option<&[FormKey]> {
         self.form_lists.get(list).map(Vec::as_slice)
+    }
+
+    /// Records candidate dynamic members added to `list` at run time by
+    /// `AddFormToFormList`, each paired with its activation flag global
+    /// ([`crate::list_injection`]).
+    pub fn set_dynamic_form_list(&mut self, list: FormKey, members: Vec<(FormKey, SimId)>) {
+        if members.is_empty() {
+            self.dynamic_form_lists.remove(&list);
+        } else {
+            self.dynamic_form_lists.insert(list, members);
+        }
+    }
+
+    /// Candidate dynamic `(member, flag_global)` pairs for `list`, in
+    /// sorted order.
+    pub fn dynamic_form_list(&self, list: &FormKey) -> &[(FormKey, SimId)] {
+        self.dynamic_form_lists.get(list).map_or(&[], Vec::as_slice)
+    }
+
+    /// The candidate flag global for a dynamic `(list, member)` pair, if any.
+    pub fn dynamic_form_list_flag(&self, list: &FormKey, member: &FormKey) -> Option<&SimId> {
+        self.dynamic_form_lists
+            .get(list)?
+            .iter()
+            .find(|(m, _)| m == member)
+            .map(|(_, id)| id)
     }
 }

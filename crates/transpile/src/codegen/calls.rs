@@ -1323,6 +1323,9 @@ impl Gen<'_, '_> {
                 }
                 None => self.fallback(&format!("{name} of no note; dropped")),
             },
+            "AddFormToFormList" | "AddItemToLeveledList" => {
+                self.list_injection_stmt(p, call, name);
+            }
             "AddTopic" => match form_arg(call, 0).cloned() {
                 Some(topic) => {
                     if let Some(g) = self.global(&derived::topic_given(&topic)) {
@@ -1748,6 +1751,45 @@ impl Gen<'_, '_> {
                 );
             }
             None => self.fallback("Say of a topic this program cannot say; dropped"),
+        }
+    }
+
+    /// `AddFormToFormList` and `AddItemToLeveledList` (`crate::list_injection`):
+    /// startup-folded calls are zero-instruction compiled no-ops; dynamic calls
+    /// set their runtime flag or restock trigger global to 1.
+    fn list_injection_stmt(&mut self, p: &mut Proc, call: &Call, name: &str) {
+        let (Some(list), Some(item)) = (form_arg(call, 0).cloned(), form_arg(call, 1).cloned())
+        else {
+            self.fallback(&format!("{name} without list and item forms; dropped"));
+            return;
+        };
+        let li = &self.ctx.module.list_injection;
+        if name == "AddFormToFormList" {
+            if li.is_startup_form_list(&list, &item) {
+                self.count(Outcome::Compiled, "AddFormToFormList applied at startup");
+                return;
+            }
+            if let Some(flag) = li.form_list_flag(&list, &item).cloned() {
+                if let Some(g) = self.global(&flag) {
+                    self.set_global(p, g, 1);
+                    self.count(Outcome::Compiled, "");
+                }
+                return;
+            }
+            self.fallback("AddFormToFormList of no known form list; dropped");
+        } else {
+            if li.is_startup_leveled_list(&list, &item) {
+                self.count(Outcome::Compiled, "AddItemToLeveledList applied at startup");
+                return;
+            }
+            if let Some(trigger) = li.leveled_trigger(&list, &item).cloned() {
+                if let Some(g) = self.global(&trigger) {
+                    self.set_global(p, g, 1);
+                    self.count(Outcome::Compiled, "");
+                }
+                return;
+            }
+            self.fallback("AddItemToLeveledList of no known leveled item list; dropped");
         }
     }
 

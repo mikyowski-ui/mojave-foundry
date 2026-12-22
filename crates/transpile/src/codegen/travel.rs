@@ -319,9 +319,11 @@ impl Gen<'_, '_> {
     }
 
     /// A map script's arrival (`map_enter_p_proc` and `map_update_p_proc`):
-    /// `override_map_start` onto the packed hex when the arrival names this
-    /// map; the arrival is cleared to -1 on any map.
+    /// applies any pending runtime `AddItemToLeveledList` container restocks
+    /// for this map, then `override_map_start` onto the packed hex when the
+    /// arrival names this map; the arrival is cleared to -1 on any map.
     pub(crate) fn arrival_check(&mut self, p: &mut Proc, number: u32) {
+        self.apply_list_restocks(p, number);
         let Some(g) = self.ctx.numbers.global(&arrival_global()) else {
             return;
         };
@@ -364,6 +366,72 @@ impl Gen<'_, '_> {
         self.set_global(p, g, -1);
         p.place(&skip);
         self.count_in(Section::State, Outcome::Compiled, "");
+    }
+
+    /// Applies any pending runtime `AddItemToLeveledList` restocks to placed
+    /// containers on map `number` (`crate::list_injection`): each matching
+    /// container is stocked once when its trigger global becomes non-zero.
+    fn apply_list_restocks(&mut self, p: &mut Proc, number: u32) {
+        let restocks: Vec<_> = self
+            .ctx
+            .module
+            .list_injection
+            .restocks_for_map(number)
+            .cloned()
+            .collect();
+        if restocks.is_empty() {
+            return;
+        }
+        let obj = p.temp();
+        for r in restocks {
+            let pids: Vec<(u32, i32)> = r
+                .items
+                .iter()
+                .filter_map(|(form, count)| {
+                    self.ctx.numbers.pids.get(form).map(|&pid| (pid, *count))
+                })
+                .collect();
+            if pids.is_empty() {
+                continue;
+            }
+            let (Some(trigger_g), Some(applied_g)) = (
+                self.ctx.numbers.global(&r.trigger),
+                self.ctx.numbers.global(&r.applied),
+            ) else {
+                continue;
+            };
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.push_i(trigger_g as i32);
+                p.host(hw::GLOBAL_VAR);
+            });
+            p.branch_false(&next, |p| {
+                p.push_i(applied_g as i32);
+                p.host(hw::GLOBAL_VAR);
+                p.push_i(r.applied_mask);
+                p.binary("band");
+                p.unary("not");
+            });
+            p.push_i(r.container_hex as i32);
+            p.push_i(i32::from(r.container_elevation));
+            p.push_i(r.container_pid as i32);
+            p.host(hw::TILE_CONTAINS_PID_OBJ);
+            p.store_local(obj);
+            p.branch_false(&next, |p| p.fetch_local(obj));
+            self.set_bits(p, applied_g, r.applied_mask);
+            for (pid, count) in pids {
+                p.fetch_local(obj);
+                p.push_i(pid as i32);
+                p.push_i(0);
+                p.push_i(0);
+                p.push_i(-1);
+                p.host(hw::CREATE_OBJECT_SID);
+                p.push_i(count);
+                p.host(hw::ADD_MULT_OBJS_TO_INVEN);
+            }
+            p.place(&next);
+            self.count_in(Section::State, Outcome::Compiled, "");
+        }
     }
 
     /// The running actor's presence move global, for a named actor.

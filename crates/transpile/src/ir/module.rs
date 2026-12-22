@@ -129,6 +129,15 @@ pub struct Module {
     /// requests scripts make with `StartConversation`. Left out when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub conversations: BTreeMap<FormKey, Vec<crate::ir::Conversation>>,
+    /// Runtime form-list and leveled-list injection state
+    /// ([`crate::list_injection`]): startup no-op records, dynamic
+    /// `AddFormToFormList` membership flags, and `AddItemToLeveledList`
+    /// triggers and per-map container restocks. Left out when empty.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::list_injection::ListInjection::is_empty"
+    )]
+    pub list_injection: crate::list_injection::ListInjection,
 }
 
 impl Module {

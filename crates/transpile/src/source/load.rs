@@ -327,6 +327,7 @@ pub fn load(mir: &mir::Mir, slice: &SimSlice) -> Result<SimSource> {
     load_factions(&mut l, &mut source)?;
     load_form_lists(&mut l, &mut source)?;
     load_leveled(&mut l, &mut source)?;
+    load_container_inventories(&l, &mut source)?;
     load_runtime(&mut l, &mut source)?;
     // The lists' additions made by script at game start (`startup`).
     apply_startup_calls(&mut source);
@@ -989,6 +990,9 @@ fn load_quests(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()> {
                 targets,
             });
         }
+        if owner > 0 {
+            source.addon_quests.insert(form.clone());
+        }
         source.quests.insert(
             form,
             SourceQuest {
@@ -1187,6 +1191,33 @@ fn load_form_lists(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()> {
             })
             .collect();
         source.form_lists.insert(list, members);
+    }
+    Ok(())
+}
+
+/// The inventory items and leveled lists of each placed container base
+/// (`CONT`) in the slice, for runtime `AddItemToLeveledList` restocking.
+fn load_container_inventories(l: &Loader<'_>, source: &mut SimSource) -> Result<()> {
+    let containers: Vec<FormKey> = source
+        .bases
+        .iter()
+        .filter(|(_, b)| b.sig == "CONT")
+        .map(|(k, _)| k.clone())
+        .collect();
+    for base in containers {
+        let Some(k) = mir_key(&base) else { continue };
+        let mut items = Vec::new();
+        for (item, _) in l.records.inventory(&k)? {
+            if let Some(item) = item {
+                let fk = FormKey::from(item);
+                if !items.contains(&fk) {
+                    items.push(fk);
+                }
+            }
+        }
+        if !items.is_empty() {
+            source.container_inventories.insert(base, items);
+        }
     }
     Ok(())
 }

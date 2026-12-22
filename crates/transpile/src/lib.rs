@@ -31,6 +31,7 @@ mod error;
 pub mod ir;
 pub mod item_events;
 pub mod items;
+pub mod list_injection;
 pub mod lower;
 #[path = "ir/lowered.rs"]
 pub mod lowered;
