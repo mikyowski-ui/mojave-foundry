@@ -1,6 +1,6 @@
 {
   "name": "fnv_beta_played_opening",
-  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to the Strip and Benny's flight from the Tops (v9). The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player reshapes premade 0 by clicks (v9: Gifted traded for Skilled, Agility 8 and Luck 3, tags Melee Weapons, Speech and Barter in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points) and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac. v8 (2026-12-20, layer-16): Novac and Manny's terminal, Boulder City (Lieutenant Monroe's greeting), the ruins and Jessup (VMQ01 100, VMQTops 10), Freeside and the Strip's North Gate, to the gate's Securitron. v9 (2026-12-20, layer-17, whose hidden people carry their kit): the character is made in the editor by `click` steps; with it the Bison Steve convicts are beaten in two fights. The gate's 2,000-cap credit check is passed with a passport, played: Francine Garret's Debt Collector job ([Barter 35] for a 50/50 cut), Grecks' 138 caps (his debt lines show while he carries his bag), Santiago's 256 ([Speech 50]), then Ralph's counterfeit passport ([Speech 50], [Barter 50] for 375 caps). Areas are entered as the engine does: a first entry loads the area's first map, a later one shows its town map. Then through the gate onto the Strip, into the Tops, Benny (VMQTops 20, the Presidential Suite key) and the inner door (Benny flees, VMQTops objective 40). v10 (2026-12-21): on the Strip Vulpes Inculta brings Caesar's invitation (VMQ02 1) and an NCR courier Ambassador Crocker's note; world map travel to Cottonwood Cove, down to the dock, and Cursor Lucullus's barge to the Fort (VMQ02 2); disarmed at the gate, on foot through the camp to Caesar, who orders the old bunker destroyed and hands over the Platinum Chip (VMQ02 5). v11 (2026-12-22): out of the tent and by the Fort's town map to the old building, his weapons back from the guard, the chip in its console; down into the bunker, fighting its robots, to the main console, which upgrades the Securitrons (VMQ02 7); back to Caesar, who takes the tremor for the bunker's end and gives him Benny; Benny crucified; Caesar orders Mr. House killed (VMQ02 10).",
+  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to the Strip and Benny's flight from the Tops (v9). The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player reshapes premade 0 by clicks (v9: Gifted traded for Skilled, Agility 8 and Luck 3, tags Melee Weapons, Speech and Barter in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points) and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac. v8 (2026-12-20, layer-16): Novac and Manny's terminal, Boulder City (Lieutenant Monroe's greeting), the ruins and Jessup (VMQ01 100, VMQTops 10), Freeside and the Strip's North Gate, to the gate's Securitron. v9 (2026-12-20, layer-17, whose hidden people carry their kit): the character is made in the editor by `click` steps; with it the Bison Steve convicts are beaten in two fights. The gate's 2,000-cap credit check is passed with a passport, played: Francine Garret's Debt Collector job ([Barter 35] for a 50/50 cut), Grecks' 138 caps (his debt lines show while he carries his bag), Santiago's 256 ([Speech 50]), then Ralph's counterfeit passport ([Speech 50], [Barter 50] for 375 caps). Areas are entered as the engine does: a first entry loads the area's first map, a later one shows its town map. Then through the gate onto the Strip, into the Tops, Benny (VMQTops 20, the Presidential Suite key) and the inner door (Benny flees, VMQTops objective 40). v10 (2026-12-21): on the Strip Vulpes Inculta brings Caesar's invitation (VMQ02 1) and an NCR courier Ambassador Crocker's note; world map travel to Cottonwood Cove, down to the dock, and Cursor Lucullus's barge to the Fort (VMQ02 2); disarmed at the gate, on foot through the camp to Caesar, who orders the old bunker destroyed and hands over the Platinum Chip (VMQ02 5). v11 (2026-12-22): out of the tent and by the Fort's town map to the old building, his weapons back from the guard, the chip in its console; down into the bunker, fighting its robots, to the main console, which upgrades the Securitrons (VMQ02 7); back to Caesar, who takes the tremor for the bunker's end and gives him Benny; Benny crucified; Caesar orders Mr. House killed (VMQ02 10). v12 (2026-12-22): world map travel to the H&H Tools Factory, whose office holds the Lucky 38 VIP keycard; up the Strip to the Lucky 38 and its penthouse; the keycard opens the wall terminal, the antechamber and Mr. House's private lift; in the control room his chamber is unsealed and he is cut off (VMQ02 15); back at the Fort, Caesar sends the player to the Boomers (VMQ02 20).",
   "game": "fnv",
   "start_map": "gsdocmit",
   "premade": 0,
@@ -3647,8 +3647,1047 @@
       "stage": 10
     },
     {
+      "do": "walk",
+      "name": "out of Caesar's tent: hop to hex 20101",
+      "hex": 20101,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "out of Caesar's tent: hop to hex 20694",
+      "hex": 20694,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "out of Caesar's tent: hop to hex 20682",
+      "hex": 20682,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "out of Caesar's tent: hop to hex 20680",
+      "hex": 20680,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "back in the camp",
+      "map": "thefort"
+    },
+    {
+      "do": "walk",
+      "name": "to the camp's edge: hop to hex 15936",
+      "hex": 15936,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the camp's edge: hop to hex 17932",
+      "hex": 17932,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the camp's edge: hop to hex 19325",
+      "hex": 19325,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the camp's edge: hop to hex 18913",
+      "hex": 18913,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "onto the town-map grid: hop to hex 19902",
+      "hex": 19902,
+      "wait": 600
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to the H&H Tools Factory (House's old firm)",
+      "area": "H&H Tools Factory",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "at the factory",
+      "map": "housetoo"
+    },
+    {
+      "do": "walk",
+      "name": "in by the door: hop to hex 19700",
+      "hex": 19700,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "in by the door: hop to hex 19898",
+      "hex": 19898,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in the factory",
+      "map": "northveg"
+    },
+    {
+      "do": "fight",
+      "name": "the factory's machines, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "through the factory: hop to hex 17913",
+      "hex": 17913,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the factory's machines, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "through the factory: hop to hex 18702",
+      "hex": 18702,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the factory's machines, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "through the factory: hop to hex 20496",
+      "hex": 20496,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the factory's machines, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "through the factory: hop to hex 22896",
+      "hex": 22896,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the factory's machines, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "down the first stairs: hop to hex 23306",
+      "hex": 23306,
+      "wait": 900
+    },
+    {
+      "do": "fight",
+      "name": "the factory's machines, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "across the lower floor: hop to hex 23710",
+      "hex": 23710,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the lower floor: hop to hex 24115",
+      "hex": 24115,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the lower floor: hop to hex 23917",
+      "hex": 23917,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up the second stairs: hop to hex 23717",
+      "hex": 23717,
+      "wait": 900
+    },
+    {
+      "do": "fight",
+      "name": "the factory's machines, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "up to the office floor: hop to hex 22915",
+      "hex": 22915,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up to the office floor: hop to hex 23314",
+      "hex": 23314,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up to the office floor: hop to hex 23514",
+      "hex": 23514,
+      "wait": 900
+    },
+    {
+      "do": "fight",
+      "name": "the factory's machines, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "to the office: hop to hex 22918",
+      "hex": 22918,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the factory's machines, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "to the office: hop to hex 20518",
+      "hex": 20518,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the factory's machines, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "to the office: hop to hex 18320",
+      "hex": 18320,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the factory's machines, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "assert_visible",
+      "name": "the VIP keycard",
+      "target": "falloutnv.esm:176a15"
+    },
+    {
+      "do": "pickup",
+      "name": "take the Lucky 38 VIP keycard",
+      "target": "falloutnv.esm:176a15",
+      "wait": 600
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the keycard is carried",
+      "item": "falloutnv.esm:174b48"
+    },
+    {
+      "do": "walk",
+      "name": "back to the stairs: hop to hex 18120",
+      "hex": 18120,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back to the stairs: hop to hex 20318",
+      "hex": 20318,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back to the stairs: hop to hex 22718",
+      "hex": 22718,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back to the stairs: hop to hex 23318",
+      "hex": 23318,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "down the stairs: hop to hex 23517",
+      "hex": 23517,
+      "wait": 900
+    },
+    {
+      "do": "walk",
+      "name": "back down: hop to hex 23114",
+      "hex": 23114,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back down: hop to hex 22916",
+      "hex": 22916,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back down: hop to hex 23117",
+      "hex": 23117,
+      "wait": 900
+    },
+    {
+      "do": "walk",
+      "name": "across the lower floor: hop to hex 23918",
+      "hex": 23918,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the lower floor: hop to hex 22918",
+      "hex": 22918,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the lower floor: hop to hex 22115",
+      "hex": 22115,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the lower floor: hop to hex 20915",
+      "hex": 20915,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up the stairs by the door: hop to hex 20714",
+      "hex": 20714,
+      "wait": 900
+    },
+    {
+      "do": "walk",
+      "name": "out of the factory: hop to hex 19914",
+      "hex": 19914,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "out of the factory: hop to hex 19113",
+      "hex": 19113,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "out of the factory: hop to hex 17913",
+      "hex": 17913,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "out of the factory: hop to hex 17713",
+      "hex": 17713,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "out of the factory: hop to hex 17513",
+      "hex": 17513,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "outside the factory",
+      "map": "housetoo"
+    },
+    {
+      "do": "walk",
+      "name": "to the town-map grid: hop to hex 19698",
+      "hex": 19698,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "onto the town-map grid: hop to hex 19501",
+      "hex": 19501,
+      "wait": 600
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to The Strip",
+      "area": "The Strip",
+      "entrance": 0,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "on the Strip",
+      "map": "thestr02"
+    },
+    {
+      "do": "walk",
+      "name": "up the Strip: hop to hex 20099",
+      "hex": 20099,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up the Strip: hop to hex 18490",
+      "hex": 18490,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up the Strip: hop to hex 16487",
+      "hex": 16487,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up the Strip: hop to hex 14086",
+      "hex": 14086,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up the Strip: hop to hex 12090",
+      "hex": 12090,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up the Strip: hop to hex 9889",
+      "hex": 9889,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up the Strip: hop to hex 8284",
+      "hex": 8284,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up the Strip: hop to hex 9472",
+      "hex": 9472,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "into the Lucky 38: hop to hex 9871",
+      "hex": 9871,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "on the Lucky 38's casino floor",
+      "map": "lucky38c"
+    },
+    {
+      "do": "walk",
+      "name": "across the casino floor: hop to hex 24303",
+      "hex": 24303,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the casino floor: hop to hex 22712",
+      "hex": 22712,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the casino floor: hop to hex 20312",
+      "hex": 20312,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the casino floor: hop to hex 17912",
+      "hex": 17912,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "across the casino floor: hop to hex 19506",
+      "hex": 19506,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the elevator",
+      "near": "falloutnv.esm:116a5b",
+      "wait": 600
+    },
+    {
+      "do": "use",
+      "name": "use the elevator (open to Caesar's man)",
+      "target": "falloutnv.esm:116a5b",
+      "wait": 300
+    },
+    {
+      "do": "reader",
+      "name": "entry 2: the penthouse",
+      "entry": 2,
+      "wait": 600
+    },
+    {
+      "do": "assert_map",
+      "name": "in the penthouse",
+      "map": "lucky38"
+    },
+    {
+      "do": "walk",
+      "name": "down to Mr. House's floor: hop to hex 20511",
+      "hex": 20511,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "down to Mr. House's floor: hop to hex 21506",
+      "hex": 21506,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "down to Mr. House's floor: hop to hex 22101",
+      "hex": 22101,
+      "wait": 900
+    },
+    {
+      "do": "assert_visible",
+      "name": "Mr. House's screen",
+      "target": "falloutnv.esm:1264c5"
+    },
+    {
+      "do": "walk",
+      "name": "to the wall terminal: hop to hex 21498",
+      "hex": 21498,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the wall terminal: hop to hex 20295",
+      "hex": 20295,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the wall terminal",
+      "near": "falloutnv.esm:14b0a7",
+      "wait": 600
+    },
+    {
+      "do": "use",
+      "name": "use the wall terminal",
+      "target": "falloutnv.esm:14b0a7",
+      "wait": 400
+    },
+    {
+      "do": "reader",
+      "name": "entry 1: open the antechamber",
+      "entry": 1,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close the entry's page (the warning opens)",
+      "times": 1
+    },
+    {
+      "do": "reader",
+      "name": "entry 1: yes, unauthorized",
+      "entry": 1,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close the terminal",
+      "times": 3
+    },
+    {
+      "do": "assert_gvar",
+      "name": "Mr. House hostile (VStoryEventMrHousePissed 1)",
+      "global": "MF_GLOB_VSTORYEVENTMRHOUSEPISSED",
+      "value": 1
+    },
+    {
+      "do": "fight",
+      "name": "House's Securitrons, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 6
+    },
+    {
+      "do": "walk",
+      "name": "back down after the fight: hop to hex 21113",
+      "hex": 21113,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back down after the fight: hop to hex 21506",
+      "hex": 21506,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back down after the fight: hop to hex 22101",
+      "hex": 22101,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "on Mr. House's floors",
+      "map": "lucky38"
+    },
+    {
+      "do": "fight",
+      "name": "House's Securitrons, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "to the antechamber: hop to hex 21498",
+      "hex": 21498,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the antechamber: hop to hex 20295",
+      "hex": 20295,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the antechamber: hop to hex 19492",
+      "hex": 19492,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the antechamber: hop to hex 19691",
+      "hex": 19691,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to the antechamber: hop to hex 19086",
+      "hex": 19086,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "House's Securitrons, if they attack",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "into the antechamber: hop to hex 19086",
+      "hex": 19086,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "into the antechamber: hop to hex 18294",
+      "hex": 18294,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "into the antechamber: hop to hex 17501",
+      "hex": 17501,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "into the antechamber: hop to hex 17302",
+      "hex": 17302,
+      "wait": 600
+    },
+    {
+      "do": "assert_map",
+      "name": "on Mr. House's floors",
+      "map": "lucky38"
+    },
+    {
+      "do": "assert_visible",
+      "name": "the antechamber's terminal",
+      "target": "falloutnv.esm:15d879"
+    },
+    {
+      "do": "use",
+      "name": "use the antechamber's terminal",
+      "target": "falloutnv.esm:15d879",
+      "wait": 400
+    },
+    {
+      "do": "reader",
+      "name": "entry 1: the lift's controls",
+      "entry": 1,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close the entry's page (the lift's page opens)",
+      "times": 1
+    },
+    {
+      "do": "reader",
+      "name": "entry 1: unlock the lift",
+      "entry": 1,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close the terminal",
+      "times": 3
+    },
+    {
+      "do": "assert_visible",
+      "name": "Mr. House's private lift",
+      "target": "falloutnv.esm:14b266"
+    },
+    {
+      "do": "use",
+      "name": "use the private lift",
+      "target": "falloutnv.esm:14b266",
+      "wait": 300
+    },
+    {
+      "do": "reader",
+      "name": "entry 2: the control room",
+      "entry": 2,
+      "wait": 600
+    },
+    {
+      "do": "assert_map",
+      "name": "in the control room",
+      "map": "lucky302"
+    },
+    {
+      "do": "walk",
+      "name": "to the control terminal",
+      "near": "falloutnv.esm:14b271",
+      "wait": 900
+    },
+    {
+      "do": "assert_visible",
+      "name": "the control terminal",
+      "target": "falloutnv.esm:14b271"
+    },
+    {
+      "do": "use",
+      "name": "use the control terminal",
+      "target": "falloutnv.esm:14b271",
+      "wait": 300
+    },
+    {
+      "do": "reader",
+      "name": "entry 1: unseal the chamber",
+      "entry": 1,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close the entry's page (the warning opens)",
+      "times": 1
+    },
+    {
+      "do": "reader",
+      "name": "entry 1: yes",
+      "entry": 1,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close the terminal",
+      "times": 3
+    },
+    {
+      "do": "wait",
+      "name": "the chamber opens (15 s)",
+      "wait": 1500
+    },
+    {
+      "do": "use",
+      "name": "use the control terminal again",
+      "target": "falloutnv.esm:14b271",
+      "wait": 300
+    },
+    {
+      "do": "reader",
+      "name": "entry 2: disable the cerebral interface",
+      "entry": 2,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close the entry's page (the warning opens)",
+      "times": 1
+    },
+    {
+      "do": "reader",
+      "name": "entry 1: yes (Mr. House unplugged)",
+      "entry": 1,
+      "wait": 400
+    },
+    {
+      "do": "close",
+      "name": "close the terminal",
+      "times": 3
+    },
+    {
+      "do": "assert_gvar",
+      "name": "Mr. House neutralized",
+      "global": "MF_GLOB_VSTORYEVENTMRHOUSENEUTRALIZED",
+      "value": 1,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQ02 15 (tell Caesar)",
+      "quest": "VMQ02",
+      "stage": 15
+    },
+    {
+      "do": "walk",
+      "name": "to the lift",
+      "near": "falloutnv.esm:166664",
+      "wait": 900
+    },
+    {
+      "do": "use",
+      "name": "use the lift",
+      "target": "falloutnv.esm:166664",
+      "wait": 300
+    },
+    {
+      "do": "reader",
+      "name": "entry 2: the penthouse",
+      "entry": 2,
+      "wait": 600
+    },
+    {
+      "do": "assert_map",
+      "name": "back in the penthouse",
+      "map": "lucky38"
+    },
+    {
+      "do": "walk",
+      "name": "back through the antechamber: hop to hex 17302",
+      "hex": 17302,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back through the antechamber: hop to hex 18294",
+      "hex": 18294,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back through the antechamber: hop to hex 19086",
+      "hex": 19086,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back through the antechamber: hop to hex 19691",
+      "hex": 19691,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back through the antechamber: hop to hex 19492",
+      "hex": 19492,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back through the antechamber: hop to hex 20295",
+      "hex": 20295,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "back through the antechamber: hop to hex 21498",
+      "hex": 21498,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up to the lift's floor: hop to hex 21700",
+      "hex": 21700,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "on Mr. House's floors",
+      "map": "lucky38"
+    },
+    {
+      "do": "walk",
+      "name": "onto the penthouse's town-map grid: hop to hex 19899",
+      "hex": 19899,
+      "wait": 600
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to the Fort",
+      "area": "The Fort",
+      "entrance": 0,
+      "wait": 6000
+    },
+    {
+      "do": "assert_map",
+      "name": "in the camp",
+      "map": "thefort"
+    },
+    {
+      "do": "walk",
+      "name": "to Caesar's tent: hop to hex 20301",
+      "hex": 20301,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to Caesar's tent: hop to hex 20513",
+      "hex": 20513,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to Caesar's tent: hop to hex 19725",
+      "hex": 19725,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to Caesar's tent: hop to hex 18336",
+      "hex": 18336,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to Caesar's tent: hop to hex 16138",
+      "hex": 16138,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "into Caesar's tent: hop to hex 15938",
+      "hex": 15938,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in Caesar's tent",
+      "map": "caesarst"
+    },
+    {
+      "do": "walk",
+      "name": "up to the throne: hop to hex 20682",
+      "hex": 20682,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up to the throne: hop to hex 20694",
+      "hex": 20694,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up to Caesar",
+      "near": "editor:FortCaesarRef",
+      "wait": 600
+    },
+    {
+      "do": "assert_visible",
+      "name": "Caesar is shown",
+      "target": "editor:FortCaesarRef"
+    },
+    {
+      "do": "talk",
+      "name": "report to Caesar: Mr. House is out of the way",
+      "target": "editor:FortCaesarRef",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] (Mr. House's obituary)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 3 (Goodbye: the Boomers next)",
+      "choice": 3,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQ02 20 (win the Boomers over)",
+      "quest": "VMQ02",
+      "stage": 20
+    },
+    {
       "do": "assert_zero_refusals",
-      "name": "no refusal through the Fort"
+      "name": "no refusal through the Lucky 38 and back"
     }
   ]
 }

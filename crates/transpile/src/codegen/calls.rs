@@ -984,15 +984,7 @@ impl Gen<'_, '_> {
         use crate::numbering::ProgramKey;
         match &self.key {
             ProgramKey::Map(m) => std::iter::once(m.clone()).collect(),
-            _ => self
-                .ctx
-                .facts
-                .placement
-                .objects
-                .iter()
-                .filter(|o| self.program_owns(o))
-                .map(|o| o.map.clone())
-                .collect(),
+            _ => self.program_objects().map(|o| o.map.clone()).collect(),
         }
     }
 
@@ -1009,6 +1001,7 @@ impl Gen<'_, '_> {
     pub fn program_owns(&self, object: &crate::ir::PlacedObject) -> bool {
         use crate::numbering::{ProgramKey, object_key};
         match &self.key {
+            ProgramKey::Dispatcher | ProgramKey::ItemWatch | ProgramKey::Map(_) => false,
             ProgramKey::Critter(base) => {
                 object.kind == crate::ir::PlacedKind::Critter && object.base.as_ref() == Some(base)
             }

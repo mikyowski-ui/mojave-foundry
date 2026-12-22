@@ -189,6 +189,7 @@
     {"do": "close", "name": "close the entry's page", "times": 1},
     {"do": "reader", "name": "entry 1: its item (the private elevator unlocked)", "entry": 1, "wait": 150},
     {"do": "close", "name": "close the terminal", "times": 3},
+    {"do": "fight", "name": "House's Securitrons in the same room, if they attack (the lift stands with them since layer-34)", "wait_for_combat": 300, "max_ticks": 12000, "expect": "alive", "repeat": 6},
     {"do": "teleport", "name": "beside Mr. House's private elevator (setup)", "near": "falloutnv.esm:14b266"},
     {"do": "use", "name": "use the private elevator (Lucky38MrHouseElevatorMessage)", "target": "falloutnv.esm:14b266", "wait": 200},
     {"do": "reader", "name": "entry 2: the control room", "entry": 2, "wait": 400},

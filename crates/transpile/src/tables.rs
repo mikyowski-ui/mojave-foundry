@@ -72,6 +72,9 @@ fn cp1252(c: char) -> Option<u8> {
 /// A text as message bytes (see the module notes); `changes` counts every
 /// character changed.
 pub fn msg_text(text: &str, changes: &mut u32) -> Vec<u8> {
+    let plain = emit::text::plain_codes(text);
+    *changes += u32::from(*plain != *text);
+    let text = &*plain;
     let mut out = Vec::with_capacity(text.len());
     for c in text.chars() {
         match c {

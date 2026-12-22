@@ -127,6 +127,11 @@ pub(crate) struct Ctx<'a> {
     /// `OnActivate` blocks with that program's object as the action
     /// reference.
     pub activated: BTreeSet<FormKey>,
+    /// Placed objects belonging to each program, as indices into
+    /// `facts.placement.objects`. Built once in [`Ctx::new`] so
+    /// [`Gen::own_references`] and [`Gen::program_maps`] do not rescan the
+    /// whole placement table on every call.
+    pub objects_by_program: BTreeMap<ProgramKey, Vec<usize>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -205,6 +210,17 @@ impl<'a> Ctx<'a> {
         }
         let settings = module.settings.clone();
         let activated = activated(module, numbers, &walk, &ref_codes);
+        let mut objects_by_program: BTreeMap<ProgramKey, Vec<usize>> = BTreeMap::new();
+        for (i, object) in facts.placement.objects.iter().enumerate() {
+            let key = if object.kind == crate::ir::PlacedKind::Critter {
+                object.base.clone().map(ProgramKey::Critter)
+            } else {
+                crate::numbering::object_key(module, facts, object)
+            };
+            if let Some(key) = key {
+                objects_by_program.entry(key).or_default().push(i);
+            }
+        }
         Self {
             module,
             numbers,
@@ -218,6 +234,7 @@ impl<'a> Ctx<'a> {
             units_by_map: BTreeMap::new(),
             message_readers: BTreeMap::new(),
             activated,
+            objects_by_program,
         }
     }
 }
@@ -1070,15 +1087,22 @@ impl<'c, 'a> Gen<'c, 'a> {
             .or_else(|| self.ctx.module.linked.get(of).cloned())
     }
 
+    /// Placed objects that run this program, in placement order.
+    pub fn program_objects(&self) -> impl Iterator<Item = &crate::ir::PlacedObject> {
+        self.ctx
+            .objects_by_program
+            .get(&self.key)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .map(|&i| &self.ctx.facts.placement.objects[i])
+    }
+
     /// The references this program runs as: its placed objects', sorted.
     pub fn own_references(&self) -> Vec<FormKey> {
         let mut out: Vec<FormKey> = self
-            .ctx
-            .facts
-            .placement
-            .objects
-            .iter()
-            .filter(|o| (!o.marker || o.trigger.is_some()) && self.program_owns(o))
+            .program_objects()
+            .filter(|o| !o.marker || o.trigger.is_some())
             .filter_map(|o| o.reference.clone())
             .collect();
         out.sort();

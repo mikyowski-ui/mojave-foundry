@@ -819,3 +819,66 @@ fn a_new_game_starts_an_intro_that_starts_itself_when_no_opening_follows() {
         "a quest outside code starts is left alone"
     );
 }
+
+#[test]
+fn fast_timer_quest_in_high_bucket_polls_without_startup_freeze() {
+    // Regression for P1.5: when DLC quests push a 0.01 s / 0.1 s timer quest
+    // (like VCG01 or VGenericTimer) into a high dispatcher bucket (e.g. 62),
+    // its initial due time must stay within its own 1-tick polling period
+    // rather than freezing for 3 * 62 = 186 game-time ticks.
+    let mut m = Module::default();
+    let flag = SimId::of(SimKind::Global, &key(0xF001));
+    global(&mut m, flag.clone(), GlobalPurpose::Glob, 0);
+    for i in 1..=63u32 {
+        let q = key(0x1000 + i);
+        let body = if i == 63 {
+            vec![Stmt::Set(VarRef::Global(flag.clone()), Expr::Int(1))]
+        } else {
+            vec![Stmt::Set(
+                VarRef::Global(flag.clone()),
+                Expr::Var(VarRef::Global(flag.clone())),
+            )]
+        };
+        add_quest(&mut m, q.clone(), 1, 0, Some(body), |_| Vec::new());
+        if i == 63 {
+            m.quests
+                .get_mut(&SimId::of(SimKind::Quest, &q))
+                .unwrap()
+                .delay_seconds = Some(0.01);
+        }
+    }
+    let bytes = dispatcher_bytes(&m, &LowerFacts::default());
+    assert_program_ok("mfquest.int", &bytes);
+    let order: Vec<SimId> = m
+        .globals_in_allocation_order()
+        .iter()
+        .map(|g| g.id.clone())
+        .collect();
+    let index = |id: &SimId| order.iter().position(|g| g == id).unwrap();
+    let mut world = World::new(order.len(), 0);
+    for (i, g) in m.globals_in_allocation_order().iter().enumerate() {
+        world.globals[i] = g.initial;
+    }
+    world.game_time = 100;
+    let mut dispatcher = Instance::load("mfquest.int", &bytes, &mut world);
+    dispatcher.call(&mut world, "start");
+    assert_eq!(
+        world.globals[index(&flag)],
+        0,
+        "new-game standard quest period (5.0 s) lets initial state settle before first GameMode poll"
+    );
+    world.game_time = 149;
+    dispatcher.call(&mut world, "start");
+    assert_eq!(
+        world.globals[index(&flag)],
+        0,
+        "still waiting before the 5.0 s initial period elapses"
+    );
+    world.game_time = 150;
+    dispatcher.call(&mut world, "start");
+    assert_eq!(
+        world.globals[index(&flag)],
+        1,
+        "a 0.01 s quest in bucket 62 must poll after the 5.0 s initial period, not freeze for 18.6 s"
+    );
+}

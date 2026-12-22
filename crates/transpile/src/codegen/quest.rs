@@ -57,6 +57,17 @@ impl Gen<'_, '_> {
                 .filter(|d| *d > 0.0)
                 .unwrap_or(crate::lowered::QUEST_DELAY_SECONDS)
         };
+        let bucket_plans: Vec<_> = (0..buckets)
+            .map(|b| {
+                let members: Vec<_> = polled.iter().skip(b).step_by(buckets).collect();
+                let delay = members
+                    .iter()
+                    .map(|(q, _)| delay_of(q))
+                    .fold(f32::INFINITY, f32::min);
+                let step = (delay * 10.0).round().max(1.0) as i32;
+                (members, delay, step)
+            })
+            .collect();
 
         let mut p = Proc::new("start");
         self.scope.temps.clear();
@@ -66,9 +77,25 @@ impl Gen<'_, '_> {
             p.push_i(0);
             p.binary("eq");
         });
+        let default_step = (crate::lowered::QUEST_DELAY_SECONDS * 10.0)
+            .round()
+            .max(1.0) as i32;
         for (i, due) in dues.iter().enumerate() {
+            // Single-bucket unit tests poll on the first tick; in multi-quest
+            // worlds, every bucket waits one standard quest period (5.0 s = 50
+            // deciseconds) plus an intra-period stagger bounded by its own
+            // `step`, so new-game initial state settles cleanly while
+            // fast-timer buckets (step == 1, e.g. 0.01 s / 0.1 s quests) always
+            // start polling at 5.0 s regardless of DLC bucket placement and
+            // slower buckets (5 s -> 50 ticks) spread across 5.0..9.9 s.
+            let step = bucket_plans[i].2;
+            let stagger = if buckets <= 1 {
+                0
+            } else {
+                default_step + ((3 * i as i32) % step)
+            };
             p.host(hw::GAME_TIME);
-            p.push_i(3 * i as i32);
+            p.push_i(stagger);
             p.binary("add");
             p.store_global(*due);
         }
@@ -144,12 +171,9 @@ impl Gen<'_, '_> {
         }
         p.place(&ready);
         for (b, due) in dues.iter().enumerate() {
-            let members: Vec<&(&Quest, Vec<Vec<crate::ir::Stmt>>)> =
-                polled.iter().skip(b).step_by(buckets).collect();
-            let delay = members
-                .iter()
-                .map(|(q, _)| delay_of(q))
-                .fold(f32::INFINITY, f32::min);
+            let (members, delay, step) = &bucket_plans[b];
+            let delay = *delay;
+            let step = *step;
             if members.len() > 1 && members.iter().any(|(q, _)| delay_of(q) != delay) {
                 self.count_in(
                     Section::Quests,
@@ -166,7 +190,6 @@ impl Gen<'_, '_> {
                 p.fetch_global(*due);
                 p.binary("ge");
             });
-            let step = (delay * 10.0).round().max(1.0) as i32;
             // `GetSecondsPassed` is the game time since the bucket's last
             // poll (`due` less one step), as an object script measures it:
             // the dispatcher runs less often than a short delay asks

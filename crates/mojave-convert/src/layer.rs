@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-32";
+const LAYER_VERSION: &str = "layer-34";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -7948,6 +7948,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     let people_time = crate::timings::span("people and catalogue");
     let mut sets: BTreeMap<String, usize> = BTreeMap::new();
     let mut critter_art: Vec<map_builder::CritterArt> = Vec::new();
+    let critter_records = mir.records().ok();
     for map in &mut plan.maps {
         // Target B and rendered whole-world maps place creatures too
         // (contracts 12.4, "Creatures"): every creature reference with a
@@ -7965,6 +7966,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             &mut sets,
             &mut critter_art,
             sink,
+            critter_records.as_ref(),
         )?;
         creatures.retain(|k, _| critters.iter().any(|c| &c.reference == k));
         map.build_options.creatures = creatures;
@@ -8938,6 +8940,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             inputs.game,
             &stage_maps,
             &referenced,
+            records.as_ref(),
         )
         .map_err(stage)?;
     }
@@ -10078,6 +10081,7 @@ fn add_presence_copies(
                     sets,
                     critter_art,
                     None,
+                    Some(&records),
                 )?;
                 let Some(mut copy) = people.into_iter().next() else {
                     continue;

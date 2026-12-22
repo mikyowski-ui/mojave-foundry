@@ -6012,3 +6012,39 @@ Written by Lane B; lead review.
 - **Unchanged:** Goodsprings (6,866 files) and the Prospector Saloon
   (1,117 files) are byte-identical; `golden.rs` pins are unchanged.
 - **Cache versions:** `layer-31` and `transpile pass-2 fix19`.
+
+### 14.18 Nooks behind doors, and the source's text codes (2026-12-22, `layer-34`, `fix23`)
+
+- **Detached floor regions** (`map_builder::levels::split_levels`, step 4). A
+  floor region that shares no navmesh edge with any other took level 0
+  whatever its height, so a nook behind a door stood on another elevation
+  than the room before it (Mr. House's private lift stood on the lounge's
+  elevation, out of the antechamber's reach). It now takes the level of the
+  nearest larger region at its height (`step_z`) within `link_radius`, when
+  every conflict stays ordered.
+- **Text codes** (`emit::text::plain_codes`, used by `fold_text` and
+  `transpile::tables::msg_text`). The source's `&sUActn<Action>;` (a control,
+  with its verb), `&-sUActn<Action>;` (the key alone), `&sKB<Key>;`,
+  `&sMouse...;` and `&sXB...;` become Fallout 2's controls in words;
+  `&PCName;` becomes "you" ("Stranger" in the player's own lines), `&PCRace;`, `&PCSex;` and `&PCClass;` a dash. An
+  unknown code stays as it is.
+
+### 14.19 Full-load fixes (parity P1.5, 2026-12-22, `fix22`)
+
+- **Enable parents in other cells** (`mir::Records::placed_enable_state`,
+  `placements::build_with_ancestors`). When a placed reference's enable parent
+  stands outside the map's cells, its state and its own parents are read from
+  the records; before, a missing parent counted as enabled.
+- **Quest polls** (`codegen::quest`). With several quest buckets each one is
+  first due 5 seconds after the new game plus `(3 * i) % step`, `step` being
+  its own period, so a quest that runs every tenth of a second is never held
+  back by the bucket the load order puts it in. One bucket polls at once.
+- **Discovery between worldspaces** (`world::discovery`). An area makes a near
+  area of another worldspace known only when both worldspaces come from the
+  same plugin, or one master is loaded.
+- **The probe's log lines** (`emit::probe::value_line`) are built from the
+  right with static key texts, so the engine's string store grows about 2.75
+  times slower: about 340 probes on a base world, 245 with every DLC. The
+  lines are the same.
+- **Measured:** all 25 scenarios pass on worlds with every DLC loaded (Fallout
+  3 16, New Vegas 9) and on the default worlds.

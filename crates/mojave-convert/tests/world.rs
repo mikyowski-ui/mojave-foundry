@@ -1028,6 +1028,67 @@ fn arriving_on_an_exterior_makes_the_areas_around_it_known() {
 }
 
 #[test]
+fn discovery_does_not_leak_across_dlc_worldspaces() {
+    let f = facts();
+    let mut p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    // Place all areas at the exact same world_xy so distance is 0, then put
+    // the second marker-backed area into a separate DLC plugin & worldspace
+    // and add a third area whose marker is in the DLC plugin but inside the
+    // main worldspace (like a DLC entry marker in Wasteland / WastelandNV).
+    for a in &mut p.areas {
+        a.world_xy = Some([0.0, 0.0]);
+    }
+    let first_markered = p
+        .areas
+        .iter()
+        .position(|a| !a.markers.is_empty())
+        .expect("first marker area");
+    let second_markered = p
+        .areas
+        .iter()
+        .enumerate()
+        .find(|(i, a)| *i != first_markered && !a.markers.is_empty())
+        .expect("second marker area")
+        .0;
+    p.areas[first_markered].worldspace = "WastelandNV".to_owned();
+    p.areas[first_markered].markers = vec!["base.esm:000001".to_owned()];
+    p.areas[second_markered].worldspace = "DLCExpeditionWorld".to_owned();
+    p.areas[second_markered].markers = vec!["dlc.esm:000002".to_owned()];
+    let mut dlc_entry = p.areas[first_markered].clone();
+    dlc_entry.name = "DLC Entry".to_owned();
+    dlc_entry.worldspace = "WastelandNV".to_owned();
+    dlc_entry.markers = vec!["dlc.esm:000003".to_owned()];
+    dlc_entry.entrances.clear();
+    dlc_entry.maps.clear();
+    let dlc_entry_idx = p.areas.len();
+    p.areas.push(dlc_entry);
+
+    p.discovery_radius = 16_384.0;
+    let numbers: Vec<u32> = (0..p.areas.len() as u32).map(|k| 100 + k).collect();
+    let by_stem: BTreeMap<String, (u32, i32, i32)> = p
+        .maps
+        .iter()
+        .enumerate()
+        .map(|(k, m)| (m.stem.clone(), (200 + k as u32, 0, 1)))
+        .collect();
+    let marks = world::discovery(&p, &by_stem, &numbers);
+    let base_map = p
+        .maps
+        .iter()
+        .find(|m| m.is_exterior() && m.area == Some(first_markered))
+        .expect("base exterior map");
+    let base_known = &marks[&by_stem[&base_map.stem].0];
+    assert!(
+        base_known.contains(&numbers[dlc_entry_idx]),
+        "a DLC marker placed in the main worldspace stays discoverable by proximity"
+    );
+    assert!(
+        !base_known.contains(&numbers[second_markered]),
+        "a separate DLC worldspace must not be discovered from the main worldspace"
+    );
+}
+
+#[test]
 fn a_coupled_nudge_shifts_a_movable_neighbour_to_take_a_quest_anchor() {
     let real_side = 14_000.0f32;
     let mut f = WorldFacts {
