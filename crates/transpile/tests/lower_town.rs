@@ -368,3 +368,233 @@ fn the_source_model_sees_a_local_beyond_the_slice() {
         [("start".to_owned(), 7), ("start".to_owned(), 2)]
     );
 }
+
+#[test]
+fn on_hit_with_activator_emits_damage_and_use_procs() {
+    use transpile::ir::{FormKey, PlacedKind, PlacedObject, ScriptKind, SimId, SimKind};
+    use transpile::obscript::{self, NameTable, ScriptInput};
+    use transpile::texts::TextTable;
+
+    let mut module = testkit::town();
+    let mut facts = town_facts(false);
+
+    let target_base = FormKey::new("testtown.esm", 0x9100);
+    let target_ref = FormKey::new("testtown.esm", 0x9101);
+    let target_script = FormKey::new("testtown.esm", 0x9102);
+    let gun_form = FormKey::new("testtown.esm", 0x9103);
+    let script_id = SimId::of(SimKind::Script, &target_script);
+    let quest_form = testkit::key(testkit::forms::QUEST);
+
+    let mut names = NameTable::new();
+    names.set_plugins(vec!["testtown.esm".into()]);
+    names.add_form("TestQuest", quest_form, "QUST");
+    names.add_form("TestGun", gun_form.clone(), "WEAP");
+    let mut texts = TextTable::new();
+    let source = "\
+scn TestTargetScript
+begin OnHitWith
+    SetStage TestQuest 10
+end
+begin OnHitWith TestGun
+    SetStage TestQuest 20
+end
+";
+    let compiled = obscript::compile(
+        &ScriptInput {
+            id: script_id.clone(),
+            editor_id: "TestTargetScript".into(),
+            kind: ScriptKind::Object,
+            source,
+            declared: &[],
+            references: &[],
+            quest: None,
+            implicit: None,
+        },
+        &names,
+        &mut texts,
+    );
+    module.scripts.insert(script_id.clone(), compiled.script);
+    facts.base_scripts.insert(target_base.clone(), script_id);
+    facts.pids.insert(gun_form, 0x0000_0777);
+    facts.placement.objects.push(PlacedObject {
+        reference: Some(target_ref),
+        base: Some(target_base.clone()),
+        kind: PlacedKind::Scenery,
+        map: testkit::MAP.into(),
+        map_number: 1,
+        hex: 20_120,
+        elevation: 0,
+        object_id: None,
+        pid: Some(0x0200_9100),
+        hidden: false,
+        group: None,
+        lock: None,
+        linked_ref: None,
+        hostile: false,
+        presence: false,
+        marker: false,
+        trigger: None,
+    });
+
+    let out = lower_layer(&module, &facts, &base_files(), &SimConfig::default())
+        .expect("target lowers cleanly");
+    let plan = out
+        .plan
+        .programs
+        .iter()
+        .find(|p| p.owner == target_base.to_string())
+        .expect("object program emitted for OnHitWith target");
+    assert!(
+        plan.procedures.iter().any(|p| p == "damage_p_proc"),
+        "expected damage_p_proc: {:?}",
+        plan.procedures
+    );
+    assert!(
+        plan.procedures.iter().any(|p| p == "use_p_proc"),
+        "expected use_p_proc for non-critter OnHitWith activator: {:?}",
+        plan.procedures
+    );
+    let src = &out.plan.sources[&plan.stem];
+    assert!(
+        src.contains("obj_is_carrying_obj_pid"),
+        "weapon-gated OnHitWith must check obj_is_carrying_obj_pid:\n{src}"
+    );
+    let bytes = &out.lowered.files[&format!("scripts/{}.int", plan.stem)];
+    assert_program_ok(&plan.stem, bytes);
+}
+
+#[test]
+fn trigger_with_enable_group_mover_guards_against_hidden_mover() {
+    use transpile::ir::{
+        EnableGroup, FormKey, Global, GlobalPurpose, PlacedGroup, PlacedKind, PlacedObject,
+        ScriptKind, SimId, SimKind, VarTy,
+    };
+    use transpile::obscript::{self, NameTable, ScriptInput};
+    use transpile::texts::TextTable;
+
+    let mut module = testkit::town();
+    let mut facts = town_facts(false);
+
+    let quest_form = testkit::key(testkit::forms::QUEST);
+    let actor_ref = FormKey::new("testtown.esm", 0x9200);
+    let actor_base = FormKey::new("testtown.esm", 0x9201);
+    let trig_ref = FormKey::new("testtown.esm", 0x9210);
+    let trig_base = FormKey::new("testtown.esm", 0x9211);
+    let script_form = FormKey::new("testtown.esm", 0x9212);
+    let group_parent = FormKey::new("testtown.esm", 0x9220);
+
+    let group_id = SimId::of(SimKind::Group, &group_parent);
+    module.globals.insert(
+        group_id.clone(),
+        Global {
+            id: group_id.clone(),
+            purpose: GlobalPurpose::Group,
+            name: "HIDDENPARENT".into(),
+            ty: VarTy::Int,
+            initial: 0,
+        },
+    );
+    module.groups.insert(
+        group_id.clone(),
+        EnableGroup {
+            id: group_id,
+            initially_enabled: false,
+            children: vec![(actor_ref.clone(), false)],
+        },
+    );
+
+    let script_id = SimId::of(SimKind::Script, &script_form);
+    let mut names = NameTable::new();
+    names.set_plugins(vec!["testtown.esm".into()]);
+    names.add_form("TestQuest", quest_form, "QUST");
+    names.add_form("HiddenMoverREF", actor_ref.clone(), "ACHR");
+    let mut texts = TextTable::new();
+    let source = "\
+scn HiddenMoverTrigScript
+begin OnTriggerEnter HiddenMoverREF
+    SetStage TestQuest 20
+end
+";
+    let compiled = obscript::compile(
+        &ScriptInput {
+            id: script_id.clone(),
+            editor_id: "HiddenMoverTrigScript".into(),
+            kind: ScriptKind::Object,
+            source,
+            declared: &[],
+            references: &[],
+            quest: None,
+            implicit: None,
+        },
+        &names,
+        &mut texts,
+    );
+    module.scripts.insert(script_id.clone(), compiled.script);
+    facts.base_scripts.insert(trig_base.clone(), script_id);
+    facts.placement.objects.push(PlacedObject {
+        reference: Some(actor_ref.clone()),
+        base: Some(actor_base),
+        kind: PlacedKind::Critter,
+        map: testkit::MAP.into(),
+        map_number: 1,
+        hex: 20_200,
+        elevation: 0,
+        object_id: None,
+        pid: Some(0x0100_9200),
+        hidden: true,
+        group: Some(PlacedGroup {
+            root: group_parent.clone(),
+            opposite: false,
+            initially_enabled: false,
+        }),
+        lock: None,
+        linked_ref: None,
+        hostile: false,
+        presence: false,
+        marker: false,
+        trigger: None,
+    });
+    facts.placement.objects.push(PlacedObject {
+        reference: Some(trig_ref.clone()),
+        base: Some(trig_base),
+        kind: PlacedKind::Scenery,
+        map: testkit::MAP.into(),
+        map_number: 1,
+        hex: 20_200,
+        elevation: 0,
+        object_id: None,
+        pid: None,
+        hidden: false,
+        group: None,
+        lock: None,
+        linked_ref: None,
+        hostile: false,
+        presence: false,
+        marker: false,
+        trigger: Some(3),
+    });
+
+    let out = lower_layer(&module, &facts, &base_files(), &SimConfig::default())
+        .expect("trigger lowers cleanly");
+    let plan = out
+        .plan
+        .programs
+        .iter()
+        .find(|p| p.owner == trig_ref.to_string())
+        .expect("spatial program emitted for trigger");
+    let src = &out.plan.sources[&plan.stem];
+    let gam = std::str::from_utf8(&out.lowered.files["data/vault13.gam"]).expect("gam text");
+    let group_gvar = gam
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.trim_start().starts_with("GVAR_"))
+        .enumerate()
+        .find(|(_, (_, l))| l.contains("9220") || l.contains("GROUP"))
+        .map(|(idx, _)| idx);
+    assert!(
+        src.contains("global_var") && src.contains("not\n"),
+        "trigger must check mover's enable-group hidden state (group_gvar={group_gvar:?}):\n{src}"
+    );
+    let bytes = &out.lowered.files[&format!("scripts/{}.int", plan.stem)];
+    assert_program_ok(&plan.stem, bytes);
+}

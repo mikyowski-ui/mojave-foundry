@@ -23,6 +23,10 @@ pub(crate) struct Target {
     /// Whether this target is an outgoing link (`exit`, `stairs`, `seam`)
     /// rather than a standalone arrival or critter.
     pub is_link: bool,
+    /// Whether this target is a map/storey entry or exit (not a critter-only
+    /// marker): a secondary wing holding one can receive bridges from smaller
+    /// pockets beside it on the same elevation.
+    pub is_entry: bool,
 }
 
 /// Per hex, whether and at what cost it may be opened (crate notes).
@@ -184,11 +188,18 @@ pub(crate) fn reconnect(
     };
     let mut holdings: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut link_islands: BTreeSet<usize> = BTreeSet::new();
+    let mut entry_seeds: Vec<i32> = Vec::new();
     for target in targets {
         if let Some(id) = island_of(&comps, main, target) {
             holdings.entry(id).or_default().push(target.what.clone());
             if target.is_link {
                 link_islands.insert(id);
+            }
+            if target.is_entry
+                && let Some(seed) = comps.first_hex(id)
+                && !entry_seeds.contains(&seed)
+            {
+                entry_seeds.push(seed);
             }
         }
     }
@@ -249,6 +260,33 @@ pub(crate) fn reconnect(
                         let link_limit = limit.max(LINK_BRIDGE_MAX_LENGTH);
                         let rl = relaxed_link.get_or_insert_with(|| relaxed_costs(true));
                         shortest_passage(&reached, &target, rl, Some(link_limit)).map(|p| (p, true))
+                    })
+                    .or_else(|| {
+                        // A multi-wing elevation can hold a secondary wing
+                        // entered by its own stair or door that never reaches
+                        // `main`. Bridge a smaller pocket beside it into that
+                        // secondary wing across a narrow gap.
+                        let mut wings = vec![false; HEXES];
+                        let mut any_wing = false;
+                        for &seed in &entry_seeds {
+                            let Some(wing_id) = current.of(seed) else {
+                                continue;
+                            };
+                            if wing_id == now
+                                || wing_id == main_now
+                                || current.sizes()[wing_id] <= island_size
+                            {
+                                continue;
+                            }
+                            for h in current.members(wing_id) {
+                                wings[h as usize] = true;
+                                any_wing = true;
+                            }
+                        }
+                        any_wing
+                            .then(|| shortest_passage(&wings, &target, r, Some(limit)))
+                            .flatten()
+                            .map(|p| (p, true))
                     })
             }
             None => None,
@@ -318,6 +356,7 @@ pub(crate) fn targets_with(
             hexes: exit.grid_hexes.clone(),
             what: format!("exit {}", exit.door),
             is_link: true,
+            is_entry: true,
         });
     }
     for (what, hexes) in links {
@@ -325,6 +364,7 @@ pub(crate) fn targets_with(
             hexes: hexes.clone(),
             what: what.clone(),
             is_link: true,
+            is_entry: true,
         });
     }
     let mut returns = BTreeSet::new();
@@ -334,6 +374,7 @@ pub(crate) fn targets_with(
                 hexes: vec![exit.return_hex],
                 what: format!("return of {}", exit.door),
                 is_link: false,
+                is_entry: true,
             });
         }
     }
@@ -343,6 +384,7 @@ pub(crate) fn targets_with(
                 hexes: vec![*hex],
                 what: what.clone(),
                 is_link: false,
+                is_entry: true,
             });
         }
     }
@@ -351,6 +393,7 @@ pub(crate) fn targets_with(
             hexes: vec![*hex],
             what: format!("critter {reference}"),
             is_link: false,
+            is_entry: false,
         });
     }
     out
@@ -377,6 +420,7 @@ mod tests {
             hexes: vec![102 * 200 + 109],
             what: "exit door".into(),
             is_link: true,
+            is_entry: true,
         };
         let strict = || vec![None; HEXES];
         let relaxed = |_allow_outside: bool| {
@@ -461,6 +505,7 @@ mod tests {
             hexes: vec![102 * 200 + 174],
             what: "critter synth:000001".into(),
             is_link: false,
+            is_entry: false,
         };
         let mut w_critter = walkable.clone();
         let (p_critter, l_critter) = reconnect(
@@ -481,6 +526,7 @@ mod tests {
             hexes: vec![102 * 200 + 174],
             what: "stairs levels 0-1 #1".into(),
             is_link: true,
+            is_entry: true,
         };
         let mut w_link = walkable;
         let (p_link, l_link) = reconnect(
@@ -497,5 +543,64 @@ mod tests {
         assert_eq!(p_link[0].length, 19);
         let comps = islands::components(|h| w_link[h as usize]);
         assert_eq!(comps.of(102 * 200 + 148), comps.of(102 * 200 + 174));
+    }
+
+    #[test]
+    fn pocket_beside_secondary_entry_wing_bridges_to_wing() {
+        // Main wing (largest): rows 60..70, cols 60..70 (121 hexes), far away.
+        // Secondary wing (entered via its own stair): rows 130..136, cols 109..118 (70 hexes).
+        // Target/critter pocket: rows 132..135, cols 104..107 (16 hexes),
+        // separated from the secondary wing by a 1-hex gap at col 108.
+        let mut walkable = vec![false; HEXES];
+        for r in 60..=70 {
+            for c in 60..=70 {
+                walkable[r * 200 + c] = true;
+            }
+        }
+        for r in 130..=136 {
+            for c in 109..=118 {
+                walkable[r * 200 + c] = true;
+            }
+        }
+        for r in 132..=135 {
+            for c in 104..=107 {
+                walkable[r * 200 + c] = true;
+            }
+        }
+        let targets = vec![
+            Target {
+                hexes: vec![133 * 200 + 115],
+                what: "stairs wing 0-1".into(),
+                is_link: true,
+                is_entry: true,
+            },
+            Target {
+                hexes: vec![134 * 200 + 105],
+                what: "critter synth:000099".into(),
+                is_link: false,
+                is_entry: false,
+            },
+        ];
+        let strict = || vec![None; HEXES];
+        let relaxed = |_allow_outside: bool| {
+            let mut c = vec![None; HEXES];
+            for r in 132..=135 {
+                c[r * 200 + 108] = Some(OpenCost::OffNavmesh);
+            }
+            c
+        };
+        let opts = BuildOptions {
+            bridge_link_islands: true,
+            ..BuildOptions::default()
+        };
+        let (passages, left) =
+            reconnect(&mut walkable, &targets, strict, relaxed, &opts, true, None);
+        // Secondary wing stays separate from the far main wing, while the
+        // 16-hex pocket bridges across the 1-hex gap into the secondary wing.
+        assert_eq!(passages.len(), 1, "{passages:?} {left:?}");
+        assert_eq!(passages[0].length, 1);
+        let comps = islands::components(|h| walkable[h as usize]);
+        assert_eq!(comps.of(133 * 200 + 115), comps.of(134 * 200 + 105));
+        assert_ne!(comps.of(65 * 200 + 65), comps.of(133 * 200 + 115));
     }
 }

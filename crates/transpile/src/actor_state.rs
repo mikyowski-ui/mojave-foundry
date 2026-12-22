@@ -264,9 +264,10 @@ fn contexts(pass: &Pass<'_>) -> Vec<Context> {
     out
 }
 
-/// The quest scripts' and stage result scripts' code, one context per
-/// quest (no running object).
-fn quest_contexts(pass: &Pass<'_>) -> Vec<Context> {
+/// The code that runs with no object of its own: the quest scripts' and
+/// stage result scripts', one context per quest, and the watched items'
+/// scripts ([`crate::item_events`]).
+fn unplaced_contexts(pass: &Pass<'_>) -> Vec<Context> {
     let mut out = Vec::new();
     for quest in pass.module.quests.values() {
         let mut context = Context::default();
@@ -281,6 +282,12 @@ fn quest_contexts(pass: &Pass<'_>) -> Vec<Context> {
             }
         }
         out.push(context);
+    }
+    for script in pass.module.item_scripts.values() {
+        out.push(Context {
+            bodies: script_bodies(pass, script),
+            ..Context::default()
+        });
     }
     out
 }
@@ -324,7 +331,7 @@ fn activates_self(body: &[Stmt]) -> bool {
 /// `OnActivate` block.
 fn door_exits(pass: &mut Pass<'_>, contexts: &[Context]) {
     let mut doors: BTreeSet<FormKey> = BTreeSet::new();
-    let quests = quest_contexts(pass);
+    let quests = unplaced_contexts(pass);
     for context in contexts.iter().chain(&quests) {
         for call in &Found::of(context).calls {
             if let Func::Known(id) = &call.func
@@ -735,7 +742,7 @@ pub const SIT_SUB: u32 = 0x101;
 /// furniture reference (base `FURN`) whose script has an `OnActivate`
 /// block; with them, [`sit_global`].
 fn furniture(pass: &mut Pass<'_>, contexts: &[Context]) {
-    let quests = quest_contexts(pass);
+    let quests = unplaced_contexts(pass);
     let reads = contexts.iter().chain(&quests).any(|c| {
         Found::of(c)
             .calls
@@ -804,9 +811,9 @@ pub fn compile(pass: &mut Pass<'_>) {
             }
         }
     };
-    // Quest scripts and stage result scripts activate too (only their
-    // activations are read here).
-    for context in quest_contexts(pass) {
+    // Quest scripts, stage result scripts and watched items' scripts
+    // activate too (only their activations are read here).
+    for context in unplaced_contexts(pass) {
         for call in &Found::of(&context).calls {
             note_activate(&context, call, &mut activated_unknown);
         }

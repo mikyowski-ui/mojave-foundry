@@ -675,7 +675,13 @@ impl Gen<'_, '_> {
         p.place(&skip);
     }
 
-    fn place_behaviour(&mut self, p: &mut Proc, slot: &RunSlot, place: &Place) {
+    fn place_behaviour(
+        &mut self,
+        p: &mut Proc,
+        slot: &RunSlot,
+        place: &Place,
+        evaluated: Option<u32>,
+    ) {
         let run = i32::from(slot.run);
         match slot.runner {
             Runner::Travel | Runner::Guard if place.patrol.len() >= 2 => {
@@ -697,6 +703,10 @@ impl Gen<'_, '_> {
                 if let Some(elevation) = self.cross_elevation(place) {
                     // On another elevation of the map: no walk reaches it
                     // (module notes, "Elevations"), so the actor is moved.
+                    // Never yank an actor across elevations on a cached slot
+                    // before re-evaluating: a script `MoveTo` onto another
+                    // elevation without `evp` would otherwise be undone on the
+                    // very next tick.
                     let same = p.label();
                     p.branch_false(&same, |p| {
                         p.host(hw::SELF_OBJ);
@@ -704,6 +714,17 @@ impl Gen<'_, '_> {
                         p.push_i(i32::from(elevation));
                         p.binary("ne");
                     });
+                    if let Some(ev) = evaluated {
+                        let fresh = p.label();
+                        p.branch_false(&fresh, |p| {
+                            p.fetch_local(ev);
+                            p.push_i(0);
+                            p.binary("eq");
+                        });
+                        self.set_local(p, locals::EVP, 1);
+                        p.jump(&skip);
+                        p.place(&fresh);
+                    }
                     p.host(hw::SELF_OBJ);
                     p.fetch_local(goal);
                     p.push_i(i32::from(elevation));
@@ -1085,7 +1106,7 @@ impl Gen<'_, '_> {
         p.place(&skip);
     }
 
-    fn behave(&mut self, p: &mut Proc, slot: &RunSlot) {
+    fn behave(&mut self, p: &mut Proc, slot: &RunSlot, evaluated: Option<u32>) {
         self.scope.owner = slot.package.form.to_string();
         if let Some(reason) = &slot.fallback {
             self.count_in(Section::Packages, Outcome::Fallback, reason);
@@ -1122,7 +1143,7 @@ impl Gen<'_, '_> {
                 if let Some(at) = place.arrive {
                     self.arrive(p, at);
                 }
-                self.place_behaviour(p, slot, place);
+                self.place_behaviour(p, slot, place, evaluated);
                 if completes {
                     self.completion(p, slot, place);
                 }
@@ -1138,9 +1159,24 @@ impl Gen<'_, '_> {
             return false;
         }
         let copied = self.copied();
+        let has_cross_elev = slots.iter().any(|s| {
+            matches!(s.runner, Runner::Travel | Runner::Guard)
+                && s.places.iter().any(|pl| {
+                    pl.patrol.len() < 2
+                        && pl.anchor != Anchor::Player
+                        && self.cross_elevation(pl).is_some()
+                })
+        });
         self.scope.section = Some(Section::Packages);
         let mut p = Proc::new("pk_tick");
         self.scope.temps.clear();
+        let evaluated = has_cross_elev.then(|| {
+            let ev = p.temp();
+            p.keep(ev);
+            p.push_i(0);
+            p.store_local(ev);
+            ev
+        });
         let evaluate = p.label();
         let behave = p.label();
         let by_time = p.label();
@@ -1157,6 +1193,10 @@ impl Gen<'_, '_> {
             p.binary("ge");
         });
         p.place(&evaluate);
+        if let Some(ev) = evaluated {
+            p.push_i(1);
+            p.store_local(ev);
+        }
         self.set_local(&mut p, locals::EVP, 0);
         self.set_local_with(&mut p, locals::NEXT, |_, p| {
             p.host(hw::GAME_TIME);
@@ -1249,7 +1289,7 @@ impl Gen<'_, '_> {
                         p.unary("not");
                     });
                 }
-                g.behave(p, slot);
+                g.behave(p, slot, evaluated);
                 p.place(&skip);
             },
         );

@@ -1,6 +1,6 @@
 {
   "name": "fnv_beta_played_opening",
-  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to the Strip and Benny's flight from the Tops (v9). The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player reshapes premade 0 by clicks (v9: Gifted traded for Skilled, Agility 8 and Luck 3, tags Melee Weapons, Speech and Barter in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points) and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac. v8 (2026-12-20, layer-16): Novac and Manny's terminal, Boulder City (Lieutenant Monroe's greeting), the ruins and Jessup (VMQ01 100, VMQTops 10), Freeside and the Strip's North Gate, to the gate's Securitron. v9 (2026-12-20, layer-17, whose hidden people carry their kit): the character is made in the editor by `click` steps; with it the Bison Steve convicts are beaten in two fights. The gate's 2,000-cap credit check is passed with a passport, played: Francine Garret's Debt Collector job ([Barter 35] for a 50/50 cut), Grecks' 138 caps (his debt lines show while he carries his bag), Santiago's 256 ([Speech 50]), then Ralph's counterfeit passport ([Speech 50], [Barter 50] for 375 caps). Areas are entered as the engine does: a first entry loads the area's first map, a later one shows its town map. Then through the gate onto the Strip, into the Tops, Benny (VMQTops 20, the Presidential Suite key) and the inner door (Benny flees, VMQTops objective 40). v10 (2026-12-21): on the Strip Vulpes Inculta brings Caesar's invitation (VMQ02 1) and an NCR courier Ambassador Crocker's note; world map travel to Cottonwood Cove, down to the dock, and Cursor Lucullus's barge to the Fort (VMQ02 2); disarmed at the gate, on foot through the camp to Caesar, who orders the old bunker destroyed and hands over the Platinum Chip (VMQ02 5). v11 (2026-12-22): out of the tent and by the Fort's town map to the old building, his weapons back from the guard, the chip in its console; down into the bunker, fighting its robots, to the main console, which upgrades the Securitrons (VMQ02 7); back to Caesar, who takes the tremor for the bunker's end and gives him Benny; Benny crucified; Caesar orders Mr. House killed (VMQ02 10). v12 (2026-12-22): world map travel to the H&H Tools Factory, whose office holds the Lucky 38 VIP keycard; up the Strip to the Lucky 38 and its penthouse; the keycard opens the wall terminal, the antechamber and Mr. House's private lift; in the control room his chamber is unsealed and he is cut off (VMQ02 15); back at the Fort, Caesar sends the player to the Boomers (VMQ02 20). v13 (2026-12-22): against enemies that can use their weapons (contracts 14.21); the player rests until noon before calling on Francine Garret, who sleeps from midnight to six, and ends combat by key where neither side can reach the other. v14 (2026-12-22): the Boomers' trust (VMS15 30): scrap metal from the Fort and Cerulean Robotics, past the gate of Nellis to Mother Pearl, the scrap to Jack in his hangar (35 points), 11 of the unspent skill points into Doctor in the character screen, and the first of Argyll's patients treated (45 points). Back to Mother Pearl, who sends the player to Loyal; he explains the plan to raise the bomber from Lake Mead and hands over the ballast and the detonator (VMS15 objective 40).",
+  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to the Strip and Benny's flight from the Tops (v9). The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player reshapes premade 0 by clicks (v9: Gifted traded for Skilled, Agility 8 and Luck 3, tags Melee Weapons, Speech and Barter in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points) and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac. v8 (2026-12-20, layer-16): Novac and Manny's terminal, Boulder City (Lieutenant Monroe's greeting), the ruins and Jessup (VMQ01 100, VMQTops 10), Freeside and the Strip's North Gate, to the gate's Securitron. v9 (2026-12-20, layer-17, whose hidden people carry their kit): the character is made in the editor by `click` steps; with it the Bison Steve convicts are beaten in two fights. The gate's 2,000-cap credit check is passed with a passport, played: Francine Garret's Debt Collector job ([Barter 35] for a 50/50 cut), Grecks' 138 caps (his debt lines show while he carries his bag), Santiago's 256 ([Speech 50]), then Ralph's counterfeit passport ([Speech 50], [Barter 50] for 375 caps). Areas are entered as the engine does: a first entry loads the area's first map, a later one shows its town map. Then through the gate onto the Strip, into the Tops, Benny (VMQTops 20, the Presidential Suite key) and the inner door (Benny flees, VMQTops objective 40). v10 (2026-12-21): on the Strip Vulpes Inculta brings Caesar's invitation (VMQ02 1) and an NCR courier Ambassador Crocker's note; world map travel to Cottonwood Cove, down to the dock, and Cursor Lucullus's barge to the Fort (VMQ02 2); disarmed at the gate, on foot through the camp to Caesar, who orders the old bunker destroyed and hands over the Platinum Chip (VMQ02 5). v11 (2026-12-22): out of the tent and by the Fort's town map to the old building, his weapons back from the guard, the chip in its console; down into the bunker, fighting its robots, to the main console, which upgrades the Securitrons (VMQ02 7); back to Caesar, who takes the tremor for the bunker's end and gives him Benny; Benny crucified; Caesar orders Mr. House killed (VMQ02 10). v12 (2026-12-22): world map travel to the H&H Tools Factory, whose office holds the Lucky 38 VIP keycard; up the Strip to the Lucky 38 and its penthouse; the keycard opens the wall terminal, the antechamber and Mr. House's private lift; in the control room his chamber is unsealed and he is cut off (VMQ02 15); back at the Fort, Caesar sends the player to the Boomers (VMQ02 20). v13 (2026-12-22): against enemies that can use their weapons (contracts 14.21); the player rests until noon before calling on Francine Garret, who sleeps from midnight to six, and ends combat by key where neither side can reach the other. v14 (2026-12-22): the Boomers' trust (VMS15 30): scrap metal from the Fort and Cerulean Robotics, past the gate of Nellis to Mother Pearl, the scrap to Jack in his hangar (35 points), 11 of the unspent skill points into Doctor in the character screen, and the first of Argyll's patients treated (45 points). Back to Mother Pearl, who sends the player to Loyal; he explains the plan to raise the bomber from Lake Mead and hands over the ballast and the detonator (VMS15 objective 40). v15 (2026-12-22): world map travel to the crash site in Lake Mead, both ballasts attached to the wreck, up to the shore, Loyal's detonator dragged into the active hand and used from the bar: the bomber rises (VMS15 40).",
   "game": "fnv",
   "start_map": "gsdocmit",
   "premade": 0,
@@ -6502,8 +6502,469 @@
       "area": "Crashed B-29"
     },
     {
+      "do": "walk",
+      "name": "out of the hangar: hop to hex 21492",
+      "hex": 21492,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "out of the hangar: hop to hex 22683",
+      "hex": 22683,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "out of the hangar: hop to hex 23472",
+      "hex": 23472,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "out of the hangar: hop to hex 24069",
+      "hex": 24069,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "out of the hangar: hop to hex 23868",
+      "hex": 23868,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in the hangars' yard",
+      "map": "nellisha"
+    },
+    {
+      "do": "walk",
+      "name": "to the town-map grid: hop to hex 22692",
+      "hex": 22692,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the town-map grid: hop to hex 21097",
+      "hex": 21097,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the town-map grid: hop to hex 19898",
+      "hex": 19898,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "onto the town-map grid: hop to hex 19899",
+      "hex": 19899,
+      "wait": 500
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to the crash site in Lake Mead",
+      "area": "Crashed B-29",
+      "wait": 6000
+    },
+    {
+      "do": "assert_map",
+      "name": "at Lake Mead",
+      "map": "lakemead"
+    },
+    {
+      "do": "walk",
+      "name": "down to the wreck: hop to hex 20099",
+      "hex": 20099,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "down to the wreck: hop to hex 21088",
+      "hex": 21088,
+      "wait": 500
+    },
+    {
+      "do": "assert_visible",
+      "name": "the first ballast point",
+      "target": "editor:VMS15BallastActivator01"
+    },
+    {
+      "do": "use",
+      "name": "the first ballast point",
+      "target": "editor:VMS15BallastActivator01",
+      "wait": 500
+    },
+    {
+      "do": "reader",
+      "name": "entry 1 (Attach Ballast)",
+      "entry": 1,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "along the wreck: hop to hex 20675",
+      "hex": 20675,
+      "wait": 500
+    },
+    {
+      "do": "assert_visible",
+      "name": "the second ballast point",
+      "target": "editor:VMS15BallastActivator02"
+    },
+    {
+      "do": "use",
+      "name": "the second ballast point",
+      "target": "editor:VMS15BallastActivator02",
+      "wait": 500
+    },
+    {
+      "do": "reader",
+      "name": "entry 1 (Attach Ballast)",
+      "entry": 1,
+      "wait": 400
+    },
+    {
+      "do": "assert_gvar",
+      "name": "both ballasts attached (VMS15 objective 45)",
+      "global": "MF_QUEST_VMS15_OBJ45",
+      "value": 1
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 19671",
+      "hex": 19671,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 18482",
+      "hex": 18482,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 17493",
+      "hex": 17493,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 16304",
+      "hex": 16304,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 15315",
+      "hex": 15315,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 14126",
+      "hex": 14126,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 13137",
+      "hex": 13137,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 11948",
+      "hex": 11948,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 10959",
+      "hex": 10959,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 9770",
+      "hex": 9770,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 7974",
+      "hex": 7974,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 5774",
+      "hex": 5774,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 3574",
+      "hex": 3574,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "to the shore: hop to hex 1979",
+      "hex": 1979,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "up to the shore: hop to hex 1780",
+      "hex": 1780,
+      "wait": 900
+    },
+    {
+      "do": "walk",
+      "name": "along the shore: hop to hex 1982",
+      "hex": 1982,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "along the shore: hop to hex 1193",
+      "hex": 1193,
+      "wait": 500
+    },
+    {
+      "do": "walk",
+      "name": "along the shore: hop to hex 796",
+      "hex": 796,
+      "wait": 500
+    },
+    {
+      "do": "assert_map",
+      "name": "on the shore",
+      "map": "lakemead"
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the detonator beeps (the player is at the spot)",
+      "global": "MF_QVAR_VMS15_BATLOCATION",
+      "value": 1
+    },
+    {
+      "do": "key",
+      "name": "the inventory (I)",
+      "key": "KeyI",
+      "wait": 120
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "scroll down",
+      "x": 220,
+      "y": 70,
+      "wait": 15
+    },
+    {
+      "do": "click",
+      "name": "Loyal's detonator into the active hand",
+      "x": 156,
+      "y": 298,
+      "wait": 60,
+      "to_x": 372,
+      "to_y": 315
+    },
+    {
+      "do": "key",
+      "name": "close the inventory",
+      "key": "Escape",
+      "wait": 120
+    },
+    {
+      "do": "click",
+      "name": "press the detonator (the hand in the bar)",
+      "x": 365,
+      "y": 440,
+      "wait": 600
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the bomber is up (VMS15 objective 50)",
+      "global": "MF_QUEST_VMS15_OBJ50",
+      "value": 1
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMS15 40 (the bomber raised)",
+      "quest": "VMS15",
+      "stage": 40
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the plane floats",
+      "global": "MF_QVAR_VMS15_PLANEFLOATED",
+      "value": 1
+    },
+    {
       "do": "assert_zero_refusals",
-      "name": "no refusal through Nellis"
+      "name": "no refusal through Nellis and Lake Mead"
     }
   ]
 }

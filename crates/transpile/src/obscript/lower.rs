@@ -7,8 +7,8 @@ use crate::ir::{Block, Event, Expr, Func, RefExpr, Stmt};
 
 /// Whether Pass 2 runs a block type (spec 5.3). `SayToDone` runs in a
 /// critter program right after each line its `Say` or `SayTo` floats; an
-/// item's `OnAdd`, `OnEquip` and `OnUnequip` run in the item watcher
-/// (`crate::item_events`, contracts 11.12).
+/// item's `OnAdd`, `OnEquip`, `OnUnequip` and `OnFire` run in the item
+/// watcher (`crate::item_events`, contracts 11.12).
 pub fn is_supported(event: &Event) -> bool {
     !matches!(
         event,
@@ -16,7 +16,7 @@ pub fn is_supported(event: &Event) -> bool {
             | Event::ScriptEffectStart
             | Event::ScriptEffectUpdate
             | Event::ScriptEffectFinish
-            | Event::Other(_)
+            | Event::Other(_) if !crate::item_events::is_fire_event(event)
     )
 }
 
@@ -93,6 +93,9 @@ impl Resolver<'_> {
             },
             "onhit" => Event::OnHit {
                 by: self.event_ref(args),
+            },
+            "onhitwith" => Event::OnHitWith {
+                weapon: self.event_form(args),
             },
             "ontrigger" => Event::OnTrigger {
                 by: self.event_ref(args),

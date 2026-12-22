@@ -7,7 +7,8 @@
 //!
 //! Plain Fallout 2 words ([`ALL`]): no sfall word (owner decision 6). The
 //! only manifest scripting words are the reader words of SPEC-024a
-//! Revision 7 and the character editor word of Revision 9 ([`MOD`]): a
+//! Revision 7, the character editor word of Revision 9 ([`MOD`]) and the
+//! hook words of section 7.3 ([`HOOK`]): a
 //! converted layer is scripted (it registers a global script, hooks and
 //! readers), so they load.
 
@@ -259,6 +260,17 @@ pub const MOD_CHARACTER_EDITOR: HostWord = w("mod_character_editor", 1, true);
 /// (SPEC-006 step 9, engine Wave 2B-7b); two requests in one frame run one
 /// broadcast. Pushes 1 when scheduled, 0 when no map is loaded.
 pub const MOD_REQUEST_MAP_UPDATE: HostWord = w("mod_request_map_update", 0, true);
+
+/// `mod_get_hook_arg(index)`: that argument of the innermost hook chain, or
+/// 0 out of range or outside a chain (SPEC-024a section 7.3).
+pub const MOD_GET_HOOK_ARG: HostWord = w("mod_get_hook_arg", 1, true);
+/// `mod_set_hook_return(index, value)`: sets return `index` of the
+/// innermost hook chain (SPEC-024a section 7.3).
+pub const MOD_SET_HOOK_RETURN: HostWord = w("mod_set_hook_return", 2, false);
+
+/// The manifest scripting words of a hook procedure, emitted only in a layer
+/// with an item that is used (`crate::item_events`).
+pub const HOOK: &[HostWord] = &[MOD_GET_HOOK_ARG, MOD_SET_HOOK_RETURN];
 
 /// The manifest scripting words code generation emits.
 pub const MOD: &[HostWord] = &[

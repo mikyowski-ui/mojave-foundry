@@ -4779,7 +4779,7 @@ of range are errors naming the step.
 | `reader` | `entry` (1 to 9) and/or `label` | the agent's reader entry (its number key); a label resolves when one reader has it and no conditional entry stands before it |
 | `close` | `times` (default 1) | the agent's Esc |
 | `key` | `key` (winit name) | a key press |
-| `click` | `x` (0 to 639), `y` (0 to 479) | a left click at a point of the 640x480 screen: the pointer moves there, the left button is pressed and released (replay `pointer_moved` and `pointer_button` records). For a screen's own buttons, such as the character editor's tag, trait and S.P.E.C.I.A.L. buttons. Played, not a shortcut |
+| `click` | `x` (0 to 639), `y` (0 to 479) | a left click at a point of the 640x480 screen: the pointer moves there, the left button is pressed and released (replay `pointer_moved` and `pointer_button` records). With `to_x` and `to_y` the pointer moves there before the release, a drag, as an item is put into a hand on the inventory screen. For a screen's own buttons, such as the character editor's tag, trait and S.P.E.C.I.A.L. buttons. Played, not a shortcut |
 | `fight` | `expect` (`won`, `ended`, `died`, `timeout`, `no_combat`; optional), `max_ticks` (default 6000), `wait_for_combat` (default 300) | the engine's replay `fight` command (engine `3b6bc25`, SPEC-021 Revision 5): it waits for combat, then the autoplay tactician plays every player turn until combat ends. Played, not a shortcut. A check as well as an action: the engine's `fights` row for the record must have the `expect` result, or without `expect` show the player alive (`won` or `ended`); `expect` `alive` also takes `no_combat`, for a place where a patrol may or may not attack. `repeat` (1 to 50, only with `alive`) plays the step that many times, to clear a place whose enemies come one by one. `end_combat` true (only with `repeat` 2 or more): after every fight but the last the player presses Enter, the engine's "end combat", which it grants when no enemy acts. A `timeout` there passes, since two sides that see but cannot reach each other would trade empty turns for ever (the tactician never asks by itself); after the last fight it still fails. The row shows the rounds, ticks, player HP and the number killed |
 | `goto_map` | `map` [+ `near`/`hex`] | debug map transition (the pinned engine refuses map numbers of 65 and above, 13.7) |
 | `exit` | `to` (a stem, `town_map`, `world_map`), `via` (REF of a door, optional) | debug teleport two or three hexes from an exit grid of the current map that leads there (with `via`, a grid of that door's link when several lead to the same map), then the agent's walk onto it |
@@ -6070,3 +6070,39 @@ Written by Lane B; lead review.
 - Rendered builds draw their own animations and are unchanged.
 - Fights in the played runs before this date were easier than they should
   have been.
+
+### 14.22 Multi-wing interiors, `OnHitWith`, and cross-elevation `MoveTo` (parity F3.1, 2026-12-22, `layer-37`, `fix24`)
+
+- **Co-planar sibling floors (`mojave_convert::layer::world_storeys`):** When an interior has more than three storeys and an unchosen storey holds several adjacent co-planar floors, each sibling prefers the elevation already holding a sibling of its own storey and does not treat co-planar floors of the same storey as XY blockers.
+- **Interior reference elevation on dipped flights (`mojave_convert::layer::interior_reference_elevation`):** When a reference sits below `fz - below` on a dipped stair/landing flight, elevation choice prefers a walkable elevation within two hexes nearest in height before falling back to nearest floor height.
+- **Separate-wing overlapping bands (`map_builder::plan::pick_interior_band`):** When multiple interior storeys' height bands overlap at `(x, y, z)`, the critter keeps the first matching elevation in elevation order that has walkable ground within `band.clamp_radius.max(4 * CRITTER_RADIUS)` (`32` hexes) — preserving split-level rooms with sunken pits (`<= 31` hexes) while placing critters in separate wings (`>= 33` hexes from the lower wing) onto their own wing's elevation.
+- **Secondary entry wings (`map_builder::plan`, `passages`):** On interior elevations with `bridge_link_islands` that hold a disconnected secondary entry wing (a stair/door grid or arrival on a walkable component distinct from `main`), local non-foreign hidden critters within `CRITTER_RADIUS` are registered and small pockets beside the secondary wing may bridge across narrow gaps into that wing. Single-wing interiors and exterior maps are unchanged.
+- **`begin OnHitWith [weapon]` (`transpile` `fix24`):** `OnHitWith` blocks lower into `damage_p_proc` (and `use_p_proc` for non-critter target activators when the player wields/carries the required weapon or no weapon is named).
+- **Cross-elevation cached package guard (`transpile::codegen::packages` `fix24`):** For actors with a fixed-place cross-elevation `Travel`/`Guard` slot, a cached un-evaluated slot that finds the actor on another elevation sets `EVP = 1` and returns instead of calling `move_to`, so a script `MoveTo` onto another elevation without `evp` is not undone on the next tick. Single-elevation actors emit no extra instructions.
+- **Disabled enable-group trigger movers (`transpile::codegen::programs` `fix24`):** `OnTrigger` blocks filtered to a placed reference (`Some(RefExpr::Placed(form))`) guard `matched` against the mover's enable-group hidden state; movers without an enable group emit no extra instructions.
+- **Fallout 3 hostile radroaches (`rebalance/fo3.toml`, `rebalance.rs`):** Adds `"*radroach*"` to `Fallout3` `hostile_patterns`.
+
+### 14.23 Objects that switch themselves, and gadgets (2026-12-22, `fix25`, `catalogue-4`)
+
+- **An object with several placements that runs `Enable`, `Disable` or
+  `MarkForDelete` on itself** switches the group of the placement that runs
+  (`Gen::own_spots`: found by map, hex and elevation, since objects do not
+  move), and `GetDisabled` of itself reads that group. Before, only the
+  object on screen changed, its group kept the old state, and the map's next
+  update undid it. Two placements on one hex keep the old fallback.
+- **`OnFire`: gadgets the player uses.** The engine runs no script at a
+  shot. A `WEAP` base that does no damage of its own and whose script has an
+  `OnFire` block becomes a miscellaneous item with the use action flag (its
+  name, worth, weight and art; no ammunition), used from the pack or from
+  either hand. It is watched as in 11.12, its script's variables campaign
+  globals. The watcher gets a procedure `fi_<k>` per gadget and `item_used`,
+  registered by a `[[hooks]]` row on `HOOK_USEOBJ` (SPEC-024b 6.15): when the
+  user is the player and the item a gadget, it returns 0 (the action ends,
+  the item is kept) and runs the blocks. What a watched item's script
+  activates gets its activation mailbox, as with quest scripts. The
+  procedures and the row exist only in a layer that has
+  such an item. New Vegas has three, Fallout 3 none.
+- **Limits.** A weapon that does damage stays a weapon and its `OnFire` is
+  not run; the catalogue notes it. A gadget only ever carried by a person,
+  named by no code and placed nowhere, is not watched. No box with buttons
+  can open from the block.

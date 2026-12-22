@@ -419,7 +419,7 @@ friendly_team = 0
 hostile_aggression = 2
 hostile_packet = "Merc Raider"
 hostile_packet_number = 136
-hostile_patterns = ["*raider*", "*talon*", "*supermutant*", "*slaver*", "*feral*"]
+hostile_patterns = ["*raider*", "*talon*", "*supermutant*", "*slaver*", "*feral*", "*radroach*"]
 hostile_team = 66
 player_faction = "PlayerFaction"
 

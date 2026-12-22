@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-36";
+const LAYER_VERSION: &str = "layer-37";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -4478,18 +4478,22 @@ fn world_storeys(
 
     // Disjoint-XY island merge (Wave N+6): when more than 3 storeys exist,
     // test each left-out navmesh floor island against the kept elevations. An
-    // island merges onto the nearest-height kept elevation whose existing XY
-    // boxes all clear it by at least `DISJOINT_MARGIN_HEXES` hexes.
+    // island merges onto the elevation already holding a sibling floor of its
+    // own storey (when any) else the nearest-height kept elevation whose
+    // existing XY boxes from other storeys all clear it by at least
+    // `DISJOINT_MARGIN_HEXES` hexes. Co-planar floors of the same storey sit
+    // at the same height and do not block one another in XY.
     let mut merged: Vec<MergedIsland> = Vec::new();
     if storeys.len() > chosen.len() && !chosen.is_empty() {
+        type ElevationBox = (usize, [f32; 2], [f32; 2]);
         let margin = DISJOINT_MARGIN_HEXES * hex;
-        let mut boxes_on: Vec<Vec<([f32; 2], [f32; 2])>> = chosen
+        let mut boxes_on: Vec<Vec<ElevationBox>> = chosen
             .iter()
             .map(|&s| {
                 storeys[s]
                     .floors
                     .iter()
-                    .map(|&f| (split.floors[f].min, split.floors[f].max))
+                    .map(|&f| (s, split.floors[f].min, split.floors[f].max))
                     .collect()
             })
             .collect();
@@ -4515,17 +4519,22 @@ fn world_storeys(
             let floor = &split.floors[f];
             let mut elev_order: Vec<usize> = (0..chosen.len()).collect();
             elev_order.sort_by(|&ea, &eb| {
+                let same_a = !boxes_on[ea].iter().any(|(bs, _, _)| *bs == s);
+                let same_b = !boxes_on[eb].iter().any(|(bs, _, _)| *bs == s);
                 let da = (storeys[chosen[ea]].floor_z - floor.floor_z).abs();
                 let db = (storeys[chosen[eb]].floor_z - floor.floor_z).abs();
-                da.total_cmp(&db).then_with(|| ea.cmp(&eb))
+                same_a
+                    .cmp(&same_b)
+                    .then_with(|| da.total_cmp(&db))
+                    .then_with(|| ea.cmp(&eb))
             });
             let target = elev_order.into_iter().find(|&e| {
-                !boxes_on[e].iter().any(|&(b_min, b_max)| {
-                    boxes_overlap_with_margin(floor.min, floor.max, b_min, b_max, margin)
+                !boxes_on[e].iter().any(|&(bs, b_min, b_max)| {
+                    bs != s && boxes_overlap_with_margin(floor.min, floor.max, b_min, b_max, margin)
                 })
             });
             if let Some(e) = target {
-                boxes_on[e].push((floor.min, floor.max));
+                boxes_on[e].push((s, floor.min, floor.max));
                 let pad = hex;
                 merged.push(MergedIsland {
                     storey: s,
@@ -5561,52 +5570,12 @@ fn run_triangles(run: &Run, cells: &[CellDoc]) -> Vec<[[f32; 3]; 3]> {
 /// level above the ground whose run holds it; else 0.
 fn reference_elevation(map: &MapRun, reference: &mir::Reference) -> u8 {
     if map.interior.is_some() {
-        let [x, y, z] = reference.transform.position;
-        // The highest storey at or under it whose walkable floor lies under
-        // it (its hex or one within two steps walkable there): a box on a
-        // high shelf of the lower storey stands on that storey, not on the
-        // storey above whose floor height is nearer.
-        if let Ok(frame) = map_builder::walk::Frame::new(&map.window, &map.projection)
-            && let Some(hex) = frame.hex_of_source(f64::from(x), f64::from(y))
-        {
-            let near: Vec<i32> = std::iter::once(hex)
-                .chain(map_builder::walk::neighbours(hex))
-                .flat_map(|h| std::iter::once(h).chain(map_builder::walk::neighbours(h)))
-                .collect();
-            let mut best: Option<(f32, u8)> = None;
-            for run in &map.runs {
-                let (Some(i), Some(walkers)) = (&run.interior, &run.slicer_config.landmark_walkers)
-                else {
-                    continue;
-                };
-                let fz = i.floor_z_at(x, y);
-                if z < fz - i.below || !near.iter().any(|h| walkers.contains(h)) {
-                    continue;
-                }
-                if best.is_none_or(|(f, _)| fz > f) {
-                    best = Some((fz, run.elevation));
-                }
-            }
-            if let Some((_, e)) = best {
-                return e;
-            }
-        }
-        let mut best: Option<(f32, u8)> = None;
-        for run in &map.runs {
-            let Some(i) = &run.interior else { continue };
-            let fz = i.floor_z_at(x, y);
-            let d = z - fz;
-            // Under the floor counts only within its band.
-            let score = if d >= -i.below {
-                d.abs()
-            } else {
-                1.0e6 + d.abs()
-            };
-            if best.is_none_or(|(s, _)| score < s) {
-                best = Some((score, run.elevation));
-            }
-        }
-        return best.map_or(0, |(_, e)| e);
+        return interior_reference_elevation(
+            &map.window,
+            &map.projection,
+            &map.runs,
+            reference.transform.position,
+        );
     }
     let key = reference.form.to_string();
     map.runs
@@ -5615,6 +5584,71 @@ fn reference_elevation(map: &MapRun, reference: &mir::Reference) -> u8 {
         .map(|r| r.elevation)
         .max()
         .unwrap_or(0)
+}
+
+fn interior_reference_elevation(
+    window: &MapWindow,
+    projection: &Projection,
+    runs: &[Run],
+    position: [f32; 3],
+) -> u8 {
+    let [x, y, z] = position;
+    // The highest storey at or under it whose walkable floor lies under
+    // it (its hex or one within two steps walkable there): a box on a
+    // high shelf of the lower storey stands on that storey, not on the
+    // storey above whose floor height is nearer. When no walkable
+    // elevation has its floor at or under the reference (a dipped stair
+    // flight or joined landing), prefer the walkable elevation nearest in
+    // height before falling back to non-walkable elevations.
+    if let Ok(frame) = map_builder::walk::Frame::new(window, projection)
+        && let Some(hex) = frame.hex_of_source(f64::from(x), f64::from(y))
+    {
+        let near: Vec<i32> = std::iter::once(hex)
+            .chain(map_builder::walk::neighbours(hex))
+            .flat_map(|h| std::iter::once(h).chain(map_builder::walk::neighbours(h)))
+            .collect();
+        let mut best: Option<(f32, u8)> = None;
+        let mut best_walkable: Option<(f32, u8)> = None;
+        for run in runs {
+            let (Some(i), Some(walkers)) = (&run.interior, &run.slicer_config.landmark_walkers)
+            else {
+                continue;
+            };
+            if !near.iter().any(|h| walkers.contains(h)) {
+                continue;
+            }
+            let fz = i.floor_z_at(x, y);
+            let dist = (z - fz).abs();
+            if best_walkable.is_none_or(|(d, _)| dist < d) {
+                best_walkable = Some((dist, run.elevation));
+            }
+            if z < fz - i.below {
+                continue;
+            }
+            if best.is_none_or(|(f, _)| fz > f) {
+                best = Some((fz, run.elevation));
+            }
+        }
+        if let Some((_, e)) = best.or(best_walkable) {
+            return e;
+        }
+    }
+    let mut best: Option<(f32, u8)> = None;
+    for run in runs {
+        let Some(i) = &run.interior else { continue };
+        let fz = i.floor_z_at(x, y);
+        let d = z - fz;
+        // Under the floor counts only within its band.
+        let score = if d >= -i.below {
+            d.abs()
+        } else {
+            1.0e6 + d.abs()
+        };
+        if best.is_none_or(|(s, _)| score < s) {
+            best = Some((score, run.elevation));
+        }
+    }
+    best.map_or(0, |(_, e)| e)
 }
 
 /// Coherent routes (`[routes] coherent_routes`, contracts 12.4 "Routes"):
@@ -12892,6 +12926,77 @@ mod tests {
         assert_eq!(
             world_object_usable("DOOR", false, false, false, true, true),
             (true, true)
+        );
+    }
+
+    #[test]
+    fn coplanar_sibling_floors_of_unchosen_storey_merge_onto_same_elevation() {
+        let floor = |floor_z: f32, min: [f32; 2], max: [f32; 2]| map_builder::storeys::Floor {
+            floor_z,
+            z_range: [floor_z, floor_z],
+            area: (max[0] - min[0]) * (max[1] - min[1]),
+            centre: [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5],
+            min,
+            max,
+            triangles: 4,
+            members: Vec::new(),
+        };
+        // Four storeys mirroring a reactor + adjacent target-range alley:
+        // - storey 0 (z = 7040) has two adjacent co-planar floors separated by
+        //   less than DISJOINT_MARGIN_HEXES (40 u < 140 u): a large west room
+        //   ([0..1000, -13000..-12000]) and a small east alley ([1040..1300, -13000..-12500]).
+        // - storey 1 (z = 7552, e0) overlaps storey 0's west room in XY, but clears
+        //   the east alley.
+        // - storey 2 (z = 7616, e1) clears BOTH floors of storey 0 in XY.
+        // - storey 3 (z = 7808, e2) holds a door, so storeys 1, 2, 3 are chosen.
+        // Both floors of storey 0 must merge onto e1 instead of splitting across e1 and e0.
+        let split = map_builder::storeys::StoreySplit {
+            floors: vec![
+                floor(7040.0, [0.0, -13000.0], [1000.0, -12000.0]),
+                floor(7040.1, [1040.0, -13000.0], [1300.0, -12500.0]),
+                floor(7552.0, [0.0, -12200.0], [800.0, -10000.0]),
+                floor(7616.0, [2000.0, -11000.0], [3500.0, -9000.0]),
+                floor(7808.0, [0.0, -12200.0], [400.0, -11800.0]),
+            ],
+            connectors: Vec::new(),
+            triangles: 20,
+            floor_triangles: 20,
+            connector_triangles: 0,
+            neighbours: true,
+        };
+        let mut storeys = storeys_of(&split);
+        let doors = [("door_top".to_owned(), [200.0, -12000.0, 7810.0])];
+        let rule = world_storeys(&split, &mut storeys, &doors, 14_000.0);
+        assert_eq!(rule.chosen, [1, 2, 3]);
+        assert_eq!(rule.merged.len(), 2, "both co-planar floors must merge");
+        assert!(
+            rule.merged.iter().all(|m| m.elevation == 1),
+            "both co-planar floors of storey 0 must share elevation 1: {:?}",
+            rule.merged
+        );
+    }
+
+    #[test]
+    fn reference_elevation_prefers_walkable_elevation_on_dipped_flight() {
+        let cal = foundry_render::Calibration::default();
+        let proj = Projection::new(&cal).unwrap();
+        let win = MapWindow::from_center([0.0, 0.0], proj.tile_units());
+        let frame = map_builder::walk::Frame::new(&win, &proj).unwrap();
+        let hex = frame.hex_of_source(0.0, 0.0).unwrap();
+
+        let mut run0 = empty_run("m e0".into(), "z 7552".into(), 0);
+        run0.interior = Some(map_builder::InteriorBuild::new(7552.0));
+        run0.slicer_config.landmark_walkers = Some(BTreeSet::new());
+
+        let mut run1 = empty_run("m e1".into(), "z 7616".into(), 1);
+        run1.interior = Some(map_builder::InteriorBuild::new(7616.0));
+        run1.slicer_config.landmark_walkers = Some(BTreeSet::from([hex]));
+
+        let runs = vec![run0, run1];
+        assert_eq!(
+            interior_reference_elevation(&win, &proj, &runs, [0.0, 0.0, 7152.0]),
+            1,
+            "marker on a dipped stair flight must pick the elevation that walks its hex"
         );
     }
 }

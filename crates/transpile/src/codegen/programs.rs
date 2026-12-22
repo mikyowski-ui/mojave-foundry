@@ -63,6 +63,52 @@ impl Gen<'_, '_> {
         self.scope.section = saved;
     }
 
+    /// Runs `OnHitWith [weapon]` blocks: unconditionally when no weapon is
+    /// named, else gated on the attacker/user (`source_obj`, or `dude_obj`
+    /// when `source_obj == 0`) carrying the weapon's PID.
+    fn run_hit_with_blocks(&mut self, p: &mut Proc, blocks: &[Block]) {
+        for block in blocks {
+            let Event::OnHitWith { weapon } = &block.event else {
+                continue;
+            };
+            match weapon {
+                None => self.run_blocks(p, std::slice::from_ref(&block.body)),
+                Some(form) => {
+                    let Some(&pid) = self.ctx.numbers.pids.get(form) else {
+                        self.count_in(
+                            Section::Scripts,
+                            Outcome::Fallback,
+                            "OnHitWith weapon has no PID in the slice; skipped",
+                        );
+                        continue;
+                    };
+                    let actor = p.temp();
+                    p.host(hw::SOURCE_OBJ);
+                    p.store_local(actor);
+                    let skip_dude = p.label();
+                    p.branch_false(&skip_dude, |p| {
+                        p.fetch_local(actor);
+                        p.push_i(0);
+                        p.binary("eq");
+                    });
+                    p.host(hw::DUDE_OBJ);
+                    p.store_local(actor);
+                    p.place(&skip_dude);
+                    let skip = p.label();
+                    p.branch_false(&skip, |p| {
+                        p.fetch_local(actor);
+                        p.push_i(pid as i32);
+                        p.host(hw::OBJ_IS_CARRYING_OBJ_PID);
+                        p.push_i(0);
+                        p.binary("gt");
+                    });
+                    self.run_blocks(p, std::slice::from_ref(&block.body));
+                    p.place(&skip);
+                }
+            }
+        }
+    }
+
     /// Counts the blocks no procedure of the program runs.
     fn drop_blocks(&mut self, blocks: &[Block], handled: impl Fn(&Event) -> bool, why: &str) {
         for block in blocks {
@@ -662,10 +708,14 @@ impl Gen<'_, '_> {
 
         // damage_p_proc
         let hit = Self::blocks_of(&blocks, |e| matches!(e, Event::OnHit { .. }));
-        if !hit.is_empty() {
+        let has_hit_with = blocks
+            .iter()
+            .any(|b| matches!(b.event, Event::OnHitWith { .. }));
+        if !hit.is_empty() || has_hit_with {
             let mut p = Proc::new("damage_p_proc");
             self.scope.temps.clear();
             self.run_blocks(&mut p, &hit);
+            self.run_hit_with_blocks(&mut p, &blocks);
             self.asm.add(p);
         }
 
@@ -691,6 +741,7 @@ impl Gen<'_, '_> {
                         | Event::OnStartCombat
                         | Event::OnDeath { .. }
                         | Event::OnHit { .. }
+                        | Event::OnHitWith { .. }
                         | Event::OnPackageStart(_)
                         | Event::OnPackageEnd(_)
                         | Event::OnPackageChange(_)
@@ -852,7 +903,15 @@ impl Gen<'_, '_> {
         }
 
         let talks = self.dialogue.clone();
-        if lock.is_some() || !activate.is_empty() || talks.is_some() {
+        let has_hit_with = blocks
+            .iter()
+            .any(|b| matches!(b.event, Event::OnHitWith { .. }));
+        let use_hit_with = has_hit_with
+            && lock.is_none()
+            && activate.is_empty()
+            && talks.is_none()
+            && !self.runs_furniture();
+        if lock.is_some() || !activate.is_empty() || talks.is_some() || use_hit_with {
             let mut p = Proc::new("use_p_proc");
             self.scope.temps.clear();
             if let Some((_, key)) = lock {
@@ -891,6 +950,9 @@ impl Gen<'_, '_> {
             } else if let Some(plan) = &talks {
                 p.host(hw::SCRIPT_OVERRIDES);
                 self.talk(&mut p, plan);
+            } else if use_hit_with {
+                p.host(hw::SCRIPT_OVERRIDES);
+                self.run_hit_with_blocks(&mut p, &blocks);
             }
             self.asm.add(p);
         }
@@ -934,10 +996,11 @@ impl Gen<'_, '_> {
             self.asm.add(p);
         }
         let hit = Self::blocks_of(&blocks, |e| matches!(e, Event::OnHit { .. }));
-        if !hit.is_empty() {
+        if !hit.is_empty() || has_hit_with {
             let mut p = Proc::new("damage_p_proc");
             self.scope.temps.clear();
             self.run_blocks(&mut p, &hit);
+            self.run_hit_with_blocks(&mut p, &blocks);
             self.asm.add(p);
         }
         if let Some(plan) = talks {
@@ -958,6 +1021,7 @@ impl Gen<'_, '_> {
                         | Event::GameMode
                         | Event::OnDeath { .. }
                         | Event::OnHit { .. }
+                        | Event::OnHitWith { .. }
                 ) || (watched && crate::item_events::is_item_event(e))
             },
             "not run by an object program in Pass 2 (trigger volumes have no geometry in the IR)",
@@ -1131,6 +1195,22 @@ impl Gen<'_, '_> {
                 self.push_mover_is(p, filter);
             }
             p.store_local(matched);
+            // A disabled enable-group mover does not exist in the world and
+            // must not fire trigger enter/stay/leave events while hidden.
+            if let Some(crate::ir::RefExpr::Placed(form)) = filter {
+                let mover_groups = self.memberships(form);
+                if !mover_groups.is_empty() {
+                    let mover_hidden = p.temp();
+                    if self.push_hidden(p, &mover_groups) {
+                        p.store_local(mover_hidden);
+                        p.fetch_local(matched);
+                        p.fetch_local(mover_hidden);
+                        p.unary("not");
+                        p.binary("band");
+                        p.store_local(matched);
+                    }
+                }
+            }
             let inside = p.temp();
             p.keep(inside);
             let far = p.label();
