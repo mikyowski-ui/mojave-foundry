@@ -121,6 +121,8 @@ pub struct World {
     pub reader_globals: Vec<Vec<i32>>,
     /// What `mod_reader_last` gives.
     pub reader_last: String,
+    /// `mod_request_map_update` calls (each schedules one map update).
+    pub map_update_requests: u32,
     /// A map loaded from its saved state is being restored: the engine
     /// ignores `set_obj_visibility` until the load ends.
     pub restoring: bool,
@@ -406,6 +408,10 @@ impl VmHost for World {
                 vm.value_stack.push(value)?;
             }
             "mod_reader_exists" => int(vm, 1)?,
+            "mod_request_map_update" => {
+                self.map_update_requests += 1;
+                int(vm, 1)?;
+            }
             "critter_heal" | "create_object_sid" => int(vm, 0)?,
             "kill_critter"
             | "destroy_object"

@@ -819,6 +819,11 @@ pub struct BuildOptions {
     /// Default `false`: such a critter is skipped, as before (a whole-world
     /// layer sets it: a person a quest names must stand somewhere).
     pub place_every_critter: bool,
+    /// Hexes scripts send the player to, `(elevation, hex)` (a marker a
+    /// `player.MoveTo` names). Where the placed critters leave one no free
+    /// neighbour, one of them moves aside ([`critters::place`]). Default
+    /// empty: placement as before.
+    pub arrival_markers: BTreeSet<(u8, i32)>,
     /// Doors (form keys) a player must be able to use, not only walk
     /// through (their own script runs when used): when such a door's exit
     /// grid takes every walkable neighbour of the door, its last hex is
@@ -1356,6 +1361,7 @@ impl Default for BuildOptions {
             routes: None,
             view_box_only: false,
             place_every_critter: false,
+            arrival_markers: BTreeSet::new(),
             door_stands: BTreeSet::new(),
             open_pinch_objects: false,
             keep_used_pockets: false,

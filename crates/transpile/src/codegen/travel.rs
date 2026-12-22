@@ -321,7 +321,10 @@ impl Gen<'_, '_> {
     /// A map script's arrival (`map_enter_p_proc` and `map_update_p_proc`):
     /// applies any pending runtime `AddItemToLeveledList` container restocks
     /// for this map, then `override_map_start` onto the packed hex when the
-    /// arrival names this map; the arrival is cleared to -1 on any map.
+    /// arrival names this map. In `map_enter_p_proc`, an arrival naming another
+    /// map is also cleared to -1; in `map_update_p_proc` it is preserved,
+    /// because a `mod_request_map_update` broadcast can run on the old map
+    /// before a queued `load_map` transition enters the destination map.
     pub(crate) fn arrival_check(&mut self, p: &mut Proc, number: u32) {
         self.apply_list_restocks(p, number);
         let Some(g) = self.ctx.numbers.global(&arrival_global()) else {
@@ -337,7 +340,12 @@ impl Gen<'_, '_> {
             p.binary("ge");
         });
         let clear = p.label();
-        p.branch_false(&clear, |p| {
+        let mismatch = if p.name == "map_enter_p_proc" {
+            &clear
+        } else {
+            &skip
+        };
+        p.branch_false(mismatch, |p| {
             p.fetch_local(v);
             p.push_i(at::MAP_UNIT);
             p.binary("div");

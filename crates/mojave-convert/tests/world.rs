@@ -883,6 +883,38 @@ fn a_quest_anchor_alone_gets_a_window_and_one_past_an_edge_moves_that_window() {
 }
 
 #[test]
+fn a_window_whose_door_leads_inside_joins_the_area_its_interior_anchors_to() {
+    // The window's centre is nearer West's marker.
+    let lone = [0.0, -6.0 * SIDE];
+    let mut f = anchor_world(&[lone]);
+    let window_area = |f: &WorldFacts| {
+        let p = run(f, &anchor_config(""), &limits(), &BTreeMap::new(), &[]).unwrap();
+        let map = p
+            .maps
+            .iter()
+            .find(|m| m.centre.is_some_and(|c| c[1] < -5.0 * SIDE))
+            .expect("the anchor's window");
+        p.areas
+            .iter()
+            .find(|a| a.maps.contains(&map.stem))
+            .map(|a| (a.name.clone(), a.maps.len()))
+    };
+    assert_eq!(window_area(&f), Some(("West".into(), 2)));
+    // A door there into a bunker that anchors to East: the window and the
+    // bunker are East's.
+    f.interiors
+        .insert(key(0x200), interior(0x200, "Bunker", 30));
+    f.clusters.push(ClusterRow {
+        root: key(0x200),
+        cells: vec![key(0x200)],
+        exits: vec![exit(0x200, MAIN, lone, 0x210, false)],
+        anchor_world: Some(MAIN.into()),
+        anchor_marker: Some(key(0x11)),
+    });
+    assert_eq!(window_area(&f), Some(("East".into(), 3)));
+}
+
+#[test]
 fn every_map_a_map_stage_error_lists_is_found_at_once() {
     let f = facts();
     let p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();

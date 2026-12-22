@@ -424,7 +424,7 @@ fn endgame(out: &mut Tables, module: &Module, numbers: &Numbering, changes: &mut
             let Some(text) = module.texts.get(response.text.0 as usize) else {
                 continue;
             };
-            let spoken = without_directions(&text.source);
+            let spoken = crate::texts::without_directions(&text.source);
             if spoken.is_empty() {
                 continue;
             }
@@ -441,21 +441,6 @@ fn endgame(out: &mut Tables, module: &Module, numbers: &Numbering, changes: &mut
         .insert("data/endgame.txt".to_owned(), table.into_bytes());
 }
 
-/// A line's text without its stage directions (`{...}`), spaces folded.
-fn without_directions(text: &str) -> String {
-    let mut out = String::new();
-    let mut depth = 0u32;
-    for c in text.chars() {
-        match c {
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => out.push(c),
-            _ => {}
-        }
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,14 +453,6 @@ mod tests {
             b"a(b)c\x92?"
         );
         assert_eq!(changes, 3);
-    }
-
-    #[test]
-    fn stage_directions_are_left_out_of_subtitles() {
-        assert_eq!(
-            without_directions("{Narration}As the  battle {emph}ended, he left."),
-            "As the battle ended, he left."
-        );
     }
 
     #[test]

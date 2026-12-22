@@ -15,6 +15,7 @@ use crate::ir::{
     script_sub,
 };
 use crate::source::{CondValue, SourceCondition};
+use crate::texts::without_directions;
 
 /// `INFO` flag bits (first byte, then second byte), as the editor names
 /// them. Bits 0 to 2 are confirmed by the decoder; the rest follow the
@@ -236,7 +237,9 @@ impl Builder<'_> {
                 .iter()
                 .map(|r| Response {
                     number: r.number,
-                    text: self.texts.intern(&id, TextRole::Response, &r.text),
+                    text: self
+                        .texts
+                        .intern(&id, TextRole::Response, &without_directions(&r.text)),
                     emotion: (r.emotion_type, r.emotion_value),
                 })
                 .collect();
@@ -527,9 +530,18 @@ impl Builder<'_> {
         let source = self.source;
         for (form, topic) in &source.topics {
             let id = SimId::of(SimKind::Topic, form);
+            // A name that is only a note keeps it: an option needs a text.
+            let name = topic.name.as_deref().map(|name| {
+                let spoken = without_directions(name);
+                if spoken.is_empty() {
+                    name.to_owned()
+                } else {
+                    spoken
+                }
+            });
             let name = self
                 .texts
-                .intern_opt(&id, TextRole::TopicName, topic.name.as_deref());
+                .intern_opt(&id, TextRole::TopicName, name.as_deref());
             let kind = TopicKind::from_code(topic.topic_type).unwrap_or(TopicKind::Misc);
             let mut infos: Vec<(&(u32, u64), SimId)> = self
                 .source

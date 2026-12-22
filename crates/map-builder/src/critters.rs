@@ -206,6 +206,9 @@ pub(crate) struct Spot {
 /// ([`crate::BuildOptions::place_every_critter`]) a critter with no free
 /// walkable hex within its radius takes the nearest one further out, ring
 /// by ring (the lowest hex of the first ring holding one).
+///
+/// Once all stand, [`open_arrivals`] opens the `arrivals`
+/// ([`crate::BuildOptions::arrival_markers`]) they close in.
 pub(crate) fn place(
     frame: &Frame,
     critters: &[CritterPlacement],
@@ -213,6 +216,7 @@ pub(crate) fn place(
     reserved: &BTreeSet<i32>,
     radius: impl Fn(usize) -> Result<i32, String>,
     wide: bool,
+    arrivals: &BTreeSet<i32>,
 ) -> (Vec<Spot>, Vec<SkippedCritter>) {
     let mut taken: BTreeSet<i32> = BTreeSet::new();
     let mut spots = Vec::new();
@@ -299,7 +303,96 @@ pub(crate) fn place(
             moved: distance.sqrt() * frame.tile_units(),
         });
     }
+    let kept =
+        |hex: i32| walkable.get(hex as usize).copied().unwrap_or(false) && !reserved.contains(&hex);
+    open_arrivals(frame, critters, &mut spots, &kept, arrivals);
     (spots, skipped)
+}
+
+/// Nobody closes in a hex scripts send the player to: where no neighbour
+/// of one of `arrivals` is free and critters stand on some, one of them
+/// moves to a free hex within [`CRITTER_RADIUS`] steps that closes no
+/// arrival. A critter placement already shifted off the hex under its
+/// source position moves before one standing on its own; then the move is
+/// made that leaves the player the most critters to walk up to from the
+/// arrival, then the one that takes its critter the least further from its
+/// source position (ties to the lower new hex, then to the earlier
+/// critter); with none, everyone stays.
+/// `open` says whether a hex may hold a critter at all. Nobody else moves.
+fn open_arrivals(
+    frame: &Frame,
+    critters: &[CritterPlacement],
+    spots: &mut [Spot],
+    open: &impl Fn(i32) -> bool,
+    arrivals: &BTreeSet<i32>,
+) {
+    for arrival in arrivals {
+        let mut taken: BTreeSet<i32> = spots.iter().map(|s| s.hex).collect();
+        let closed = |a: i32, taken: &BTreeSet<i32>| {
+            !crate::walk::neighbours(a).any(|n| open(n) && !taken.contains(&n))
+        };
+        if !closed(*arrival, &taken) {
+            continue;
+        }
+        let beside: BTreeSet<i32> = crate::walk::neighbours(*arrival).collect();
+        // How many critters have a free neighbour the arrival walks to.
+        let met = |taken: &BTreeSet<i32>| {
+            let mut seen = BTreeSet::from([*arrival]);
+            let mut queue = vec![*arrival];
+            while let Some(hex) = queue.pop() {
+                for n in crate::walk::neighbours(hex) {
+                    if open(n) && !taken.contains(&n) && seen.insert(n) {
+                        queue.push(n);
+                    }
+                }
+            }
+            let near = |hex: &&i32| crate::walk::neighbours(**hex).any(|n| seen.contains(&n));
+            taken.iter().filter(near).count()
+        };
+        type BestMove = ((bool, usize), f64, i32, usize, f64);
+        let mut best: Option<BestMove> = None;
+        for (i, spot) in spots.iter().enumerate() {
+            if !beside.contains(&spot.hex) {
+                continue;
+            }
+            let [x, y] = critters[spot.index].position.map(f64::from);
+            let target = frame.tile_of_source(x, y);
+            let away = |hex: i32| {
+                let c = frame.hex_centre_tile(hex)?;
+                Some((c[0] - target[0]).hypot(c[1] - target[1]))
+            };
+            let Some(now) = away(spot.hex) else { continue };
+            taken.remove(&spot.hex);
+            for hex in hexes_around(spot.hex, CRITTER_RADIUS, false) {
+                if !open(hex) || taken.contains(&hex) || beside.contains(&hex) || hex == *arrival {
+                    continue;
+                }
+                taken.insert(hex);
+                let closes = arrivals.iter().any(|a| closed(*a, &taken));
+                let rank = (spot.steps > 0, if closes { 0 } else { met(&taken) });
+                taken.remove(&hex);
+                let Some(d) = away(hex).filter(|_| !closes) else {
+                    continue;
+                };
+                let better = best.is_none_or(|(most, further, to, _, _)| {
+                    rank > most || (rank == most && (d - now, hex) < (further, to))
+                });
+                if better {
+                    best = Some((rank, d - now, hex, i, d));
+                }
+            }
+            taken.insert(spot.hex);
+        }
+        if let Some((_, _, hex, i, d)) = best {
+            let [x, y] = critters[spots[i].index].position.map(f64::from);
+            let origin = frame.hex_of_tile(frame.tile_of_source(x, y));
+            spots[i].hex = hex;
+            spots[i].moved = d * frame.tile_units();
+            spots[i].steps = origin
+                .and_then(|o| HexGrid::lattice_distance(o, hex).ok())
+                .unwrap_or(0);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -317,6 +410,69 @@ mod tests {
         let mut next = 0;
         assert_eq!(next_stem(&list, &mut next).unwrap(), "mj0001");
         assert_eq!(next_stem(&list, &mut next).unwrap(), "mj0003");
+    }
+
+    #[test]
+    fn one_person_steps_aside_where_people_close_in_an_arrival() {
+        let projection =
+            foundry_render::Projection::new(&foundry_render::Calibration::default()).unwrap();
+        let window = mir::MapWindow::from_center([0.0, 0.0], projection.tile_units());
+        let frame = Frame::new(&window, &projection).unwrap();
+        let mut walkable = vec![false; 40_000];
+        for y in 90..110 {
+            for x in 90..110 {
+                walkable[y * 200 + x] = true;
+            }
+        }
+        let arrival = 100 * 200 + 100;
+        let beside: Vec<i32> = crate::walk::neighbours(arrival).collect();
+        let person = |n: usize, hex: i32| {
+            let [x, y] = frame.source_of_tile(frame.hex_centre_tile(hex).unwrap());
+            CritterPlacement {
+                art: 0,
+                reference: format!("test.esm:{n:06x}"),
+                name: String::new(),
+                description: String::new(),
+                position: [x as f32, y as f32],
+                yaw: 0.0,
+                hit_points: 10,
+                female: false,
+                hidden: false,
+                presence_of: None,
+                z: None,
+            }
+        };
+        let crowd: Vec<CritterPlacement> = beside
+            .iter()
+            .enumerate()
+            .map(|(n, h)| person(n, *h))
+            .collect();
+        let stand = |crowd: &[CritterPlacement], walkable: &[bool], arrivals: &BTreeSet<i32>| {
+            let kept = BTreeSet::new();
+            let (spots, _) = place(&frame, crowd, walkable, &kept, |_| Ok(8), false, arrivals);
+            spots.iter().map(|s| s.hex).collect::<Vec<i32>>()
+        };
+        let arrivals = BTreeSet::from([arrival]);
+        // Without arrivals everyone keeps their place; with one, exactly
+        // one person leaves the ring and the player has a way out.
+        assert_eq!(stand(&crowd, &walkable, &BTreeSet::new()), beside);
+        let opened = stand(&crowd, &walkable, &arrivals);
+        let moved: Vec<(i32, i32)> = beside
+            .iter()
+            .copied()
+            .zip(opened.iter().copied())
+            .filter(|(a, b)| a != b)
+            .collect();
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert!(!beside.contains(&moved[0].1) && moved[0].1 != arrival);
+        // A free neighbour is a way out already: nobody moves.
+        assert_eq!(stand(&crowd[1..], &walkable, &arrivals), beside[1..]);
+        // Nowhere to go: everyone stays.
+        let mut ring = vec![false; 40_000];
+        for h in &beside {
+            ring[*h as usize] = true;
+        }
+        assert_eq!(stand(&crowd, &ring, &arrivals), beside);
     }
 
     fn packet(name: &str, number: i32, min_hp: i32, chance: i32) -> String {

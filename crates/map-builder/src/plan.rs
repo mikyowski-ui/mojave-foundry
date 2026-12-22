@@ -2206,6 +2206,18 @@ pub(crate) fn walkable_before(verdicts: &[Verdict]) -> Vec<bool> {
 /// A marker for critters another elevation's pass handles.
 const OTHER_ELEVATION: &str = "\u{0}other elevation";
 
+/// The hexes of elevation `e` scripts send the player to
+/// ([`BuildOptions::arrival_markers`]).
+fn arrival_markers(plan: &MapPlan, e: usize) -> BTreeSet<i32> {
+    plan.input
+        .options
+        .arrival_markers
+        .iter()
+        .filter(|(elevation, _)| usize::from(*elevation) == e)
+        .map(|(_, hex)| *hex)
+        .collect()
+}
+
 /// The critters of elevation `e` placed on `walkable` clear of `reserved`.
 fn place_on(
     plan: &MapPlan,
@@ -2227,6 +2239,7 @@ fn place_on(
         reserved,
         radius,
         plan.input.options.place_every_critter,
+        &arrival_markers(plan, e),
     );
     let skipped = skipped
         .into_iter()
@@ -2273,6 +2286,7 @@ pub(crate) fn place_hidden_critters(plan: &mut MapPlan) {
             &reserved,
             radius,
             plan.input.options.place_every_critter,
+            &arrival_markers(plan, e),
         );
         let skipped: Vec<SkippedCritter> = skipped
             .into_iter()
