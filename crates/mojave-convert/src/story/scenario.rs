@@ -204,8 +204,9 @@ pub enum Action {
     },
     /// Hand the player's turns to the engine's autoplay tactician until
     /// combat ends (the replay `fight` command, engine `3b6bc25`). Played,
-    /// not a shortcut. `expect` is the result wanted ([`FIGHT_RESULTS`]);
-    /// without it the player must come out alive (`won` or `ended`).
+    /// not a shortcut. `expect` is the result wanted ([`FIGHT_RESULTS`]), or
+    /// [`FIGHT_ALIVE`] where no fight may start; without it one must, and
+    /// the player come out alive (`won` or `ended`).
     Fight {
         max_ticks: Option<u32>,
         wait_for_combat: Option<u32>,
@@ -359,13 +360,17 @@ impl Action {
     }
 }
 
+/// The results a `fight` step can end with (the engine's `fights` rows).
+pub const FIGHT_RESULTS: &[&str] = &["won", "ended", "died", "timeout", "no_combat"];
+
+/// A `fight` step's `expect` where a fight may start or not (a patrol that
+/// can be elsewhere): `won`, `ended` or `no_combat`.
+pub const FIGHT_ALIVE: &str = "alive";
+
 /// The shortcut `do` words: a debug teleport or map change, story state or
 /// a world map area set by the probe, an item given, put on or taken off,
 /// a skill raised, a critter killed by script. Each stands in for play;
 /// test-story counts them, and a `no_shortcuts` scenario refuses them.
-/// The results a `fight` step can end with (the engine's `fights` rows).
-pub const FIGHT_RESULTS: &[&str] = &["won", "ended", "died", "timeout", "no_combat"];
-
 pub const SHORTCUTS: &[&str] = &[
     "teleport",
     "goto_map",
@@ -667,8 +672,9 @@ pub fn parse(text: &str) -> Result<Scenario, String> {
         return Err(format!("{} steps; at most {MAX_STEPS}", raw.len()));
     }
     let mut steps = Vec::with_capacity(raw.len());
-    for (k, value) in raw.iter().enumerate() {
-        let step = parse_step(k + 1, value)?;
+    for value in raw {
+        let (value, times) = repeated_fight(steps.len() + 1, value)?;
+        let step = parse_step(steps.len() + 1, &value)?;
         if no_shortcuts && step.action.is_shortcut() {
             return Err(format!(
                 "step {}: `{}` is a shortcut, refused in a `no_shortcuts` scenario (shortcuts: {})",
@@ -677,7 +683,17 @@ pub fn parse(text: &str) -> Result<Scenario, String> {
                 SHORTCUTS.join(", ")
             ));
         }
-        steps.push(step);
+        for k in 1..=times {
+            let mut step = step.clone();
+            if times > 1 {
+                step.number = steps.len() + 1;
+                step.name = Some(format!("{k}/{times} {}", step.name.unwrap_or_default()));
+            }
+            steps.push(step);
+        }
+        if steps.len() > MAX_STEPS {
+            return Err(format!("{} steps; at most {MAX_STEPS}", steps.len()));
+        }
     }
     Ok(Scenario {
         name,
@@ -688,6 +704,36 @@ pub fn parse(text: &str) -> Result<Scenario, String> {
         no_shortcuts,
         steps,
     })
+}
+
+/// The most times one `fight` step repeats.
+const MAX_FIGHT_REPEAT: u64 = 50;
+
+/// A `fight` step's `repeat` (1 when it has none) and the step without it:
+/// one after another, as many fights, to clear a place whose enemies come
+/// in one by one. Only with `expect` [`FIGHT_ALIVE`], since the last of them
+/// find nobody.
+fn repeated_fight(number: usize, value: &Value) -> Result<(Value, u64), String> {
+    let mut value = value.clone();
+    let Some(repeat) = value
+        .as_object_mut()
+        .filter(|o| o.get("do").and_then(Value::as_str) == Some("fight"))
+        .and_then(|o| o.remove("repeat"))
+    else {
+        return Ok((value, 1));
+    };
+    let times = repeat
+        .as_u64()
+        .filter(|n| (1..=MAX_FIGHT_REPEAT).contains(n))
+        .ok_or_else(|| {
+            format!("step {number}: `repeat` must be a whole number from 1 to {MAX_FIGHT_REPEAT}")
+        })?;
+    if value.get("expect").and_then(Value::as_str) != Some(FIGHT_ALIVE) {
+        return Err(format!(
+            "step {number}: `repeat` needs `expect` `{FIGHT_ALIVE}`"
+        ));
+    }
+    Ok((value, times))
 }
 
 fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
@@ -794,10 +840,11 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
         "fight" => {
             let expect = f.string("expect")?;
             if let Some(e) = &expect
+                && e != FIGHT_ALIVE
                 && !FIGHT_RESULTS.contains(&e.as_str())
             {
                 return Err(f.err(format!(
-                    "`expect` `{e}` is none of {}",
+                    "`expect` `{e}` is none of {FIGHT_ALIVE}, {}",
                     FIGHT_RESULTS.join(", ")
                 )));
             }
@@ -964,6 +1011,31 @@ mod tests {
         let err = parse(r#"{"name": "t", "steps": [{"do": "fight", "expect": "fled"}]}"#)
             .expect_err("an unknown result is refused");
         assert!(err.contains("fled") && err.contains("no_combat"), "{err}");
+    }
+
+    #[test]
+    fn a_fight_step_repeats_to_clear_a_place() {
+        let s = parse(
+            r#"{"name": "t", "steps": [
+                {"do": "fight", "name": "clear", "expect": "alive", "repeat": 3},
+                {"do": "wait", "wait": 10}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(s.steps.len(), 4);
+        assert_eq!(s.steps[2].name.as_deref(), Some("3/3 clear"));
+        assert_eq!((s.steps[2].number, s.steps[3].number), (3, 4));
+        for (step, part) in [
+            (r#"{"do": "fight", "repeat": 3}"#, "alive"),
+            (
+                r#"{"do": "fight", "expect": "alive", "repeat": 0}"#,
+                "1 to 50",
+            ),
+            (r#"{"do": "wait", "wait": 5, "repeat": 3}"#, "repeat"),
+        ] {
+            let err = parse(&format!(r#"{{"name": "t", "steps": [{step}]}}"#)).unwrap_err();
+            assert!(err.contains(part), "{err}");
+        }
     }
 
     #[test]

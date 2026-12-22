@@ -1,6 +1,6 @@
 {
   "name": "fnv_beta_played_opening",
-  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to the Strip and Benny's flight from the Tops (v9). The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player reshapes premade 0 by clicks (v9: Gifted traded for Skilled, Agility 8 and Luck 3, tags Melee Weapons, Speech and Barter in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points) and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac. v8 (2026-12-20, layer-16): Novac and Manny's terminal, Boulder City (Lieutenant Monroe's greeting), the ruins and Jessup (VMQ01 100, VMQTops 10), Freeside and the Strip's North Gate, to the gate's Securitron. v9 (2026-12-20, layer-17, whose hidden people carry their kit): the character is made in the editor by `click` steps; with it the Bison Steve convicts are beaten in two fights. The gate's 2,000-cap credit check is passed with a passport, played: Francine Garret's Debt Collector job ([Barter 35] for a 50/50 cut), Grecks' 138 caps (his debt lines show while he carries his bag), Santiago's 256 ([Speech 50]), then Ralph's counterfeit passport ([Speech 50], [Barter 50] for 375 caps). Areas are entered as the engine does: a first entry loads the area's first map, a later one shows its town map. Then through the gate onto the Strip, into the Tops, Benny (VMQTops 20, the Presidential Suite key) and the inner door (Benny flees, VMQTops objective 40). v10 (2026-12-21): on the Strip Vulpes Inculta brings Caesar's invitation (VMQ02 1) and an NCR courier Ambassador Crocker's note; world map travel to Cottonwood Cove, down to the dock, and Cursor Lucullus's barge to the Fort (VMQ02 2); disarmed at the gate, on foot through the camp to Caesar, who orders the old bunker destroyed and hands over the Platinum Chip (VMQ02 5).",
+  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to the Strip and Benny's flight from the Tops (v9). The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player reshapes premade 0 by clicks (v9: Gifted traded for Skilled, Agility 8 and Luck 3, tags Melee Weapons, Speech and Barter in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points) and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac. v8 (2026-12-20, layer-16): Novac and Manny's terminal, Boulder City (Lieutenant Monroe's greeting), the ruins and Jessup (VMQ01 100, VMQTops 10), Freeside and the Strip's North Gate, to the gate's Securitron. v9 (2026-12-20, layer-17, whose hidden people carry their kit): the character is made in the editor by `click` steps; with it the Bison Steve convicts are beaten in two fights. The gate's 2,000-cap credit check is passed with a passport, played: Francine Garret's Debt Collector job ([Barter 35] for a 50/50 cut), Grecks' 138 caps (his debt lines show while he carries his bag), Santiago's 256 ([Speech 50]), then Ralph's counterfeit passport ([Speech 50], [Barter 50] for 375 caps). Areas are entered as the engine does: a first entry loads the area's first map, a later one shows its town map. Then through the gate onto the Strip, into the Tops, Benny (VMQTops 20, the Presidential Suite key) and the inner door (Benny flees, VMQTops objective 40). v10 (2026-12-21): on the Strip Vulpes Inculta brings Caesar's invitation (VMQ02 1) and an NCR courier Ambassador Crocker's note; world map travel to Cottonwood Cove, down to the dock, and Cursor Lucullus's barge to the Fort (VMQ02 2); disarmed at the gate, on foot through the camp to Caesar, who orders the old bunker destroyed and hands over the Platinum Chip (VMQ02 5). v11 (2026-12-22): out of the tent and by the Fort's town map to the old building, his weapons back from the guard, the chip in its console; down into the bunker, fighting its robots, to the main console, which upgrades the Securitrons (VMQ02 7); back to Caesar, who takes the tremor for the bunker's end and gives him Benny; Benny crucified; Caesar orders Mr. House killed (VMQ02 10).",
   "game": "fnv",
   "start_map": "gsdocmit",
   "premade": 0,
@@ -2789,8 +2789,866 @@
       "item": "falloutnv.esm:1164fb"
     },
     {
+      "do": "walk",
+      "name": "out of Caesar's tent: hop to hex 20101",
+      "hex": 20101,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "out of Caesar's tent: hop to hex 20694",
+      "hex": 20694,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "out of Caesar's tent: hop to hex 20682",
+      "hex": 20682,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "out of Caesar's tent: hop to hex 20680",
+      "hex": 20680,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "back in the camp",
+      "map": "thefort"
+    },
+    {
+      "do": "walk",
+      "name": "to the camp's edge: hop to hex 15936",
+      "hex": 15936,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "to the camp's edge: hop to hex 17932",
+      "hex": 17932,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "to the camp's edge: hop to hex 19325",
+      "hex": 19325,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "to the camp's edge: hop to hex 18913",
+      "hex": 18913,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "onto the town-map grid: hop to hex 19902",
+      "hex": 19902,
+      "wait": 600
+    },
+    {
+      "do": "travel_area",
+      "name": "the World button, and into the Fort from the world map (the barge did not make it the current area; engine request C)",
+      "area": "The Fort",
+      "wait": 900
+    },
+    {
+      "do": "exit",
+      "name": "off the camp by its town-map grid",
+      "to": "town_map",
+      "wait": 240
+    },
+    {
+      "do": "town_entrance",
+      "name": "the Fort's town map: The Fort 2 (the old building down the hill)",
+      "label": "The Fort 2",
+      "wait": 600
+    },
+    {
+      "do": "assert_map",
+      "name": "by the old building",
+      "map": "thefor02"
+    },
+    {
+      "do": "walk",
+      "name": "to the old building's door: hop to hex 18664",
+      "hex": 18664,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "in by the old building's door: hop to hex 19060",
+      "hex": 19060,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in the weather station",
+      "map": "fortific"
+    },
+    {
+      "do": "assert_visible",
+      "name": "the guard with the player's weapons",
+      "target": "editor:FortWeatherStationGuardRef"
+    },
+    {
+      "do": "wait",
+      "name": "the guard speaks",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (his weapons back)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "to the console",
+      "near": "falloutnv.esm:125217",
+      "wait": 400
+    },
+    {
+      "do": "use",
+      "name": "use the console",
+      "target": "falloutnv.esm:125217",
+      "wait": 300
+    },
+    {
+      "do": "reader",
+      "name": "entry 2 (insert the Platinum Chip)",
+      "entry": 2,
+      "wait": 300
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the hatch's quest step",
+      "global": "MF_QUEST_VMQ02_OBJ5",
+      "value": 1
+    },
+    {
+      "do": "walk",
+      "name": "down the stairs: hop to hex 20496",
+      "hex": 20496,
+      "wait": 900
+    },
+    {
+      "do": "walk",
+      "name": "to the open hatch: hop to hex 19097",
+      "hex": 19097,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "to the open hatch: hop to hex 16697",
+      "hex": 16697,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "down the hatch: hop to hex 16497",
+      "hex": 16497,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in the bunker",
+      "map": "securitr"
+    },
+    {
+      "do": "walk",
+      "name": "down from the landing: hop to hex 13847",
+      "hex": 13847,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "down from the landing: hop to hex 16049",
+      "hex": 16049,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "down the first flight: hop to hex 17252",
+      "hex": 17252,
+      "wait": 900
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 6
+    },
+    {
+      "do": "walk",
+      "name": "through the bunker: hop to hex 18654",
+      "hex": 18654,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 6
+    },
+    {
+      "do": "walk",
+      "name": "through the bunker: hop to hex 19260",
+      "hex": 19260,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 6
+    },
+    {
+      "do": "walk",
+      "name": "through the bunker: hop to hex 19472",
+      "hex": 19472,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 6
+    },
+    {
+      "do": "walk",
+      "name": "through the bunker: hop to hex 20078",
+      "hex": 20078,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 6
+    },
+    {
+      "do": "walk",
+      "name": "through the bunker: hop to hex 20090",
+      "hex": 20090,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 6
+    },
+    {
+      "do": "walk",
+      "name": "through the bunker: hop to hex 20296",
+      "hex": 20296,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 6
+    },
+    {
+      "do": "walk",
+      "name": "through the bunker: hop to hex 20102",
+      "hex": 20102,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 6
+    },
+    {
+      "do": "walk",
+      "name": "through the bunker: hop to hex 19514",
+      "hex": 19514,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 6
+    },
+    {
+      "do": "walk",
+      "name": "through the bunker: hop to hex 19120",
+      "hex": 19120,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the bunker: hop to hex 18526",
+      "hex": 18526,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "through the bunker: hop to hex 18732",
+      "hex": 18732,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 6
+    },
+    {
+      "do": "walk",
+      "name": "through the bunker: hop to hex 19537",
+      "hex": 19537,
+      "wait": 600
+    },
+    {
+      "do": "assert_map",
+      "name": "still in the bunker",
+      "map": "securitr"
+    },
+    {
+      "do": "assert_visible",
+      "name": "the main console",
+      "target": "falloutnv.esm:12a410"
+    },
+    {
+      "do": "walk",
+      "name": "to the main console",
+      "near": "falloutnv.esm:12a410",
+      "wait": 600
+    },
+    {
+      "do": "assert_map",
+      "name": "still in the bunker",
+      "map": "securitr"
+    },
+    {
+      "do": "use",
+      "name": "use the main console",
+      "target": "falloutnv.esm:12a410",
+      "wait": 300
+    },
+    {
+      "do": "reader",
+      "name": "entry 3: insert the chip and install the upgrade",
+      "entry": 3,
+      "wait": 300
+    },
+    {
+      "do": "wait",
+      "name": "the upgrade starts",
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 6
+    },
+    {
+      "do": "assert_gvar",
+      "name": "the bunker's Securitrons upgraded",
+      "global": "MF_GLOB_VSTORYEVENTSECURITRONSFORT",
+      "value": 1
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQ02 7 (return to Caesar)",
+      "quest": "VMQ02",
+      "stage": 7
+    },
+    {
+      "do": "assert_map",
+      "name": "still in the bunker",
+      "map": "securitr"
+    },
+    {
+      "do": "walk",
+      "name": "back through the bunker: hop to hex 19537",
+      "hex": 19537,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "back through the bunker: hop to hex 18526",
+      "hex": 18526,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "back through the bunker: hop to hex 19514",
+      "hex": 19514,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "back through the bunker: hop to hex 20102",
+      "hex": 20102,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "back through the bunker: hop to hex 20296",
+      "hex": 20296,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "back through the bunker: hop to hex 20090",
+      "hex": 20090,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "back through the bunker: hop to hex 20078",
+      "hex": 20078,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "back through the bunker: hop to hex 19472",
+      "hex": 19472,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "back through the bunker: hop to hex 19260",
+      "hex": 19260,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "back through the bunker: hop to hex 18654",
+      "hex": 18654,
+      "wait": 600
+    },
+    {
+      "do": "fight",
+      "name": "the bunker's robots, as they come: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 2
+    },
+    {
+      "do": "walk",
+      "name": "up the first flight: hop to hex 18453",
+      "hex": 18453,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up the first flight: hop to hex 18252",
+      "hex": 18252,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "still in the bunker",
+      "map": "securitr"
+    },
+    {
+      "do": "walk",
+      "name": "up to the hatch: hop to hex 16652",
+      "hex": 16652,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up to the hatch: hop to hex 14648",
+      "hex": 14648,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up to the hatch: hop to hex 13848",
+      "hex": 13848,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up through the hatch: hop to hex 13648",
+      "hex": 13648,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "back in the weather station",
+      "map": "fortific"
+    },
+    {
+      "do": "walk",
+      "name": "out of the hatch room: hop to hex 16695",
+      "hex": 16695,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "out of the hatch room: hop to hex 19095",
+      "hex": 19095,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up the stairs: hop to hex 19295",
+      "hex": 19295,
+      "wait": 900
+    },
+    {
+      "do": "walk",
+      "name": "out by the door: hop to hex 20698",
+      "hex": 20698,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "out by the door: hop to hex 21098",
+      "hex": 21098,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "outside the old building",
+      "map": "thefor02"
+    },
+    {
+      "do": "walk",
+      "name": "to the town-map grid: hop to hex 19261",
+      "hex": 19261,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "onto the town-map grid: hop to hex 18463",
+      "hex": 18463,
+      "wait": 600
+    },
+    {
+      "do": "town_entrance",
+      "name": "the Fort's town map: The Fort (the camp)",
+      "label": "The Fort",
+      "wait": 600
+    },
+    {
+      "do": "assert_map",
+      "name": "back in the camp",
+      "map": "thefort"
+    },
+    {
+      "do": "walk",
+      "name": "to Caesar's tent: hop to hex 20301",
+      "hex": 20301,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to Caesar's tent: hop to hex 20513",
+      "hex": 20513,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to Caesar's tent: hop to hex 19725",
+      "hex": 19725,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to Caesar's tent: hop to hex 18336",
+      "hex": 18336,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "to Caesar's tent: hop to hex 16138",
+      "hex": 16138,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "into Caesar's tent: hop to hex 15938",
+      "hex": 15938,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in Caesar's tent again",
+      "map": "caesarst"
+    },
+    {
+      "do": "walk",
+      "name": "up to the throne: hop to hex 20682",
+      "hex": 20682,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up to the throne: hop to hex 20694",
+      "hex": 20694,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up to Caesar",
+      "near": "editor:FortCaesarRef",
+      "wait": 600
+    },
+    {
+      "do": "assert_visible",
+      "name": "Caesar is shown",
+      "target": "editor:FortCaesarRef"
+    },
+    {
+      "do": "talk",
+      "name": "report to Caesar",
+      "target": "editor:FortCaesarRef",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] (he felt the ground shake)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Thank you, Caesar.)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "[Done]",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "assert_gvar",
+      "name": "objective 8 shown (deal with Benny)",
+      "global": "MF_QUEST_VMQ02_OBJ8",
+      "value": 1
+    },
+    {
+      "do": "assert_visible",
+      "name": "Benny is shown",
+      "target": "editor:VFortBennyRef"
+    },
+    {
+      "do": "walk",
+      "name": "to Benny",
+      "near": "editor:VFortBennyRef",
+      "wait": 400
+    },
+    {
+      "do": "talk",
+      "name": "talk to Benny",
+      "target": "editor:VFortBennyRef",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 3 (We have business to discuss.)",
+      "choice": 3,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue]",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (hundreds of Securitrons, all upgraded)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (Goodbye.)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 300
+    },
+    {
+      "do": "talk",
+      "name": "talk to Benny again",
+      "target": "editor:VFortBennyRef",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (You'll be crucified for my amusement.)",
+      "choice": 2,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (the final decision)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "[Done]",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "assert_gvar",
+      "name": "objective 8 completed (Benny dealt with)",
+      "global": "MF_QUEST_VMQ02_OBJ8",
+      "value": 2
+    },
+    {
+      "do": "walk",
+      "name": "back up to Caesar",
+      "near": "editor:FortCaesarRef",
+      "wait": 600
+    },
+    {
+      "do": "talk",
+      "name": "talk to Caesar about the next task",
+      "target": "editor:FortCaesarRef",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] (Benny's demise)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 3 (Goodbye.)",
+      "choice": 3,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQ02 10 (kill Mr. House)",
+      "quest": "VMQ02",
+      "stage": 10
+    },
+    {
       "do": "assert_zero_refusals",
-      "name": "no refusal on the way to Caesar"
+      "name": "no refusal through the Fort"
     }
   ]
 }
