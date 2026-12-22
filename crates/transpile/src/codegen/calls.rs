@@ -1019,6 +1019,36 @@ impl Gen<'_, '_> {
             .map(|i| i as i32 + 1)
     }
 
+    /// [`Self::get_disabled_by_slot`] for an object program.
+    fn get_disabled_by_spot(&mut self, p: &mut Proc) -> bool {
+        let own: Vec<_> = self
+            .own_spots()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(r, spot)| (spot, self.memberships(&r)))
+            .filter(|(_, list)| !list.is_empty())
+            .collect();
+        if own.is_empty() {
+            return false;
+        }
+        let result = p.temp();
+        p.push_i(0);
+        p.store_local(result);
+        let end = p.label();
+        for (spot, list) in own {
+            let next = p.label();
+            Self::unless_self_at(p, &spot, &next);
+            if self.push_hidden(p, &list) {
+                p.store_local(result);
+            }
+            p.jump(&end);
+            p.place(&next);
+        }
+        p.place(&end);
+        p.fetch_local(result);
+        true
+    }
+
     /// `GetDisabled` (spec 8): the group's state, or a reported 0.
     fn get_disabled(&mut self, p: &mut Proc, on: &Option<RefExpr>) {
         let on = &self.state_subject(on);
@@ -1076,13 +1106,17 @@ impl Gen<'_, '_> {
         p.push_i(0);
     }
 
-    /// `GetDisabled` of a critter program's running object with several
-    /// placements: the rules of its instance's groups, by its slot (0 for
-    /// an instance in no group). False, with nothing pushed, when none of
-    /// its placements is in a group.
+    /// `GetDisabled` of a running object with several placements: the rules
+    /// of its instance's groups (0 for an instance in no group), found by
+    /// its slot in a critter program and by where it stands in an object's.
+    /// False, with nothing pushed, when none of its placements is in a
+    /// group.
     fn get_disabled_by_slot(&mut self, p: &mut Proc) -> bool {
-        if self.actor.is_none() || !self.scope.has_self {
+        if !self.scope.has_self {
             return false;
+        }
+        if self.actor.is_none() {
+            return self.get_disabled_by_spot(p);
         }
         let own: Vec<(u32, Vec<(SimId, bool)>)> = self
             .own_references()

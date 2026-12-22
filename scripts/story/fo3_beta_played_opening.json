@@ -3,7 +3,7 @@
   "game": "fo3",
   "no_shortcuts": true,
   "premade": 0,
-  "description": "Beta playthrough (docs/beta.md, B2.1), Fallout 3, part 1, v4: a new game played with no shortcuts. The birth (CG00: the message box, the engine's character editor), the toddler scene (CG01: Dad's OnPackageDone blocks, the playpen gate, the S.P.E.C.I.A.L. book) and the birthday party (CG02 on district vaul15d2 at 75 units_per_hex: Dad, Amata's and Palmer's presents, the cake, whose robot's once-per-day package gives way, Butch's sweetroll talk, stage 30, Amata's follow-up greeting, stage 32, the failsafe timer to the intercom, stage 35, Dad's walk to the intercom, stage 36, Jonas's answer and Dad's goodbye, stage 38, and Dad's greeting that sends the player after him to the present, stage 40). Stanley's present is not reachable (he stands behind the diner counter). Out of the diner, the player opens the reactor stair door (CG02ReactorStairDoor; at 75 units_per_hex with per-wing storey layout, the locked upper-level teleport door 0290d8 stays on elevation 2, off the diner and reactor elevations), walks down the stairwell onto its exit grid to elevation 1 (hex 23321 -> elevation 1 hex 23328), walks on the reactor level up to visible Jonas (hex 27126), and talks to him to reach CG02 stage 42. Every new Fallout 3 talk is guarded by assert_visible.",
+  "description": "Beta playthrough (docs/beta.md, B2.1), Fallout 3, part 1, v5: a new game played with no shortcuts from birth in Vault 101 through the escape into the Capital Wasteland and world-map travel to Megaton (CG00 100 -> CG01 100 -> CG02 100 -> CG03 100 -> CG04 200 -> MQ01 10 -> Megaton). Birth (CG00), toddler scene (CG01), birthday party and reactor level (CG02: Jonas, Dad's BB gun at stage 44, target-range talk at stage 50, three OnHitWith targets at stage 55 across the bridged 1-hex shooting counter, played fight killing the target-range radroach at stage 70, Dad's picture talk at stage 80, picture trigger to stage 100), G.O.A.T. day (CG03 on vaul15d2 elevation 1: Dad's greeting, 10-step hallway hops to Mr. Brotch, vanilla skip-G.O.A.T. dialogue at stage 45, classroom exit trigger to stage 100), and Escape! (CG04: on foot across every stair and door exit grid through vault115 -> vault113 -> Overseer dialogue for key and password note -> Overseer's terminal unlocked by password note to open the secret tunnel at stage 120 -> secret tunnel stairs -> vault114 -> Vault 101 cave exit at stage 150 -> Vault 101 exterior CG04 200 and MQ01 10 -> world map travel to Megaton plaza with wait 6000). Every new Fallout 3 talk is guarded by assert_visible; zero shortcuts and zero debug exit teleports.",
   "steps": [
     {
       "do": "assert_map",
@@ -436,8 +436,864 @@
       "compare": "ge"
     },
     {
+      "do": "wait",
+      "name": "Dad walks down to the target range door",
+      "wait": 2400
+    },
+    {
+      "do": "assert_visible",
+      "name": "Dad is visible on the reactor level",
+      "target": "editor:CG02DadREF"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Dad at the target range door (BB gun)",
+      "target": "editor:CG02DadREF",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "Dad: What kind of surprise?",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "Dad: answer after BB gun",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close Dad's BB gun talk",
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "Dad gives BB gun (CG02 stage 44)",
+      "quest": "CG02",
+      "stage": 44,
+      "compare": "ge"
+    },
+    {
+      "do": "use",
+      "name": "open target range door",
+      "target": "editor:CG02TargetRangeDoorNEW",
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "walk into the target range",
+      "hex": 26715,
+      "wait": 400
+    },
+    {
+      "do": "wait",
+      "name": "Dad walks into the target range",
+      "wait": 1200
+    },
+    {
+      "do": "assert_visible",
+      "name": "Dad is visible in the target range",
+      "target": "editor:CG02DadREF"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Dad in the target range (shoot targets)",
+      "target": "editor:CG02DadREF",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "Dad target range answer",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close Dad's target range talk",
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "shoot the targets objective (CG02 stage 50)",
+      "quest": "CG02",
+      "stage": 50,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG03 has not started early during CG02",
+      "quest": "CG03",
+      "stage": 0
+    },
+    {
+      "do": "use",
+      "name": "hit target 1",
+      "target": "editor:CG02Target1",
+      "wait": 300
+    },
+    {
+      "do": "use",
+      "name": "hit target 2",
+      "target": "fallout3.esm:076746",
+      "wait": 300
+    },
+    {
+      "do": "use",
+      "name": "hit target 3",
+      "target": "fallout3.esm:07674b",
+      "wait": 300
+    },
+    {
+      "do": "wait",
+      "name": "targets settle and radroach spawns",
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "all 3 targets hit (CG02 stage 55)",
+      "quest": "CG02",
+      "stage": 55,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_visible",
+      "name": "radroach is visible on elevation 1",
+      "target": "editor:CG02RadroachREF"
+    },
+    {
+      "do": "walk",
+      "name": "walk toward the radroach",
+      "near": "editor:CG02RadroachREF",
+      "wait": 300
+    },
+    {
+      "do": "fight",
+      "name": "kill the target-range radroach",
+      "wait_for_combat": 600,
+      "max_ticks": 12000,
+      "expect": "alive",
+      "repeat": 5
+    },
+    {
+      "do": "wait",
+      "name": "radroach death settles",
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "radroach dead (CG02 stage 70)",
+      "quest": "CG02",
+      "stage": 70,
+      "compare": "ge"
+    },
+    {
+      "do": "wait",
+      "name": "Dad approaches for picture talk",
+      "wait": 900
+    },
+    {
+      "do": "assert_visible",
+      "name": "Dad is visible after radroach",
+      "target": "editor:CG02DadREF"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Dad about the picture",
+      "target": "editor:CG02DadREF",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "Dad picture answer 1",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "picture setup started (CG02 stage 80)",
+      "quest": "CG02",
+      "stage": 80,
+      "compare": "ge"
+    },
+    {
+      "do": "wait",
+      "name": "Dad and Jonas walk to picture markers",
+      "wait": 3600
+    },
+    {
+      "do": "walk",
+      "name": "step to the counter gap",
+      "hex": 26707,
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "step across the counter gap",
+      "hex": 26709,
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "stand on picture trigger facing east toward Jonas",
+      "hex": 26913,
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "check player hex on picture trigger",
+      "map": "vaul15d2"
+    },
+    {
+      "do": "assert_gvar",
+      "name": "DadReady == 1",
+      "global": "MF_QVAR_CG02_DADREADY",
+      "value": 1
+    },
+    {
+      "do": "assert_gvar",
+      "name": "JonasReady == 1",
+      "global": "MF_QVAR_CG02_JONASREADY",
+      "value": 1
+    },
+    {
+      "do": "wait",
+      "name": "picture flash and transition to CG03",
+      "wait": 3600
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG02 finished (stage 100)",
+      "quest": "CG02",
+      "stage": 100,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG03 started (stage 5)",
+      "quest": "CG03",
+      "stage": 5,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_map",
+      "name": "at CG03 start in vaul15d2",
+      "map": "vaul15d2"
+    },
+    {
+      "do": "wait",
+      "name": "CG03 Dad force-greets player at clinic door",
+      "wait": 900
+    },
+    {
+      "do": "dialogue",
+      "name": "CG03 Dad greeting answer 1",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "CG03 Dad greeting answer 2",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "CG03 Dad greeting Done",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG03 Dad speech done (stage 10)",
+      "quest": "CG03",
+      "stage": 10,
+      "compare": "ge"
+    },
+    {
+      "do": "walk",
+      "name": "walk down Vault 101 hallway (hop 1)",
+      "hex": 14481,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "walk to classroom door beside Mr. Brotch (hop 2)",
+      "hex": 15876,
+      "wait": 400
+    },
+    {
+      "do": "assert_visible",
+      "name": "Mr. Brotch is visible on vaul15d2 elevation 1",
+      "target": "editor:CG03MrBrotchREF"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Mr. Brotch about skipping the G.O.A.T.",
+      "target": "editor:CG03MrBrotchREF",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "Mr. Brotch: Come on. I don't really have to take this stupid test (choice 3)",
+      "choice": 3,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "Mr. Brotch: Can't you do it for me? (choice 2)",
+      "choice": 2,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "Mr. Brotch: Medicine/Science/Speech skip (choice 1, CG03 stage 45)",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "Mr. Brotch: Done (close dialogue)",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG03 G.O.A.T. skipped (stage 45)",
+      "quest": "CG03",
+      "stage": 45,
+      "compare": "ge"
+    },
+    {
+      "do": "walk",
+      "name": "walk back across CG03FreddieBrotchTrigger (stage 90)",
+      "hex": 15075,
+      "wait": 400
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG03 exiting classroom (stage 90)",
+      "quest": "CG03",
+      "stage": 90,
+      "compare": "ge"
+    },
+    {
+      "do": "wait",
+      "name": "CG03 2.2s timer finishes CG03 (stage 100) and starts CG04 (stage 0)",
+      "wait": 600
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG03 finished (stage 100)",
+      "quest": "CG03",
+      "stage": 100,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG04 started (stage 0)",
+      "quest": "CG04",
+      "stage": 0,
+      "done": true,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_map",
+      "name": "in Vault 101 bedroom for CG04 Escape (vault115)",
+      "map": "vault115"
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the vault suit CG03's script gives",
+      "item": "fallout3.esm:00431e"
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e1 hop 1",
+      "hex": 11080,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e1 hop 2",
+      "hex": 13080,
+      "wait": 400
+    },
+    {
+      "do": "use",
+      "name": "open vault115 e1 door 05343d",
+      "target": "fallout3.esm:05343d",
+      "wait": 250
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e1 hop 3",
+      "hex": 15080,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e1 hop 4",
+      "hex": 16486,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e1 to door 05669c",
+      "hex": 17687,
+      "wait": 400
+    },
+    {
+      "do": "use",
+      "name": "open vault115 e1 door 05669c",
+      "target": "fallout3.esm:05669c",
+      "wait": 250
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e1 to door 09ba40",
+      "hex": 18300,
+      "wait": 400
+    },
+    {
+      "do": "use",
+      "name": "open vault115 e1 door 09ba40",
+      "target": "fallout3.esm:09ba40",
+      "wait": 250
+    },
+    {
+      "do": "walk",
+      "name": "step past door 09ba40 to stairs landing (18503)",
+      "hex": 18503,
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "walk onto vault115 stairs e1 -> e2 exit grid (18305)",
+      "hex": 18305,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e2 hop 1",
+      "hex": 16512,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e2 hop 2",
+      "hex": 14512,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e2 to door 054285",
+      "hex": 13712,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "walk onto vault115 -> vault113 exit grid (13512)",
+      "hex": 13512,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "in Vault101b (vault113)",
+      "map": "vault113"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG04 stage 33 (entering Vault101b)",
+      "quest": "CG04",
+      "stage": 33,
+      "done": true,
+      "compare": "ge"
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e0 to door 0ae04d",
+      "hex": 16911,
+      "wait": 300
+    },
+    {
+      "do": "use",
+      "name": "open vault113 e0 door 0ae04d",
+      "target": "fallout3.esm:0ae04d",
+      "wait": 250
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e0 hop 1",
+      "hex": 16106,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e0 hop 2",
+      "hex": 15096,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "walk onto vault113 stairs e0 -> e1 exit grid (15089)",
+      "hex": 15089,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 hop 1",
+      "hex": 13687,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 hop 2",
+      "hex": 14295,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 hop 3",
+      "hex": 16295,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 hop 4",
+      "hex": 18097,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 hop 5",
+      "hex": 19899,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 hop 6",
+      "hex": 21701,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 to CG04SecurityCenterDoor",
+      "hex": 23699,
+      "wait": 400
+    },
+    {
+      "do": "use",
+      "name": "open CG04SecurityCenterDoor",
+      "target": "editor:CG04SecurityCenterDoor",
+      "wait": 250
+    },
+    {
+      "do": "walk",
+      "name": "walk up to CG04OverseerREF",
+      "near": "editor:CG04OverseerREF",
+      "wait": 400
+    },
+    {
+      "do": "assert_visible",
+      "name": "Overseer is visible on vault113 elevation 1",
+      "target": "editor:CG04OverseerREF"
+    },
+    {
+      "do": "talk",
+      "name": "talk to the Overseer for his key and password",
+      "target": "editor:CG04OverseerREF",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "Overseer: Just give me the keys and password (choice 1)",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "Overseer: Threaten to hurt Amata (choice 2 -> key + CG04OverseerPassword)",
+      "choice": 2,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "Overseer: Done",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "assert_gvar",
+      "name": "CG04OverseerPassword note received",
+      "global": "MF_NOTE_NOTE_CG04OVERSEERPASSWORD",
+      "value": 1
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 back hop 1",
+      "hex": 23304,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 back hop 2",
+      "hex": 21304,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 to Overseer office south floor",
+      "hex": 19705,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 to Overseer office west floor",
+      "hex": 19698,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 northwest of terminal (clear of secret stairs)",
+      "hex": 18699,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 directly beside Overseer's terminal (18901)",
+      "hex": 18901,
+      "wait": 300
+    },
+    {
+      "do": "assert_visible",
+      "name": "Overseer's terminal is visible",
+      "target": "fallout3.esm:0506d8"
+    },
+    {
+      "do": "use",
+      "name": "use the Overseer's terminal (unlocked by CG04OverseerPassword)",
+      "target": "fallout3.esm:0506d8",
+      "wait": 200
+    },
+    {
+      "do": "assert_gvar",
+      "name": "terminal unlocked via password note",
+      "global": "MF_ONCE_CG04OVERSEERSTERMINAL_UNLOCKED",
+      "value": 1
+    },
+    {
+      "do": "reader",
+      "name": "Open Overseer's Tunnel",
+      "entry": 4,
+      "label": "Open Overseer's Tunnel",
+      "wait": 150
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG04 stage 120 (the tunnel is open)",
+      "quest": "CG04",
+      "stage": 120,
+      "done": true,
+      "compare": "ge"
+    },
+    {
+      "do": "close",
+      "name": "close document and terminal",
+      "times": 2
+    },
+    {
+      "do": "walk",
+      "name": "step east past Overseer terminal toward secret stairs",
+      "hex": 18903,
+      "wait": 250
+    },
+    {
+      "do": "walk",
+      "name": "walk down Overseer secret tunnel stairs (19104 -> e0 19098)",
+      "hex": 19104,
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "step onto secret tunnel stair grid if needed (19304)",
+      "hex": 19304,
+      "wait": 300
+    },
+    {
+      "do": "walk",
+      "name": "tunnel to door 05396d",
+      "hex": 19095,
+      "wait": 300
+    },
+    {
+      "do": "use",
+      "name": "open tunnel door 05396d",
+      "target": "fallout3.esm:05396d",
+      "wait": 250
+    },
+    {
+      "do": "walk",
+      "name": "tunnel hop 1",
+      "hex": 19088,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "tunnel hop 2",
+      "hex": 18280,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "tunnel to door 052196",
+      "hex": 16479,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "walk onto vault113 -> vault114 tunnel exit grid (16478)",
+      "hex": 16478,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "in Vault101a (vault114)",
+      "map": "vault114"
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 to CG04SecretDoorREF",
+      "hex": 18109,
+      "wait": 300
+    },
+    {
+      "do": "use",
+      "name": "open CG04SecretDoorREF",
+      "target": "editor:CG04SecretDoorREF",
+      "wait": 250
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 past CG04SecretDoorREF (17907)",
+      "hex": 17907,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 onto cave bridge (16502)",
+      "hex": 16502,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 east edge past ramp stairs (15101)",
+      "hex": 15101,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 east edge north of ramp stairs (14501)",
+      "hex": 14501,
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "still on vault114 elevation 1 north of ramp",
+      "map": "vault114"
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 north toward cave door (hop 1)",
+      "hex": 12700,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 to Vault101CaveDoorInterior",
+      "hex": 11299,
+      "wait": 400
+    },
+    {
+      "do": "assert_visible",
+      "name": "Vault 101 cave door is visible",
+      "target": "fallout3.esm:024720"
+    },
+    {
+      "do": "use",
+      "name": "use the cave door (Vault101ExitScript)",
+      "target": "fallout3.esm:024720",
+      "wait": 300
+    },
+    {
+      "do": "reader",
+      "name": "Finished - Exit Vault 101",
+      "entry": 5,
+      "label": "Finished - Exit Vault 101",
+      "wait": 400
+    },
+    {
+      "do": "assert_map",
+      "name": "on the Vault 101 exterior",
+      "map": "vault101"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG04 stage 150 done",
+      "quest": "CG04",
+      "stage": 150,
+      "compare": "ge",
+      "done": true
+    },
+    {
+      "do": "wait",
+      "name": "CG04 quest-script timer (15 s from stage 150)",
+      "wait": 1500
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG04 finished (stage 200)",
+      "quest": "CG04",
+      "stage": 200,
+      "done": true
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "MQ01 started (stage 10)",
+      "quest": "MQ01",
+      "stage": 10,
+      "done": true
+    },
+    {
+      "do": "assert_area_known",
+      "name": "Megaton is known",
+      "area": "MegatonMapMarkerREF",
+      "known": true
+    },
+    {
       "do": "assert_zero_refusals",
-      "name": "no refusal on the way"
+      "name": "no refusal through Vault 101 escape"
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to Megaton",
+      "area": "MegatonMapMarkerREF",
+      "wait": 6000
+    },
+    {
+      "do": "assert_map",
+      "name": "in the Megaton plaza",
+      "map": "megaton"
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the vault suit still carried",
+      "item": "fallout3.esm:00431e"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal through the journey to Megaton"
     }
   ]
 }

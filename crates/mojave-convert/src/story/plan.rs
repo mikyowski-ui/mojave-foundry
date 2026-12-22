@@ -207,13 +207,21 @@ impl Log {
     }
     /// A left click at a screen point: the pointer moves there, presses
     /// and releases (the engine's replay `pointer_button` records).
-    fn click(&mut self, x: u32, y: u32) {
+    fn click(&mut self, x: u32, y: u32, to: Option<(u32, u32)>) {
+        self.point_at(x, y);
+        self.left_button(true);
+        if let Some((x, y)) = to {
+            self.point_at(x, y);
+        }
+        self.left_button(false);
+    }
+    fn point_at(&mut self, x: u32, y: u32) {
         self.push(json!({"kind": "pointer_moved", "x": f64::from(x), "y": f64::from(y)}));
         self.ticks(2);
-        for pressed in [true, false] {
-            self.push(json!({"kind": "pointer_button", "button": "Left", "pressed": pressed}));
-            self.ticks(2);
-        }
+    }
+    fn left_button(&mut self, pressed: bool) {
+        self.push(json!({"kind": "pointer_button", "button": "Left", "pressed": pressed}));
+        self.ticks(2);
     }
     fn debug(&mut self, command: Value) -> usize {
         self.push(json!({"kind": "debug", "command": command}));
@@ -845,10 +853,13 @@ fn compile_step(
             log.ticks(wait(30));
             plan.sent = format!("key {key}");
         }
-        Action::Click { x, y } => {
-            log.click(*x, *y);
+        Action::Click { x, y, to } => {
+            log.click(*x, *y, *to);
             log.ticks(wait(30));
-            plan.sent = format!("click at ({x}, {y})");
+            plan.sent = match to {
+                Some((a, b)) => format!("drag from ({x}, {y}) to ({a}, {b})"),
+                None => format!("click at ({x}, {y})"),
+            };
         }
         Action::GotoMap { map, place } => {
             let number = index

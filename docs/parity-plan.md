@@ -577,7 +577,8 @@ word table has `0x830F` to `0x8314`.
 | 2026-12-22 | New Vegas v11: the Fort's bunker, Benny and Caesar's next order (`VMQ02` 10). `fight` steps take `expect` `alive` and `repeat` | `7e32b14` (pull request 5) | gate PASS (1,832 tests), 25/25 on the worlds of pull request 4 |
 | 2026-12-22 | Lane B patch 10 (P1.5): all 25 scenarios pass with every DLC loaded in both games; enable parents in other cells, quest polls free of the load order. New Vegas v12: Mr. House cut off, the Boomers next (`VMQ02` 20). Nooks behind doors on their room's floor; key codes in words. `layer-34`, fix23 | `773037e` (pull request 6) | gate PASS (1,838 tests), 25/25 |
 | 2026-12-22 | A way out of the 17 interiors entered from the town map (8 New Vegas, 9 Fallout 3); test-build enemies can use their weapons; `fight` steps may end a standstill by key. New Vegas v13. `layer-36`, `logic-only-3` | `3d3c263` (pull request 7) | gate PASS (1,839 tests), 25/25 |
-| 2026-12-22 | New Vegas v14: the Boomers' trust earned (`VMS15` 30), Pearl, Loyal and the ballast (objective 40). Only the played run changed | this pull request | see the pull request |
+| 2026-12-22 | New Vegas v14: the Boomers' trust earned (`VMS15` 30), Pearl, Loyal and the ballast (objective 40). Only the played run changed | `de8c899` (pull request 8) | gate PASS (1,839 tests); the changed scenario passes |
+| 2026-12-22 | Lane B patch 11 (F3.1): Fallout 3 played from Vault 101 to Megaton, 67 of 256 main-quest stages; `OnHitWith`, wings of an interior, `MoveTo` across storeys (`layer-37`, fix24). New Vegas v15: the bomber raised. Objects that switch themselves keep their state; weapons with `OnFire` become gadgets (fix25, `catalogue-4`) | this pull request | see the pull request |
 
 ## 11. Risks
 

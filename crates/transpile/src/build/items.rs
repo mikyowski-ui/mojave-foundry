@@ -2,10 +2,10 @@
 //! [`crate::item_events`]): the item bases placed in the slice and the
 //! ones the code built so far hands to an item function
 //! ([`crate::items::ITEM_FUNCTIONS`]: what `AddItem` gives, what
-//! `GetItemCount` counts, ...), whose script has an `OnAdd`, `OnEquip` or
-//! `OnUnequip` block. Their scripts are compiled here (a placed one's
-//! already is), so that what the blocks name (globals, quests, messages,
-//! reputations) is built with the rest.
+//! `GetItemCount` counts, ...), whose script has an `OnAdd`, `OnEquip`,
+//! `OnUnequip` or `OnFire` block. Their scripts are compiled here (a placed
+//! one's already is), so that what the blocks name (globals, quests,
+//! messages, reputations) is built with the rest.
 
 use std::collections::BTreeSet;
 

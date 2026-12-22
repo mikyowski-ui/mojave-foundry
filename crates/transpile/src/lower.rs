@@ -268,7 +268,7 @@ pub fn lower_layer(
             kind: 0,
         });
     }
-    let hooks = dispatcher
+    let mut hooks = dispatcher
         .map(|p| {
             vec![HookRow {
                 point: "HOOK_GAMEMODECHANGE".to_owned(),
@@ -277,6 +277,20 @@ pub fn lower_layer(
             }]
         })
         .unwrap_or_default();
+    // The item watcher's use hook, when it has one: a watched item with
+    // `OnFire` blocks.
+    if let Some(p) = programs.iter().find(|p| {
+        p.key == ProgramKey::ItemWatch
+            && p.procedures
+                .iter()
+                .any(|n| n == crate::item_events::ITEM_USED)
+    }) {
+        hooks.push(HookRow {
+            point: crate::item_events::USE_HOOK.to_owned(),
+            file: format!("{}.int", p.stem),
+            procedure: crate::item_events::ITEM_USED.to_owned(),
+        });
+    }
 
     let summary = Summary {
         programs: programs.len() as u32,

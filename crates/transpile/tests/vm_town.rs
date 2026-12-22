@@ -705,3 +705,108 @@ fn a_travel_to_another_elevation_moves_the_actor_and_a_one_elevation_run_walks()
         world.transcript
     );
 }
+
+#[test]
+fn cached_cross_elevation_slot_re_evaluates_instead_of_undoing_moveto() {
+    use transpile::ir::{Anchor, CmpOp, Cond, Expr, HexAt, SimId, SimKind, VarRef};
+    const UPSTAIRS: u32 = 10_210;
+    const DOWNSTAIRS: u32 = 10_230;
+    const MOVED_TO: i32 = 10_215;
+
+    let mut module = testkit::town();
+    let quest = testkit::key(forms::QUEST);
+    let stage_id = SimId::new(SimKind::Quest, quest, transpile::ir::quest_sub::STAGE);
+    let run = module
+        .runs
+        .get_mut(&testkit::key(forms::GUARD))
+        .expect("the guard's run");
+    // Slot 0 (higher priority): travel to UPSTAIRS on elevation 1 when quest stage >= 42.
+    let mut upper = run.slots[0].clone();
+    upper.condition = Cond::Cmp {
+        lhs: Expr::Var(VarRef::Global(stage_id.clone())),
+        op: CmpOp::Ge,
+        rhs: Expr::Int(42),
+    };
+    upper.places.truncate(1);
+    upper.places[0].anchor = Anchor::Hex(HexAt {
+        elevation: 1,
+        hex: UPSTAIRS,
+    });
+    // Slot 1 (fallback): travel to DOWNSTAIRS on elevation 0.
+    let mut lower = run.slots[0].clone();
+    lower.condition = Cond::True;
+    lower.places.truncate(1);
+    lower.places[0].anchor = Anchor::Hex(HexAt {
+        elevation: 0,
+        hex: DOWNSTAIRS,
+    });
+    run.slots = vec![upper, lower];
+
+    let out = lower_layer(
+        &module,
+        &town_facts(false),
+        &BaseFiles::default(),
+        &SimConfig::default(),
+    )
+    .expect("the town lowers");
+    let find = |kind: &str, owner: Option<u32>| {
+        out.plan
+            .programs
+            .iter()
+            .find(|p| {
+                p.kind == kind && owner.is_none_or(|o| p.owner == testkit::key(o).to_string())
+            })
+            .unwrap_or_else(|| panic!("no {kind} program"))
+            .clone()
+    };
+    let plan = find("critter", Some(forms::GUARD));
+    let map = find("map", None);
+    let globals = module.globals_in_allocation_order();
+    let stage_global = globals
+        .iter()
+        .position(|g| g.id == stage_id)
+        .expect("quest stage global");
+    let mut world = World::new(globals.len(), plan.local_vars as usize);
+    for (i, g) in globals.iter().enumerate() {
+        world.globals[i] = g.initial;
+    }
+    town_objects(&mut world, &town_facts(false));
+    world.self_obj = 0;
+    let bytes = &out.lowered.files[&format!("scripts/{}.int", map.stem)];
+    Instance::load(&map.stem, bytes, &mut world).call(&mut world, "map_enter_p_proc");
+    let guard = object_of(forms::R_GUARD);
+    world.self_obj = guard;
+    world.objects.get_mut(&guard).expect("the guard").elevation = 0;
+    world.objects.get_mut(&guard).expect("the guard").hex = DOWNSTAIRS as i32;
+    let bytes = &out.lowered.files[&format!("scripts/{}.int", plan.stem)];
+    let mut program = Instance::load(&plan.stem, bytes, &mut world);
+
+    // Tick 1 (stage 0): selects lower slot on elevation 0.
+    program.call(&mut world, "critter_p_proc");
+    assert_eq!(world.objects[&guard].elevation, 0);
+
+    // Stage advances to 42 and a script MoveTos the guard to elevation 1 WITHOUT evp.
+    world.globals[stage_global] = 42;
+    world.objects.get_mut(&guard).expect("the guard").elevation = 1;
+    world.objects.get_mut(&guard).expect("the guard").hex = MOVED_TO;
+    world.game_time += 10; // well before the 300-tick periodic re-eval
+
+    // Tick 2 (cached lower slot): must NOT yank the guard back to elevation 0;
+    // instead it requests re-evaluation (L_EVP = 1).
+    program.call(&mut world, "critter_p_proc");
+    assert_eq!(
+        world.objects[&guard].elevation, 1,
+        "cached slot must not undo script MoveTo onto elevation 1"
+    );
+    assert_eq!(world.objects[&guard].hex, MOVED_TO);
+
+    // Tick 3: re-evaluates, selects upper slot, and walks on elevation 1.
+    world.game_time += 10;
+    program.call(&mut world, "critter_p_proc");
+    assert_eq!(world.objects[&guard].elevation, 1);
+    assert!(
+        world.transcript.contains(&Event::Move(UPSTAIRS as i32)),
+        "expected walk on elevation 1 to UPSTAIRS: {:?}",
+        world.transcript
+    );
+}

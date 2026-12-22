@@ -56,7 +56,7 @@ pub const BY_PLAYER: i32 = 1;
 pub const BY_OTHER: i32 = 2;
 
 /// Where an own reference of an object program stands.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spot {
     pub map_number: u32,
     pub hex: u32,
@@ -86,7 +86,7 @@ pub fn run_blocks_flag(call: &Call) -> bool {
 
 impl Gen<'_, '_> {
     /// Where a placed reference stands (its own placement, not a copy).
-    fn spot_of(&self, reference: &FormKey) -> Option<Spot> {
+    pub fn spot_of(&self, reference: &FormKey) -> Option<Spot> {
         let object = self
             .ctx
             .facts
@@ -126,6 +126,26 @@ impl Gen<'_, '_> {
                 Some((self.spot_of(r)?, g))
             })
             .collect()
+    }
+
+    /// Where each own reference of an object program with several stands:
+    /// what tells the running object apart (objects do not move). `None`
+    /// for a critter program (it has slots), and when two of them share a
+    /// hex. References on no built map are left out: they never run.
+    pub fn own_spots(&self) -> Option<Vec<(FormKey, Spot)>> {
+        if self.actor.is_some() || !self.scope.has_self {
+            return None;
+        }
+        let spots: Vec<(FormKey, Spot)> = self
+            .own_references()
+            .into_iter()
+            .filter_map(|r| self.spot_of(&r).map(|s| (r, s)))
+            .collect();
+        let shared = spots
+            .iter()
+            .enumerate()
+            .any(|(i, (_, a))| spots[..i].iter().any(|(_, b)| a == b));
+        (!spots.is_empty() && !shared).then_some(spots)
     }
 
     /// On a timer tick: the mailbox of the own reference the running
@@ -185,7 +205,7 @@ impl Gen<'_, '_> {
 
     /// Jumps to `label` unless the running object stands where `door`
     /// does (its map, hex and elevation: doors do not move).
-    fn unless_self_at(p: &mut Proc, at: &Spot, label: &str) {
+    pub fn unless_self_at(p: &mut Proc, at: &Spot, label: &str) {
         p.branch_false(label, |p| {
             p.host(hw::CUR_MAP_INDEX);
             p.push_i(at.map_number as i32);

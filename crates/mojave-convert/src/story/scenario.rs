@@ -185,6 +185,9 @@ pub enum Action {
     Click {
         x: u32,
         y: u32,
+        /// Dragged to this point before the release, as an item is into
+        /// a hand of the inventory screen.
+        to: Option<(u32, u32)>,
     },
     /// A map transition by debug teleport: to `map`, near an object or on
     /// a hex, else at its default entrance.
@@ -833,6 +836,11 @@ fn parse_step(number: usize, value: &Value) -> Result<Step, String> {
         "click" => Action::Click {
             x: f.need_int("x", 0, 639)? as u32,
             y: f.need_int("y", 0, 479)? as u32,
+            to: match (f.int("to_x", 0, 639)?, f.int("to_y", 0, 479)?) {
+                (Some(x), Some(y)) => Some((x as u32, y as u32)),
+                (None, None) => None,
+                _ => return Err(f.err("a drag needs both `to_x` and `to_y`".to_owned())),
+            },
         },
         "goto_map" => Action::GotoMap {
             map: f.need_string("map")?,
@@ -1072,6 +1080,25 @@ mod tests {
             .map(|step| matches!(step.action, Action::Fight { end_combat, .. } if end_combat))
             .collect();
         assert_eq!(ends, [true, true, false]);
+    }
+
+    #[test]
+    fn a_click_may_drag() {
+        let s = parse(
+            r#"{"name": "t", "steps": [
+                {"do": "click", "x": 5, "y": 6, "to_x": 7, "to_y": 8},
+                {"do": "click", "x": 5, "y": 6}
+            ]}"#,
+        )
+        .unwrap();
+        let to = |i: usize| match s.steps[i].action {
+            Action::Click { to, .. } => to,
+            _ => panic!("a click"),
+        };
+        assert_eq!((to(0), to(1)), (Some((7, 8)), None));
+        let err = parse(r#"{"name": "t", "steps": [{"do": "click", "x": 5, "y": 6, "to_x": 7}]}"#)
+            .unwrap_err();
+        assert!(err.contains("to_y"), "{err}");
     }
 
     #[test]

@@ -536,6 +536,12 @@ pub struct World {
     pub stopped: Vec<u32>,
     /// What `source_obj` gives (0: none).
     pub source_obj: u32,
+    /// What `fixed_param` gives (a timer event's number).
+    pub fixed_param: i32,
+    /// What `mod_get_hook_arg` gives, by index (0 past the end).
+    pub hook_args: Vec<i32>,
+    /// `mod_set_hook_return`: the value of each return set, by index.
+    pub hook_returns: BTreeMap<i32, i32>,
     /// What `cur_map_index` gives (1 unless a test moves the player).
     pub map_index: i32,
     /// `animate_move_obj_to_tile`: (object, hex); the object moves at once.
@@ -658,6 +664,12 @@ impl VmHost for World {
             // The player leaves the character editor with Done.
             "mod_character_editor" => Some(1),
             "source_obj" => Some(self.source_obj as i32),
+            "fixed_param" => Some(self.fixed_param),
+            "mod_get_hook_arg" => Some(self.hook_args.get(ops[0] as usize).copied().unwrap_or(0)),
+            "mod_set_hook_return" => {
+                self.hook_returns.insert(ops[0], ops[1]);
+                None
+            }
             "dude_obj" => Some(DUDE as i32),
             "tile_distance" => Some(
                 vault_formats::geometry::HexGrid::lattice_distance(ops[0], ops[1]).unwrap_or(9999),

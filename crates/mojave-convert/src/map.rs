@@ -293,7 +293,7 @@ pub(crate) fn cache_key(
     // `--loot` is not): the effective rebalance tables, not the file.
     if inputs.loot_on() {
         // Bumped whenever the catalogue's output for the same tables changes.
-        hasher.update(b"loot=on catalogue-3");
+        hasher.update(b"loot=on catalogue-4");
         hasher.update(inputs.rebalance()?.digest().as_bytes());
     }
     // With the sim on, the catalogue defines the lock keys and the items the

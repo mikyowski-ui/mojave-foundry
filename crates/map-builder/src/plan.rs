@@ -1965,6 +1965,8 @@ pub(crate) fn plan_map<'a>(
         .and_then(|_| LegacyLevelGeometry::new(input.cells, &exterior_levels));
     let (critter_elevation, mut critter_radius, levels) = assign_critters(
         input,
+        &frame,
+        &elevations,
         entrance_elevation,
         level_geometry
             .as_ref()
@@ -2074,6 +2076,8 @@ fn classify(
 /// ([`LegacyLevelGeometry`]) put on another elevation is noted.
 fn assign_critters(
     input: &MapInput,
+    frame: &walk::Frame,
+    elevations: &[ElevationPlan<'_>],
     entrance_elevation: usize,
     geometry: Option<(&crate::levels::LevelGeometry, Option<&LegacyLevelGeometry>)>,
     notes: &mut Vec<String>,
@@ -2155,8 +2159,12 @@ fn assign_critters(
                 levels.push(CritterLevel::Unknown);
             }
             Some([x, y, z]) => {
-                if let Some((e, _)) = bands.iter().find(|(_, band)| band.in_band_at(x, y, z)) {
-                    elevation_of.push(*e);
+                if let Some(e) = pick_interior_band(&bands, x, y, z, |e, radius| {
+                    frame
+                        .hex_of_source(f64::from(x), f64::from(y))
+                        .is_some_and(|hex| has_walkable_near(&elevations[e].walkable, hex, radius))
+                }) {
+                    elevation_of.push(e);
                     radius.push(Ok(critters::CRITTER_RADIUS));
                     levels.push(CritterLevel::Floor);
                     continue;
@@ -2193,6 +2201,68 @@ fn assign_critters(
         }
     }
     (elevation_of, radius, levels)
+}
+
+/// Whether `walkable` contains at least one walkable hex within `radius` hex
+/// steps of `start`.
+fn has_walkable_near(walkable: &[bool], start: i32, radius: i32) -> bool {
+    if walkable.get(start as usize).copied().unwrap_or(false) {
+        return true;
+    }
+    let mut seen = BTreeSet::from([start]);
+    let mut queue = std::collections::VecDeque::from([(start, 0i32)]);
+    while let Some((hex, dist)) = queue.pop_front() {
+        if dist >= radius {
+            continue;
+        }
+        for next in walk::neighbours(hex) {
+            if walkable.get(next as usize).copied().unwrap_or(false) {
+                return true;
+            }
+            if seen.insert(next) {
+                queue.push_back((next, dist + 1));
+            }
+        }
+    }
+    false
+}
+
+/// Reach (hex steps) below which an overlapping lower interior storey still
+/// counts as the same split-level hall rather than a separate wing:
+/// `HIDDEN_CRITTER_RADIUS + CRITTER_RADIUS` (32 hexes). Split-level rooms with
+/// sunken pits stay in their elevation order, while separate wings whose floor
+/// only exists on a higher elevation land on that wing's elevation.
+const SEPARATE_WING_RADIUS: i32 = 4 * critters::CRITTER_RADIUS;
+
+/// Chooses the interior elevation for a critter at `(x, y, z)` among bands
+/// containing it. When multiple storeys' height bands overlap, keeps the
+/// first matching elevation in elevation order that has walkable ground
+/// within `band.clamp_radius.max(SEPARATE_WING_RADIUS)` hex steps of `(x, y)`
+/// (so split-level halls with sunken pits keep their existing elevation order,
+/// while a separate wing whose floor only exists on a higher elevation lands
+/// on that wing's elevation), falling back to the first matching elevation
+/// when none does.
+fn pick_interior_band(
+    bands: &[(usize, &InteriorBuild)],
+    x: f32,
+    y: f32,
+    z: f32,
+    mut near_walkable: impl FnMut(usize, i32) -> bool,
+) -> Option<usize> {
+    let matching: Vec<(usize, &InteriorBuild)> = bands
+        .iter()
+        .copied()
+        .filter(|(_, band)| band.in_band_at(x, y, z))
+        .collect();
+    match matching.as_slice() {
+        [] => None,
+        [(e, _)] => Some(*e),
+        many => many
+            .iter()
+            .find(|&&(e, band)| near_walkable(e, band.clamp_radius.max(SEPARATE_WING_RADIUS)))
+            .or_else(|| many.first())
+            .map(|&(e, _)| e),
+    }
 }
 
 /// The walkability pass's own grid, before any passage.
@@ -2301,6 +2371,39 @@ pub(crate) fn place_hidden_critters(plan: &mut MapPlan) {
     }
 }
 
+/// Whether `entry_hexes` (stairs, door exit grids, or arrivals) touch at least
+/// one walkable component distinct from `main` (a disconnected secondary entry
+/// wing).
+fn has_secondary_entry_wing(
+    walkable: &[bool],
+    hub: Option<i32>,
+    entry_hexes: impl IntoIterator<Item = i32>,
+) -> bool {
+    let comps = crate::islands::components(|h| walkable[h as usize]);
+    let Some((_, main)) = hub
+        .and_then(|hex| comps.of(hex).map(|id| (hex, id)))
+        .or_else(|| comps.first_hex(0).map(|hex| (hex, 0)))
+    else {
+        return false;
+    };
+    entry_hexes
+        .into_iter()
+        .any(|hex| comps.of(hex).is_some_and(|id| id != main))
+}
+
+/// Whether `elevation` has at least one stair, door exit grid, or arrival on a
+/// walkable component distinct from `main` (a disconnected secondary entry wing).
+fn elevation_has_secondary_entry_wing(elevation: &ElevationPlan<'_>, hub: Option<i32>) -> bool {
+    has_secondary_entry_wing(
+        &elevation.walkable,
+        hub,
+        elevation
+            .grid_hexes()
+            .into_iter()
+            .chain(elevation.arrival_hexes()),
+    )
+}
+
 /// Phase C, first half: per elevation, join the islands holding exits,
 /// arrivals and critters to the largest component, lay the sealing border,
 /// and choose the entrance on the entrance elevation.
@@ -2329,11 +2432,49 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
             reserved.extend(elevation.arrival_hexes());
             reserved.extend(&elevation.door_hexes);
             reserved.extend(crate::clearance::elevation_keep_clear(elevation));
-            place_on(plan, e, &elevation.walkable, &reserved)
-                .0
-                .into_iter()
+            let (visible_spots, _) = place_on(plan, e, &elevation.walkable, &reserved);
+            let mut out: Vec<(String, i32)> = visible_spots
+                .iter()
                 .map(|spot| (plan.input.critters[spot.index].reference.clone(), spot.hex))
-                .collect()
+                .collect();
+            // Multi-wing interior storeys (`bridge_link_islands`): hidden
+            // critters placed directly on a local island (e.g. an enable-group
+            // target enabled mid-quest in a pocket beside a secondary entry
+            // wing) also register their island so narrow gaps bridge to it.
+            // Single-wing and exterior maps keep sealed hidden-NPC closets closed.
+            if elevation.options.bridge_link_islands
+                && elevation.options.interior.is_some()
+                && plan.input.critters.iter().any(|c| c.hidden)
+                && elevation_has_secondary_entry_wing(elevation, hub)
+            {
+                reserved.extend(visible_spots.iter().map(|s| s.hex));
+                let radius = |index: usize| {
+                    let critter = &plan.input.critters[index];
+                    if plan.critter_elevation[index] != e
+                        || !critter.hidden
+                        || plan.critter_foreign[index]
+                    {
+                        Err(OTHER_ELEVATION.to_owned())
+                    } else {
+                        Ok(critters::CRITTER_RADIUS)
+                    }
+                };
+                let (hidden_spots, _) = critters::place(
+                    &plan.frame,
+                    plan.input.critters,
+                    &elevation.walkable,
+                    &reserved,
+                    radius,
+                    false,
+                    &arrival_markers(plan, e),
+                );
+                out.extend(
+                    hidden_spots
+                        .into_iter()
+                        .map(|spot| (plan.input.critters[spot.index].reference.clone(), spot.hex)),
+                );
+            }
+            out
         };
         let frame = &plan.frame;
         let cells = plan.input.cells;
@@ -4296,6 +4437,69 @@ mod pinch_tests {
         assert!(
             walk::neighbours(console).any(|n| verdicts[n as usize] == Verdict::Walkable),
             "console must now have a walkable neighbour"
+        );
+    }
+
+    #[test]
+    fn overlapping_interior_bands_prefer_first_walkable_within_clamp_radius() {
+        let e0 = InteriorBuild::new(7552.0); // band [7512, 7652]
+        let e1 = InteriorBuild::new(7616.0); // band [7576, 7716]
+        let bands = [(0usize, &e0), (1usize, &e1)];
+        let expected_radius = crate::INTERIOR_CLAMP_RADIUS.max(SEPARATE_WING_RADIUS);
+        // Separate wing: z = 7616 lies in both bands, and elevation 0 has no
+        // walkable ground within SEPARATE_WING_RADIUS, so elevation 1 wins.
+        assert_eq!(
+            pick_interior_band(&bands, 0.0, 0.0, 7616.0, |e, r| {
+                assert_eq!(r, expected_radius);
+                e == 1
+            }),
+            Some(1)
+        );
+        // Same-room split level (e.g. sunken pit 26 hexes away <= 32): both
+        // elevations walk within SEPARATE_WING_RADIUS, so first-matching
+        // elevation order (elevation 0) is preserved.
+        assert_eq!(
+            pick_interior_band(&bands, 0.0, 0.0, 7616.0, |e, r| {
+                if e == 0 { r >= 26 } else { true }
+            }),
+            Some(0)
+        );
+        // Neither elevation walks within SEPARATE_WING_RADIUS: falls back to first match.
+        assert_eq!(
+            pick_interior_band(&bands, 0.0, 0.0, 7616.0, |_, _| false),
+            Some(0)
+        );
+        // Critter at z = 7552 lies only in elevation 0's band.
+        assert_eq!(
+            pick_interior_band(&bands, 0.0, 0.0, 7552.0, |e, _| e == 0),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn secondary_entry_wing_detects_disconnected_entry_component_only() {
+        let mut walkable = vec![false; HEXES];
+        // Main component: 4x4 block around (100, 100) (16 hexes).
+        for r in 100..104 {
+            for c in 100..104 {
+                walkable[r * 200 + c] = true;
+            }
+        }
+        // Secondary wing: 3x3 block around (110, 110) (9 hexes), disconnected.
+        for r in 110..113 {
+            for c in 110..113 {
+                walkable[r * 200 + c] = true;
+            }
+        }
+        let main_entry = 101 * 200 + 101;
+        let wing_entry = 111 * 200 + 111;
+        assert!(
+            !has_secondary_entry_wing(&walkable, None, [main_entry]),
+            "entry only on main component is a single-wing elevation"
+        );
+        assert!(
+            has_secondary_entry_wing(&walkable, None, [main_entry, wing_entry]),
+            "entry on a disconnected component identifies a secondary entry wing"
         );
     }
 }

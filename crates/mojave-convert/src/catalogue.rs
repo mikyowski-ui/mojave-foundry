@@ -19,7 +19,11 @@
 //! text). A weapon's default ammunition is its ammunition record, or the
 //! first ammunition of its form list. Weapons, armour, ammunition, aid,
 //! keys and everything else (as miscellaneous items: books, notes, caps,
-//! junk) are kept.
+//! junk) are kept. A weapon that does no damage of its own and whose
+//! script has an `OnFire` block is a gadget: a miscellaneous item with the
+//! use action flag, whose use runs the block (`transpile::item_events`);
+//! nobody holds it in hand. One that does damage stays a weapon, and its
+//! block is noted as not run.
 //!
 //! **Weapon classes** ([`crate::rebalance::WeaponTable`]): the record's
 //! animation type gives the class (0 unarmed, 1 blunt, 2 heavy melee, 3
@@ -732,6 +736,23 @@ fn display_name(name: Option<&str>, editor_id: Option<&str>, key: &FormKey) -> S
     out
 }
 
+/// A miscellaneous item's worth, for its description.
+fn worth(cost: i32) -> String {
+    if cost > 0 {
+        format!(", worth {cost} caps")
+    } else {
+        String::new()
+    }
+}
+
+/// Whether a weapon is a gadget, from its own damage and its script's text:
+/// it does none and the script has an `OnFire` block, so its shot is only
+/// the block. It becomes an item the player uses, and the use runs the
+/// block (`transpile::item_events`).
+fn is_gadget(damage: f32, script: Option<&str>) -> bool {
+    damage <= 0.0 && script.is_some_and(transpile::item_events::text_has_fire_block)
+}
+
 fn round(value: f64) -> i32 {
     if value.is_finite() {
         value.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32
@@ -902,6 +923,20 @@ impl Source<'_> {
         Ok(Some((source, row, ammo)))
     }
 
+    /// The source text of a record's script, when it has one.
+    fn script_text(&self, key: &FormKey) -> Result<Option<String>, ConvertError> {
+        let script = self
+            .row("records", &["script"], key)?
+            .and_then(|row| row.text(0))
+            .and_then(|text| text.parse::<FormKey>().ok());
+        Ok(match script {
+            Some(script) => self
+                .row("scripts", &["source"], &script)?
+                .and_then(|row| row.text(0)),
+            None => None,
+        })
+    }
+
     /// One item definition from the records, or `None` for a form that is
     /// no item (or not in the plugin list).
     fn make_item(
@@ -922,6 +957,33 @@ impl Source<'_> {
                 };
                 let spec = emit::rebalance::weapon_spec(&source, r);
                 let name = source.name.clone();
+                if is_gadget(source.damage, self.script_text(key)?.as_deref()) {
+                    let stats = spec.stats;
+                    let mut def = ItemDef::new(
+                        ItemKind::Misc(MiscSpec {
+                            stats,
+                            extended: vault_formats::pro::ExtendedFlags::USE,
+                            ..MiscSpec::default()
+                        }),
+                        ProtoText::new(&name, &format!("{name}{}.", worth(stats.cost))),
+                    );
+                    def.material = emit::proto::Material::Metal;
+                    return Ok(Some(Made {
+                        def,
+                        info: ItemInfo {
+                            pack: 1,
+                            size: stats.size,
+                            summary: format!(
+                                "{} caps, weight {}, used (its script's OnFire)",
+                                stats.cost, stats.weight
+                            ),
+                            model: row.text(2),
+                            body: false,
+                            armor: None,
+                        },
+                        ammo: None,
+                    }));
+                }
                 let mut summary = format!(
                     "{:?} {:?}, {}-{} dmg, {} AP, range {}",
                     source.class.unwrap_or(r.default_class),
@@ -1130,11 +1192,7 @@ impl Source<'_> {
                     cost: round(value as f64 * f64::from(r.cost_scale)).max(0),
                     ..emit::proto::ItemStats::default()
                 };
-                let worth = if stats.cost > 0 {
-                    format!(", worth {} caps", stats.cost)
-                } else {
-                    String::new()
-                };
+                let worth = worth(stats.cost);
                 let (kind, description) = if raw.sig == "KEYM" {
                     (
                         ItemKind::Key(KeySpec { stats, code: 0 }),
@@ -2518,6 +2576,17 @@ pub fn build(input: &CatalogueInput<'_>) -> Result<Built, ConvertError> {
                 {
                     queue.push((ammo.clone(), "ammunition"));
                 }
+                if matches!(item.def.kind, ItemKind::Weapon(_))
+                    && source
+                        .script_text(&key)?
+                        .is_some_and(|text| transpile::item_events::text_has_fire_block(&text))
+                {
+                    report.notes.push(format!(
+                        "{key} ({}): the OnFire block of its script is not run: the weapon does \
+                         damage, so it stays a weapon, and the engine runs no script at a shot",
+                        String::from_utf8_lossy(&item.def.text.name)
+                    ));
+                }
                 found.insert(text.clone(), how);
                 made.insert(text, item);
             }
@@ -2897,6 +2966,106 @@ fn misc_extended(sig: &str) -> vault_formats::pro::ExtendedFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A weapon whose script has `OnFire` and that does no damage becomes a
+    /// miscellaneous item with the use flag, its name, worth and weight as
+    /// the weapon's; one that does damage, or without the block, stays a
+    /// weapon.
+    #[test]
+    fn a_harmless_weapon_with_an_on_fire_block_is_a_usable_item() {
+        use fnv_esm::fixture::{PluginBuilder, WorldSpec};
+        use fnv_esm::records::Common;
+        use fnv_esm::{FormId, Script, Weapon, WeaponData, World};
+
+        assert!(is_gadget(0.0, Some("scn A\nBEGIN onfire\nend\n")));
+        assert!(!is_gadget(1.0, Some("begin OnFire\nend\n")));
+        assert!(!is_gadget(0.0, Some("begin OnEquip\nend\n")));
+        assert!(!is_gadget(0.0, None));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("Data");
+        let mir_dir = tmp.path().join("mir");
+        std::fs::create_dir_all(&data).unwrap();
+        let mut plugin = PluginBuilder::new();
+        plugin.master_file(true).version(1.34);
+        plugin.add(Script::new(
+            0x900,
+            "TestFireScript",
+            "scn TestFireScript\nbegin OnFire\nend\n",
+        ));
+        plugin.add(Script::new(
+            0x901,
+            "TestEquipScript",
+            "scn TestEquipScript\nbegin OnEquip\nend\n",
+        ));
+        let weapon = |id: u32, name: &str, script: Option<u32>, damage: i16| Weapon {
+            common: Common {
+                editor_id: Some(format!("Test{id:x}")),
+                full_name: Some(name.to_owned()),
+                model: Some("test\\gadget.nif".to_owned()),
+                script: script.map(FormId),
+                ..Common::new(id)
+            },
+            data: Some(WeaponData {
+                value: 40,
+                health: 100,
+                weight: 2.0,
+                damage,
+                clip_size: 0,
+            }),
+            ..Weapon::default()
+        };
+        plugin.add(weapon(0x800, "Remote Trigger", Some(0x900), 0));
+        plugin.add(weapon(0x801, "Loud Pistol", Some(0x900), 12));
+        plugin.add(weapon(0x802, "Prop Pistol", Some(0x901), 0));
+        plugin.add(weapon(0x803, "Toy Pistol", None, 0));
+        plugin.world(WorldSpec::new(World::new(0x810, "TestWorld")));
+        std::fs::write(data.join("Test.esm"), plugin.build()).unwrap();
+        let plugins = vec!["Test.esm".to_owned()];
+        mir::extract(&mir::ExtractOptions {
+            data_dir: data,
+            plugins: plugins.clone(),
+            out: mir_dir.clone(),
+            slice: mir::Slice {
+                name: "test".to_owned(),
+                worldspace: "TestWorld".to_owned(),
+                x: 0..=0,
+                y: 0..=0,
+                interior_depth: 0,
+            },
+            jobs: 1,
+            raw_store: mir::RawStore::All,
+        })
+        .unwrap();
+        let mir = Mir::open(&mir_dir).unwrap();
+        let records = mir.records().unwrap();
+        let source = Source::new(&records, &plugins);
+        let rebalance = LoadedRebalance::built_in(mir::GameVariant::FalloutNewVegas);
+        let made = |id: u32| {
+            source
+                .make_item(&FormKey::new("test.esm", id), &rebalance)
+                .unwrap()
+                .unwrap()
+        };
+        let gadget = made(0x800);
+        let pistol = made(0x801);
+        let (ItemKind::Misc(used), ItemKind::Weapon(shot)) = (&gadget.def.kind, &pistol.def.kind)
+        else {
+            panic!("{:?} / {:?}", gadget.def.kind, pistol.def.kind);
+        };
+        assert_eq!(used.extended, vault_formats::pro::ExtendedFlags::USE);
+        assert_eq!(used.stats.weight, shot.stats.weight);
+        assert!(used.stats.cost > 0);
+        assert_eq!(
+            String::from_utf8_lossy(&gadget.def.text.name),
+            "Remote Trigger"
+        );
+        assert_eq!(gadget.info.model, pistol.info.model);
+        assert!(gadget.ammo.is_none());
+        for other in [0x802, 0x803] {
+            assert!(matches!(made(other).def.kind, ItemKind::Weapon(_)));
+        }
+    }
 
     #[test]
     fn a_note_item_permits_use() {

@@ -1170,3 +1170,131 @@ fn limbs_damage_unequip_and_aliases_run() {
             .any(|r| r.contains("heals a crippled limb"))
     );
 }
+
+/// Two placements of one scripted activator, both hidden at first, whose
+/// script shows itself: each switches its own group, found by where it
+/// stands, so the state holds past the map's next update.
+#[test]
+fn an_activator_with_two_placements_shows_and_reads_itself() {
+    use transpile::ir::{BaseFiles, PlacedKind, PlacedObject, SimConfig};
+    use transpile::source::{SourceBase, SourceBody, SourceName, SourceRef, SourceScript};
+    const POST: u32 = 0x8A0;
+    const POST_SCRIPT: u32 = 0x8A1;
+    const POSTS: [(u32, u32, u32); 2] = [(0xC30, 140, 20_130), (0xC31, 141, 20_340)];
+    let (mut source, mut slice) = rt_support::source("set s to 0\n");
+    for (form, sig, name) in [
+        (POST, "ACTI", "RtPost"),
+        (POST_SCRIPT, "SCPT", "RtPostScript"),
+        (POSTS[0].0, "REFR", "RtPostRef1"),
+        (POSTS[1].0, "REFR", "RtPostRef2"),
+    ] {
+        source.names.push(SourceName {
+            form: key(form),
+            sig: sig.to_owned(),
+            editor_id: name.to_owned(),
+        });
+    }
+    source.names.sort();
+    source.bases.insert(
+        key(POST),
+        SourceBase {
+            sig: "ACTI".to_owned(),
+            editor_id: Some("RtPost".to_owned()),
+            script: Some(key(POST_SCRIPT)),
+        },
+    );
+    source.base_scripts.insert(key(POST), key(POST_SCRIPT));
+    source.scripts.insert(
+        key(POST_SCRIPT),
+        SourceScript {
+            editor_id: Some("RtPostScript".to_owned()),
+            script_type: 0,
+            body: SourceBody {
+                source: "scn RtPostScript\r\n\r\nbegin GameMode\r\n\tif GetDisabled\r\n\t\tset RtResult to 7\r\n\t\tenable\r\n\telse\r\n\t\tset RtResult to 3\r\n\tendif\r\nend\r\n"
+                    .to_owned(),
+                vars: Vec::new(),
+                references: Vec::new(),
+            },
+        },
+    );
+    for (reference, object_id, hex) in POSTS {
+        source.refs.insert(
+            key(reference),
+            SourceRef {
+                sig: "REFR".to_owned(),
+                editor_id: None,
+                base: Some(key(POST)),
+                linked_ref: None,
+                enable_parent: None,
+                initially_disabled: true,
+                persistent: true,
+                lock: None,
+                cell: None,
+                grid_cell: None,
+            },
+        );
+        source.ref_bases.insert(key(reference), key(POST));
+        slice.placement.objects.push(PlacedObject {
+            map: rt_support::MAP.to_owned(),
+            map_number: 1,
+            elevation: 0,
+            hex,
+            kind: PlacedKind::Scenery,
+            object_id: Some(object_id),
+            pid: Some(0x0200_0021),
+            reference: Some(key(reference)),
+            base: Some(key(POST)),
+            hidden: true,
+            ..PlacedObject::default()
+        });
+    }
+    let mut facts = rt_support::facts(&slice);
+    facts
+        .base_scripts
+        .insert(key(POST), SimId::of(SimKind::Script, &key(POST_SCRIPT)));
+    let module =
+        transpile::build_module(&source, &slice, &SimConfig::default()).expect("the world builds");
+    let out = transpile::lower_layer(
+        &module,
+        &facts,
+        &BaseFiles::default(),
+        &SimConfig::default(),
+    )
+    .expect("the world lowers");
+    let built = rt_support::Built { module, out };
+    let post = built
+        .out
+        .plan
+        .programs
+        .iter()
+        .find(|p| p.owner.contains("RtPost") || p.owner == key(POST).to_string())
+        .unwrap_or_else(|| panic!("no program: {:?}", built.out.plan.programs));
+    let bytes = built.bytes(post).to_vec();
+    rt_support::assert_program_ok(&post.stem, &bytes);
+    let (mut world, _merchant) = built.run_merchant();
+    for (_, object_id, hex) in POSTS {
+        world.objects.insert(
+            object_id,
+            rt_support::Obj {
+                hex: hex as i32,
+                ..rt_support::Obj::default()
+            },
+        );
+    }
+    let group = |i: usize| built.global(&SimId::of(SimKind::Group, &key(POSTS[i].0)));
+    world.globals[group(0)] = 0;
+    world.globals[group(1)] = 0;
+    world.self_obj = POSTS[1].1;
+    world.fixed_param = 1;
+    let mut program = rt_support::Instance::load(&post.stem, &bytes, &mut world);
+    program.call(&mut world, "timed_event_p_proc");
+    assert_eq!(
+        (world.globals[group(0)], world.globals[group(1)]),
+        (0, 1),
+        "only the second one's own state: {}",
+        built.asm(post)
+    );
+    assert_eq!(world.globals[built.result(1)], 7, "it read itself disabled");
+    program.call(&mut world, "timed_event_p_proc");
+    assert_eq!(world.globals[built.result(1)], 3, "and then enabled");
+}

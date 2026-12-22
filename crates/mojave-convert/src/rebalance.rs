@@ -192,6 +192,7 @@ impl Hostility {
                 "*supermutant*",
                 "*slaver*",
                 "*feral*",
+                "*radroach*",
             ]),
             GameVariant::FalloutNewVegas => {
                 strings(&["*fiend*", "*viper*", "*jackal*", "*feral*", "*raider*"])

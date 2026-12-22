@@ -663,3 +663,37 @@ fn grammar_snapshot() {
     let expected = std::fs::read_to_string(path).expect("snapshot; run with UPDATE_SNAPSHOTS=1");
     assert_eq!(json, expected);
 }
+
+#[test]
+fn on_hit_with_lowers_with_and_without_weapon() {
+    let source = "\
+scn TestTargetScript
+begin OnHitWith
+    set TSQuest.qCount to TSQuest.qCount + 1
+end
+begin OnHitWith TSKey
+    set TSQuest.qCount to 99
+end
+";
+    let compiled = record(source);
+    assert!(
+        compiled
+            .script
+            .diagnostics
+            .iter()
+            .all(|d| d.category != Category::UnsupportedBlock),
+        "OnHitWith must be a supported block: {:?}",
+        compiled.script.diagnostics
+    );
+    assert_eq!(compiled.script.blocks.len(), 2);
+    assert_eq!(
+        compiled.script.blocks[0].event,
+        Event::OnHitWith { weapon: None }
+    );
+    assert_eq!(
+        compiled.script.blocks[1].event,
+        Event::OnHitWith {
+            weapon: Some(key(KEY))
+        }
+    );
+}

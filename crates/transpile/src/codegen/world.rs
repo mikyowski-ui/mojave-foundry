@@ -296,8 +296,9 @@ impl Gen<'_, '_> {
 
     /// `Enable` / `Disable` run on the running object: the group of its own
     /// reference (a critter's instance by its slot). False, with nothing
-    /// emitted, when one of the program's references parents no group, or
-    /// an object program runs several (it keeps no slot).
+    /// emitted, when one of the program's references parents no group. An
+    /// object program with several (it keeps no slot) finds the running
+    /// one by where it stands ([`Self::own_spots`]).
     fn enable_self(&mut self, p: &mut Proc, enable: bool) -> bool {
         if !self.scope.has_self {
             return false;
@@ -329,7 +330,31 @@ impl Gen<'_, '_> {
                     p.host(hw::SET_OBJ_VISIBILITY);
                 }
             }
-            _ if !critter || groups.iter().any(|(k, _, _)| *k == 0) => return false,
+            _ if !critter => {
+                let Some(spots) = self.own_spots() else {
+                    return false;
+                };
+                let end = p.label();
+                for (reference, spot) in spots {
+                    let Some((group, g)) =
+                        groups.iter().find(|(_, _, r)| *r == reference).and_then(
+                            |(_, group, _)| Some((group.clone(), self.ctx.numbers.global(group)?)),
+                        )
+                    else {
+                        continue;
+                    };
+                    let next = p.label();
+                    Self::unless_self_at(p, &spot, &next);
+                    self.set_global(p, g, i32::from(enable));
+                    let proc = self.group_proc(&group);
+                    p.call_stmt(&proc);
+                    self.request_update_for(p, &group, Some(&reference));
+                    p.jump(&end);
+                    p.place(&next);
+                }
+                p.place(&end);
+            }
+            _ if groups.iter().any(|(k, _, _)| *k == 0) => return false,
             _ => {
                 let end = p.label();
                 for (k, group, reference) in groups {

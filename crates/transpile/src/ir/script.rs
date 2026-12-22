@@ -97,6 +97,11 @@ pub enum Event {
         /// Runs only for this attacker.
         by: Option<RefExpr>,
     },
+    /// `OnHitWith [weapon]`
+    OnHitWith {
+        /// Runs only when hit with this weapon base form.
+        weapon: Option<FormKey>,
+    },
     /// `OnTrigger [by]`
     OnTrigger {
         /// Runs only for this mover.
