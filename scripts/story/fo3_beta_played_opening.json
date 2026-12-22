@@ -3,7 +3,7 @@
   "game": "fo3",
   "no_shortcuts": true,
   "premade": 0,
-  "description": "Beta playthrough (docs/beta.md, B2.1), Fallout 3, part 1, v4: a new game played with no shortcuts. The birth (CG00: the message box, the engine's character editor), the toddler scene (CG01: Dad's OnPackageDone blocks, the playpen gate, the S.P.E.C.I.A.L. book) and the birthday party (CG02: Dad, Amata's and Palmer's presents, the cake, whose robot's once-per-day package gives way, the failsafe timer to the intercom, stage 35, Dad's walk to the intercom past the player standing in the diner's one-hex aisle, stage 36, Jonas's answer and Dad's goodbye, stage 38, and Dad's greeting that sends the player after him to the present, stage 40). Stanley's present is not reachable (he stands behind the diner counter). After the cake Butch walks up and asks for the sweetroll (CG02 stage 30): the player gives it; Amata then walks up and asks what Butch wanted (her greeting, CG02 stage 32), and the party moves on by its failsafe timer. Out of the diner, the player opens the reactor stair door (CG02ReactorStairDoor; the locked teleport door folded onto the hex below it keeps its grids off this door's doorsteps, map-builder `exits::off_doorsteps`), walks down the stairwell onto its exit grid (the flight between the stairwell's floors is walked with them) and on the reactor level up to Jonas's place: he is reachable on foot. The walks carry no arrival check (the harness has no elevation assert): the last `assert_map` evidence names the player's elevation and hex, which must be elevation 1 beside Jonas's place (hex 30295). Next step (the work list): Jonas hidden (gap U): his enable parent is Dad's (CG02), applied to a critter child only at map entry; then stage 42 (his greeting). Everything after the first failed check is the work list.",
+  "description": "Beta playthrough (docs/beta.md, B2.1), Fallout 3, part 1, v4: a new game played with no shortcuts. The birth (CG00: the message box, the engine's character editor), the toddler scene (CG01: Dad's OnPackageDone blocks, the playpen gate, the S.P.E.C.I.A.L. book) and the birthday party (CG02 on district vaul15d2 at 75 units_per_hex: Dad, Amata's and Palmer's presents, the cake, whose robot's once-per-day package gives way, Butch's sweetroll talk, stage 30, Amata's follow-up greeting, stage 32, the failsafe timer to the intercom, stage 35, Dad's walk to the intercom, stage 36, Jonas's answer and Dad's goodbye, stage 38, and Dad's greeting that sends the player after him to the present, stage 40). Stanley's present is not reachable (he stands behind the diner counter). Out of the diner, the player opens the reactor stair door (CG02ReactorStairDoor; at 75 units_per_hex with per-wing storey layout, the locked upper-level teleport door 0290d8 stays on elevation 2, off the diner and reactor elevations), walks down the stairwell onto its exit grid to elevation 1 (hex 23321 -> elevation 1 hex 23328), walks on the reactor level up to visible Jonas (hex 27126), and talks to him to reach CG02 stage 42. Every new Fallout 3 talk is guarded by assert_visible.",
   "steps": [
     {
       "do": "assert_map",
@@ -110,7 +110,7 @@
     {
       "do": "walk",
       "name": "walk to the book",
-      "hex": 19122,
+      "hex": 25894,
       "wait": 200
     },
     {
@@ -141,7 +141,7 @@
     {
       "do": "walk",
       "name": "follow Dad",
-      "hex": 19126,
+      "hex": 26103,
       "wait": 200
     },
     {
@@ -164,6 +164,16 @@
       "compare": "ge"
     },
     {
+      "do": "assert_map",
+      "name": "CG02 moves the player to the birthday party wing (vaul15d2)",
+      "map": "vaul15d2"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Dad is visible in the diner",
+      "target": "editor:CG02DadREF"
+    },
+    {
       "do": "talk",
       "name": "talk to Dad",
       "target": "editor:CG02DadREF",
@@ -180,6 +190,11 @@
       "quest": "CG02",
       "stage": 12,
       "compare": "ge"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Amata is visible in the diner",
+      "target": "editor:CG02AmataREF"
     },
     {
       "do": "talk",
@@ -211,6 +226,11 @@
       "stage": 21,
       "compare": "ge",
       "done": true
+    },
+    {
+      "do": "assert_visible",
+      "name": "Old Lady Palmer is visible in the diner",
+      "target": "editor:CG02OldLadyPalmerREF"
     },
     {
       "do": "talk",
@@ -296,7 +316,7 @@
     {
       "do": "wait",
       "name": "the failsafe timer runs out",
-      "wait": 6000
+      "wait": 12000
     },
     {
       "do": "assert_quest_stage",
@@ -344,13 +364,13 @@
     {
       "do": "walk",
       "name": "to the diner door",
-      "hex": 26684,
+      "hex": 20709,
       "wait": 200
     },
     {
       "do": "walk",
       "name": "out of the diner, after Dad",
-      "hex": 26885,
+      "hex": 21109,
       "wait": 200
     },
     {
@@ -362,24 +382,58 @@
     {
       "do": "walk",
       "name": "down the stairwell, onto its exit grid to the reactor level",
-      "hex": 28297,
+      "hex": 23321,
       "wait": 300
     },
     {
       "do": "assert_map",
-      "name": "still in Vault101d",
-      "map": "vault115"
+      "name": "still in Vault101d (vaul15d2)",
+      "map": "vaul15d2"
     },
     {
       "do": "walk",
       "name": "on the reactor level, up to Jonas's place",
       "near": "editor:CG02JonasREF",
-      "wait": 300
+      "wait": 600
+    },
+    {
+      "do": "assert_visible",
+      "name": "Jonas is visible on the reactor level",
+      "target": "editor:CG02JonasREF"
     },
     {
       "do": "assert_map",
       "name": "on the reactor level beside Jonas's place (the evidence names the player's elevation and hex)",
-      "map": "vault115"
+      "map": "vaul15d2"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Jonas on the reactor level",
+      "target": "editor:CG02JonasREF",
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "Jonas: first answer",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "close",
+      "name": "close Jonas's talk",
+      "wait": 200
+    },
+    {
+      "do": "wait",
+      "name": "Jonas's talk settles",
+      "wait": 600
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "Jonas on the reactor level (CG02 stage 42)",
+      "quest": "CG02",
+      "stage": 42,
+      "compare": "ge"
     },
     {
       "do": "assert_zero_refusals",

@@ -711,17 +711,20 @@ impl Gen<'_, '_> {
             "SetEnemy" | "SetAlly" => {
                 let (a, b) = (form_at(call, 0).cloned(), form_at(call, 1).cloned());
                 let player = self.ctx.module.runtime.player_faction.clone();
-                let other = match (a, b, player) {
-                    (Some(a), Some(b), Some(pl)) if a == pl && b != pl => Some(b),
-                    (Some(a), Some(b), Some(pl)) if b == pl && a != pl => Some(a),
-                    _ => None,
+                // The other faction, and its own neutral flag: `SetEnemy A B
+                // <A neutral> <B neutral>`.
+                let (other, flag) = match (a, b, player) {
+                    (Some(a), Some(b), Some(pl)) if a == pl && b != pl => (Some(b), 3),
+                    (Some(a), Some(b), Some(pl)) if b == pl && a != pl => (Some(a), 2),
+                    _ => (None, 2),
                 };
+                let neutral = int_at(call, flag).is_some_and(|v| v != 0);
                 match other.and_then(|f| self.ctx.numbers.global(&rt::hostility_global(&f))) {
                     Some(g) => {
-                        let value = if name == "SetEnemy" {
-                            hostility::ENEMY
-                        } else {
-                            hostility::ALLY
+                        let value = match name {
+                            "SetEnemy" if neutral => hostility::NEUTRAL,
+                            "SetEnemy" => hostility::ENEMY,
+                            _ => hostility::ALLY,
                         };
                         self.set_global(p, g, value);
                         self.count_in(Section::Packages, Outcome::Compiled, "");
@@ -1820,8 +1823,9 @@ impl Gen<'_, '_> {
 
     /// The hostile tick of a critter program, under its factions'
     /// hostility: an actor hostile by its records attacks unless one of its
-    /// factions was made the player's ally; any other attacks once one of
-    /// them was made the player's enemy.
+    /// factions was made the player's ally, or neutral and the actor is not
+    /// "very aggressive" (aggression 2 and up attacks neutrals too); any
+    /// other attacks once one of them was made the player's enemy.
     ///
     /// The aggression a script sets counts the same way: an actor hostile
     /// by its records stops at aggression 0, any other starts at 2 (the
@@ -1834,6 +1838,12 @@ impl Gen<'_, '_> {
             return;
         }
         let by_records = self.hostile();
+        let attacks_neutrals = self
+            .actor
+            .as_ref()
+            .and_then(|b| self.ctx.module.actors.get(b))
+            .and_then(|a| a.ai)
+            .is_some_and(|ai| ai.aggression >= 2);
         let (watch, want) = if by_records {
             (hostility::ALLY, false)
         } else {
@@ -1846,7 +1856,9 @@ impl Gen<'_, '_> {
                 p.push_i(*g as i32);
                 p.host(hw::GLOBAL_VAR);
                 p.push_i(watch);
-                p.binary("eq");
+                // `NEUTRAL` lies above `ALLY`: at peace from `ALLY` on.
+                let peace_from = by_records && !attacks_neutrals;
+                p.binary(if peace_from { "ge" } else { "eq" });
                 if terms > 0 {
                     p.binary("bor");
                 }

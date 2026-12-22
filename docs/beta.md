@@ -109,6 +109,8 @@ line.
 | 2026-12-16 | `fnv_beta_played_opening` v7 (engine `49cf3d0`) | on from v6: a third fight (won, 6 rounds, HP 21, 1 killed) that leaves Deputy Beagle alive; Beagle freed without the Speech check ("I'll set you free now", then "Stick with me!"), then asked about the man in the checkered suit; Novac unknown before and known after; 56/56, 0 refusals, no shortcuts | none (stops after Beagle) |
 | 2026-12-20 | `fnv_beta_played_opening` v8 (layer-16) | on from v7: world map travel to Novac, into Manny's room and his terminal (unlocked in the data: "Message: Khan Hospitality" sets `VMQ01` 50, Boulder City known; no Science check), Boulder City (Lieutenant Monroe's greeting by the ruins door), the ruins and the Khan hideout, Jessup (`VMQ01` 100, `VMQTops` 10, Freeside known), Freeside and the Strip's North Gate, to the hex beside the gate's Securitron; every hop 15 steps or fewer and off every exit grid; 83/83, 0 refusals, no shortcuts | the gate's credit check (2,000 caps): no played route for premade 0 (owner decision, work list 6; answered in v9) |
 | 2026-12-20 | `fnv_beta_played_opening` v9 (layer-17) | on from v8: the character is made in the editor by `click` steps (premade 0 with Gifted traded for Skilled, Agility 8 and Luck 3, Melee Weapons, Speech and Barter tagged in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points); the gate's credit check passed with a played passport: Francine Garret's Debt Collector job (Barter 35, a 50/50 cut), Grecks' 138 caps, Santiago's 256 (Speech 50), Ralph's counterfeit passport (Speech 50, Barter 50: 375 caps), the Securitron's "[Passport]" line; then onto the Strip, into the Tops, Benny (`VMQTops` 20, the Presidential Suite key) and the inner door (Benny flees, `VMQTops` objective 40); 130/130, 0 refusals, no shortcuts | none (stops on the Strip after Benny's flight) |
+| 2026-12-22 | `fnv_beta_played_opening` v10 (layer-32) | on from v9: on the Strip Vulpes Inculta brings Caesar's invitation (`VMQ02` 1) and an NCR courier Ambassador Crocker's note; world map travel to Cottonwood Cove, on foot to the dock, and Cursor Lucullus's barge to the Fort (`VMQ02` 2); disarmed at the gate, up through the camp on foot to Caesar's tent; two talks: he meets the player (`VMQ02` 3), then orders the old bunker destroyed and hands over the Platinum Chip (`VMQ02` 5) | Caesar's "What do I have to do?" has no reply in the game's records, so his first talk ends there and the second goes on. Found on the way: `SetEnemy <faction> PlayerFaction 1 1` read as war instead of peace; voice notes shown in dialogue |
+| 2026-12-22 | `fo3_beta_played_opening` v5 (layer-32) | the birthday party with every guest visible, on foot down the stairwell to the reactor level, Jonas (`CG02` 42) | none up to Jonas |
 
 Work list from v0, in order:
 
@@ -250,8 +252,5 @@ and closing Dad's greeting sends the player after him (40); 24/24,
   closed 3-hex pocket by its partner door, and the real stairs up sit in an
   isolated 6-hex pocket (both in the `Vault101d` cell; map-builder or the
   door linking).
-- **CG02's guests** are hidden from stage 10: their enable parent (Dad) is
-  enabled while the player is on the map, and critter children apply their
-  group state only at map entry.
 - Stevie Mack, Susie Mack and Christine Kendall show although they start
   disabled and no script names them (a map-stage hidden flag).

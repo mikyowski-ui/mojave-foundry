@@ -234,19 +234,10 @@ with the lead and Lane DLC).
   Find the general cause and fix it. Proof: Jonas (reactor level, hex
   30495) can be reached on foot.
 
-  Found 2026-12-21:
-  - The reactor floor (source z 7040) is built: it is merged onto
-    elevation 1, and Jonas stands there (hex 30295). What fails is the way
-    to it: the played run ends on elevation 0, hex 29503.
-  - **The birthday diner is too small at this scale.** The cell is built at
-    127 units per hex, which leaves the diner about a dozen walkable hexes
-    for a dozen guests. `fo3_beta_played_opening` passes only because the
-    guests are still hidden after `CG02DadREF.enable`, so the player walks
-    through them. With gap U they are solid: Amata stands in the one-hex
-    corridor and Palmer cannot be reached. Gap U for this map therefore
-    needs a larger scale for the diner first (a district split of the
-    cell, as F1.3 does elsewhere). Work so far:
-    `out/collab/lane-a-gap-u-wip.patch`.
+  **Done 2026-12-22 (contracts 14.17).** The cell is split per wing: the
+  birthday diner and the reactor level form their own map at 75 units per
+  hex (the whole cell needed 127). `fo3_beta_played_opening` plays the
+  party with every guest visible and walks to Jonas: CG02 stage 42.
 - **F1.2 The same class in both worlds:**
   - 77 Fallout 3 "stairs from a cut-off island" (69 on `rockcree`);
   - the sealed regions (52 Fallout 3, 53 New Vegas);
@@ -506,7 +497,7 @@ word table has `0x830F` to `0x8314`.
 | `test-story` save and load (branch points) | P5, P7 | **done** in `132c0b0` (SPEC-021 Revision 7 §3.14) |
 | Narration made of several clips (chained Ogg) and MP3 music and radio songs | P8.3, P8.4 | **done** in engine `f4ca1e8` (Wave 2B-8, SPEC-010 Revision 4, pinned): the converter chains same-format clips byte for byte and copies `.mp3` beside the `.acm` name; still copy-only (no ffmpeg); contracts 14.13 |
 | Narration inside ending videos | P8.3 | accepted difference until the owner says otherwise: those slides stay unnarrated |
-| Apply enable and group changes on the current map now (gap U) | P3 (CG02's guests), every quest that enables NPCs mid-map | **done** in engine `4fd9999` (Wave 2B-7b, pinned): today critter children take their group state only at map entry, and other changes show up to 60 s late | Converter side at that re-pin: critter programs re-apply their self groups in `map_update_p_proc` (today only at map entry and the first tick), which changes grouped critter programs; if Goodsprings byte identity moves, that needs owner review.
+| Apply enable and group changes on the current map now (gap U) | P3 (CG02's guests), every quest that enables NPCs mid-map | **done** in engine `4fd9999` (Wave 2B-7b, pinned) and lowered here with F1.1 (contracts 14.15) |
 | Heal a crippled limb from a script | P7, P9 (doctors, Stimpaks by script) | **done** in engine `4fd9999` (Wave 2B-7b, pinned): Fallout 2 has no word for it, so a restore is a reported fallback today |
 | Per-quest stage text in the Pip-Boy (gap J) | dimension 3 (quests), P7 | **done** in engine `4fd9999` (Wave 2B-7b, pinned): only objectives show today |
 | Objective markers on the maps (gap O) | P7, P11 playtest | **done** in engine `4fd9999` (Wave 2B-7b, pinned): targets are kept but not shown |
@@ -580,6 +571,8 @@ word table has `0x830F` to `0x8314`.
 | 2026-12-21 | Lane B's five patches (P1.2 world-map skips and markers, F3.x DLC rigs, P8 copy-only voice, F1.2's rest, sandbox flag names) on top of `9a0403c`; `layer-20` | `a09c4e2` | gate PASS (1,808 tests, byte identity unchanged); 25/25 on rebuilt `layer-20` worlds (run n10, superseded by n11) | |
 | 2026-12-21 | Re-pin to engine `f4ca1e8` (Wave 2B-8: chained Ogg, MP3); P8 chains narration clips and copies MP3 music | `a09c4e2` | gate PASS (1,811 tests, byte identity unchanged); 25/25 on rebuilt `layer-21` worlds with Lane B's F1.3 district split (`out/wave-n3b/lead/n11`) | every `.mp3` track opens in the engine (FO3 124, NV 252); a three-clip NV narration chains to the sum of its clips |
 | 2026-12-21 | Lane B patch 7: voice index, narration and music in whole-world builds (P8 wiring); `layer-22`. Gap U written and parked: Vault 101's diner is too small for solid guests | `cc218fc` | gate PASS (1,813 tests, byte identity unchanged); 25/25 on rebuilt worlds (`n16`) |
+| 2026-12-21 | Lane B patch 8 (P1.3): DLC items, leveled lists, list additions at run time; `layer-30`, fix18 | `3122fb0` | gate PASS (1,819 tests, byte identity unchanged); 25/25 on rebuilt worlds (`n17`), base masters only |
+| 2026-12-22 | Lane B patch 9 (F1.1 and gap U): Vault 101 split per wing, the party solid and visible, CG02 stage 42. New Vegas v10 to Caesar at the Fort (VMQ02 5). `SetEnemy` with the neutral flag makes peace (the very aggressive still attack); voice notes hidden in dialogue; an outdoor map with a door joins the area its interior belongs to (the Fort's weather station, three Hoover Dam maps, two others); `layer-32`, fix21 | this pull request | see the pull request |
 
 ## 11. Risks
 

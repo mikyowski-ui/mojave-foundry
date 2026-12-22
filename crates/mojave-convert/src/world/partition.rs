@@ -1705,6 +1705,53 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
         ));
     }
 
+    // A quest or anchor window holding doors into interiors joins the area
+    // of the marker those interiors anchor to (the one nearest their doors),
+    // as an interior without a window does: its own centre can lie nearer to
+    // a place that has nothing to do with them.
+    let mut by_doors = 0usize;
+    for k in 0..windows.len() {
+        let w = &windows[k];
+        let Some(owner) = w.attach.filter(|_| w.pass == WindowPass::Quest && !w.base) else {
+            continue;
+        };
+        let mut votes: BTreeMap<usize, usize> = BTreeMap::new();
+        for cluster in &facts.clusters {
+            let doors = cluster
+                .exits
+                .iter()
+                .filter(|e| e.world == w.world && contains(w.centre, w.side, e.at))
+                .count();
+            if doors == 0 || cluster.anchor_world.as_ref() != Some(&w.world) {
+                continue;
+            }
+            let home = cluster.anchor_marker.as_ref().and_then(|m| {
+                windows
+                    .iter()
+                    .position(|o| o.seeds.iter().any(|&i| &facts.markers[i].form == m))
+            });
+            if let Some(home) = home {
+                *votes.entry(home).or_default() += doors;
+            }
+        }
+        // The most doors; on a tie the area it has, else the first window.
+        let Some((&home, _)) = votes
+            .iter()
+            .max_by_key(|&(&h, &n)| (n, h == owner, std::cmp::Reverse(h)))
+        else {
+            continue;
+        };
+        if home != owner {
+            windows[k].attach = Some(home);
+            by_doors += 1;
+        }
+    }
+    if by_doors > 0 {
+        notes.push(format!(
+            "{by_doors} quest and anchor windows joined the area their interiors anchor to, not the nearest one"
+        ));
+    }
+
     // Areas: one per marker window; one per marker-less worldspace.
     let marker_name = |i: usize| -> String {
         let m = &facts.markers[i];

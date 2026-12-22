@@ -7,8 +7,10 @@
 
 mod rt_support;
 
-use rt_support::{DUDE, build, f, key, object};
+use rt_support::{DUDE, build, build_with, f, key, object};
+use transpile::ir::AiData;
 use transpile::runtime_state::{self as rt, hostility};
+use transpile::source::SourceRelation;
 
 #[test]
 fn player_membership_is_written_and_read() {
@@ -117,6 +119,70 @@ fn set_enemy_with_the_player_makes_members_attack() {
             .iter()
             .any(|r| r.contains("SetEnemy between"))
     );
+}
+
+#[test]
+fn set_enemy_with_the_neutral_flag_makes_peace() {
+    // Each order of the factions, with the town's own flag set: no attack,
+    // also after an earlier enmity.
+    for peace in [
+        "SetEnemy RtTownFaction PlayerFaction 1 1",
+        "SetEnemy RtTownFaction PlayerFaction 1 0",
+        "SetEnemy PlayerFaction RtTownFaction 0 1",
+    ] {
+        let built = build(&format!("SetEnemy RtTownFaction PlayerFaction\n{peace}\n"));
+        let g = built.global(&rt::hostility_global(&key(f::TOWN_FACTION)));
+        let (mut world, mut merchant) = built.run_merchant();
+        built.tick(&mut world, &mut merchant);
+        built.tick(&mut world, &mut merchant);
+        assert_eq!(world.globals[g], hostility::NEUTRAL, "{peace}");
+        assert!(world.attacks.is_empty(), "{peace}: {:?}", world.attacks);
+    }
+    // Only the player's flag set: the town is an enemy still.
+    let built = build("SetEnemy RtTownFaction PlayerFaction 0 1\n");
+    let g = built.global(&rt::hostility_global(&key(f::TOWN_FACTION)));
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[g], hostility::ENEMY);
+}
+
+#[test]
+fn neutral_stops_an_enemy_but_not_a_very_aggressive_member() {
+    // (aggression, an enemy of the player's faction by its records, script,
+    // attacks afterwards)
+    let neutral = "SetEnemy RtTownFaction PlayerFaction 1 1\n";
+    let ally = "SetAlly RtTownFaction PlayerFaction\n";
+    for (aggression, enemy, script, attacks) in [
+        (1, true, neutral, false),
+        (2, false, neutral, true),
+        (2, true, neutral, true),
+        (2, false, ally, false),
+    ] {
+        let built = build_with(script, |source, _| {
+            let merchant = source.actors.get_mut(&key(f::MERCHANT)).unwrap();
+            merchant.ai = Some(AiData {
+                aggression,
+                ..AiData::default()
+            });
+            if enemy {
+                let town = source.factions.get_mut(&key(f::TOWN_FACTION)).unwrap();
+                town.relations.push(SourceRelation {
+                    other: key(f::PLAYER_FACTION),
+                    modifier: 0,
+                    reaction: Some(1),
+                });
+            }
+        });
+        let (mut world, mut merchant) = built.run_merchant();
+        built.tick(&mut world, &mut merchant);
+        world.attacks.clear();
+        built.tick(&mut world, &mut merchant);
+        assert_eq!(
+            !world.attacks.is_empty(),
+            attacks,
+            "aggression {aggression}, enemy {enemy}, {script}"
+        );
+    }
 }
 
 #[test]

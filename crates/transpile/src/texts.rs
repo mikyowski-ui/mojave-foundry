@@ -70,6 +70,30 @@ pub fn label_text(number: u32) -> &'static str {
 /// above the hub.
 pub const GREETING_LABEL: u32 = 32;
 
+/// What a listener sees of a spoken line or topic name: the source hides
+/// `{...}`, its notes to the voice actors (`{angry}`, a pronunciation
+/// before a name). Spaces are folded. A note closed by `)` by mistake ends
+/// there; a `{` that nothing closes before the next one, and a stray `}`,
+/// are dropped alone, so no words are lost. A line that is only a note
+/// comes out empty.
+pub fn without_directions(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(['{', '}']) {
+        out.push_str(&rest[..at]);
+        let note = rest[at..].starts_with('{');
+        rest = &rest[at + 1..];
+        if note {
+            let span = &rest[..rest.find('{').unwrap_or(rest.len())];
+            if let Some(end) = span.find('}').or_else(|| span.find(')')) {
+                rest = &rest[end + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Builds `Module::texts`: interns each (owner, role, text) once, in the
 /// order of the calls. The build calls it in [`SimId`] order, so the
 /// numbering is stable under reordering of the input records.
@@ -155,6 +179,33 @@ impl TextTable {
 mod tests {
     use super::*;
     use crate::ir::{FormKey, SimKind};
+
+    #[test]
+    fn notes_to_the_voice_actors_are_hidden_and_no_words_are_lost() {
+        for (source, heard) in [
+            (
+                "{Narration}As the  battle {emph}ended, he left.",
+                "As the battle ended, he left.",
+            ),
+            (
+                "{a name}Marcus awaits you in {a place}Rome.",
+                "Marcus awaits you in Rome.",
+            ),
+            ("{LATIN}{\"way\"}Vale.", "Vale."),
+            ("{laughter}", ""),
+            // Mistyped closings, as the masters hold them.
+            ("{thrilled}}It is? It will?", "It is? It will?"),
+            ("{explaining)It's cramped in here.", "It's cramped in here."),
+            ("{angry}You! {a name)Marcus awaits!", "You! Marcus awaits!"),
+            (
+                "An open { brace stays harmless",
+                "An open brace stays harmless",
+            ),
+            ("No notes (but an aside).", "No notes (but an aside)."),
+        ] {
+            assert_eq!(without_directions(source), heard, "{source}");
+        }
+    }
 
     #[test]
     fn interning_dedupes_per_owner_and_role() {

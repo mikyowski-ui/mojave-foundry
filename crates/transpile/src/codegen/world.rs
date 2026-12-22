@@ -132,6 +132,34 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// After `group`'s state changed: asks the engine to run the map-update
+    /// scripts once the running procedure returns (`mod_request_map_update`,
+    /// gap U) when a critter other than `except` is a child of the group. A
+    /// critter applies its own group state (spec 8.3) at map entry and in
+    /// its `map_update_p_proc`, so without the request it would show or hide
+    /// only at the next scheduled map update or map entry. `except` is the
+    /// reference the caller shows or hides at once. Emits nothing for a
+    /// group with no other critter child.
+    fn request_update_for(&mut self, p: &mut Proc, group: &SimId, except: Option<&FormKey>) {
+        let is_mobile_other = |form: &FormKey| {
+            Some(form) != except
+                && self
+                    .ctx
+                    .numbers
+                    .slots
+                    .get(form)
+                    .is_some_and(|s| s.mobile && s.placed.is_some())
+        };
+        let critter_member = is_mobile_other(&group.form)
+            || self.ctx.groups_of_child.iter().any(|(child, groups)| {
+                groups.iter().any(|(g, _)| g == group) && is_mobile_other(child)
+            });
+        if critter_member {
+            p.host(hw::MOD_REQUEST_MAP_UPDATE);
+            p.pop();
+        }
+    }
+
     /// The groups whose rules decide whether `form` shows, with the
     /// opposite flag: the group it parents (its own state; a child some
     /// code switches on its own has one, `build::groups`) first, then the
@@ -209,6 +237,7 @@ impl Gen<'_, '_> {
                 self.set_global(p, g, i32::from(enable));
                 let proc = self.group_proc(&group);
                 p.call_stmt(&proc);
+                self.request_update_for(p, &group, Some(form));
                 // A critter shows or hides itself at once when it stands
                 // here (its own program applies the state on its other
                 // maps).
@@ -293,6 +322,7 @@ impl Gen<'_, '_> {
                 self.set_global(p, g, i32::from(enable));
                 let proc = self.group_proc(&group);
                 p.call_stmt(&proc);
+                self.request_update_for(p, &group, Some(&reference));
                 if critter {
                     p.host(hw::SELF_OBJ);
                     self.push_hidden_after(p, &reference, enable);
@@ -316,6 +346,7 @@ impl Gen<'_, '_> {
                     self.set_global(p, g, i32::from(enable));
                     let proc = self.group_proc(&group);
                     p.call_stmt(&proc);
+                    self.request_update_for(p, &group, Some(&reference));
                     p.host(hw::SELF_OBJ);
                     self.push_hidden_after(p, &reference, enable);
                     p.host(hw::SET_OBJ_VISIBILITY);
@@ -329,7 +360,8 @@ impl Gen<'_, '_> {
     }
 
     /// Whether [`Self::apply_self_groups`] emits anything: some placement
-    /// of this critter program's base is a child of a group with a global.
+    /// of this critter program's base belongs to (parents or is a child of)
+    /// a group with a global.
     pub fn has_self_groups(&self) -> bool {
         let Some(base) = self.actor.as_ref() else {
             return false;
@@ -340,17 +372,15 @@ impl Gen<'_, '_> {
             .iter()
             .filter(|(_, s)| s.placed.as_ref().and_then(|o| o.base.as_ref()) == Some(base))
             .any(|(form, _)| {
-                self.ctx.groups_of_child.get(form).is_some_and(|groups| {
-                    self.memberships(form).len() > 1
-                        || groups
-                            .iter()
-                            .any(|(g, _)| self.ctx.numbers.global(g).is_some())
-                })
+                self.memberships(form)
+                    .iter()
+                    .any(|(g, _)| self.ctx.numbers.global(g).is_some())
             })
     }
 
-    /// In a critter program: hide or show this instance by the groups its
-    /// placements are children of (spec 8.3, critter children).
+    /// In a critter program: hide or show this instance by every group its
+    /// placements belong to (either as group parent or as enable child,
+    /// spec 8.3).
     pub fn apply_self_groups(&mut self, p: &mut Proc) {
         let Some(base) = self.actor.clone() else {
             return;
@@ -362,12 +392,9 @@ impl Gen<'_, '_> {
             .iter()
             .filter(|(_, s)| s.placed.as_ref().and_then(|o| o.base.as_ref()) == Some(&base))
             .flat_map(|(form, s)| {
-                self.ctx
-                    .groups_of_child
-                    .get(form)
+                self.memberships(form)
                     .into_iter()
-                    .flatten()
-                    .map(move |(g, o)| (s.k, g.clone(), *o, form.clone()))
+                    .map(move |(g, o)| (s.k, g, o, form.clone()))
             })
             .collect();
         let mut done: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
@@ -430,7 +457,7 @@ impl Gen<'_, '_> {
             .slots
             .iter()
             .filter(|(_, s)| s.placed.as_ref().and_then(|o| o.base.as_ref()) == Some(&base))
-            .filter(|(form, _)| self.ctx.groups_of_child.contains_key(*form))
+            .filter(|(form, _)| !self.memberships(form).is_empty())
             .map(|(form, s)| (s.k, form.clone()))
             .collect();
         let mut any = false;

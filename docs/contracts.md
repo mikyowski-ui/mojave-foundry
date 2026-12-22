@@ -2783,7 +2783,7 @@ allocation order so that every other global keeps its index):
 | `PERK_<perk>` | `SimId(Global, perk, sub::PERK)` | the player's rank of the perk |
 | `MEMBER_<faction>` | `SimId(Global, faction, sub::PLAYER_MEMBER)` | the player's rank + 1, 0 not a member |
 | `<actor>_IN_<faction>` | `SimId(Actor, base, sub::ACTOR_MEMBER + ordinal)` | the base's rank + 1; initially its record's |
-| `HOSTILE_<faction>` | `SimId(Global, faction, sub::HOSTILITY)` | 0 as the records say, 1 the player's enemy, 2 the player's ally |
+| `HOSTILE_<faction>` | `SimId(Global, faction, sub::HOSTILITY)` | 0 as the records say, 1 the player's enemy, 2 the player's ally, 3 neutral (only the very aggressive attack) |
 | `MARKER_<marker>` | `SimId(Global, marker, sub::MARKER)` | 0 hidden, 1 visible, 2 visible and travel; initially its `FNAM` flags |
 | `<actor>_BARTER` | `SimId(Actor, base, sub::BARTER)` | 1 while a barter opened outside dialogue waits |
 | `<actor>_AGGRESSION` | `SimId(Actor, base, sub::AGGRESSION)` | the aggression a script sets; initially the record's `AIDT` |
@@ -2859,10 +2859,13 @@ missing row of 5.
   team)`, spec 7.5). Build-time folding already leaves dynamic factions
   alone (`cond::fold`).
 - **Hostility.** `SetEnemy` / `SetAlly` with the player's faction set the
-  other faction's `HOSTILE` global to 1 / 2. Every critter program of a
+  other faction's `HOSTILE` global to 1 / 2. `SetEnemy A B <A neutral> <B
+  neutral>` with the other faction's flag set makes peace instead: 3
+  (neutral). Every critter program of a
   member of that faction (by its record) checks it on its tick
   (`Gen::faction_hostile_tick`): a member hostile by its records attacks on
-  sight unless the global is 2 (or its aggression global is 0); any other
+  sight unless the global is 2, or 3 with a recorded aggression below 2 (the
+  very aggressive attack neutrals too), or its aggression global is 0; any other
   member attacks once it is 1 (or its aggression global is at least 2).
   `SetActorValue`/`ModActorValue Aggression` write the aggression global.
   Between two other factions: a reported fallback (Fallout 2's AI keeps no
@@ -5072,7 +5075,10 @@ ordinary stages. The module notes of `world` (and of `world::partition`,
   window); else a window holding the seed near its edge (a fiftieth of the
   side in); else the seed is spent. A window needs
   `quest_anchor_min_points` anchors (0: none). Each joins the nearest marker
-  window's area. Nothing else: no map is ever made for wilderness. The
+  window's area; a quest or anchor window that holds doors into interiors
+  joins the area of the marker those interiors anchor to instead (most
+  doors; 2026-12-22, `layer-32`: the Fort's weather station had been Lake
+  Mead Cave's, out of reach on foot and by the Fort's town map). Nothing else: no map is ever made for wilderness. The
   report lists every anchor still outside, with its quests, and the count
   by quest (`LeftOut::quest_anchors`). Measured (2026-12-04): Fallout 3
   26 anchors outside every window before, 8 after (one of a main quest);
@@ -5921,3 +5927,88 @@ Written by Lane B; lead review.
 - **Layer version:** `layer-20` with Lane B's five patches (world-map skips
   and markers, DLC rigs, copy-only voice, F1.2's rest, sandbox flag names);
   `layer-21` with this split.
+
+### 14.15 Enable groups switched mid-map (gap U, 2026-12-21, engine `4fd9999` word `0x8311`)
+
+- **Critters re-apply at map entry and at each map update.** A critter
+  program whose base has a placement belonging to an enable group — as an
+  enable child or as the group's own parent — applies its full group
+  memberships (`memberships`, covering both its own group and any parent
+  groups) at map entry and in `map_update_p_proc` (along with the presence
+  rule, by the slot its entry selected), and checks the same memberships
+  when gating combat and packages. Thus a critter enable-parent switched
+  from another map shows or hides on map entry just like its children.
+- **A switch asks for a map update.** After `Enable` or `Disable` changes
+  a group's state, when a critter other than the one shown or hidden at
+  once is a child of that group, the code calls `mod_request_map_update`:
+  the engine runs the map-update scripts once the running procedure
+  returns, so the critter shows or hides on the current map without a new
+  map entry. Two switches in one frame run one update. A group with no
+  other critter child asks for nothing.
+- **Unchanged:** objects that are not critters still change at once
+  through the group's applier procedure; the scheduled map update is not
+  moved.
+- **Cross-map arrival preserved across map update (`fix19`).** Because a
+  queued `mod_request_map_update` broadcast runs on the current map before
+  a queued `load_map` transition enters the destination map, `map_update_p_proc`
+  preserves `MF_ACTOR_ARRIVAL` when it names another map; `map_enter_p_proc`
+  still clears any mismatched arrival to `-1`.
+
+### 14.16 The player never arrives closed in by people (2026-12-22)
+
+- **The rule** (`map_builder::critters::open_arrivals`). On a map rescaled
+  above 70 units per hex of a whole-world layer, take each marker a
+  script's `player.MoveTo` names. Where people stand on some of its
+  neighbours and none is free, one of them moves to a free hex within the
+  critter radius that closes in no such marker.
+- **Who moves.** Someone placement already shifted off the hex under their
+  own source position before someone standing on it; then the move that
+  leaves the player the most people to walk up to from the marker; then
+  the one that takes its person least further from their source position;
+  ties to the lower new hex, then to the earlier person. With no such move
+  everyone stays.
+- **Unchanged.** The marker keeps its hex: scripted scenes depend on where
+  the player stands. Nobody else moves. Maps at the default scale are not
+  touched.
+
+### 14.17 Crowded void-separated interior wings and overhead activators (parity F1.1, 2026-12-21, `layer-31`, `fix19`)
+
+- **Crowding cap and void-separated wing split.** On a whole-world layer,
+  when a rescaled interior floor (`units_per_hex > 70`) holds a connected
+  navmesh component with at least 4 actors and fewer than 12 raw navmesh
+  hexes per actor, the cell's crowding cap lowers its target scale so that
+  component gets at least 12 navmesh hexes per actor (floored at 70). If
+  that scale exceeds the single-map view box, automatic district splitting
+  (§14.14) also accepts void-separated cuts (disjoint wings of a merged
+  cell, no boundary contact and no cross-wing stairs). Pure void-separated
+  districts each compute their own per-wing storey layout and stairs so
+  neither wing loses an elevation slot to another wing's storeys, and
+  prefer external teleport doors when choosing `entrance_elevation`.
+- **Deterministic district stems for numbered collision stems.** When a
+  parent stem ends in digits (`vault115`), automatic districts take
+  `<prefix><digits>d<k>` (`vaul15d2`, 8 chars) so stems are independent of
+  build subset.
+- **District-aware presence copies.** `add_presence_copies` resolves
+  references to the district that owns them and keeps "In Cell" packages
+  on an actor's own district of a split cell rather than pulling actors to
+  district 0.
+- **Per-storey `cut_height` and overhead unscripted activators.** On
+  whole-world interiors, a kept storey's `cut_height` is capped only by
+  kept storeys whose XY bounds overlap it, and unscripted, unreferenced
+  `ACTI` fixtures whose placed mesh hangs wholly above `hang_clearance`
+  (160 units above the storey floor) are left off the floor so ceiling
+  lamps in rooms under a 210-unit cut do not block walkable aisles.
+- **Hidden-critter marker reservation.** On rescaled maps
+  (`nudge_rescaled_markers`), initially-hidden critters reserve their hex
+  so nudged markers never land on top of an actor that scripts enable
+  later.
+- **Whole-world `FURN` aligned with Target B (`contracts 12.4`).** In
+  `world_objects`, `FURN` joins the interactive/pinned set only when its
+  base carries a script or a quest or script names it (`activation_named`),
+  matching `backdrop_stage::interaction`. Unscripted decorative or
+  AI-package-only seating (chairs, stools, beds) stays off the blocking
+  object list in `--logic-only` and rendered builds alike while its
+  projected hex remains in `map-placements.json` `markers` for AI packages.
+- **Unchanged:** Goodsprings (6,866 files) and the Prospector Saloon
+  (1,117 files) are byte-identical; `golden.rs` pins are unchanged.
+- **Cache versions:** `layer-31` and `transpile pass-2 fix19`.

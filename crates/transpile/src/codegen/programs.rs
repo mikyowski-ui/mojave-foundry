@@ -291,6 +291,19 @@ impl Gen<'_, '_> {
         self.run_blocks(&mut p, &on_load);
         self.asm.add(p);
 
+        // map_update_p_proc: a group switched while the player is on this
+        // map (the scheduled map update, or `mod_request_map_update` after
+        // an `Enable` or `Disable`, gap U) shows or hides this instance
+        // without a new map entry, by the slot the entry selected.
+        if self.has_self_groups() {
+            let mut p = Proc::new("map_update_p_proc");
+            self.scope.temps.clear();
+            self.store_self(&mut p);
+            self.apply_self_groups(&mut p);
+            self.presence_rule(&mut p, false);
+            self.asm.add(p);
+        }
+
         // The inactive state (`SetUnconscious`): only a program whose code
         // sets it tests it.
         let inactive_aware = self.actor_calls(

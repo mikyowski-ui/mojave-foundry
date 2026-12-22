@@ -254,8 +254,15 @@ pub const MOD_READER_EXISTS: HostWord = w("mod_reader_exists", 1, true);
 /// cannot open (SPEC-024a Revision 9 section 7.6).
 pub const MOD_CHARACTER_EDITOR: HostWord = w("mod_character_editor", 1, true);
 
+/// `mod_request_map_update()`: schedules one `map_update_p_proc`
+/// broadcast on the current map, after the running procedure returns
+/// (SPEC-006 step 9, engine Wave 2B-7b); two requests in one frame run one
+/// broadcast. Pushes 1 when scheduled, 0 when no map is loaded.
+pub const MOD_REQUEST_MAP_UPDATE: HostWord = w("mod_request_map_update", 0, true);
+
 /// The manifest scripting words code generation emits.
 pub const MOD: &[HostWord] = &[
+    MOD_REQUEST_MAP_UPDATE,
     MOD_READER_OPEN,
     MOD_READER_LAST,
     MOD_READER_EXISTS,

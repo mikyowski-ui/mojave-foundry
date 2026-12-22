@@ -713,6 +713,25 @@ impl Run {
         }
     }
 
+    /// The map-update broadcast on the current map: its map script, then
+    /// its critters (SPEC-006 step 9).
+    fn update(&mut self, map: &'static str) {
+        self.world.map_index = number(map) as i32;
+        self.world.self_obj = 0;
+        if let Some(instance) = self.maps.get_mut(map) {
+            instance.call(&mut self.world, "map_update_p_proc");
+        }
+        let here: Vec<(u32, u32)> = self
+            .critters
+            .keys()
+            .filter(|(_, m, _)| *m == map)
+            .map(|(base, _, id)| (*base, *id))
+            .collect();
+        for (base, id) in here {
+            self.critter_id(base, map, id, "map_update_p_proc");
+        }
+    }
+
     /// One tick of an instance on the current map.
     fn tick(&mut self, base: u32, map: &'static str) {
         self.world.map_index = number(map) as i32;
@@ -1296,4 +1315,159 @@ fn an_initially_disabled_original_and_its_copy_show_once_a_script_enables_it() {
     run.enter(MAP_A);
     run.tick(DOC, MAP_A);
     assert!(run.hidden(MAP_A, 1), "the original: she is on B by day");
+}
+
+/// The town with the doctor's enable parent (the switch on A) initially
+/// disabled, written hidden with her, and quest stages that enable (20)
+/// and disable (30) the switch.
+fn switched_town() -> &'static Town {
+    static TOWN: OnceLock<Town> = OnceLock::new();
+    TOWN.get_or_init(|| {
+        let (mut s, mut slice) = town_source(true);
+        s.refs
+            .get_mut(&key(R_SWITCH))
+            .expect("the switch")
+            .initially_disabled = true;
+        let quest = s.quests.get_mut(&key(QUEST)).expect("the quest");
+        for (index, line) in [(20, "PrSwitchRef.Enable"), (30, "PrSwitchRef.Disable")] {
+            quest.stages.push(SourceStage {
+                index,
+                entries: vec![SourceLogEntry {
+                    flags: 0,
+                    conditions: Vec::new(),
+                    text: None,
+                    script: Some(body(line)),
+                    next_quest: None,
+                }],
+            });
+        }
+        let mut objects = slice.placement.objects.clone();
+        for o in objects
+            .iter_mut()
+            .filter(|o| o.reference == Some(key(R_DOC)) || o.reference == Some(key(R_SWITCH)))
+        {
+            if let Some(group) = o.group.as_mut() {
+                group.initially_enabled = false;
+            }
+            o.hidden = true;
+        }
+        let mut placement = Placement::new(objects);
+        placement.sort();
+        slice.placement = placement;
+        let module = transpile::build_module(&s, &slice, &SimConfig::default()).expect("builds");
+        let facts = LowerFacts::of_slice(&slice);
+        let out = transpile::lower_layer(
+            &module,
+            &facts,
+            &BaseFiles::default(),
+            &SimConfig::default(),
+        )
+        .expect("lowers");
+        Town { module, facts, out }
+    })
+}
+
+#[test]
+fn a_critter_child_shows_and_hides_mid_map_when_its_enable_parent_switches() {
+    let town = switched_town();
+    // By night the doctor is at home on A, where the player stands.
+    let mut run = Run::in_town(town, INSTANCES, 20);
+    assert_eq!(run.global(&group_global()), 0, "the switch starts disabled");
+    run.enter(MAP_A);
+    run.tick(DOC, MAP_A);
+    assert!(run.hidden(MAP_A, 1), "her parent is off: hidden");
+
+    // The stage switches her parent on while the player stays on A: the
+    // code asks for one map update, which shows her without a new entry.
+    run.stage(20);
+    assert_eq!(run.global(&group_global()), 1);
+    assert_eq!(run.world.map_update_requests, 1, "one map update asked for");
+    run.update(MAP_A);
+    assert!(!run.hidden(MAP_A, 1), "the map update shows her");
+
+    // And off again.
+    run.stage(30);
+    assert_eq!(run.world.map_update_requests, 2);
+    run.update(MAP_A);
+    assert!(run.hidden(MAP_A, 1), "the map update hides her");
+}
+
+#[test]
+fn a_group_switch_with_no_other_critter_child_asks_for_no_map_update() {
+    // The doctor's own reference is her group (no enable parent): the
+    // `Enable` shows her at once, so no map update is asked for.
+    let town = enabled_town();
+    let mut run = Run::in_town(town, INSTANCES, 20);
+    run.enter(MAP_A);
+    run.stage(20);
+    assert_eq!(run.world.map_update_requests, 0);
+}
+
+#[test]
+fn a_critter_enable_parent_switched_from_another_map_shows_on_entry() {
+    static TOWN: OnceLock<Town> = OnceLock::new();
+    let town = TOWN.get_or_init(|| {
+        let (mut s, mut slice) = town_source(true);
+        let doc = s.refs.get_mut(&key(R_DOC)).expect("the doctor");
+        doc.enable_parent = None;
+        doc.initially_disabled = true;
+        let farmer = s.refs.get_mut(&key(R_FARMER)).expect("the farmer");
+        farmer.enable_parent = Some((key(R_DOC), false));
+        let quest = s.quests.get_mut(&key(QUEST)).expect("the quest");
+        quest.stages.push(SourceStage {
+            index: 20,
+            entries: vec![SourceLogEntry {
+                flags: 0,
+                conditions: Vec::new(),
+                text: None,
+                script: Some(body("PrDocRef.Enable")),
+                next_quest: None,
+            }],
+        });
+        let mut objects = slice.placement.objects.clone();
+        for o in objects
+            .iter_mut()
+            .filter(|o| o.reference == Some(key(R_DOC)) || o.reference == Some(key(R_FARMER)))
+        {
+            o.group = Some(PlacedGroup {
+                root: key(R_DOC),
+                opposite: false,
+                initially_enabled: false,
+            });
+            o.hidden = true;
+        }
+        let mut placement = Placement::new(objects);
+        placement.sort();
+        slice.placement = placement;
+        let module = transpile::build_module(&s, &slice, &SimConfig::default()).expect("builds");
+        let facts = LowerFacts::of_slice(&slice);
+        let out = transpile::lower_layer(
+            &module,
+            &facts,
+            &BaseFiles::default(),
+            &SimConfig::default(),
+        )
+        .expect("lowers");
+        Town { module, facts, out }
+    });
+
+    // Night (20:00): both belong on A. Switch the critter enable-parent on
+    // while the player is on B, then enter A: the parent critter itself
+    // must show on entry, not only its child.
+    let own = SimId::of(SimKind::Group, &key(R_DOC));
+    let mut run = Run::in_town(town, INSTANCES, 20);
+    assert_eq!(run.global(&own), 0, "initially disabled");
+    run.enter(MAP_B);
+    run.stage(20);
+    assert_eq!(run.global(&own), 1, "stage enabled the parent group");
+    run.enter(MAP_A);
+    assert!(
+        !run.hidden(MAP_A, 1),
+        "critter enable-parent must show on map entry"
+    );
+    run.enter(MAP_C);
+    assert!(
+        !run.hidden(MAP_C, 1),
+        "critter child must also show on its map entry"
+    );
 }

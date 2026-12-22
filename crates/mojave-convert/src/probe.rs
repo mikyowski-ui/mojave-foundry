@@ -504,13 +504,15 @@ pub fn f2(dir: &Path) -> Result<(), String> {
 /// and a chain of waypoints `hop` steps apart, short enough for the
 /// engine's capped route search. For each hex in `from` (the points other
 /// maps' exits arrive at) it then reports what can be reached without
-/// stepping on an exit grid.
+/// stepping on an exit grid. For each hex in `to` it reports the waypoints
+/// from the first `from` (else the entry) to it or beside it.
 pub fn walk(
     layer_dir: &Path,
     map: &str,
     elevation: usize,
     hop: usize,
     from: &[i32],
+    to: &[i32],
 ) -> Result<(), String> {
     use crate::route::{self, HEXES, WalkMap};
 
@@ -572,6 +574,22 @@ pub fn walk(
             "from {start}: {count} hexes without crossing an exit grid; entry {}",
             if free { "reachable" } else { "NOT reachable" }
         );
+    }
+    let start = from.first().copied().unwrap_or(entry);
+    for &hex in to {
+        let best = std::iter::once(hex)
+            .chain(map_builder::walk::neighbours(hex))
+            .filter(|h| blocked.get(*h as usize) == Some(&false))
+            .filter_map(|h| walk_map.route_between(start, h))
+            .min_by_key(route::Route::steps);
+        match best {
+            Some(way) => println!(
+                "to {hex} from {start}: {} steps, waypoints {:?}",
+                way.steps(),
+                route::waypoints(&way.path, hop)
+            ),
+            None => println!("to {hex} from {start}: NOT reachable"),
+        }
     }
     Ok(())
 }

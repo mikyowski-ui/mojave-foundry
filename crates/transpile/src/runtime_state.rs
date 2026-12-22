@@ -16,7 +16,7 @@
 //! | `PERK_<perk>` | `SimId(Global, perk, sub::PERK)` | the player's rank of the perk, 0 none |
 //! | `MEMBER_<faction>` | `SimId(Global, faction, sub::PLAYER_MEMBER)` | the player's rank + 1, 0 not a member |
 //! | `<actor>_IN_<faction>` | `SimId(Actor, base, sub::ACTOR_MEMBER + ordinal)` | the actor base's rank + 1, 0 not a member; initially its record's |
-//! | `HOSTILE_<faction>` | `SimId(Global, faction, sub::HOSTILITY)` | 0 as the records say, 1 enemy of the player, 2 ally of the player |
+//! | `HOSTILE_<faction>` | `SimId(Global, faction, sub::HOSTILITY)` | 0 as the records say, 1 enemy of the player, 2 ally of the player, 3 neutral |
 //! | `MARKER_<marker>` | `SimId(Global, marker, sub::MARKER)` | 0 hidden, 1 visible, 2 visible and travel (initially its `FNAM` flags) |
 //! | `<actor>_BARTER` | `SimId(Actor, base, sub::BARTER)` | 1 while a barter opened outside dialogue waits for the next talk |
 //! | `<actor>_SAY` | `SimId(Actor, base, sub::SAY)` | a line another program asked the actor to say (request ordinal + 1), 0 none |
@@ -85,6 +85,10 @@ pub mod hostility {
     pub const ENEMY: i32 = 1;
     /// `SetAlly` with the player's faction.
     pub const ALLY: i32 = 2;
+    /// `SetEnemy` with the player's faction and the other faction's neutral
+    /// flag: it makes peace. From [`ALLY`] on a member does not attack, but
+    /// a very aggressive one (aggression 2 and up) attacks neutrals too.
+    pub const NEUTRAL: i32 = 3;
 }
 
 /// A perk's global.

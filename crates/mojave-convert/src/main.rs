@@ -904,6 +904,11 @@ enum Probe {
         /// stepping on an exit grid.
         #[arg(long)]
         from: Vec<i32>,
+        /// A hex to walk to (repeatable): the waypoints from the first
+        /// `--from`, else from the start hex, to it or the free hex beside
+        /// it with the shortest way, clear of exit grids
+        #[arg(long, value_name = "HEX")]
+        to: Vec<i32>,
     },
 }
 
@@ -1175,7 +1180,8 @@ fn run(cli: Cli) -> Result<(), String> {
             elevation,
             hop,
             from,
-        }) => probe::walk(&layer, &map, elevation, hop, &from),
+            to,
+        }) => probe::walk(&layer, &map, elevation, hop, &from, &to),
         Command::AuditStory(args) => audit_story_cli(&args),
         Command::World {
             common,

@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-30";
+const LAYER_VERSION: &str = "layer-32";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -2231,6 +2231,92 @@ fn plan_exterior_with(
 /// splitting the cell into linked district sub-maps (contracts 12.3, F1.3).
 pub const MAX_VIEW_BOX_UNITS_PER_HEX: f64 = 127.0;
 
+/// Minimum placed actors on one navmesh floor before crowding lowers the
+/// single-map `units_per_hex` ceiling (F1.1).
+pub const MIN_CROWD_ACTORS: usize = 4;
+
+/// Minimum raw navmesh hexes per placed actor on a crowded interior floor
+/// before the cell splits into districts at a finer scale (F1.1). In furnished
+/// rooms where walls, counters and booths block 55–70% of floor hexes, 12 raw
+/// navmesh hexes per actor preserves ~4–5 open walkable hexes per person.
+pub const MIN_NAVMESH_HEXES_PER_ACTOR: f64 = 12.0;
+
+/// Crowding-derived scale cap for an interior view-box fit.
+#[derive(Debug, Clone, Copy)]
+struct AutoDistrictCap {
+    /// Effective maximum `units_per_hex` allowed on a single map (`<= 127`).
+    max_units: f64,
+    /// When crowding tightened the cap below [`MAX_VIEW_BOX_UNITS_PER_HEX`]:
+    /// `(actors_on_floor, floor_area, floor_z)` of the tightest crowded floor.
+    crowd: Option<(usize, f32, f32)>,
+}
+
+/// Computes the tightest crowding-derived `units_per_hex` ceiling across
+/// `active_floors` of a split interior cell. Each non-deleted placed actor
+/// (`NPC_` or `CREA`, hidden/grouped included) is assigned to its nearest
+/// active navmesh floor within `[-DOOR_BELOW..=DOOR_ABOVE]` in height and
+/// `250` source units in XY. Any floor with at least [`MIN_CROWD_ACTORS`]
+/// actors caps single-map `units_per_hex` at
+/// `floor(sqrt(area / (MIN_NAVMESH_HEXES_PER_ACTOR * actors))).max(min_units)`.
+fn crowded_floor_max_units(
+    split: &map_builder::storeys::StoreySplit,
+    active_floors: &BTreeSet<usize>,
+    references: &[mir::Reference],
+    min_units: f64,
+) -> Option<(f64, usize, f32, f32)> {
+    const ACTOR_PLAN_REACH: f32 = 250.0;
+    let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
+    for r in references {
+        if r.flags.deleted
+            || !r.transform.is_finite()
+            || !matches!(r.base_kind.as_deref(), Some("NPC_" | "CREA"))
+        {
+            continue;
+        }
+        let [x, y, z] = r.transform.position;
+        let best = active_floors
+            .iter()
+            .filter_map(|&f| {
+                let floor = split.floors.get(f)?;
+                let dz = z - floor.floor_z;
+                if !(-DOOR_BELOW..=DOOR_ABOVE).contains(&dz) {
+                    return None;
+                }
+                let dx = (floor.min[0] - x).max(x - floor.max[0]).max(0.0);
+                let dy = (floor.min[1] - y).max(y - floor.max[1]).max(0.0);
+                let plan = dx.hypot(dy);
+                (plan <= ACTOR_PLAN_REACH).then_some((f, plan, dz.abs()))
+            })
+            .min_by(|a, b| {
+                a.1.total_cmp(&b.1)
+                    .then_with(|| a.2.total_cmp(&b.2))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+        if let Some((f, ..)) = best {
+            *counts.entry(f).or_default() += 1;
+        }
+    }
+    let mut tightest: Option<(f64, usize, f32, f32)> = None;
+    for (f, count) in counts {
+        if count < MIN_CROWD_ACTORS {
+            continue;
+        }
+        let floor = &split.floors[f];
+        if floor.area <= 0.0 {
+            continue;
+        }
+        let cap = (f64::from(floor.area) / (MIN_NAVMESH_HEXES_PER_ACTOR * count as f64))
+            .sqrt()
+            .floor()
+            .max(min_units);
+        if cap < MAX_VIEW_BOX_UNITS_PER_HEX && tightest.is_none_or(|(best_cap, ..)| cap < best_cap)
+        {
+            tightest = Some((cap, count, floor.area, floor.floor_z));
+        }
+    }
+    tightest
+}
+
 /// Fixed whole-cell storey layout of an interior cell, reused across every
 /// district of a split so elevation `e` is the same storey everywhere.
 struct InteriorLayout {
@@ -2241,10 +2327,57 @@ struct InteriorLayout {
     all_references: Vec<mir::Reference>,
 }
 
-/// Fixed whole-cell inputs handed to one district of a split interior.
+/// How one district of a split interior picks its storey layout.
+enum InteriorDistrictLayout<'a> {
+    /// Fixed whole-cell storey layout reused across seam- or stair-linked
+    /// districts so elevation `e` is the same surface everywhere.
+    Shared(&'a InteriorLayout),
+    /// Independent per-wing storey layout for a void-separated split (zero
+    /// walkable contact and zero cross-district stairs): computes storeys and
+    /// stairs solely from navmesh triangles and teleport doors owned by this
+    /// district, so no wing loses an elevation slot to another wing's storeys.
+    Wing {
+        split: &'a map_builder::districts::DistrictSplit,
+        index: usize,
+        all_references: &'a [mir::Reference],
+    },
+}
+
+/// Inputs handed to one district of a split interior.
 struct InteriorDistrictInput<'a> {
     window: MapWindow,
-    layout: &'a InteriorLayout,
+    layout: InteriorDistrictLayout<'a>,
+}
+
+/// Clones `cells` while degenerating navmesh triangles outside district
+/// `index` of `split` to zero-area `[0, 0, 0]`, preserving every retained
+/// triangle's original `(navmesh, index)` for [`map_builder::storeys::split_storeys`].
+fn wing_cells_for(
+    cells: &[CellDoc],
+    split: &map_builder::districts::DistrictSplit,
+    index: usize,
+) -> Vec<CellDoc> {
+    let mut out = cells.to_vec();
+    for cell in &mut out {
+        for nm in &mut cell.navmeshes {
+            let verts = &nm.vertices;
+            for tri in &mut nm.triangles {
+                let keep = (|| {
+                    let a = *verts.get(tri.vertices[0] as usize)?;
+                    let b = *verts.get(tri.vertices[1] as usize)?;
+                    let c = *verts.get(tri.vertices[2] as usize)?;
+                    let cx = f64::from(a[0] + b[0] + c[0]) / 3.0;
+                    let cy = f64::from(a[1] + b[1] + c[1]) / 3.0;
+                    Some(split.owner_of([cx, cy]) == Some(index))
+                })()
+                .unwrap_or(false);
+                if !keep {
+                    tri.vertices = [0, 0, 0];
+                }
+            }
+        }
+    }
+    out
 }
 
 fn plan_interior(
@@ -2323,7 +2456,14 @@ fn plan_interior_inner(
     let builder_cells = scene.cells.clone();
     let room_floor = scene.interior.as_ref().map_or(0.0, |i| i.floor_z);
     let all_references: Vec<mir::Reference> = match district {
-        Some(d) => d.layout.all_references.clone(),
+        Some(InteriorDistrictInput {
+            layout: InteriorDistrictLayout::Shared(l),
+            ..
+        }) => l.all_references.clone(),
+        Some(InteriorDistrictInput {
+            layout: InteriorDistrictLayout::Wing { all_references, .. },
+            ..
+        }) => all_references.to_vec(),
         None => scene
             .cells
             .iter()
@@ -2375,15 +2515,33 @@ fn plan_interior_inner(
         floor_edge_connectors: world,
         ..map_builder::storeys::SplitOptions::default()
     };
-    let (split, storeys, world_rule, chosen) = if let Some(d) = district {
+    let (split, storeys, world_rule, chosen) = if let Some(InteriorDistrictInput {
+        layout: InteriorDistrictLayout::Shared(l),
+        ..
+    }) = district
+    {
         (
-            d.layout.split.clone(),
-            d.layout.storeys.clone(),
-            d.layout.world_rule.clone(),
-            d.layout.chosen.clone(),
+            l.split.clone(),
+            l.storeys.clone(),
+            l.world_rule.clone(),
+            l.chosen.clone(),
         )
     } else {
-        let split = auto.then(|| map_builder::storeys::split_storeys(&scene.cells, &split_options));
+        let wing = match district {
+            Some(InteriorDistrictInput {
+                layout: InteriorDistrictLayout::Wing { split, index, .. },
+                ..
+            }) => Some((*split, *index)),
+            _ => None,
+        };
+        let split = auto.then(|| {
+            if let Some((d_split, k)) = wing {
+                let filtered = wing_cells_for(&scene.cells, d_split, k);
+                map_builder::storeys::split_storeys(&filtered, &split_options)
+            } else {
+                map_builder::storeys::split_storeys(&scene.cells, &split_options)
+            }
+        });
         // Storeys: the split's floors grouped by height (a floor whose height
         // lies in a larger floor's band is that storey's: a raised dais, an
         // area behind a counter the navmesh leaves unjoined), lowest first.
@@ -2395,10 +2553,24 @@ fn plan_interior_inner(
         // storeys holding doors are kept first (`world_storeys`).
         let world_rule = match (&split, world && slice.storey_floors.is_none()) {
             (Some(split), true) => {
-                let doors: Vec<(String, [f32; 3])> = scene
-                    .references
+                let door_source = if wing.is_some() {
+                    &all_references
+                } else {
+                    &scene.references
+                };
+                let doors: Vec<(String, [f32; 3])> = door_source
                     .iter()
-                    .filter(|r| r.teleport.is_some() && !r.flags.deleted && r.transform.is_finite())
+                    .filter(|r| {
+                        r.teleport.is_some()
+                            && !r.flags.deleted
+                            && r.transform.is_finite()
+                            && wing.is_none_or(|(d_split, k)| {
+                                d_split.owner_of([
+                                    f64::from(r.transform.position[0]),
+                                    f64::from(r.transform.position[1]),
+                                ]) == Some(k)
+                            })
+                    })
                     .map(|r| (r.form.to_string(), r.transform.position))
                     .collect();
                 Some(world_storeys(
@@ -2618,8 +2790,37 @@ fn plan_interior_inner(
                         current_units,
                     ) {
                         let needed = fit0.smallest_units_per_hex;
+                        let mut active_floors: BTreeSet<usize> = BTreeSet::new();
+                        if split.is_some() {
+                            for &s in &chosen {
+                                if active_storeys.contains(&s) {
+                                    active_floors.extend(storeys[s].floors.iter().copied());
+                                }
+                            }
+                            if let Some(rule) = &world_rule {
+                                active_floors.extend(rule.merged.iter().map(|m| m.floor));
+                            }
+                        }
+                        let crowd_cap = split.as_ref().and_then(|sp| {
+                            crowded_floor_max_units(
+                                sp,
+                                &active_floors,
+                                &all_references,
+                                current_units,
+                            )
+                        });
+                        let cap = match crowd_cap {
+                            Some((max_units, count, area, floor_z)) => AutoDistrictCap {
+                                max_units: max_units.min(MAX_VIEW_BOX_UNITS_PER_HEX),
+                                crowd: Some((count, area, floor_z)),
+                            },
+                            None => AutoDistrictCap {
+                                max_units: MAX_VIEW_BOX_UNITS_PER_HEX,
+                                crowd: None,
+                            },
+                        };
                         let mut fallback_note: Option<String> = None;
-                        if needed > MAX_VIEW_BOX_UNITS_PER_HEX {
+                        if needed > cap.max_units {
                             match try_plan_auto_interior_districts(
                                 inputs,
                                 mir,
@@ -2627,13 +2828,15 @@ fn plan_interior_inner(
                                 plan,
                                 &fit0,
                                 current_units,
+                                cap,
                             )? {
                                 Some(()) => return Ok(None),
                                 None => {
                                     fallback_note = Some(format!(
                                         "interior district split: needed {needed:.1} units_per_hex \
-                                         (> {MAX_VIEW_BOX_UNITS_PER_HEX:.0}) but no auto split \
-                                         fitted within budget; keeping single-map view fit"
+                                         (> {:.0}) but no auto split \
+                                         fitted within budget; keeping single-map view fit",
+                                        cap.max_units
                                     ));
                                 }
                             }
@@ -2899,10 +3102,33 @@ fn plan_interior_inner(
         let rule = world_rule.as_ref()?;
         rule.door_elevations.get(&r.form.to_string()).copied()
     };
-    let door_refs: &[mir::Reference] = if district.is_some() {
-        &all_references
-    } else {
-        &scene.references
+    let wing_door_refs: Vec<mir::Reference>;
+    let door_refs: &[mir::Reference] = match district {
+        Some(InteriorDistrictInput {
+            layout: InteriorDistrictLayout::Wing { split, index, .. },
+            ..
+        }) => {
+            wing_door_refs = all_references
+                .iter()
+                .filter(|r| {
+                    r.teleport.is_some()
+                        && !r.flags.deleted
+                        && r.transform.is_finite()
+                        && split.owner_of([
+                            f64::from(r.transform.position[0]),
+                            f64::from(r.transform.position[1]),
+                        ]) == Some(*index)
+                })
+                .cloned()
+                .collect();
+            if wing_door_refs.is_empty() {
+                &all_references
+            } else {
+                &wing_door_refs
+            }
+        }
+        Some(_) => &all_references,
+        None => &scene.references,
     };
     let entrance_door = map::first_door(door_refs);
     let entrance_elevation = entrance_door
@@ -2934,6 +3160,44 @@ fn plan_interior_inner(
                 })
                 .collect()
         };
+    let overhead_acti_candidates: BTreeSet<mir::FormKey> = if world_rule.is_some() {
+        let named = crate::cache::records_memo(
+            mir,
+            "referenced_refs_all",
+            mir::Records::referenced_refs_all,
+        )
+        .map_err(stage)?;
+        let records = mir.records().map_err(stage)?;
+        let mut scripted: BTreeMap<String, bool> = BTreeMap::new();
+        scene
+            .references
+            .iter()
+            .filter(|r| {
+                r.base_kind.as_deref() == Some("ACTI")
+                    && r.teleport.is_none()
+                    && !named.contains(&r.form)
+            })
+            .filter(|r| {
+                let base = r.base.to_string();
+                let has_script = match scripted.get(&base) {
+                    Some(v) => *v,
+                    None => {
+                        let v = records
+                            .base_object(&r.base)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|o| o.script.is_some());
+                        scripted.insert(base, v);
+                        v
+                    }
+                };
+                !has_script
+            })
+            .map(|r| r.form.clone())
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut runs = Vec::new();
     for (e, n) in chosen.iter().enumerate() {
         let storey = &storeys[*n];
@@ -2975,11 +3239,23 @@ fn plan_interior_inner(
         // landing joined to it holds its door), and stops under the next
         // kept storey only (a storey left out between them is cut with
         // this one, so its doors and objects stand somewhere).
-        // Never into the storey above.
+        // Never into an overlapping storey directly above. An XY-disjoint
+        // kept storey elsewhere in the cell does not cap this floor's wall cut.
         if let Some(above) = storeys
             .iter()
             .enumerate()
             .filter(|(s, _)| world_rule.is_none() || chosen.contains(s))
+            .filter(|(_, g)| {
+                world_rule.is_none()
+                    || storey.floors.iter().any(|&fl| {
+                        let lo = &split_ref.floors[fl];
+                        g.floors.iter().any(|&fh| {
+                            let hi = &split_ref.floors[fh];
+                            hi.floor_z > z + build.above * 0.5
+                                && boxes_overlap_with_margin(lo.min, lo.max, hi.min, hi.max, 0.0)
+                        })
+                    })
+            })
             .map(|(_, g)| g.floor_z)
             .filter(|g| *g > z + build.above * 0.5)
             .min_by(f32::total_cmp)
@@ -3114,6 +3390,18 @@ fn plan_interior_inner(
                     "elevation {e}: {by_mesh} doors of the storey stand in its slice's height \
                      band but the height cut skips their mesh; handed to the slicer with their \
                      mesh on its floor"
+                ));
+            }
+            let dropped_overhead = drop_overhead_unscripted_activators(
+                &mut run.references,
+                &overhead_acti_candidates,
+                &cut,
+                |r| placed_bounds_z(mir, r),
+            );
+            if dropped_overhead > 0 {
+                lines.push(format!(
+                    "elevation {e}: {dropped_overhead} unscripted ceiling activator(s) above \
+                     hang clearance left off the floor"
                 ));
             }
         }
@@ -3728,16 +4016,53 @@ fn assign_gameplay_levels<'m>(
     }
 }
 
+/// Whether a reference belongs in a whole-world layer's interactive set
+/// and whether the slicer should pin it as one scenery sprite
+/// (`world_objects`, contracts 14.4 & 12.4).
+///
+/// Furniture (`FURN`) follows Target B's interaction rule (`contracts 12.4`,
+/// `backdrop_stage::interaction`): only a furniture reference whose base
+/// carries a script or that a quest or script names (`in_activation`) stays
+/// an interactive scenery object. Unscripted decorative or AI-package-only
+/// chairs, stools and beds remain off the blocking object list (matching
+/// rendered Target B in `--logic-only` too), while their projected hexes
+/// stay in `map-placements.json` `markers` for AI packages.
+fn world_object_usable(
+    kind: &str,
+    has_script: bool,
+    in_named: bool,
+    in_activation: bool,
+    is_plain: bool,
+    has_teleport: bool,
+) -> (bool, bool) {
+    let usable_kinds = ["ACTI", "TACT", "TERM", "CONT"];
+    let usable = if kind == "FURN" {
+        has_script || in_activation || has_teleport
+    } else {
+        in_named || has_script || usable_kinds.contains(&kind) || is_plain
+    };
+    if !usable {
+        return (false, false);
+    }
+    let pin = (!is_plain
+        && (usable_kinds.contains(&kind) || has_script || (kind == "FURN" && in_activation)))
+        || has_teleport;
+    (true, pin)
+}
+
 /// A whole-world layer's usable references (contracts 14.4, "Usable
 /// objects"): every reference of the scene that a script, quest, terminal
 /// or package names (`Records::referenced_refs_all`), whose base carries a
 /// script, or whose base is an activator, talking activator, terminal,
-/// container, furniture or an item or door kind joins the builder's interactive set (a logic-only build places
-/// exactly that set), and every such reference that is not an item, door or
-/// container is always one scenery sprite of the slicer
-/// (`SlicerConfig::object_references`): never flattened, sliced into wall
-/// strips or cut into landmark pieces, so that it gets its own usable
-/// prototype as a hub build gives it. A teleport door that carries a
+/// container or an item or door kind joins the builder's interactive set (a
+/// logic-only build places exactly that set); furniture (`FURN`) joins only
+/// when scripted or named by a quest or script (`activation_named`, matching
+/// Target B's `contracts 12.4` rule so unscripted seating does not block
+/// floors while its position remains in `markers`). Every kept reference
+/// that is not an item, door or container is pinned as one scenery sprite of
+/// the slicer (`SlicerConfig::object_references`): never flattened, sliced
+/// into wall strips or cut into landmark pieces, so that it gets its own
+/// usable prototype as a hub build gives it. A teleport door that carries a
 /// script or that a script names keeps a hex to stand on beside its grid
 /// (`BuildOptions::door_stands`). How many references it named.
 fn world_objects(mir: &Mir, scene: &mut map::Scene) -> Result<usize, ConvertError> {
@@ -3747,6 +4072,7 @@ fn world_objects(mir: &Mir, scene: &mut map::Scene) -> Result<usize, ConvertErro
         mir::Records::referenced_refs_all,
     )
     .map_err(stage)?;
+    let activation = crate::backdrop_stage::activation_named(mir);
     let records = mir.records().map_err(stage)?;
     let mut scripted: BTreeMap<String, bool> = BTreeMap::new();
     let config = &scene.slicer_config;
@@ -3757,7 +4083,7 @@ fn world_objects(mir: &Mir, scene: &mut map::Scene) -> Result<usize, ConvertErro
         .chain(config.container_kinds.iter())
         .map(String::as_str)
         .collect();
-    let usable_kinds = ["ACTI", "TACT", "TERM", "CONT", "FURN"];
+    let holder_kinds = ["ACTI", "TACT", "TERM", "CONT", "FURN"];
     let mut stands = BTreeSet::new();
     let mut interactive = BTreeSet::new();
     let mut objects = BTreeSet::new();
@@ -3769,7 +4095,7 @@ fn world_objects(mir: &Mir, scene: &mut map::Scene) -> Result<usize, ConvertErro
         // A trigger volume or meshless usable record whose script runs no
         // trigger block (a code box) is placed as an object of its own, so
         // that its script runs.
-        if r.trigger_volume || (r.model.is_none() && usable_kinds.contains(&kind)) {
+        if r.trigger_volume || (r.model.is_none() && holder_kinds.contains(&kind)) {
             let holder = match holds_code.get(&base) {
                 Some(v) => *v,
                 None => {
@@ -3803,10 +4129,14 @@ fn world_objects(mir: &Mir, scene: &mut map::Scene) -> Result<usize, ConvertErro
                 v
             }
         };
-        let usable = named.contains(&r.form)
-            || has_script
-            || usable_kinds.contains(&kind)
-            || plain_kinds.contains(kind);
+        let (usable, pin) = world_object_usable(
+            kind,
+            has_script,
+            named.contains(&r.form),
+            activation.contains(&r.form),
+            plain_kinds.contains(kind),
+            r.teleport.is_some(),
+        );
         if !usable {
             continue;
         }
@@ -3821,9 +4151,7 @@ fn world_objects(mir: &Mir, scene: &mut map::Scene) -> Result<usize, ConvertErro
         // door (no model path pattern drops it). One a script only names (a
         // marker, a static) is not pinned: the slicer's own rules keep a
         // marker off the map and a static where it was.
-        if (!plain_kinds.contains(kind) && (usable_kinds.contains(&kind) || has_script))
-            || r.teleport.is_some()
-        {
+        if pin {
             objects.insert(key.clone());
         }
         interactive.insert(key);
@@ -3897,6 +4225,32 @@ fn doors_onto_floor(
         }
     }
     (moved, by_mesh)
+}
+
+/// Removes unscripted, unreferenced `ACTI` ceiling fixtures whose entire placed
+/// mesh hangs above the storey's `hang_clearance` (e.g. ceiling lights mounted
+/// under a room ceiling slightly below `cut_height`). Without this, `world_objects`
+/// pins every `ACTI` as a blocking floor object even when it hangs overhead.
+fn drop_overhead_unscripted_activators(
+    references: &mut Vec<mir::Reference>,
+    candidates: &BTreeSet<mir::FormKey>,
+    cut: &map_slicer::InteriorSlice,
+    bounds_z: impl Fn(&mir::Reference) -> Option<[f32; 2]>,
+) -> usize {
+    if candidates.is_empty() {
+        return 0;
+    }
+    let before = references.len();
+    references.retain(|r| {
+        if !candidates.contains(&r.form) {
+            return true;
+        }
+        let Some([b_lo, _]) = bounds_z(r) else {
+            return true;
+        };
+        !(b_lo.is_finite() && b_lo - cut.floor_z > cut.hang_clearance)
+    });
+    before - references.len()
 }
 
 /// Whether the interior height cut skips a reference whose placed bounds
@@ -5815,6 +6169,7 @@ fn plan_interior_districts_explicit(
         &stems,
         &entrances,
         None,
+        None,
         false,
     )?
     else {
@@ -5830,9 +6185,37 @@ fn plan_interior_districts_explicit(
     Ok(())
 }
 
-/// Automatically splits an oversized whole-world interior into linked district
-/// sub-maps (F1.3, contracts 12.3) so its `units_per_hex` stays at or below
-/// [`MAX_VIEW_BOX_UNITS_PER_HEX`] (127). Returns `Ok(Some(()))` when split
+/// Next free automatic stem for district `district_index` (`>= 1`) of a
+/// split interior map. When `parent` already ends in two ASCII digits (a
+/// collision stem assigned by the world partitioner), derives an 8-character
+/// `<4-char prefix><2 digits>d<k+1>` stem so `--areas` targeted builds and
+/// whole-world builds assign the exact same district stem regardless of
+/// unrelated maps in the layer. Falls back to [`auto_stem`] otherwise.
+fn next_district_stem(parent: &str, district_index: usize, taken: &BTreeSet<String>) -> String {
+    let bytes = parent.as_bytes();
+    if bytes.len() >= 6
+        && bytes[bytes.len() - 2].is_ascii_digit()
+        && bytes[bytes.len() - 1].is_ascii_digit()
+        && district_index < 9
+    {
+        let candidate = format!(
+            "{}{}{}d{}",
+            &parent[..4],
+            bytes[bytes.len() - 2] as char,
+            bytes[bytes.len() - 1] as char,
+            district_index + 1
+        );
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+    }
+    auto_stem(parent, "", taken)
+}
+
+/// Automatically splits an oversized or crowded whole-world interior into
+/// linked district sub-maps (F1.3, F1.1, contracts 12.3) so its
+/// `units_per_hex` stays at or below `cap.max_units` (at most
+/// [`MAX_VIEW_BOX_UNITS_PER_HEX`]). Returns `Ok(Some(()))` when split
 /// districts were pushed onto `plan`, or `Ok(None)` to fall back to a
 /// single-map refit.
 fn try_plan_auto_interior_districts(
@@ -5842,6 +6225,7 @@ fn try_plan_auto_interior_districts(
     plan: &mut Plan,
     fit0: &crate::view_fit::ViewFit,
     current_units: f64,
+    cap: AutoDistrictCap,
 ) -> Result<Option<()>, ConvertError> {
     use map_builder::districts as d;
     if plan.extra_map_budget == 0 {
@@ -5881,94 +6265,158 @@ fn try_plan_auto_interior_districts(
         })
         .map_err(|e| stage(e.to_string()))
     };
-    let min_u = (current_units.ceil() as i32).min(MAX_VIEW_BOX_UNITS_PER_HEX as i32);
-    let max_u = MAX_VIEW_BOX_UNITS_PER_HEX as i32;
+    let hard_max_u = MAX_VIEW_BOX_UNITS_PER_HEX as i32;
+    let min_u = (current_units.ceil() as i32).min(hard_max_u);
+    let target_max_u = (cap.max_units.floor() as i32).clamp(min_u, hard_max_u);
+    let mut caps_to_try = vec![target_max_u];
+    if target_max_u < hard_max_u && needed > MAX_VIEW_BOX_UNITS_PER_HEX {
+        caps_to_try.push(hard_max_u);
+    }
     let max_n = crate::target_b::MAX_DISTRICTS.min(plan.extra_map_budget + 1);
-    for n in 2..=max_n {
-        let Ok(split_cap) = split_at(n, MAX_VIEW_BOX_UNITS_PER_HEX) else {
-            continue;
-        };
-        // Find the smallest integer `units_per_hex` in `min_u..=max_u` where
-        // `n` districts fit inside the view border.
-        let mut lo = min_u;
-        let mut hi = max_u;
-        let mut best_u = max_u;
-        let mut best_split = split_cap;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            match split_at(n, f64::from(mid)) {
-                Ok(s) => {
-                    best_u = mid;
-                    best_split = s;
-                    hi = mid;
+    for max_u in caps_to_try {
+        for n in 2..=max_n {
+            let Ok(split_cap) = split_at(n, f64::from(max_u)) else {
+                continue;
+            };
+            // Find the smallest integer `units_per_hex` in `min_u..=max_u` where
+            // `n` districts fit inside the view border.
+            let mut lo = min_u;
+            let mut hi = max_u;
+            let mut best_u = max_u;
+            let mut best_split = split_cap;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                match split_at(n, f64::from(mid)) {
+                    Ok(s) => {
+                        best_u = mid;
+                        best_split = s;
+                        hi = mid;
+                    }
+                    Err(_) => lo = mid + 1,
                 }
-                Err(_) => lo = mid + 1,
             }
-        }
-        // Try `best_u` first; if finer hex discretization clips past
-        // `max_clipped`, step up to `best_u + 4` and finally `max_u` before
-        // moving to `n + 1`.
-        let mut candidates = vec![(best_u, best_split)];
-        if best_u < max_u {
-            let padded = (best_u + 4).min(max_u);
-            if let Ok(s) = split_at(n, f64::from(padded)) {
-                candidates.push((padded, s));
-            }
-            if padded < max_u
-                && let Ok(s) = split_at(n, f64::from(max_u))
-            {
-                candidates.push((max_u, s));
-            }
-        }
-        let mut temp_taken = plan.taken_stems.clone();
-        let mut stems = Vec::with_capacity(n);
-        stems.push(stem.clone());
-        for _ in 1..n {
-            let next = auto_stem(&stem, "", &temp_taken);
-            if temp_taken.contains(&next) {
-                stems.clear();
-                break;
-            }
-            temp_taken.insert(next.clone());
-            stems.push(next);
-        }
-        if stems.len() != n {
-            continue;
-        }
-        let entrances = vec![None; n];
-        let dx = fit0.extent[1][0] - fit0.extent[0][0];
-        let dy = fit0.extent[1][1] - fit0.extent[0][1];
-        for (chosen_u, split_plan) in candidates {
-            let chosen_units = f64::from(chosen_u);
-            let mut district_base = inputs_at(inputs, chosen_units);
-            district_base.slice.map_center = Some(fit0.centre_after);
-            let header = format!(
-                "interior district split: kept + merged storeys span {dx:.0} by {dy:.0} units \
-                 (needed {needed:.1} units_per_hex > {MAX_VIEW_BOX_UNITS_PER_HEX:.0}); split into \
-                 {n} districts at units_per_hex {chosen_units:.0}"
-            );
-            if let Some((runs, stairs, dropped)) = finish_interior_districts(
-                &district_base,
-                mir,
-                first,
-                plan,
-                &whole,
-                &layout,
-                &whole_stairs,
-                &split_plan,
-                &stems,
-                &entrances,
-                Some(header),
-                true,
-            )? {
-                plan.taken_stems = temp_taken;
-                plan.extra_map_budget = plan.extra_map_budget.saturating_sub(n - 1);
-                plan.maps.extend(runs);
-                plan.stairs.extend(stairs);
-                if let Some(map) = plan.maps.get_mut(first) {
-                    map.split_lines.extend(dropped);
+            // Try `best_u` first; if finer hex discretization clips past
+            // `max_clipped`, step up to `best_u + 4` and finally `max_u` before
+            // moving to `n + 1`.
+            let mut candidates = vec![(best_u, best_split)];
+            if best_u < max_u {
+                let padded = (best_u + 4).min(max_u);
+                if let Ok(s) = split_at(n, f64::from(padded)) {
+                    candidates.push((padded, s));
                 }
-                return Ok(Some(()));
+                if padded < max_u
+                    && let Ok(s) = split_at(n, f64::from(max_u))
+                {
+                    candidates.push((max_u, s));
+                }
+            }
+            let mut temp_taken = plan.taken_stems.clone();
+            let mut stems = Vec::with_capacity(n);
+            stems.push(stem.clone());
+            for k in 1..n {
+                let next = next_district_stem(&stem, k, &temp_taken);
+                if temp_taken.contains(&next) {
+                    stems.clear();
+                    break;
+                }
+                temp_taken.insert(next.clone());
+                stems.push(next);
+            }
+            if stems.len() != n {
+                continue;
+            }
+            let entrances = vec![None; n];
+            let dx = fit0.extent[1][0] - fit0.extent[0][0];
+            let dy = fit0.extent[1][1] - fit0.extent[0][1];
+            for (chosen_u, split_plan) in candidates {
+                let chosen_units = f64::from(chosen_u);
+                let mut district_base = inputs_at(inputs, chosen_units);
+                district_base.slice.map_center = Some(fit0.centre_after);
+                // Recompute the whole-cell storey layout and stairs at the
+                // target district spacing so landing-join and disjoint-merge
+                // thresholds reflect `chosen_units`, not the coarser probe.
+                let (whole_at, layout_at, stairs_at) = if (chosen_units - probe_units).abs() > 1e-6
+                {
+                    let mut s = Vec::new();
+                    let (w, l) =
+                        plan_interior_with(&district_base, mir, first, &mut s, plan, None)?;
+                    (Some(w), Some(l), Some(s))
+                } else {
+                    (None, None, None)
+                };
+                let use_whole = whole_at.as_ref().unwrap_or(&whole);
+                let use_layout = layout_at.as_ref().unwrap_or(&layout);
+                let use_stairs = stairs_at.as_deref().unwrap_or(&whole_stairs);
+                // Record for each district whether the unsplit cell's full-extent
+                // walk masks already had zero walkable adjacency across the cut
+                // (void-separated wings).
+                let whole_contact: Vec<bool> = (0..n)
+                    .map(|k| {
+                        let dm = d::district_masks(&whole_frame, &split_plan.split, k);
+                        masks.iter().any(|mask| {
+                            mask.iter().enumerate().any(|(hi, &walk)| {
+                                walk && dm.owner[hi] == Some(k)
+                                    && map_builder::walk::neighbours(hi as i32).any(|nb| {
+                                        usize::try_from(nb).ok().is_some_and(|ni| {
+                                            ni < mask.len()
+                                                && mask[ni]
+                                                && dm.owner[ni].is_some_and(|other| other != k)
+                                        })
+                                    })
+                            })
+                        })
+                    })
+                    .collect();
+                let has_any_cross_stair = use_stairs.iter().any(|s| {
+                    let a = split_plan
+                        .split
+                        .owner_of([f64::from(s.ends[0].point[0]), f64::from(s.ends[0].point[1])]);
+                    let b = split_plan
+                        .split
+                        .owner_of([f64::from(s.ends[1].point[0]), f64::from(s.ends[1].point[1])]);
+                    a != b
+                });
+                let independent_wings = whole_contact.iter().all(|c| !*c) && !has_any_cross_stair;
+                let reason = match cap.crowd {
+                    Some((count, area, floor_z)) if needed <= MAX_VIEW_BOX_UNITS_PER_HEX => {
+                        format!(
+                            "needed {needed:.1} units_per_hex > crowded-floor cap {:.0} \
+                             ({count} actors on floor z {floor_z:.0}, {area:.0} square units)",
+                            cap.max_units
+                        )
+                    }
+                    _ => format!(
+                        "needed {needed:.1} units_per_hex > {MAX_VIEW_BOX_UNITS_PER_HEX:.0}"
+                    ),
+                };
+                let header = format!(
+                    "interior district split: kept + merged storeys span {dx:.0} by {dy:.0} units \
+                     ({reason}); split into {n} districts at units_per_hex {chosen_units:.0}"
+                );
+                if let Some((runs, stairs, dropped)) = finish_interior_districts(
+                    &district_base,
+                    mir,
+                    first,
+                    plan,
+                    use_whole,
+                    use_layout,
+                    use_stairs,
+                    &split_plan,
+                    &stems,
+                    &entrances,
+                    Some(header),
+                    Some(&whole_contact),
+                    independent_wings,
+                )? {
+                    plan.taken_stems = temp_taken;
+                    plan.extra_map_budget = plan.extra_map_budget.saturating_sub(n - 1);
+                    plan.maps.extend(runs);
+                    plan.stairs.extend(stairs);
+                    if let Some(map) = plan.maps.get_mut(first) {
+                        map.split_lines.extend(dropped);
+                    }
+                    return Ok(Some(()));
+                }
             }
         }
     }
@@ -6003,9 +6451,11 @@ const MIN_AUTO_DISTRICT_WALKERS: usize = 16;
 type FinishedInteriorDistricts = (Vec<MapRun>, Vec<map_builder::StairLink>, Vec<String>);
 
 /// Builds each district `MapRun` of a split interior and assigns stairs across
-/// them. When `check_clipped` is true (auto-split), returns `Ok(None)` if any
-/// district owns zero walkable hexes or exceeds `DistrictBuild::max_clipped`
-/// so the caller can try a wider spacing or more districts.
+/// them. When `auto_whole_contact` is `Some` (auto-split), returns `Ok(None)`
+/// if any district owns fewer than [`MIN_AUTO_DISTRICT_WALKERS`] walkable
+/// hexes, exceeds `DistrictBuild::max_clipped`, or severs walkable ground
+/// without creating a seam or cross-district stair (void-separated wings that
+/// had zero walkable adjacency in the unsplit cell are allowed).
 #[allow(clippy::too_many_arguments)]
 fn finish_interior_districts(
     inputs: &Inputs,
@@ -6019,9 +6469,11 @@ fn finish_interior_districts(
     stems: &[String],
     entrances: &[Option<[f32; 2]>],
     header: Option<String>,
-    check_clipped: bool,
+    auto_whole_contact: Option<&[bool]>,
+    independent_wings: bool,
 ) -> Result<Option<FinishedInteriorDistricts>, ConvertError> {
     use map_builder::districts as d;
+    let check_clipped = auto_whole_contact.is_some();
     let stem = inputs.slice.map_stem();
     let mut lines = Vec::new();
     if let Some(h) = header {
@@ -6039,6 +6491,7 @@ fn finish_interior_districts(
     let parent_elev = usize::from(whole.entrance_elevation.unwrap_or(0));
     let mut built_runs = Vec::with_capacity(split.districts.len());
     let mut indices = Vec::with_capacity(split.districts.len());
+    let mut wing_stairs = Vec::new();
     for (k, fitted) in split.districts.iter().enumerate() {
         let mut one = inputs.clone();
         one.slice.map = Some(stems[k].clone());
@@ -6051,17 +6504,30 @@ fn finish_interior_districts(
             None => None,
         };
         let index = first + k;
+        let district_layout = if independent_wings {
+            InteriorDistrictLayout::Wing {
+                split: &split.split,
+                index: k,
+                all_references: &layout.all_references,
+            }
+        } else {
+            InteriorDistrictLayout::Shared(layout)
+        };
+        let mut local_stairs = Vec::new();
         let (mut run, _) = plan_interior_with(
             &one,
             mir,
             index,
-            &mut Vec::new(),
+            &mut local_stairs,
             plan,
             Some(&InteriorDistrictInput {
                 window: fitted.window,
-                layout,
+                layout: district_layout,
             }),
         )?;
+        if independent_wings {
+            wing_stairs.extend(local_stairs);
+        }
         let d_frame = map_builder::walk::Frame::new(&run.window, &run.projection).map_err(stage)?;
         let d_masks = d::district_masks(&d_frame, &split.split, k);
         let mut build = split.build(k);
@@ -6110,7 +6576,12 @@ fn finish_interior_districts(
         if check_clipped && total_owned < MIN_AUTO_DISTRICT_WALKERS {
             return Ok(None);
         }
-        if check_clipped && seam_contact == 0 {
+        if independent_wings && seam_contact > 0 {
+            return Ok(None);
+        }
+        if let Some(whole_contact) = auto_whole_contact
+            && seam_contact == 0
+        {
             let has_cross_stair = whole_stairs.iter().any(|s| {
                 let a = split
                     .split
@@ -6120,16 +6591,24 @@ fn finish_interior_districts(
                     .owner_of([f64::from(s.ends[1].point[0]), f64::from(s.ends[1].point[1])]);
                 (a == Some(k) && b != Some(k)) || (b == Some(k) && a != Some(k))
             });
-            if !has_cross_stair {
+            // Reject cuts that severed connected ground without producing a
+            // seam or stair; allow clean void cuts between already-disconnected
+            // wings of the cell (`!whole_contact[k]`).
+            if !has_cross_stair && whole_contact.get(k).copied().unwrap_or(true) {
                 return Ok(None);
             }
         }
         // Pick an entrance elevation on which this district actually owns
-        // walkable ground.
+        // walkable ground. For independent void-separated wings, prefer an
+        // external teleport door (leading to another cell) over intra-cell
+        // self-doors so a wing with no outside entrance defaults to its lowest
+        // walkable elevation.
+        let own_cell = whole.cells.first().map(|c| &c.form);
         let door_elev = |e: usize| -> bool {
             let owned_door = |r: &mir::Reference| {
-                r.teleport.is_some()
-                    && !r.flags.deleted
+                r.teleport.as_ref().is_some_and(|t| {
+                    !independent_wings || t.cell.as_ref().is_some_and(|c| Some(&c.form) != own_cell)
+                }) && !r.flags.deleted
                     && r.transform.is_finite()
                     && split.split.owner_of([
                         f64::from(r.transform.position[0]),
@@ -6145,7 +6624,10 @@ fn finish_interior_districts(
                 layout.all_references.iter().any(owned_door)
             }
         };
-        let chosen_elev = if entrance_owner == Some(k) && walkable_elevs.contains(&parent_elev) {
+        let chosen_elev = if !independent_wings
+            && entrance_owner == Some(k)
+            && walkable_elevs.contains(&parent_elev)
+        {
             parent_elev
         } else if let Some(&e) = walkable_elevs.iter().find(|&&e| door_elev(e)) {
             e
@@ -6157,8 +6639,8 @@ fn finish_interior_districts(
         } else {
             None
         };
-        let keep_parent_near =
-            entrances[k].is_some() || (entrance_owner == Some(k) && chosen_elev == parent_elev);
+        let keep_parent_near = entrances[k].is_some()
+            || (entrance_owner == Some(k) && (independent_wings || chosen_elev == parent_elev));
         if !keep_parent_near {
             run.build_options.entrance_near = None;
             for r in &mut run.runs {
@@ -6171,6 +6653,13 @@ fn finish_interior_districts(
             for (e, r) in run.runs.iter_mut().enumerate() {
                 if let Some(interior) = &mut r.interior {
                     interior.entrance_near = (e == chosen_elev).then_some(turned);
+                }
+            }
+        } else if independent_wings && let Some(p) = parent_entrance {
+            run.build_options.entrance_near = Some(p);
+            for (e, r) in run.runs.iter_mut().enumerate() {
+                if let Some(interior) = &mut r.interior {
+                    interior.entrance_near = (e == chosen_elev).then_some(p);
                 }
             }
         }
@@ -6188,8 +6677,12 @@ fn finish_interior_districts(
         indices.push(index);
         built_runs.push(run);
     }
-    let (stairs, dropped) = d::assign_stairs(whole_stairs, &split.split, first, &indices);
-    Ok(Some((built_runs, stairs, dropped)))
+    if independent_wings {
+        Ok(Some((built_runs, wing_stairs, Vec::new())))
+    } else {
+        let (stairs, dropped) = d::assign_stairs(whole_stairs, &split.split, first, &indices);
+        Ok(Some((built_runs, stairs, dropped)))
+    }
 }
 
 /// The references a district places only where it owns them and never as
@@ -7615,6 +8108,12 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         extended_art,
         ..map_builder::LayerOptions::default()
     };
+    // Where scripts send the player.
+    let player_destinations = if layer.world.is_some() {
+        player_destinations(&mir)?
+    } else {
+        BTreeSet::new()
+    };
     let build_time = crate::timings::span("build the layer");
     let built = {
         let mut map_inputs = Vec::new();
@@ -7659,6 +8158,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 options.keep_used_pockets = true;
                 options.open_object_approaches = true;
                 options.bridge_link_islands = true;
+                options.arrival_markers = arrival_markers(map, &player_destinations);
             }
             if let Some(interaction) = options.interaction.as_mut() {
                 interaction.talk = crate::backdrop_stage::talkers(&mir, &map.critters)?;
@@ -9360,21 +9860,33 @@ fn add_presence_copies(
         |c: &map_builder::CritterPlacement| copies_allowed(c.hidden, reasons.get(&c.reference));
     // Where a location can be found: a reference's map and position, a
     // cell's map.
+    let district_owns_ref = |map: &MapRun, r: &mir::Reference| -> bool {
+        match &map.district {
+            Some(d) => {
+                let [x, y, _] = r.transform.position;
+                d.split.owner_of([f64::from(x), f64::from(y)]) == Some(d.index)
+            }
+            None => true,
+        }
+    };
     let mut ref_at: BTreeMap<String, (usize, [f32; 3])> = BTreeMap::new();
     let mut cell_at: BTreeMap<String, usize> = BTreeMap::new();
     for (m, map) in plan.maps.iter().enumerate() {
         for cell in &map.cells {
             cell_at.entry(cell.form.to_string()).or_insert(m);
             for r in &cell.references {
-                // A hub's references are on the pocket owning their level.
+                let r_key = r.form.to_string();
+                // A hub's references are on the pocket owning their level;
+                // a district's references are on the district owning their XY.
                 if let Some(h) = &map.hub
-                    && !h.owns(&r.form.to_string())
+                    && !h.owns(&r_key)
                 {
                     continue;
                 }
-                ref_at
-                    .entry(r.form.to_string())
-                    .or_insert((m, r.transform.position));
+                if !district_owns_ref(map, r) {
+                    continue;
+                }
+                ref_at.entry(r_key).or_insert((m, r.transform.position));
             }
         }
     }
@@ -9456,7 +9968,17 @@ fn add_presence_copies(
                         0 | 6 => ref_at
                             .get(&form)
                             .map(|(dest, at)| (*dest, [at[0], at[1]], Some(at[2]))),
-                        1 => cell_at.get(&form).map(|dest| (*dest, centre(*dest), None)),
+                        1 => {
+                            let stays_here = plan.maps[m]
+                                .cells
+                                .iter()
+                                .any(|c| c.form.to_string() == form);
+                            if stays_here {
+                                Some((m, critter.position, critter.z))
+                            } else {
+                                cell_at.get(&form).map(|dest| (*dest, centre(*dest), None))
+                            }
+                        }
                         _ => None,
                     };
                     let Some((dest, at, z)) = target else {
@@ -9585,6 +10107,9 @@ fn add_presence_copies(
                     {
                         continue;
                     }
+                    if !district_owns_ref(map, r) {
+                        continue;
+                    }
                     if let Some(edid) = r.editor_id.as_deref() {
                         ref_by_edid
                             .entry(edid.to_ascii_lowercase())
@@ -9675,9 +10200,19 @@ fn add_presence_copies(
                                         0 => ref_at
                                             .get(&form)
                                             .map(|(dest, at)| (*dest, [at[0], at[1]], Some(at[2]))),
-                                        1 => cell_at
-                                            .get(&form)
-                                            .map(|dest| (*dest, centre(*dest), None)),
+                                        1 => {
+                                            let stays_here = plan.maps[*m]
+                                                .cells
+                                                .iter()
+                                                .any(|c| c.form.to_string() == form);
+                                            if stays_here {
+                                                Some((*m, critter.position, critter.z))
+                                            } else {
+                                                cell_at
+                                                    .get(&form)
+                                                    .map(|dest| (*dest, centre(*dest), None))
+                                            }
+                                        }
                                         _ => None,
                                     }
                                 })
@@ -9736,6 +10271,70 @@ fn add_presence_copies(
     Ok(notes)
 }
 
+/// The editor ids (lowercase) a script's `player.MoveTo` names, from every
+/// script, quest stage and dialogue result of the records.
+fn player_destinations(mir: &mir::Mir) -> Result<BTreeSet<String>, ConvertError> {
+    let records = mir.records().map_err(stage)?;
+    let mut out = BTreeSet::new();
+    for script in records.scripts().map_err(stage)? {
+        out.extend(player_move_targets(script.source.as_deref().unwrap_or("")));
+    }
+    for (_, _, source) in records.embedded_scripts().map_err(stage)? {
+        out.extend(player_move_targets(&source));
+    }
+    Ok(out)
+}
+
+/// The targets of the `player.MoveTo` calls of one script source, lowercase;
+/// a comment (from `;`) holds none.
+fn player_move_targets(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .flat_map(|line| {
+            let code = line.split(';').next().unwrap_or("").to_ascii_lowercase();
+            let words: Vec<String> = code
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|w| !w.is_empty())
+                .map(str::to_owned)
+                .collect();
+            words
+                .windows(3)
+                .filter(|w| (w[0] == "player" || w[0] == "playerref") && w[1] == "moveto")
+                .map(|w| w[2].clone())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The hexes of a map's markers scripts send the player to
+/// ([`map_builder::BuildOptions::arrival_markers`], contracts 14.16), on a
+/// map rescaled above the default 70 units per hex: there source positions
+/// apart share a hex, and people shifted to free ones may close the player
+/// in. Empty at the default scale, whose maps stay as they are.
+fn arrival_markers(map: &MapRun, player_destinations: &BTreeSet<String>) -> BTreeSet<(u8, i32)> {
+    const DEFAULT_UNITS_PER_HEX: f64 = 70.0;
+    if map.readability.units_per_hex <= DEFAULT_UNITS_PER_HEX + 1e-6 {
+        return BTreeSet::new();
+    }
+    let Ok(frame) = map_builder::walk::Frame::new(&map.window, &map.projection) else {
+        return BTreeSet::new();
+    };
+    map.references
+        .iter()
+        .filter(|r| !r.flags.deleted && r.transform.is_finite())
+        .filter(|r| {
+            r.editor_id
+                .as_deref()
+                .is_some_and(|id| player_destinations.contains(&id.to_ascii_lowercase()))
+        })
+        .filter_map(|r| {
+            let [x, y, _] = r.transform.position;
+            let hex = frame.hex_of_source(f64::from(x), f64::from(y))?;
+            Some((marker_elevation(map, r), hex))
+        })
+        .collect()
+}
+
 /// Nudges active cell markers off blocked/occupied hexes or marker-to-marker
 /// collisions on maps rescaled above the default 70 units per hex.
 ///
@@ -9782,7 +10381,11 @@ fn nudge_rescaled_markers(
         }
     }
     for obj in objects {
-        if obj.hidden || (obj.pid >> 24) == 0 {
+        // Items (`pid >> 24 == 0`) never block; hidden non-critters are
+        // skipped, while hidden critters (`pid >> 24 == 1`) still reserve
+        // their hex so a player/actor MoveTo marker never nudges onto an
+        // initially-disabled critter that a script enables before arrival.
+        if (obj.pid >> 24) == 0 || (obj.hidden && (obj.pid >> 24) != 1) {
             continue;
         }
         let e = obj.elevation as usize;
@@ -11431,6 +12034,17 @@ mod tests {
     }
 
     #[test]
+    fn player_move_targets_reads_calls_and_skips_comments_and_other_movers() {
+        let source = "setstage X 5\nPlayer.MoveTo StartMarker 0 0 8\n\
+                      ; player.moveto Commented\nplayerREF.moveto OtherMark ; note\n\
+                      DadREF.moveto DadMark\nif a == 1 player.moveto Third";
+        assert_eq!(
+            player_move_targets(source),
+            ["startmarker", "othermark", "third"]
+        );
+    }
+
+    #[test]
     fn rescaled_map_nudges_blocked_and_colliding_markers_and_leaves_default_scale_alone() {
         let cal = foundry_render::Calibration::default();
         let proj = Projection::new(&cal).unwrap();
@@ -11947,5 +12561,333 @@ mod tests {
                 "door at x={x} (hex {hex}) must lie inside inside_view_border"
             );
         }
+    }
+
+    #[test]
+    fn next_district_stem_is_stable_for_numbered_collision_stems() {
+        let taken = BTreeSet::from(["wing15".to_owned(), "testhall".to_owned()]);
+        assert_eq!(next_district_stem("wing15", 1, &taken), "wing15d2");
+        assert_eq!(next_district_stem("wing15", 2, &taken), "wing15d3");
+        assert_eq!(next_district_stem("testhall", 1, &taken), "testha02");
+    }
+
+    #[test]
+    fn crowded_void_separated_interior_splits_below_single_map_cap() {
+        // Two void-separated wings spanning 12,000 units (which would fit on
+        // one map at ~112 u/hex <= 127), with one compact 1,000x1,000 wing
+        // holding 12 actors (< 12 navmesh hexes/actor above 83 u/hex). The
+        // crowding rule must split across the void into 2 districts at <= 83
+        // u/hex so the crowded wing keeps its floor space.
+        let dir = tempfile::tempdir().unwrap();
+        let install = tempfile::tempdir().unwrap();
+        let town = mir::fixture::mini_town(install.path());
+        mir::extract(&town.options(dir.path(), 1)).unwrap();
+
+        let make_grid = |x0: f32, x1: f32, y0: f32, y1: f32, z: f32, nx: usize, ny: usize| {
+            let mut vertices = Vec::new();
+            let mut triangles = Vec::new();
+            let dx = (x1 - x0) / nx as f32;
+            let dy = (y1 - y0) / ny as f32;
+            for iy in 0..=ny {
+                for ix in 0..=nx {
+                    vertices.push([x0 + ix as f32 * dx, y0 + iy as f32 * dy, z]);
+                }
+            }
+            let stride = (nx + 1) as u32;
+            for iy in 0..ny as u32 {
+                for ix in 0..nx as u32 {
+                    let v00 = iy * stride + ix;
+                    let v10 = v00 + 1;
+                    let v01 = v00 + stride;
+                    let v11 = v01 + 1;
+                    triangles.push(mir::NavTriangleDoc {
+                        vertices: [v00, v10, v11],
+                        links: [-1, -1, -1],
+                        flags: 0,
+                    });
+                    triangles.push(mir::NavTriangleDoc {
+                        vertices: [v00, v11, v01],
+                        links: [-1, -1, -1],
+                        flags: 0,
+                    });
+                }
+            }
+            (vertices, triangles)
+        };
+        let (v_west, t_west) = make_grid(-6_000.0, -4_500.0, -750.0, 750.0, 0.0, 8, 8);
+        let (v_east, t_east) = make_grid(5_000.0, 6_000.0, -500.0, 500.0, 0.0, 6, 6);
+
+        let mut references = Vec::new();
+        for (i, x) in [-5_250.0_f32, 5_500.0_f32].iter().enumerate() {
+            references.push(mir::Reference {
+                form: mir::FormKey {
+                    plugin: "test.esm".to_owned(),
+                    local_id: 0x2000 + i as u32,
+                },
+                editor_id: Some(format!("WingDoor{i}")),
+                kind: mir::RefKind::Object,
+                group: mir::RefGroup::Persistent,
+                base: mir::FormKey {
+                    plugin: "test.esm".to_owned(),
+                    local_id: 0x20,
+                },
+                base_kind: Some("DOOR".to_owned()),
+                base_editor_id: Some("WingDoorBase".to_owned()),
+                model: None,
+                mesh: None,
+                transform: mir::Transform {
+                    position: [*x, 0.0, 0.0],
+                    rotation: [0.0, 0.0, 0.0],
+                    scale: 1.0,
+                },
+                flags: mir::RefFlags::default(),
+                teleport: Some(mir::TeleportDoc {
+                    door: mir::FormKey {
+                        plugin: "test.esm".to_owned(),
+                        local_id: 0x3000 + i as u32,
+                    },
+                    cell: None,
+                    position: [0.0, 0.0, 0.0],
+                    rotation: [0.0, 0.0, 0.0],
+                }),
+                enable_parent: None,
+                lock: None,
+                count: None,
+                linked_ref: None,
+                owner: None,
+                trigger_volume: false,
+                primitive: None,
+            });
+        }
+        // Place 12 actors inside the compact east wing (area 1,000,000 units²).
+        for i in 0..12u32 {
+            let ax = 5_100.0 + (i % 4) as f32 * 200.0;
+            let ay = -300.0 + (i / 4) as f32 * 250.0;
+            references.push(mir::Reference {
+                form: mir::FormKey {
+                    plugin: "test.esm".to_owned(),
+                    local_id: 0x4000 + i,
+                },
+                editor_id: Some(format!("WingGuest{i}")),
+                kind: mir::RefKind::Npc,
+                group: mir::RefGroup::Persistent,
+                base: mir::FormKey {
+                    plugin: "test.esm".to_owned(),
+                    local_id: 0x40 + i,
+                },
+                base_kind: Some("NPC_".to_owned()),
+                base_editor_id: Some(format!("WingGuestBase{i}")),
+                model: None,
+                mesh: None,
+                transform: mir::Transform {
+                    position: [ax, ay, 0.0],
+                    rotation: [0.0, 0.0, 0.0],
+                    scale: 1.0,
+                },
+                flags: mir::RefFlags::default(),
+                teleport: None,
+                enable_parent: None,
+                lock: None,
+                count: None,
+                linked_ref: None,
+                owner: None,
+                trigger_volume: false,
+                primitive: None,
+            });
+        }
+
+        let form = mir::FormKey {
+            plugin: "test.esm".to_owned(),
+            local_id: 0x1015,
+        };
+        let doc = mir::CellDoc {
+            schema_version: mir::SCHEMA_VERSION,
+            form: form.clone(),
+            editor_id: Some("CrowdWing".to_owned()),
+            name: Some("CrowdWing".to_owned()),
+            location: mir::CellLocation::Interior,
+            flags: 1,
+            water_height: None,
+            land: None,
+            references,
+            navmeshes: vec![
+                mir::NavmeshDoc {
+                    form: mir::FormKey {
+                        plugin: "test.esm".to_owned(),
+                        local_id: 0x1101,
+                    },
+                    vertices: v_west,
+                    triangles: t_west,
+                    cover_triangles: Vec::new(),
+                    door_links: Vec::new(),
+                    external_links: Vec::new(),
+                },
+                mir::NavmeshDoc {
+                    form: mir::FormKey {
+                        plugin: "test.esm".to_owned(),
+                        local_id: 0x1102,
+                    },
+                    vertices: v_east,
+                    triangles: t_east,
+                    cover_triangles: Vec::new(),
+                    door_links: Vec::new(),
+                    external_links: Vec::new(),
+                },
+            ],
+        };
+        let id = "crowdwing".to_owned();
+        let cell_path = dir.path().join("interiors").join(format!("{id}.json"));
+        std::fs::create_dir_all(cell_path.parent().unwrap()).unwrap();
+        std::fs::write(&cell_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let manifest = serde_json::json!({
+            "schema_version": mir::SCHEMA_VERSION,
+            "slice": mir::Slice {
+                name: "test".to_owned(),
+                worldspace: "TestWorld".to_owned(),
+                x: 0..=0,
+                y: 0..=0,
+                interior_depth: 1,
+            },
+            "raw_store": "none",
+            "plugins": [],
+            "archives": [],
+            "cells": [],
+            "interiors": [mir::InteriorEntry {
+                id,
+                form,
+                depth: 1,
+            }],
+            "meshes": {},
+            "textures": {},
+            "mesh_info": {},
+            "texture_info": {}
+        });
+        std::fs::write(
+            dir.path().join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let mir = Mir::open(dir.path()).unwrap();
+
+        let (inputs, map) = synthetic_interior_inputs(dir.path(), "CrowdWing", "wing0015");
+        let planned = plan(
+            &inputs,
+            &mir,
+            std::slice::from_ref(&map),
+            None,
+            Some(r#"{"limits":{"first_map":151}}"#),
+        )
+        .unwrap();
+
+        assert_eq!(
+            planned.maps.len(),
+            2,
+            "crowded void-separated interior must split into 2 districts"
+        );
+        assert_eq!(planned.maps[0].stem, "wing0015");
+        assert_eq!(planned.maps[1].stem, "wing15d2");
+        for (k, m) in planned.maps.iter().enumerate() {
+            assert!(
+                m.readability.units_per_hex <= 83.0,
+                "district {k} units_per_hex {} must stay within crowding cap (<= 83)",
+                m.readability.units_per_hex
+            );
+        }
+    }
+
+    #[test]
+    fn overhead_unscripted_activators_above_hang_clearance_are_left_off_the_floor() {
+        let mk = |local_id: u32, kind: &str, z: f32| mir::Reference {
+            form: mir::FormKey {
+                plugin: "test.esm".to_owned(),
+                local_id,
+            },
+            editor_id: None,
+            kind: mir::RefKind::Object,
+            group: mir::RefGroup::Temporary,
+            base: mir::FormKey {
+                plugin: "test.esm".to_owned(),
+                local_id: 0x2000 + local_id,
+            },
+            base_kind: Some(kind.to_owned()),
+            base_editor_id: None,
+            model: None,
+            mesh: None,
+            transform: mir::Transform {
+                position: [0.0, 0.0, z],
+                rotation: [0.0, 0.0, 0.0],
+                scale: 1.0,
+            },
+            flags: mir::RefFlags::default(),
+            teleport: None,
+            enable_parent: None,
+            linked_ref: None,
+            lock: None,
+            trigger_volume: false,
+            primitive: None,
+            count: None,
+            owner: None,
+        };
+        let cut = map_slicer::InteriorSlice::at(1000.0); // cut_height 210, hang_clearance 160
+        let lamp_high = mk(1, "ACTI", 1208.0); // bounds [1189, 1208] -> lo = +189 > 160
+        let switch_wall = mk(2, "ACTI", 1110.0); // bounds [1095, 1125] -> lo = +95 <= 160
+        let scripted_high = mk(3, "ACTI", 1208.0); // not in unscripted candidates
+        let intercom = mk(4, "TACT", 1110.0); // not an ACTI
+        let mut refs = vec![
+            lamp_high.clone(),
+            switch_wall.clone(),
+            scripted_high.clone(),
+            intercom.clone(),
+        ];
+        let candidates = BTreeSet::from([lamp_high.form.clone(), switch_wall.form.clone()]);
+        let dropped = drop_overhead_unscripted_activators(&mut refs, &candidates, &cut, |r| {
+            let z = r.transform.position[2];
+            Some([z - 19.0, z])
+        });
+        assert_eq!(dropped, 1);
+        let kept: Vec<u32> = refs.iter().map(|r| r.form.local_id).collect();
+        assert_eq!(kept, vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn world_objects_keeps_only_scripted_or_activated_furniture() {
+        // Unscripted unnamed furniture (chairs, stools): not interactive, not pinned.
+        assert_eq!(
+            world_object_usable("FURN", false, false, false, false, false),
+            (false, false)
+        );
+        // Unscripted AI-package-only furniture (named by package, not quest/script):
+        // stays a marker for AI packages rather than a blocking scenery object.
+        assert_eq!(
+            world_object_usable("FURN", false, true, false, false, false),
+            (false, false)
+        );
+        // Quest- or script-named furniture stays interactive and pinned.
+        assert_eq!(
+            world_object_usable("FURN", false, true, true, false, false),
+            (true, true)
+        );
+        // Scripted furniture (beds/couches/loungers with a base script) stays interactive and pinned.
+        assert_eq!(
+            world_object_usable("FURN", true, false, false, false, false),
+            (true, true)
+        );
+        // Talking activators, terminals, activators, containers and doors are unchanged.
+        assert_eq!(
+            world_object_usable("TACT", false, false, false, false, false),
+            (true, true)
+        );
+        assert_eq!(
+            world_object_usable("TERM", false, false, false, false, false),
+            (true, true)
+        );
+        assert_eq!(
+            world_object_usable("CONT", false, false, false, true, false),
+            (true, false)
+        );
+        assert_eq!(
+            world_object_usable("DOOR", false, false, false, true, true),
+            (true, true)
+        );
     }
 }

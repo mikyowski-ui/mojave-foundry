@@ -1,6 +1,6 @@
 {
   "name": "fnv_beta_played_opening",
-  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to the Strip and Benny's flight from the Tops (v9). The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player reshapes premade 0 by clicks (v9: Gifted traded for Skilled, Agility 8 and Luck 3, tags Melee Weapons, Speech and Barter in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points) and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac. v8 (2026-12-20, layer-16): Novac and Manny's terminal, Boulder City (Lieutenant Monroe's greeting), the ruins and Jessup (VMQ01 100, VMQTops 10), Freeside and the Strip's North Gate, to the gate's Securitron. v9 (2026-12-20, layer-17, whose hidden people carry their kit): the character is made in the editor by `click` steps; with it the Bison Steve convicts are beaten in two fights. The gate's 2,000-cap credit check is passed with a passport, played: Francine Garret's Debt Collector job ([Barter 35] for a 50/50 cut), Grecks' 138 caps (his debt lines show while he carries his bag), Santiago's 256 ([Speech 50]), then Ralph's counterfeit passport ([Speech 50], [Barter 50] for 375 caps). Areas are entered as the engine does: a first entry loads the area's first map, a later one shows its town map. Then through the gate onto the Strip, into the Tops, Benny (VMQTops 20, the Presidential Suite key) and the inner door (Benny flees, VMQTops objective 40).",
+  "description": "Beta playthrough (docs/beta.md), New Vegas, part 1: a new game played with no shortcuts (no teleport, no story state, items or skills set by the probe) from Doc Mitchell's house to the Strip and Benny's flight from the Tops (v9). The opening (VCG01): the new-game hand-off (contracts 11.19) sets its stage 0; its character creation menus open the engine's character editor once (11.20), where the player reshapes premade 0 by clicks (v9: Gifted traded for Skilled, Agility 8 and Luck 3, tags Melee Weapons, Speech and Barter in place of Small Guns and Throwing: Speech 61, Barter 56, 9 action points) and presses Done; the player uses the vigor tester, sits on Doc's couch (11.21), answers the psych test, traits and farewell (Doc greets beside his exit marker), and leaves (VCG01 200, VMQ01 10). Goodsprings: the trigger outside Doc's door, Sunny Smiles in the saloon (VCG02 10), her patrol trigger and bark (VCG02 20, the rifle ammunition), then world map travel to Primm and into Vikki and Vance: down the stairs (an exit to the same map's elevation 0), Johnson Nash's own greeting first (VMQ01 objective 34), then the ex-NCR deserters' greeting (VVConvState 1, left with Esc), back up the stairs, out to Primm and into the Bison Steve hotel beside Deputy Beagle. The player only waits, presses keys, walks, uses, talks, answers, exits and travels; each exit's runner places the player beside its grid after the run has walked there. v5 (2026-12-16, engine 3b6bc25): the convicts' attack in the Bison Steve hotel is fought by a played `fight` step (the engine's autoplay tactician). v6 (2026-12-16): on to the hex beside Deputy Beagle in walks of 15 steps or fewer (the walk search's step cap), through the kitchen's east door opened from beside it, with a second fight on the way. v7 (2026-12-16, engine 49cf3d0, whose fight command attacks only critters hostile to the player): a third fight wins against the last convicts and leaves Beagle alive; Beagle is freed without the Speech check and asked about the man in the checkered suit, which reveals Novac. v8 (2026-12-20, layer-16): Novac and Manny's terminal, Boulder City (Lieutenant Monroe's greeting), the ruins and Jessup (VMQ01 100, VMQTops 10), Freeside and the Strip's North Gate, to the gate's Securitron. v9 (2026-12-20, layer-17, whose hidden people carry their kit): the character is made in the editor by `click` steps; with it the Bison Steve convicts are beaten in two fights. The gate's 2,000-cap credit check is passed with a passport, played: Francine Garret's Debt Collector job ([Barter 35] for a 50/50 cut), Grecks' 138 caps (his debt lines show while he carries his bag), Santiago's 256 ([Speech 50]), then Ralph's counterfeit passport ([Speech 50], [Barter 50] for 375 caps). Areas are entered as the engine does: a first entry loads the area's first map, a later one shows its town map. Then through the gate onto the Strip, into the Tops, Benny (VMQTops 20, the Presidential Suite key) and the inner door (Benny flees, VMQTops objective 40). v10 (2026-12-21): on the Strip Vulpes Inculta brings Caesar's invitation (VMQ02 1) and an NCR courier Ambassador Crocker's note; world map travel to Cottonwood Cove, down to the dock, and Cursor Lucullus's barge to the Fort (VMQ02 2); disarmed at the gate, on foot through the camp to Caesar, who orders the old bunker destroyed and hands over the Platinum Chip (VMQ02 5).",
   "game": "fnv",
   "start_map": "gsdocmit",
   "premade": 0,
@@ -2336,6 +2336,461 @@
     {
       "do": "assert_zero_refusals",
       "name": "no refusal through Freeside, the gate and the Tops"
+    },
+    {
+      "do": "wait",
+      "name": "the Legion's messenger comes up on the Strip",
+      "wait": 1500
+    },
+    {
+      "do": "assert_visible",
+      "name": "Vulpes Inculta is shown",
+      "target": "editor:VVulpesIncultaStripRef"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Vulpes",
+      "target": "editor:VVulpesIncultaStripRef",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue]",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "option 4 (Tell Caesar I accept his invitation.)",
+      "choice": 4,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQ02 1 (Caesar's invitation)",
+      "quest": "VMQ02",
+      "stage": 1
+    },
+    {
+      "do": "wait",
+      "name": "the NCR courier walks up with Ambassador Crocker's message",
+      "wait": 900
+    },
+    {
+      "do": "dialogue",
+      "name": "hear the courier out ([Done])",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 300
+    },
+    {
+      "do": "exit",
+      "name": "off the Strip by its town-map grid",
+      "to": "town_map",
+      "wait": 400
+    },
+    {
+      "do": "travel_area",
+      "name": "world map travel to Cottonwood Cove",
+      "area": "CottonwoodCoveMapMarker",
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "at Cottonwood Cove",
+      "map": "cottonwo"
+    },
+    {
+      "do": "walk",
+      "name": "down to the dock: hop to hex 21689",
+      "hex": 21689,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "down to the dock: hop to hex 21879",
+      "hex": 21879,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "down to the dock: hop to hex 20667",
+      "hex": 20667,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "down to the dock: hop to hex 19455",
+      "hex": 19455,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "down to the dock: hop to hex 20043",
+      "hex": 20043,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "down to the dock: hop to hex 20834",
+      "hex": 20834,
+      "wait": 400
+    },
+    {
+      "do": "assert_visible",
+      "name": "Cursor Lucullus is shown at the dock",
+      "target": "editor:VCCLucullusREF"
+    },
+    {
+      "do": "talk",
+      "name": "talk to Lucullus",
+      "target": "editor:VCCLucullusREF",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 3 (I'm ready to travel with you.)",
+      "choice": 3,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "[Done]",
+      "choice": 1,
+      "wait": 1200
+    },
+    {
+      "do": "assert_map",
+      "name": "the barge lands at the Fort",
+      "map": "thefort"
+    },
+    {
+      "do": "wait",
+      "name": "at the landing",
+      "wait": 900
+    },
+    {
+      "do": "assert_visible",
+      "name": "the gate's legionary",
+      "target": "editor:FortLegionaryEntranceGreeterRef"
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQ02 2 (meet with Caesar)",
+      "quest": "VMQ02",
+      "stage": 2
+    },
+    {
+      "do": "walk",
+      "name": "up to the gate's legionary",
+      "near": "editor:FortLegionaryEntranceGreeterRef",
+      "wait": 400
+    },
+    {
+      "do": "talk",
+      "name": "talk to the gate's legionary",
+      "target": "editor:FortLegionaryEntranceGreeterRef",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (I agree to disarm.)",
+      "choice": 1,
+      "wait": 400
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 600
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 38439",
+      "hex": 38439,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 36645",
+      "hex": 36645,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 34443",
+      "hex": 34443,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 32043",
+      "hex": 32043,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 29643",
+      "hex": 29643,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 27243",
+      "hex": 27243,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 25041",
+      "hex": 25041,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 22641",
+      "hex": 22641,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 20241",
+      "hex": 20241,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 17841",
+      "hex": 17841,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 15643",
+      "hex": 15643,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 13445",
+      "hex": 13445,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 13252",
+      "hex": 13252,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 15257",
+      "hex": 15257,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 16667",
+      "hex": 16667,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up through the camp: hop to hex 17076",
+      "hex": 17076,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "through the inner gate: hop to hex 17277",
+      "hex": 17277,
+      "wait": 900
+    },
+    {
+      "do": "walk",
+      "name": "across the camp: hop to hex 17883",
+      "hex": 17883,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "across the camp: hop to hex 18495",
+      "hex": 18495,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "across the camp: hop to hex 19307",
+      "hex": 19307,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "across the camp: hop to hex 20319",
+      "hex": 20319,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "across the camp: hop to hex 19131",
+      "hex": 19131,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "across the camp: hop to hex 17337",
+      "hex": 17337,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "into Caesar's tent: hop to hex 15938",
+      "hex": 15938,
+      "wait": 900
+    },
+    {
+      "do": "assert_map",
+      "name": "in Caesar's tent",
+      "map": "caesarst"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Caesar is shown",
+      "target": "editor:FortCaesarRef"
+    },
+    {
+      "do": "walk",
+      "name": "up to the throne: hop to hex 20682",
+      "hex": 20682,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up to the throne: hop to hex 20694",
+      "hex": 20694,
+      "wait": 400
+    },
+    {
+      "do": "walk",
+      "name": "up to Caesar",
+      "near": "editor:FortCaesarRef",
+      "wait": 400
+    },
+    {
+      "do": "talk",
+      "name": "talk to Caesar",
+      "target": "editor:FortCaesarRef",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] (a man nearly kills you)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue]",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] (you get results)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQ02 3 (Caesar has met the player)",
+      "quest": "VMQ02",
+      "stage": 3
+    },
+    {
+      "do": "dialogue",
+      "name": "option 2 (What were you looking to start?)",
+      "choice": 2,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue]",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the dialogue",
+      "end": true,
+      "wait": 300
+    },
+    {
+      "do": "talk",
+      "name": "talk to Caesar again",
+      "target": "editor:FortCaesarRef",
+      "wait": 600
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] (the old building down the hill)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] (the sigil on the chip)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "option 1 (And once I'm inside?)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] (destroy whatever is in there)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "[Continue] (take the Platinum Chip)",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "dialogue",
+      "name": "[Done]",
+      "choice": 1,
+      "wait": 300
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "VMQ02 5 (destroy the bunker)",
+      "quest": "VMQ02",
+      "stage": 5
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "Caesar gave the Platinum Chip",
+      "item": "falloutnv.esm:1164fb"
+    },
+    {
+      "do": "assert_zero_refusals",
+      "name": "no refusal on the way to Caesar"
     }
   ]
 }
