@@ -3,7 +3,7 @@
 //! meaning (speaker folding, checks, quest state, runners) is the later
 //! modules'.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::Builder;
 use crate::cond::{self, CondUses};
@@ -167,6 +167,11 @@ impl Builder<'_> {
                     duration_hours: dur,
                 });
             let kind = PackageKind::from_code(package.package_type);
+            let points = if kind == PackageKind::Patrol {
+                self.patrol_points(&id, location.as_ref())
+            } else {
+                BTreeMap::new()
+            };
             self.module.packages.insert(
                 id.clone(),
                 Package {
@@ -187,6 +192,8 @@ impl Builder<'_> {
                         .as_ref()
                         .filter(|t| self.source.topics.contains_key(*t))
                         .map(|t| SimId::of(SimKind::Topic, t)),
+                    points,
+                    patrol_once: package.patrol_repeats == Some(false),
                 },
             );
         }

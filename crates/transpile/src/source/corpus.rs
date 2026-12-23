@@ -13,10 +13,10 @@ use crate::ir::FormKey;
 pub struct EmbeddedScript {
     /// The record it is embedded in.
     pub owner: FormKey,
-    /// That record's signature (`INFO`, `QUST`, `TERM`, `PACK`).
+    /// That record's signature (`INFO`, `QUST`, `TERM`, `PACK`, `REFR`).
     pub owner_sig: String,
     /// Where in it: `result begin`, `result end`, `stage 10 entry 0`,
-    /// `item 2`, `on begin`, ...
+    /// `item 2`, `on begin`, `patrol`, ...
     pub context: String,
     /// The script.
     pub body: SourceBody,

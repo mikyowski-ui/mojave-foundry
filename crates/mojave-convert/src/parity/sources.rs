@@ -668,6 +668,111 @@ pub fn voiced_lines(layer: &Path) -> Result<(u64, u64), String> {
     Ok((voiced, all))
 }
 
+/// Reads a program's string literal table (SPEC-004 §2.5) and inserts every
+/// lowercased voice sound key (`<prefix>/v_...`) it holds into `out`.
+pub fn int_sound_keys(file: &str, image: &[u8], out: &mut BTreeSet<String>) -> Result<(), String> {
+    const BOOTSTRAP: usize = 42;
+    let be32 = |at: usize| -> Result<u32, String> {
+        image
+            .get(at..at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+            .ok_or_else(|| format!("{file}: the program ends before byte {at:#x}"))
+    };
+    let count = be32(BOOTSTRAP)? as usize;
+    if count > 65_536 {
+        return Err(format!("{file}: {count} procedures"));
+    }
+    let identifiers = BOOTSTRAP + 4 + 24 * count;
+    let names_len = be32(identifiers)? as usize;
+    let literal_word = identifiers + 4 + names_len + 4;
+    let literals = be32(literal_word)?;
+    if literals == u32::MAX {
+        return Ok(());
+    }
+    let start = literal_word + 4;
+    let end = start
+        .checked_add(literals as usize)
+        .filter(|&e| e <= image.len())
+        .ok_or_else(|| format!("{file}: the literal table runs past the program"))?;
+    let mut at = start;
+    while at < end {
+        let size = image
+            .get(at..at + 2)
+            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+            .filter(|size| *size > 0 && at + 2 + *size <= end)
+            .ok_or_else(|| format!("{file}: bad literal record at byte {at:#x}"))?;
+        let record = &image[at + 2..at + 2 + size];
+        let nul = record
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| format!("{file}: literal at byte {at:#x} has no NUL"))?;
+        if let Ok(text) = std::str::from_utf8(&record[..nul]) {
+            let trimmed = text.trim();
+            if trimmed.contains("/v_") || trimmed.contains("/V_") {
+                out.insert(trimmed.to_ascii_lowercase());
+            }
+        }
+        at += 2 + size;
+    }
+    Ok(())
+}
+
+/// Distinct engine voice sound keys referenced by the layer: non-empty
+/// `{sound}` fields in `text/english/dialog/*.msg` and `<prefix>/v_...` string
+/// literals in `scripts/*.int` (`mod_speak` bark/speech calls), lowercased.
+pub fn voiced_sound_keys(layer: &Path) -> Result<BTreeSet<String>, String> {
+    let mut keys = BTreeSet::new();
+    let dialog_dir = layer.join("text").join("english").join("dialog");
+    if let Ok(read) = std::fs::read_dir(&dialog_dir) {
+        let mut msg_files: Vec<PathBuf> = read
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("msg")))
+            .collect();
+        msg_files.sort();
+        for path in msg_files {
+            let text = read_latin1(&path)?;
+            for line in text.lines() {
+                let line = line.trim_start();
+                if !line.starts_with('{') {
+                    continue;
+                }
+                let mut fields = line.splitn(4, '{').skip(1);
+                let (Some(_n), Some(sound)) = (fields.next(), fields.next()) else {
+                    continue;
+                };
+                let key = sound
+                    .split('}')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if !key.is_empty() {
+                    keys.insert(key);
+                }
+            }
+        }
+    }
+    let scripts_dir = layer.join("scripts");
+    if let Ok(read) = std::fs::read_dir(&scripts_dir) {
+        let mut int_files: Vec<PathBuf> = read
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("int")))
+            .collect();
+        int_files.sort();
+        for path in int_files {
+            let bytes = std::fs::read(&path).map_err(io(&path))?;
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            int_sound_keys(&name, &bytes, &mut keys)?;
+        }
+    }
+    Ok(keys)
+}
+
 /// The sizes of every program under the layer's `scripts/`.
 pub fn program_sizes(layer: &Path) -> Result<Vec<super::load::ProgramSize>, String> {
     let dir = layer.join("scripts");

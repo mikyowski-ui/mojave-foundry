@@ -360,7 +360,9 @@ pub static TABLE: &[Signature] = &[
     d("GetStartingAngle", &[Keyword], 1),
     co("StartConversation", &[Ref, Form, Ref, Ref, Int, Int], 1),
     d("MessageBox", MESSAGE_BOX, 1),
-    d("SetRestrained", &[Int], 1),
+    // Holds a patrolling actor at its point (`crate::actor_state`); no
+    // effect on any other.
+    c("SetRestrained", &[Int]),
     d("SetGhost", &[Int], 1),
     d("SetDestroyed", &[Int], 1),
     d("SetAlert", &[Int], 1),

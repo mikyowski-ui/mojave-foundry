@@ -418,7 +418,7 @@ fn off_doorsteps(grid: Vec<i32>, door: i32, inner: &BTreeSet<i32>, walkable: &[b
 /// Whether taking `grid` out of `walkable` parts walkable hexes that are
 /// joined through it: its walkable neighbours outside it fall into more
 /// than one component of the rest (a local flood within 12 steps).
-fn splits(walkable: &[bool], grid: &[i32]) -> bool {
+pub(crate) fn splits(walkable: &[bool], grid: &[i32]) -> bool {
     let inside: BTreeSet<i32> = grid.iter().copied().collect();
     let mut sides: Vec<i32> = grid
         .iter()

@@ -202,9 +202,29 @@ pub struct PackageRow {
     pub behaviour_flags_raw: Option<u16>,
     /// The type-specific flags; `None` in the 8-byte form. Revision 2.
     pub type_flags: Option<u16>,
+    /// Whether a patrol starts over at the end of its chain of points
+    /// (`fnv_esm::Package::patrol_repeats`); `None` without patrol data.
+    /// Revision 4.
+    pub patrol_repeats: Option<bool>,
     /// The three event blocks that are present, in order, with their idle
     /// and topic and script source. Revision 2.
     pub events: Vec<PackageEventRow>,
+}
+
+/// A placed reference an actor walking a patrol does something at
+/// (`XPRD` and what follows it).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatrolPointRow {
+    /// The reference.
+    pub reference: FormKey,
+    /// How long the actor waits there, seconds.
+    pub idle_time: f64,
+    /// The idle it plays.
+    pub idle: Option<FormKey>,
+    /// The topic it says.
+    pub topic: Option<FormKey>,
+    /// The source text of the script it runs.
+    pub script_source: Option<String>,
 }
 
 impl PackageRow {
@@ -560,6 +580,7 @@ impl Records {
             "behaviour_flags",
             "behaviour_raw",
             "type_flags",
+            "patrol_repeats",
         ]
         .iter()
         .map(|c| self.column_or_null("packages", c))
@@ -628,6 +649,7 @@ impl Records {
                 behaviour_flags: int(29)?.map(|v| v as u16),
                 behaviour_flags_raw: int(30)?.map(|v| v as u16),
                 type_flags: int(31)?.map(|v| v as u16),
+                patrol_repeats: int(32)?.map(|v| v != 0),
                 events: Vec::new(),
             })
         };
@@ -664,6 +686,56 @@ impl Records {
             }
         }
         Ok(packages)
+    }
+
+    /// What a patrolling actor does at a placed reference; `None` for a
+    /// reference with no patrol data. Its script, with its references and
+    /// variables, is [`Records::script_context`] under
+    /// [`fnv_esm::PATROL_CONTEXT`].
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors, and [`MirError::MissingTable`] on a file written
+    /// before [`crate::RECORDS_REVISION`] 4.
+    pub fn patrol_point(&self, reference: &FormKey) -> Result<Option<PatrolPointRow>, MirError> {
+        Ok(self.patrol_point_rows(Some(reference))?.into_iter().next())
+    }
+
+    /// Every reference with patrol data, sorted.
+    ///
+    /// # Errors
+    ///
+    /// As [`Records::patrol_point`].
+    pub fn patrol_points(&self) -> Result<Vec<PatrolPointRow>, MirError> {
+        self.patrol_point_rows(None)
+    }
+
+    fn patrol_point_rows(&self, only: Option<&FormKey>) -> Result<Vec<PatrolPointRow>, MirError> {
+        self.require("patrol_points")?;
+        let filter = if only.is_some() {
+            " WHERE reference = ?1"
+        } else {
+            ""
+        };
+        let mut statement = self.connection().prepare(&format!(
+            "SELECT reference, idle_time, idle, topic, script_source FROM patrol_points{filter} \
+             ORDER BY reference"
+        ))?;
+        let map = |r: &rusqlite::Row<'_>| {
+            Ok(PatrolPointRow {
+                reference: form(r.get(0)?).unwrap_or_else(|| FormKey::new("", 0)),
+                idle_time: r.get::<_, Option<f64>>(1)?.unwrap_or(0.0),
+                idle: form(r.get(2)?),
+                topic: form(r.get(3)?),
+                script_source: r.get(4)?,
+            })
+        };
+        Ok(match only {
+            Some(key) => statement
+                .query_map([key.to_string()], map)?
+                .collect::<Result<_, _>>()?,
+            None => statement.query_map([], map)?.collect::<Result<_, _>>()?,
+        })
     }
 
     /// The AI packages of an NPC or creature (`PKID`), in file order.

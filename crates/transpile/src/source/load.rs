@@ -12,7 +12,8 @@
 //! store: `DIAL` and `QUST` have no typed row with every field the build
 //! needs, the quest delay among them), the race, class and flags of an NPC
 //! or creature (decoded), and the placed references' enable parents and
-//! locks (`placed_refs`).
+//! locks (`placed_refs`). Patrol points come from `Records::patrol_points`
+//! (records revision 4).
 //!
 //! Raw form ids (condition parameters, records decoded from the raw store)
 //! resolve through [`FormResolver`] with each plugin's own master list
@@ -29,8 +30,8 @@ use super::{
     CondValue, Corpus, EmbeddedScript, FormResolver, SimSource, SourceActor, SourceBase,
     SourceBody, SourceCondition, SourceFaction, SourceGlobal, SourceInfo, SourceLocation,
     SourceLogEntry, SourceMenuItem, SourceMessage, SourceName, SourceNote, SourceObjective,
-    SourcePackage, SourceQuest, SourceRef, SourceRelation, SourceResponse, SourceScript,
-    SourceStage, SourceTarget, SourceTerminal, SourceTopic, apply_startup_calls,
+    SourcePackage, SourcePatrolPoint, SourceQuest, SourceRef, SourceRelation, SourceResponse,
+    SourceScript, SourceStage, SourceTarget, SourceTerminal, SourceTopic, apply_startup_calls,
 };
 use crate::error::TranspileError;
 use crate::ir::{AiData, FormKey, PackageEvent, SimSlice};
@@ -319,6 +320,7 @@ pub fn load(mir: &mir::Mir, slice: &SimSlice) -> Result<SimSource> {
     let (mut l, mut source) = common(&records)?;
     load_scripts(&mut l, &mut source)?;
     load_refs(&mut l, &mut source, slice)?;
+    load_patrol_points(&l, &mut source)?;
     load_cells(&l, &mut source)?;
     load_actors(&mut l, &mut source)?;
     load_quests(&mut l, &mut source)?;
@@ -365,6 +367,12 @@ fn load_script_packages(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()
     for package in source.packages.values() {
         bodies.extend(package.events.iter().filter_map(|(_, b)| b.as_ref()));
     }
+    bodies.extend(
+        source
+            .patrol_points
+            .values()
+            .filter_map(|p| p.script.as_ref()),
+    );
     let wanted: BTreeSet<FormKey> = bodies
         .iter()
         .flat_map(|b| b.references.iter())
@@ -690,6 +698,38 @@ fn load_refs(l: &mut Loader<'_>, source: &mut SimSource, slice: &SimSlice) -> Re
     Ok(())
 }
 
+/// The patrol points among the loaded references, with their scripts.
+/// None from a MIR written before records revision 4.
+fn load_patrol_points(l: &Loader<'_>, source: &mut SimSource) -> Result<()> {
+    let rows = match l.records.patrol_points() {
+        Ok(rows) => rows,
+        Err(mir::MirError::MissingTable(_)) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for row in rows {
+        let form = FormKey::from(&row.reference);
+        if !source.refs.contains_key(&form) {
+            continue;
+        }
+        let script = match &row.script_source {
+            Some(_) => l
+                .records
+                .script_context(&row.reference, fnv_esm::PATROL_CONTEXT)?
+                .and_then(|c| context_body(&c)),
+            None => None,
+        };
+        source.patrol_points.insert(
+            form,
+            SourcePatrolPoint {
+                idle_time: row.idle_time,
+                topic: opt(row.topic.as_ref()),
+                script,
+            },
+        );
+    }
+    Ok(())
+}
+
 /// One `cells` row: editor id, worldspace, an interior, the worldspace's
 /// persistent cell.
 type CellRow = (Option<String>, Option<FormKey>, bool, bool);
@@ -941,6 +981,7 @@ fn package_from_row(l: &mut Loader<'_>, row: &mir::PackageRow) -> Result<SourceP
         conditions,
         events,
         topic: opt(row.dialogue_topic.as_ref()),
+        patrol_repeats: row.patrol_repeats,
     })
 }
 
@@ -1514,6 +1555,26 @@ fn load_dialogue(l: &mut Loader<'_>, source: &mut SimSource) -> Result<()> {
     }
     // A dialogue package's topic (`crate::conversation`).
     seeds.extend(source.packages.values().filter_map(|p| p.topic.clone()));
+    // The topics said at patrol points: the point's own and its script's.
+    if !source.patrol_points.is_empty() {
+        let dialogue: BTreeSet<&FormKey> = source
+            .names
+            .iter()
+            .filter(|n| n.sig == "DIAL")
+            .map(|n| &n.form)
+            .collect();
+        for point in source.patrol_points.values() {
+            seeds.extend(point.topic.clone());
+            seeds.extend(
+                point
+                    .script
+                    .iter()
+                    .flat_map(|b| b.references.iter())
+                    .filter(|r| dialogue.contains(r))
+                    .cloned(),
+            );
+        }
+    }
     // Reverse links: topic T is offered after topic X when an INFO of T
     // names X in `TCLF`.
     let mut linked_from: BTreeMap<FormKey, BTreeSet<FormKey>> = BTreeMap::new();

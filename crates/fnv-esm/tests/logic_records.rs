@@ -155,6 +155,93 @@ fn package_events_keep_idle_topic_and_script() {
     assert_eq!(decoded.on_change, None);
 }
 
+#[test]
+fn patrol_data_says_whether_the_patrol_starts_over() {
+    for (repeats, bytes) in [(true, vec![1, 0]), (false, vec![0, 0])] {
+        let package = Package::new(0x0100_2006, "TestRound", 13).with_patrol_repeats(repeats);
+        assert_eq!(package.patrol, Some(bytes));
+        let Record::Package(decoded) = round_trip(package) else {
+            panic!("not a package")
+        };
+        assert_eq!(decoded.patrol_repeats(), Some(repeats));
+    }
+    // The one-byte form.
+    let Record::Package(short) = decode(b"PACK", 0x0100_2007, vec![sub(b"PKPT", &[1])]) else {
+        panic!("not a package")
+    };
+    assert_eq!(short.patrol_repeats(), Some(true));
+    assert_eq!(short.to_raw().subrecords, [sub(b"PKPT", &[1])]);
+    // Any other size is not patrol data.
+    let odd = decode(b"PACK", 0x0100_2008, vec![sub(b"PKPT", &[1, 0, 0])]);
+    assert_eq!(odd.unknown_subrecords().len(), 1);
+}
+
+#[test]
+fn a_reference_keeps_what_a_patroller_does_there() {
+    let place = |form: u32| PlacedRef::new(PlacedKind::Object, form, 0x34u32, [1.0; 3], [0.0; 3]);
+    let mut script = ScriptBody::from_source("ref rMe\r\nset rMe to GetSelf");
+    script.compiled = Some(vec![0x1D, 0, 0, 0]);
+    script.locals = vec![LocalVariable {
+        index: 1,
+        flags: 0,
+        name: Some("rMe".into()),
+    }];
+    script.references = vec![
+        ScriptReference::Local(1),
+        ScriptReference::Form(FormId(0x0100_2A01)),
+    ];
+    let mut point = PatrolPoint::new(2.5)
+        .with_script(script)
+        .with_topic(0x0100_2A02u32);
+    point.idle = Some(FormId(0x0100_2A03));
+    let mut full = place(0x0100_2A00).with_patrol(point.clone());
+    full.linked_ref = Some(FormId(0x0100_2A04));
+    let decoded = round_trip(full);
+    assert_eq!(
+        decoded.script_bodies(),
+        [("patrol".to_owned(), &point.script)]
+    );
+
+    // A wait and nothing else: only the time, or the blank block the editor
+    // writes after it (null forms and a bare script header).
+    let bare = PatrolPoint {
+        marker: false,
+        ..PatrolPoint::new(5.0)
+    };
+    round_trip(place(0x0100_2A05).with_patrol(bare));
+    let mut blank = PatrolPoint::new(5.0)
+        .with_script(ScriptBody {
+            header: Some(ScriptHeader::default()),
+            ..ScriptBody::default()
+        })
+        .with_topic(0u32);
+    blank.idle = Some(FormId(0));
+    assert!(
+        round_trip(place(0x0100_2A06).with_patrol(blank))
+            .script_bodies()
+            .is_empty()
+    );
+
+    // A map marker's own `TNAM` is no topic, and an `XPRD` of another size
+    // no patrol data.
+    let marker = decode(b"REFR", 0x0100_2A07, vec![sub(b"TNAM", &[4, 0])]);
+    assert_eq!(marker.unknown_subrecords().len(), 1);
+    let odd = decode(
+        b"REFR",
+        0x0100_2A08,
+        vec![
+            sub(b"XPRD", &[0, 0]),
+            sub(b"XPPA", &[]),
+            sub(b"INAM", &[0; 4]),
+        ],
+    );
+    let Record::Placed(placed) = &odd else {
+        panic!("not a reference")
+    };
+    assert_eq!(placed.patrol, None);
+    assert_eq!(odd.unknown_subrecords().len(), 3);
+}
+
 // ---------------------------------------------------------------- dialogue
 
 #[test]

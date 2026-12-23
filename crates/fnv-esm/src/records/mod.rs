@@ -82,7 +82,9 @@ pub use package::{
     BEHAVIOUR_FLAG_NAMES, GENERAL_FLAG_NAMES, Package, PackageData, PackageDialogue, PackageEvent,
     PackageLocation, PackageSchedule, PackageTarget, SANDBOX_FLAG_NAMES,
 };
-pub use placed::{EnableParent, Lock, PlacedKind, PlacedRef, Placement, Primitive, Teleport};
+pub use placed::{
+    EnableParent, Lock, PatrolPoint, PlacedKind, PlacedRef, Placement, Primitive, Teleport,
+};
 pub use quest::{Quest, QuestData, QuestLogEntry, QuestObjective, QuestStage, QuestTarget};
 pub use script::{LocalVariable, Script, ScriptBody, ScriptHeader, ScriptReference};
 pub use settings::{GameSetting, GameSettingValue, Global, GlobalType};
@@ -511,12 +513,16 @@ impl Record {
     }
 }
 
+/// The context of a patrol point's script in [`Record::script_bodies`].
+pub const PATROL_CONTEXT: &str = "patrol";
+
 impl Record {
     /// Every script embedded in the record, as `(context, body)`, in file
     /// order: `"script"` for a script record, `"stage <index> entry <n>"`
     /// for a quest stage's log entry, `"result begin"` and `"result end"`
-    /// for a dialogue response, `"item <n>"` for a terminal menu item and
-    /// `"on begin"`, `"on end"` or `"on change"` for a package event.
+    /// for a dialogue response, `"item <n>"` for a terminal menu item,
+    /// `"on begin"`, `"on end"` or `"on change"` for a package event, and
+    /// `"patrol"` for a placed reference's patrol point.
     /// A script that is blank ([`ScriptBody::is_blank`]: nothing but, at
     /// most, its header) is left out.
     pub fn script_bodies(&self) -> Vec<(String, &ScriptBody)> {
@@ -542,6 +548,11 @@ impl Record {
             Record::Package(p) => {
                 for (name, event) in p.events() {
                     out.push((name.to_owned(), &event.script));
+                }
+            }
+            Record::Placed(p) => {
+                if let Some(patrol) = &p.patrol {
+                    out.push((PATROL_CONTEXT.to_owned(), &patrol.script));
                 }
             }
             _ => {}

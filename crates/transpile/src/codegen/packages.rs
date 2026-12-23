@@ -55,8 +55,24 @@
 //! one hex outside the place's radius, the actor is moved to the place
 //! (`move_to`) and completes there, as the source's actor would have
 //! walked round. A walk that has a route enters a new hex several times a
-//! second and never trips it; travels that do not complete, patrols and
-//! places that move (the player, an actor) keep their plain walk.
+//! second and never trips it; travels that do not complete, patrols that
+//! run no script and places that move (the player, an actor) keep their plain walk.
+//!
+//! **Patrol points.** A place whose patrol has `patrol_points` data runs
+//! [`Gen::patrol_points_behaviour`] instead of the plain walk. `L_PHASE` is
+//! `i` while the actor walks to point `i` and `count + i` once it has
+//! arrived there. On arrival, once, the point's script runs (`pp_<n>`; its
+//! second block says the point's topic) and `L_STUCK` takes the time its
+//! idle time ends; the actor then stands until that time and goes on. A
+//! point with no data is passed as in a plain patrol. While the actor is
+//! restrained (`SetRestrained`, `crate::actor_state::RESTRAINED_AV`) the
+//! whole behaviour waits, so a script that restrains it holds it at its
+//! point until some code (its `SayToDone` block, say) clears that. A chain
+//! that runs a script and does not start over ends at its last point: the
+//! actor stands there, and a package with something to run at its
+//! completion completes ("Completion" above). Such a chain is part of a
+//! story, so its walks are watched as completing travels are ("Stuck
+//! walks"), and a point on another elevation is reached the same way.
 //!
 //! **Once per day.** A slot whose package has the general flag "once per
 //! day" (`crate::packages::ONCE_PER_DAY`) completes the same way, `End`
@@ -87,8 +103,8 @@ use super::asm::Proc;
 use super::generator::{Gen, Section, locals};
 use super::words::{self as hw};
 use crate::ir::{
-    Anchor, Event, HexAt, PackageEvent, PackageKind, Place, RunSlot, RunTarget, Runner, Schedule,
-    SimId, SlotPresence, Stmt,
+    Anchor, Event, HexAt, PackageEvent, PackageKind, PatrolEnd, Place, RunSlot, RunTarget, Runner,
+    Schedule, SimId, SlotPresence, Stmt,
 };
 use crate::lowered::Outcome;
 
@@ -339,7 +355,8 @@ impl Gen<'_, '_> {
     }
 
     /// Whether the slot completes ("Completion" in the module notes): a
-    /// travel that is not a patrol, a force-greet (its dialogue with the
+    /// travel that is not a patrol, a patrol that ends at its last point
+    /// ([`PatrolEnd::Complete`]), a force-greet (its dialogue with the
     /// player opened, or a talk the player started while it waited), or a
     /// conversation with another actor (its last line said:
     /// `super::conversation`), whose package has an `End` event.
@@ -348,8 +365,15 @@ impl Gen<'_, '_> {
             slot.kind,
             PackageKind::Travel | PackageKind::UseItemAt | PackageKind::Find
         ) && slot.runner == Runner::Travel;
+        let patrol = slot.kind == PackageKind::Patrol
+            && slot
+                .places
+                .iter()
+                .any(|p| p.patrol_end == PatrolEnd::Complete);
         let talk = matches!(slot.runner, Runner::Greet | Runner::Converse);
-        (travel || talk) && slot.fallback.is_none() && self.has_completion_event(&slot.package)
+        (travel || patrol || talk)
+            && slot.fallback.is_none()
+            && self.has_completion_event(&slot.package)
     }
 
     /// Whether any slot of the actor completes.
@@ -601,28 +625,7 @@ impl Gen<'_, '_> {
                 (place.patrol_loop as usize).min(count - 1)
             }
         };
-        let goal = p.temp();
-        p.push_i(points[0]);
-        p.store_local(goal);
-        // goal = points[L_PHASE]; out of range: the first point.
-        let picked = p.label();
-        for (i, &hex) in points.iter().enumerate().skip(1) {
-            let next = p.label();
-            p.branch_false(&next, |p| {
-                p.push_i(locals::PHASE as i32);
-                p.host(hw::LOCAL_VAR);
-                p.push_i(i as i32);
-                p.binary("eq");
-            });
-            p.push_i(hex);
-            p.store_local(goal);
-            p.jump(&picked);
-            p.place(&next);
-        }
-        p.push_i(locals::PHASE as i32);
-        p.push_i(0);
-        p.host(hw::SET_LOCAL_VAR);
-        p.place(&picked);
+        let goal = Self::patrol_goal(p, &points);
         // Arrived: the next point.
         let walk = p.label();
         p.branch_false(&walk, |p| {
@@ -656,6 +659,213 @@ impl Gen<'_, '_> {
         Self::walk_to(p, goal, run);
     }
 
+    /// The hex of the point `L_PHASE` names, in a new temporary; out of
+    /// range, the first point's, and `L_PHASE` is 0 again.
+    fn patrol_goal(p: &mut Proc, points: &[i32]) -> u32 {
+        let goal = p.temp();
+        p.push_i(points[0]);
+        p.store_local(goal);
+        // goal = points[L_PHASE]; out of range: the first point.
+        let picked = p.label();
+        for (i, &hex) in points.iter().enumerate().skip(1) {
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.push_i(locals::PHASE as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(i as i32);
+                p.binary("eq");
+            });
+            p.push_i(hex);
+            p.store_local(goal);
+            p.jump(&picked);
+            p.place(&next);
+        }
+        p.push_i(locals::PHASE as i32);
+        p.push_i(0);
+        p.host(hw::SET_LOCAL_VAR);
+        p.place(&picked);
+        goal
+    }
+
+    /// A patrol with data at its points (module notes, "Patrol points").
+    fn patrol_points_behaviour(&mut self, p: &mut Proc, slot: &RunSlot, place: &Place) {
+        let points: Vec<i32> = place.patrol.iter().map(|at| at.hex as i32).collect();
+        let count = points.len() as i32;
+        let last = points.len() - 1;
+        let loop_to = (place.patrol_loop as usize).min(last);
+        let elevation = place.patrol[0].elevation;
+        let scripts = self.point_scripts();
+        let skip = p.label();
+        self.when_restrained(p, |g, p| {
+            // Held on its way: the hold is no stuck walk.
+            p.branch_false(&skip, |p| {
+                p.push_i(locals::PHASE as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(count);
+                p.binary("lt");
+            });
+            g.set_local(p, locals::STUCK, 0);
+            p.jump(&skip);
+        });
+        let phase_is = |p: &mut Proc, value: i32| {
+            p.push_i(locals::PHASE as i32);
+            p.host(hw::LOCAL_VAR);
+            p.push_i(value);
+            p.binary("eq");
+        };
+        // Standing at point L_PHASE - count: on to the next when its time
+        // is over.
+        let walking = p.label();
+        p.branch_false(&walking, |p| {
+            p.push_i(locals::PHASE as i32);
+            p.host(hw::LOCAL_VAR);
+            p.push_i(count);
+            p.binary("ge");
+        });
+        p.branch_false(&skip, |p| {
+            p.host(hw::GAME_TIME);
+            p.push_i(locals::STUCK as i32);
+            p.host(hw::LOCAL_VAR);
+            p.binary("ge");
+        });
+        let onward = p.label();
+        let left = p.label();
+        p.branch_false(&onward, |p| phase_is(p, count + last as i32));
+        if place.patrol_end == PatrolEnd::Loop {
+            self.set_local(p, locals::PHASE, loop_to as i32);
+            p.jump(&left);
+        } else {
+            if place.patrol_end == PatrolEnd::Complete && self.completes(slot) {
+                Self::unless_flag(p, locals::DONE, false, &skip);
+                self.flag_bit(p, locals::DONE, true);
+                self.package_completed(p, &slot.package);
+                self.set_local(p, locals::EVP, 1);
+            }
+            p.jump(&skip);
+        }
+        p.place(&onward);
+        self.set_local_with(p, locals::PHASE, |_, p| {
+            p.push_i(locals::PHASE as i32);
+            p.host(hw::LOCAL_VAR);
+            p.push_i(count - 1);
+            p.binary("sub");
+        });
+        p.place(&left);
+        self.set_local(p, locals::STUCK, 0);
+        p.place(&walking);
+        let goal = Self::patrol_goal(p, &points);
+        // Arrived?
+        let walk = p.label();
+        p.branch_false(&walk, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::ELEVATION);
+            p.push_i(i32::from(elevation));
+            p.binary("eq");
+        });
+        p.branch_false(&walk, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::TILE_NUM);
+            p.fetch_local(goal);
+            p.host(hw::TILE_DISTANCE);
+            p.push_i(1);
+            p.binary("le");
+        });
+        for (i, data) in place.patrol_points.iter().enumerate() {
+            let next = p.label();
+            p.branch_false(&next, |p| phase_is(p, i as i32));
+            if data.is_empty() && (i < last || place.patrol_end == PatrolEnd::Loop) {
+                // Nothing to do there: on to the next, as a plain patrol.
+                let to = if i < last { i + 1 } else { loop_to };
+                self.set_local(p, locals::PHASE, to as i32);
+                p.push_i(points[to]);
+                p.store_local(goal);
+                p.jump(&walk);
+            } else {
+                // The state first: a script that ends the package or
+                // restrains the actor finds it arrived.
+                self.set_local(p, locals::PHASE, count + i as i32);
+                self.set_local_with(p, locals::STUCK, |_, p| {
+                    p.host(hw::GAME_TIME);
+                    p.push_i(data.idle as i32);
+                    p.binary("add");
+                });
+                if let Some(n) = data
+                    .script
+                    .as_ref()
+                    .and_then(|s| scripts.iter().position(|x| x == s))
+                {
+                    p.call_stmt(&point_proc(n));
+                }
+                p.jump(&skip);
+            }
+            p.place(&next);
+        }
+        p.place(&walk);
+        if place.patrol_points.iter().any(|d| d.script.is_some()) {
+            self.stuck_step(p, goal, Some(elevation));
+        }
+        Self::walk_to(p, goal, i32::from(slot.run));
+        p.place(&skip);
+    }
+
+    /// Runs `body`, which jumps away, while the running actor is
+    /// restrained; nothing for an actor no code restrains.
+    fn when_restrained(&mut self, p: &mut Proc, body: impl FnOnce(&mut Self, &mut Proc)) {
+        let av = crate::actor_state::RESTRAINED_AV;
+        if !self.state_known(&None, av) {
+            return;
+        }
+        let held = p.temp();
+        p.push_i(0);
+        p.store_local(held);
+        self.with_state(
+            p,
+            &None,
+            av,
+            |g, p, index| {
+                g.get_global(p, index);
+                p.store_local(held);
+            },
+            |_, _| {},
+        );
+        let free = p.label();
+        p.branch_false(&free, |p| p.fetch_local(held));
+        body(self, p);
+        p.place(&free);
+    }
+
+    /// The scripts the actor runs at patrol points, in id order.
+    fn point_scripts(&self) -> Vec<SimId> {
+        self.actor
+            .as_ref()
+            .map(|b| crate::packages::patrol_scripts(self.ctx.module, b))
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
+    }
+
+    /// One procedure per patrol point script ([`point_proc`]), its blocks in
+    /// order.
+    fn point_procedures(&mut self) {
+        let (owner, section) = (self.scope.owner.clone(), self.scope.section);
+        self.scope.section = Some(Section::Scripts);
+        for (n, id) in self.point_scripts().into_iter().enumerate() {
+            let Some(script) = self.ctx.module.scripts.get(&id).cloned() else {
+                continue;
+            };
+            self.scope.owner = script.editor_id.clone();
+            let mut p = Proc::new(&point_proc(n));
+            self.scope.temps.clear();
+            for block in &script.blocks {
+                self.block(&mut p, &block.body);
+                self.count_in(Section::Scripts, Outcome::Compiled, "block");
+            }
+            self.asm.add(p);
+        }
+        self.scope.owner = owner;
+        self.scope.section = section;
+    }
+
     /// Travel to the player: walks toward the player's tile while farther
     /// than the place's radius (at least one hex).
     fn to_player(p: &mut Proc, place: &Place, run: i32) {
@@ -684,6 +894,9 @@ impl Gen<'_, '_> {
     ) {
         let run = i32::from(slot.run);
         match slot.runner {
+            Runner::Travel | Runner::Guard if !place.patrol_points.is_empty() => {
+                self.patrol_points_behaviour(p, slot, place);
+            }
             Runner::Travel | Runner::Guard if place.patrol.len() >= 2 => {
                 Self::patrol_behaviour(p, place, run);
             }
@@ -1162,7 +1375,7 @@ impl Gen<'_, '_> {
         let has_cross_elev = slots.iter().any(|s| {
             matches!(s.runner, Runner::Travel | Runner::Guard)
                 && s.places.iter().any(|pl| {
-                    pl.patrol.len() < 2
+                    pl.patrol.is_empty()
                         && pl.anchor != Anchor::Player
                         && self.cross_elevation(pl).is_some()
                 })
@@ -1298,6 +1511,7 @@ impl Gen<'_, '_> {
             self.leave_step(&mut p);
         }
         self.asm.add(p);
+        self.point_procedures();
         true
     }
 
@@ -1415,6 +1629,26 @@ impl Gen<'_, '_> {
         p.place(&shown);
         self.flag_bit(p, locals::LEAVING, false);
         Self::visibility(p, false);
+        if let Some(g) = self.seen_global() {
+            self.set_global_with(p, g, |_, p| {
+                p.host(hw::CUR_MAP_INDEX);
+                p.push_i(1);
+                p.binary("add");
+            });
+        }
+    }
+
+    /// The global of the map the player last saw this actor on
+    /// ([`crate::actor_state::SEEN_AV`]), when it has one.
+    fn seen_global(&self) -> Option<u32> {
+        let base = self.actor.as_ref()?;
+        let [only] = self.ctx.module.actors.get(base)?.placements.as_slice() else {
+            return None;
+        };
+        self.ctx.numbers.global(&crate::actor_state::av_global(
+            only,
+            crate::actor_state::SEEN_AV,
+        ))
     }
 
     /// Hides the instance (spec 7.6). While watched, a shown instance with
@@ -1713,12 +1947,44 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// One row: shown or hidden. A row that leaves the actor where it is
+    /// ([`SlotPresence::stays`]) shows it on the map it was last seen on,
+    /// where it stands, and hides it at once on any other; before it was
+    /// seen anywhere the row's own rule holds.
     fn presence_row(&mut self, p: &mut Proc, row: &SlotPresence, entering: bool) {
+        let end = p.label();
+        if row.stays
+            && let Some(g) = self.seen_global()
+        {
+            let unseen = p.label();
+            let elsewhere = p.label();
+            let there = SlotPresence {
+                enter: None,
+                arrive: None,
+                door: None,
+                ..row.clone()
+            };
+            p.branch_false(&unseen, |p| self.get_global(p, g));
+            p.branch_false(&elsewhere, |p| {
+                self.get_global(p, g);
+                p.host(hw::CUR_MAP_INDEX);
+                p.push_i(1);
+                p.binary("add");
+                p.binary("eq");
+            });
+            self.presence_here(p, &there, entering);
+            p.jump(&end);
+            p.place(&elsewhere);
+            self.presence_gone(p, &there, entering);
+            p.jump(&end);
+            p.place(&unseen);
+        }
         if row.here {
             self.presence_here(p, row, entering);
         } else {
             self.presence_gone(p, row, entering);
         }
+        p.place(&end);
     }
 
     /// Each tick of an instance on its way out (spec 7.6, `L_FLAGS` bit
@@ -1772,6 +2038,11 @@ impl Gen<'_, '_> {
         self.flag_bit(p, locals::HERE | locals::LEAVING, false);
         p.place(&skip);
     }
+}
+
+/// The procedure of the actor's `n`-th patrol point script.
+fn point_proc(n: usize) -> String {
+    format!("pp_{}", n + 1)
 }
 
 /// The selection procedure of an actor with presence copies.

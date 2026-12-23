@@ -87,6 +87,8 @@ pub struct World {
     pub map_index: i32,
     pub action: i32,
     pub fixed: i32,
+    /// `script_action`: the event number of the request being served.
+    pub event: i32,
     pub exports: BTreeMap<Vec<u8>, i32>,
     /// The player's skills (Fallout 2 order) and stats.
     pub skills: [i32; 18],
@@ -231,6 +233,12 @@ impl VmHost for World {
             "cur_map_index" => int(vm, self.map_index)?,
             "action_being_used" => int(vm, self.action)?,
             "fixed_param" => int(vm, self.fixed)?,
+            "script_action" => int(vm, self.event)?,
+            // Kind 1, selector 666: the object is not hidden.
+            "has_trait" if (call.int(2), call.int(0)) == (1, 666) => {
+                let shown = obj(1) == DUDE || self.objects.get(&obj(1)).is_some_and(|o| !o.hidden);
+                int(vm, i32::from(shown))?;
+            }
             "message_str" => {
                 let text = self.text(call.int(1), call.int(0));
                 let value = vm.intern(text.as_bytes())?;
@@ -328,6 +336,7 @@ impl VmHost for World {
             }
             "anim_busy" => int(vm, 0)?,
             "combat_is_initialized" => int(vm, 0)?,
+            // As the engine: the hidden flag does not stop perception.
             "obj_can_see_obj" => int(vm, i32::from(self.can_see))?,
             "tile_distance_objs" => int(vm, self.objs_distance.unwrap_or(5))?,
             "tile_distance" => {

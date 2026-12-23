@@ -19,7 +19,7 @@ pub struct Script {
     /// Its variables, by index.
     pub vars: Vec<VarDecl>,
     /// Its blocks, in source order. A result script has one
-    /// [`Event::Result`] block.
+    /// [`Event::Result`] block (a patrol point's may have a second).
     pub blocks: Vec<Block>,
     /// What the front end found, in source order.
     pub diagnostics: Vec<Diag>,
@@ -53,6 +53,10 @@ pub enum ResultOwner {
     MenuItem(SimId),
     /// A package event.
     PackageEvent(SimId, PackageEvent),
+    /// A placed reference's patrol point, by the first package that walks
+    /// over it. A topic said there is a [`Event::Result`] block of its own
+    /// after the script's.
+    PatrolPoint(SimId),
 }
 
 /// A declared variable.

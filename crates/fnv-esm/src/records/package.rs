@@ -8,8 +8,10 @@
 //! markers `POBA` (on begin), `POEA` (on end) and `POCA` (on change), each
 //! with an idle `INAM`, an embedded script and a topic `TNAM`.
 //!
-//! The idle lists (`IDLA` and the rest), weapon data (`PKW3`), patrol,
-//! escort, eat and flee data stay in `unknown`.
+//! A patrol's data (`PKPT`) is 1 or 2 bytes, the first "repeatable".
+//!
+//! The idle lists (`IDLA` and the rest), weapon data (`PKW3`), escort, eat
+//! and flee data stay in `unknown`.
 
 use serde::{Deserialize, Serialize};
 
@@ -689,6 +691,9 @@ pub struct Package {
     pub dialogue: Option<PackageDialogue>,
     /// The combat style (`CNAM`).
     pub combat_style: Option<FormId>,
+    /// Patrol data (`PKPT`), as stored: 1 or 2 bytes, see
+    /// [`Package::patrol_repeats`].
+    pub patrol: Option<Vec<u8>>,
     /// The on-begin event (`POBA` and what follows it).
     pub on_begin: Option<PackageEvent>,
     /// The on-end event (`POEA` and what follows it).
@@ -757,6 +762,19 @@ impl Package {
         self
     }
 
+    /// Sets the patrol data: whether the patrol starts over at its end.
+    #[must_use]
+    pub fn with_patrol_repeats(mut self, repeats: bool) -> Self {
+        self.patrol = Some(vec![u8::from(repeats), 0]);
+        self
+    }
+
+    /// Whether a patrol starts over when its chain of points ends (the
+    /// first byte of `PKPT`); `None` without `PKPT`.
+    pub fn patrol_repeats(&self) -> Option<bool> {
+        self.patrol.as_ref()?.first().map(|b| *b != 0)
+    }
+
     /// The event blocks that are present, in file order, with their names:
     /// `"on begin"`, `"on end"`, `"on change"`.
     pub fn events(&self) -> impl Iterator<Item = (&'static str, &PackageEvent)> {
@@ -798,6 +816,7 @@ impl Package {
                 },
                 b"PKDD" => set(&mut self.dialogue, PackageDialogue::parse(d)),
                 b"CNAM" => set(&mut self.combat_style, one_form(d)),
+                b"PKPT" if matches!(d.len(), 1 | 2) => set(&mut self.patrol, Some(d.to_vec())),
                 b"POBA" | b"POEA" | b"POCA" if d.is_empty() => {
                     let (slot, next) = match &s.sig.0 {
                         b"POBA" => (&mut self.on_begin, Block::Begin),
@@ -844,6 +863,7 @@ impl Package {
         }
         out.opt(b"PKDD", self.dialogue.as_ref().map(PackageDialogue::bytes));
         out.form(b"CNAM", self.combat_style);
+        out.opt(b"PKPT", self.patrol.clone());
         for (marker, event) in [
             (b"POBA", &self.on_begin),
             (b"POEA", &self.on_end),

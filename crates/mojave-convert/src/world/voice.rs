@@ -1,7 +1,7 @@
 //! Pure-Rust copy-only Ogg Vorbis speech, ending-narration & music emitter
 //! (`P8.1`, `P8.3`, `P8.4` copy-only subset per parity plan §9).
 //!
-//! Targets `vault-engine` `f4ca1e8` (Engine Wave 2B-8, SPEC-010 Revision 4),
+//! Targets `vault-engine` `0e86c7d` (Engine Wave 2B-9; SPEC-010 Revision 4),
 //! which decodes Ogg Vorbis `.ogg` files, chained ones included, and MP3
 //! `.mp3` files directly from mod layers (`vault_formats::vorbis`,
 //! `vault_formats::mp3`). Nothing is transcoded and no outside tool runs:

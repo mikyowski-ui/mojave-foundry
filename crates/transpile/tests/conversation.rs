@@ -135,6 +135,7 @@ fn dialogue_package(source: &mut SimSource, target: transpile::ir::FormKey, topi
             conditions: Vec::new(),
             events: Vec::new(),
             topic: topic.then(|| key(TOPIC)),
+            patrol_repeats: None,
         },
     );
     if let Some(a) = source.actors.get_mut(&key(f::MERCHANT)) {
@@ -598,6 +599,7 @@ fn walk_package(source: &mut SimSource) {
             conditions: Vec::new(),
             events: Vec::new(),
             topic: None,
+            patrol_repeats: None,
         },
     );
     if let Some(a) = source.actors.get_mut(&key(f::MERCHANT)) {
@@ -883,6 +885,7 @@ fn build_marker_walk(end: bool) -> Built {
                 Vec::new()
             },
             topic: None,
+            patrol_repeats: None,
         },
     );
     if let Some(a) = source.actors.get_mut(&key(f::MERCHANT)) {

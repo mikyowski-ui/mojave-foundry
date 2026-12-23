@@ -190,6 +190,12 @@ fn embedded_input<'a>(
                 ScriptKind::Result(ResultOwner::PackageEvent(package, PackageEvent::Change)),
                 None,
             ),
+            fnv_esm::PATROL_CONTEXT => (
+                SimId::result_script(owner, script_sub::PATROL_POINT),
+                // The packages that walk over it are not known here.
+                ScriptKind::Result(ResultOwner::PatrolPoint(package)),
+                None,
+            ),
             _ => return None,
         }
     };

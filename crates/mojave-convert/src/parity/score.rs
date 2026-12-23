@@ -9,6 +9,7 @@ use super::sources::{Bundles, MainQuests, MirFacts, QuestInfo, RunSeen, Scenario
 use super::{ALL, Dimension, Part, Row, Score, Status};
 use crate::story::evidence::WatchEnding;
 use crate::story::scenario;
+use crate::world::voice::WorldVoiceIndex;
 
 fn part(name: impl Into<String>, count: u64) -> Part {
     Part {
@@ -555,48 +556,166 @@ pub fn dialogue(mir: &MirFacts, sim: &SimSummary) -> Dimension {
 }
 
 /// Dimension 7, Voice.
-pub fn voice(mir: &MirFacts, voiced: u64, lines: u64) -> Dimension {
-    let mut rows = vec![Row::new(
-        ALL,
-        "dialogue lines the layer voices",
-        Score {
-            value: Some(voiced),
-            note: Some(
-                "lines with a voice file in the source: not measured yet (the voice archives \
-                 are the install's, not the world's; P8.1 maps them)"
+pub fn voice(
+    mir: &MirFacts,
+    voiced: u64,
+    lines: u64,
+    world_voice: Option<&WorldVoiceIndex>,
+    sound_keys: &BTreeSet<String>,
+) -> Dimension {
+    let Some(idx) = world_voice else {
+        let mut rows = vec![Row::new(
+            ALL,
+            "dialogue lines the layer voices",
+            Score {
+                value: Some(voiced),
+                note: Some(
+                    "lines with a voice file in the source: not measured yet (the voice archives \
+                     are the install's, not the world's; P8.1 maps them)"
+                        .to_owned(),
+                ),
+                parts: vec![part("dialogue message lines in the layer", lines)],
+                ..Score::default()
+            },
+        )];
+        rows.extend(per_file(
+            &mir.files,
+            "source response lines (voiced or not)",
+            |file| {
+                let of = mir
+                    .responses
+                    .iter()
+                    .filter(|(f, _)| in_file(file, f))
+                    .map(|(_, n)| *n)
+                    .sum();
+                Score::not_measured("which of them have a voice file is the install's to say")
+                    .with_of(of)
+            },
+            mir.responses.keys().cloned(),
+        ));
+        return Dimension {
+            number: 7,
+            key: "voice",
+            title: "Voice",
+            status: Status::NotMeasured,
+            measure: "response lines with a voice file that the layer plays, of the lines that \
+                      have one in the source"
+                .to_owned(),
+            rows,
+            notes: vec![
+                "Not measured yet: the denominator needs the install's voice archives (P8.1); \
+                 the numerator is the layer's dialogue lines with a sound field."
                     .to_owned(),
-            ),
-            parts: vec![part("dialogue message lines in the layer", lines)],
-            ..Score::default()
-        },
-    )];
-    rows.extend(per_file(
+            ],
+        };
+    };
+
+    let mut played_by_file: BTreeMap<String, u64> = BTreeMap::new();
+    let mut entries_by_file: BTreeMap<String, u64> = BTreeMap::new();
+    for entry in &idx.responses {
+        let plugin = super::sources::file_of(&entry.info).unwrap_or_else(|| {
+            entry
+                .info
+                .split_once(':')
+                .map(|(p, _)| p.to_ascii_lowercase())
+                .unwrap_or_default()
+        });
+        *entries_by_file.entry(plugin.clone()).or_default() += 1;
+        let is_played = (!entry.default_sound.is_empty()
+            && sound_keys.contains(&entry.default_sound.to_ascii_lowercase()))
+            || entry
+                .by_voice_type
+                .values()
+                .any(|k| !k.is_empty() && sound_keys.contains(&k.to_ascii_lowercase()));
+        if is_played {
+            *played_by_file.entry(plugin).or_default() += 1;
+        }
+    }
+
+    let plugins_lower: BTreeMap<String, (u64, u64)> = {
+        let mut map: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        for (p, counts) in &idx.plugins {
+            let slot = map.entry(p.to_ascii_lowercase()).or_default();
+            slot.0 += counts.total_responses;
+            slot.1 += counts.voiced_responses;
+        }
+        map
+    };
+
+    let extra: BTreeSet<String> = plugins_lower
+        .keys()
+        .chain(entries_by_file.keys())
+        .cloned()
+        .collect();
+
+    let rows = per_file(
         &mir.files,
-        "source response lines (voiced or not)",
+        "voiced source response lines the layer plays",
         |file| {
-            let of = mir
-                .responses
+            let (total, voiced_from_plugins): (u64, u64) = plugins_lower
                 .iter()
-                .filter(|(f, _)| in_file(file, f))
-                .map(|(_, n)| *n)
+                .filter(|(p, _)| in_file(file, p))
+                .fold((0, 0), |acc, (_, &(t, v))| (acc.0 + t, acc.1 + v));
+            let entries: u64 = entries_by_file
+                .iter()
+                .filter(|(p, _)| in_file(file, p))
+                .map(|(_, &n)| n)
                 .sum();
-            Score::not_measured("which of them have a voice file is the install's to say")
-                .with_of(of)
+            let of = if plugins_lower.is_empty() {
+                entries
+            } else {
+                voiced_from_plugins
+            };
+            let total = if plugins_lower.is_empty() {
+                mir.responses
+                    .iter()
+                    .filter(|(f, _)| in_file(file, f))
+                    .map(|(_, &n)| n)
+                    .sum::<u64>()
+                    .max(of)
+            } else {
+                total
+            };
+            let played: u64 = played_by_file
+                .iter()
+                .filter(|(p, _)| in_file(file, p))
+                .map(|(_, &n)| n)
+                .sum::<u64>()
+                .min(of);
+            let mut parts = vec![
+                part("source response lines", total),
+                part(
+                    "without a voice file in the source",
+                    total.saturating_sub(of),
+                ),
+            ];
+            if file.is_none() {
+                parts.push(part("dialogue message lines voiced in the layer", voiced));
+                parts.push(part("dialogue message lines in the layer", lines));
+                parts.push(part(
+                    "voice sound keys in the layer",
+                    sound_keys.len() as u64,
+                ));
+            }
+            Score::of(played, of).with_parts(parts)
         },
-        mir.responses.keys().cloned(),
-    ));
+        extra,
+    );
+
     Dimension {
         number: 7,
         key: "voice",
         title: "Voice",
-        status: Status::NotMeasured,
+        status: Status::Measured,
         measure: "response lines with a voice file that the layer plays, of the lines that \
-                  have one in the source"
+                  have one in the source (world-voice.json)"
             .to_owned(),
         rows,
         notes: vec![
-            "Not measured yet: the denominator needs the install's voice archives (P8.1); \
-             the numerator is the layer's dialogue lines with a sound field."
+            "Source denominator: world-voice.json (P8.1), counting response lines in the MIR \
+             that match a voice file in the install's archives. A voiced source response counts \
+             as played when the layer references its engine sound key (default or speaker voice \
+             type) in text/english/dialog/*.msg or a scripts/*.int string literal (mod_speak)."
                 .to_owned(),
         ],
     }

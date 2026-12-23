@@ -7,7 +7,7 @@
 //! (texts, ids, every map) is the same whatever order the records came in.
 //!
 //! The phases, in order: names; the converter labels; the object scripts of
-//! the slice's bases; packages; INFOs and their result scripts; terminals;
+//! the slice's bases; packages and the patrol points on their chains; INFOs and their result scripts; terminals;
 //! the watched items' scripts ([`crate::item_events`]; again after the
 //! quests and script packages, for the items their code names); quests (those the slice's code and dialogue name, then
 //! [`SimConfig::quest_depth`] more levels of the quests their scripts
@@ -28,6 +28,7 @@
 //! Lowering is task T8's.
 
 mod items;
+mod patrols;
 mod records;
 mod scripts;
 mod world;

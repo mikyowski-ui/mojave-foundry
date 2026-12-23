@@ -237,6 +237,11 @@ pub fn seed_dynamic_form_lists(source: &SimSource, names: &mut NameTable) {
             }
         }
     }
+    for point in source.patrol_points.values() {
+        if let Some(body) = &point.script {
+            scan_script_for_form_list_calls(&body.source, source, names, &mut pairs);
+        }
+    }
     for package in source.packages.values() {
         for (_, body) in &package.events {
             if let Some(body) = body {

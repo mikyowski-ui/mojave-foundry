@@ -586,6 +586,23 @@ fn not_seeing_the_player_at_four_it_patrols_instead() {
     assert_eq!(run.bot_locals[L_PKG], 1, "the check package");
 }
 
+/// Someone hidden (a presence copy, a switched-off actor) is not there: the
+/// engine's own perception does not look at the hidden flag.
+#[test]
+fn a_hidden_robot_does_not_see_the_player() {
+    let mut run = Run::new(false);
+    run.switch_on_and_talk();
+    run.world
+        .objects
+        .get_mut(&object_of(R_BOT))
+        .expect("the robot")
+        .hidden = true;
+    assert!(run.world.can_see);
+    run.world.transcript.clear();
+    run.until(5, |r| [1, 2].contains(&r.bot_locals[L_PKG]));
+    assert_eq!(run.bot_locals[L_PKG], 2, "the patrol, not the check");
+}
+
 #[test]
 fn the_raider_is_on_its_team_and_attacks_on_sight() {
     let plan = program("critter", Some(RAIDER));

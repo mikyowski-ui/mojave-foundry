@@ -20,6 +20,8 @@
 //! - **The code box** has no trigger block, only `GameMode`: it runs while
 //!   its map is loaded (at map entry and each map update) and enabled (the
 //!   quest's stage 30 disables it).
+//! - **The fuse** counts 1.5 seconds with `GetSecondsPassed` while the
+//!   player stands in it (`OnTrigger player`), then goes off.
 //!
 //! Everything is invented; no game data.
 
@@ -68,6 +70,10 @@ const CODEBOX: u32 = 0x119;
 const CODEBOX_SCRIPT: u32 = 0x11a;
 const R_CODEBOX: u32 = 0x207;
 const CODEBOX_HEX: u32 = 5_100;
+const FUSE: u32 = 0x11b;
+const FUSE_SCRIPT: u32 = 0x11c;
+const R_FUSE: u32 = 0x208;
+const FUSE_HEX: u32 = 12_100;
 const GUEST_PID: u32 = 0x0100_0120;
 const BELL_HEX: u32 = 25_100;
 /// The guest stands in the bell's volume.
@@ -135,6 +141,9 @@ fn room() -> (SimSource, SimSlice) {
         (CODEBOX, "ACTI", "TrCodeBox"),
         (CODEBOX_SCRIPT, "SCPT", "TrCodeBoxScript"),
         (R_CODEBOX, "REFR", "TrCodeBoxRef"),
+        (FUSE, "ACTI", "TrFuse"),
+        (FUSE_SCRIPT, "SCPT", "TrFuseScript"),
+        (R_FUSE, "REFR", "TrFuseRef"),
     ];
     for &(id, sig, name) in named {
         s.names.push(SourceName {
@@ -163,6 +172,7 @@ fn room() -> (SimSource, SimSlice) {
         (R_TWIN_A, TWIN, false),
         (R_TWIN_B, TWIN, false),
         (R_CODEBOX, CODEBOX, false),
+        (R_FUSE, FUSE, false),
     ] {
         s.refs.insert(
             key(reference),
@@ -191,6 +201,7 @@ fn room() -> (SimSource, SimSlice) {
         (BELL, "TrBell", Some(BELL_SCRIPT)),
         (TWIN, "TrTwin", Some(TWIN_SCRIPT)),
         (CODEBOX, "TrCodeBox", Some(CODEBOX_SCRIPT)),
+        (FUSE, "TrFuse", Some(FUSE_SCRIPT)),
     ] {
         s.bases.insert(
             key(base),
@@ -285,6 +296,25 @@ fn room() -> (SimSource, SimSlice) {
             ),
         },
     );
+    s.scripts.insert(
+        key(FUSE_SCRIPT),
+        SourceScript {
+            editor_id: Some("TrFuseScript".to_owned()),
+            script_type: 0,
+            body: body(
+                "scn TrFuseScript\n\
+                 float Timer\n\
+                 begin OnTrigger player\n\
+                 if Timer < 1.5\n\
+                 set Timer to Timer + GetSecondsPassed\n\
+                 else\n\
+                 set TrLeft to 7\n\
+                 set TrEntered to (Timer + 5.5) % 4\n\
+                 endif\n\
+                 end\n",
+            ),
+        },
+    );
     s.bases.insert(
         key(GUEST),
         SourceBase {
@@ -346,6 +376,7 @@ fn room() -> (SimSource, SimSlice) {
         trigger(R_TWIN_A, TWIN, TWIN_A_HEX),
         trigger(R_TWIN_B, TWIN, TWIN_B_HEX),
         trigger(R_CODEBOX, CODEBOX, CODEBOX_HEX),
+        trigger(R_FUSE, FUSE, FUSE_HEX),
         PlacedObject {
             map: MAP.to_owned(),
             map_number: 1,
@@ -460,6 +491,11 @@ fn every_volume_that_can_fire_gets_a_spatial_script_one_hex_wider() {
                 CODEBOX_HEX as i32,
                 radius,
                 trigger_program(room, R_CODEBOX).unwrap().row
+            ),
+            (
+                FUSE_HEX as i32,
+                radius,
+                trigger_program(room, R_FUSE).unwrap().row
             ),
             (
                 TWIN_A_HEX as i32,
@@ -712,4 +748,33 @@ fn a_code_box_runs_its_game_mode_while_its_map_is_loaded() {
     world.globals[group] = 0;
     code_box.call(&mut world, "map_update_p_proc");
     assert_eq!(world.globals[left], 2, "a disabled code box does not run");
+}
+
+/// `GetSecondsPassed` in an `OnTrigger` block is the game time since the
+/// volume's last pass; the time before the player came in does not count.
+/// Then a remainder of a float, which is one of whole numbers.
+#[test]
+fn a_timer_in_a_volume_runs_while_the_player_stands_in_it() {
+    let room = room_lowered();
+    let plan = trigger_program(room, R_FUSE).expect("the fuse's program");
+    let bytes = &room.out.lowered.files[&format!("scripts/{}.int", plan.stem)];
+    let mut world = World::new(room.module.globals.len() + 8, plan.local_vars as usize + 4);
+    let left = global(room, &SimId::of(SimKind::Global, &key(LEFT)));
+    let entered = global(room, &SimId::of(SimKind::Global, &key(ENTERED)));
+    let mut fuse = Instance::load(&plan.stem, bytes, &mut world);
+    world.game_time = 5_000;
+    step(&mut fuse, &mut world, FUSE_HEX as i32 + 9);
+    world.game_time = 9_000;
+    step(&mut fuse, &mut world, FUSE_HEX as i32);
+    world.game_time += 10;
+    step(&mut fuse, &mut world, FUSE_HEX as i32 + 1);
+    step(&mut fuse, &mut world, FUSE_HEX as i32);
+    assert_eq!(world.globals[left], 0, "one second is not enough");
+    // Standing still: the map update finds the player inside.
+    world.game_time += 10;
+    fuse.call(&mut world, "map_update_p_proc");
+    assert_eq!(world.globals[left], 0, "two seconds counted");
+    fuse.call(&mut world, "map_update_p_proc");
+    assert_eq!(world.globals[left], 7, "it goes off");
+    assert_eq!(world.globals[entered], 3, "7.5 % 4 of whole numbers");
 }

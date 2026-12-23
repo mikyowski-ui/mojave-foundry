@@ -14,9 +14,10 @@ use fnv_esm::fixture::{CellSpec, PluginBuilder, WorldSpec};
 use fnv_esm::{
     ActorBase, AiData, Cell, CombatReaction, Comparison, Condition, Creature, Faction, FactionData,
     FactionRank, FormId, GameSetting, GameSettingValue, Global, GlobalType, Info, InfoData,
-    LocalVariable, Message, Npc, Package, PackageData, PackageEvent, PlacedKind, PlacedRef, Quest,
-    QuestLogEntry, QuestStage, RawRecord, RawSubrecord, Response, ScriptBody, ScriptHeader,
-    ScriptReference, Static, Terminal, TerminalMenuItem, Topic, TypedRecord, World,
+    LocalVariable, Message, Npc, PATROL_CONTEXT, Package, PackageData, PackageEvent, PatrolPoint,
+    PlacedKind, PlacedRef, Quest, QuestLogEntry, QuestStage, RawRecord, RawSubrecord, Response,
+    ScriptBody, ScriptHeader, ScriptReference, Static, Terminal, TerminalMenuItem, Topic,
+    TypedRecord, World,
 };
 use mir::{
     ExtractOptions, FormKey, GameVariant, Mir, MirError, RawStore, Records, RefReason,
@@ -202,7 +203,8 @@ fn plugin(fo3: bool) -> Vec<u8> {
                 PackageData::SANDBOX_NO_EATING | PackageData::SANDBOX_NO_WANDERING,
             ))
             .with_on_begin(events)
-            .with_on_end(PackageEvent::new().with_topic(0x961u32)),
+            .with_on_end(PackageEvent::new().with_topic(0x961u32))
+            .with_patrol_repeats(false),
     );
     b.add(
         Package::new(0x952u32, "TestOld", 6).with_data(PackageData::short(
@@ -321,13 +323,27 @@ fn plugin(fo3: bool) -> Vec<u8> {
                     [400.0, 100.0, 0.0],
                     [0.0; 3],
                 ))
-                .with_temporary(PlacedRef::new(
-                    PlacedKind::Object,
-                    0x9A4u32,
-                    0x9B0u32,
-                    [500.0, 100.0, 0.0],
-                    [0.0; 3],
-                )),
+                .with_temporary(
+                    PlacedRef::new(
+                        PlacedKind::Object,
+                        0x9A4u32,
+                        0x9B0u32,
+                        [500.0, 100.0, 0.0],
+                        [0.0; 3],
+                    )
+                    .with_patrol(
+                        PatrolPoint::new(4.5)
+                            .with_script(body(
+                                "ref who\nset who to GetSelf",
+                                vec![
+                                    ScriptReference::Local(1),
+                                    ScriptReference::Form(FormId(0x9A1)),
+                                ],
+                                &["who"],
+                            ))
+                            .with_topic(0x960u32),
+                    ),
+                ),
         ),
     );
     b.build()
@@ -590,6 +606,47 @@ fn packages_have_flags_and_events() {
 }
 
 #[test]
+fn patrol_points_have_their_wait_topic_and_script() {
+    both(|r, _| {
+        let records = &r.records;
+        let point = records.patrol_point(&key(0x9A4)).unwrap().unwrap();
+        assert_eq!((point.idle_time, point.idle.as_ref()), (4.5, None));
+        assert_eq!(point.topic, Some(key(0x960)));
+        assert_eq!(
+            point.script_source.as_deref(),
+            Some("ref who\nset who to GetSelf")
+        );
+        assert_eq!(records.patrol_points().unwrap(), [point]);
+        assert!(records.patrol_point(&key(0x9A0)).unwrap().is_none());
+        // Its script, as every embedded script's.
+        let script = records
+            .script_context(&key(0x9A4), PATROL_CONTEXT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(script.references[0].entry, ScriptRefKind::Local(1));
+        assert_eq!(script.form_at(2), Some(&key(0x9A1)));
+        assert_eq!(script.local("who").map(|l| l.index), Some(1));
+        assert!(
+            records
+                .embedded_scripts()
+                .unwrap()
+                .iter()
+                .any(|(owner, context, _)| *owner == key(0x9A4) && context == PATROL_CONTEXT)
+        );
+        assert_eq!(
+            records.script_references(&key(0x9A4)).unwrap(),
+            [(PATROL_CONTEXT.to_owned(), key(0x9A1))]
+        );
+        // A package says whether its patrol starts over.
+        let repeats = |form: u32| {
+            let row = records.package(&key(form)).unwrap().unwrap();
+            row.patrol_repeats
+        };
+        assert_eq!((repeats(0x951), repeats(0x952)), (Some(false), None));
+    });
+}
+
+#[test]
 fn script_contexts_keep_the_whole_reference_list() {
     both(|r, _| {
         let records = &r.records;
@@ -777,8 +834,10 @@ fn a_file_without_the_tables_says_which_is_missing() {
     let path = r.out.join("records.sqlite");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("DROP TABLE globals; DROP TABLE decode_skips;")
-            .unwrap();
+        conn.execute_batch(
+            "DROP TABLE globals; DROP TABLE decode_skips; DROP TABLE patrol_points;",
+        )
+        .unwrap();
     }
     let records = Records::open(&path).unwrap();
     assert!(matches!(
@@ -788,6 +847,10 @@ fn a_file_without_the_tables_says_which_is_missing() {
     assert!(matches!(
         records.decode_skips(),
         Err(MirError::MissingTable("decode_skips"))
+    ));
+    assert!(matches!(
+        records.patrol_points(),
+        Err(MirError::MissingTable("patrol_points"))
     ));
     // The rest still reads.
     assert_eq!(records.game_settings().unwrap().len(), 3);

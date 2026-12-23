@@ -61,6 +61,10 @@ tables! {
         "enable_parent TEXT", "enable_opposite INTEGER", "lock_level INTEGER", "lock_key TEXT",
         "count INTEGER", "linked_ref TEXT", "owner TEXT",
     ];
+    PatrolPoints => "patrol_points" [
+        "reference TEXT PRIMARY KEY", "idle_time REAL", "idle TEXT", "topic TEXT",
+        "script_source TEXT",
+    ];
     Lands => "lands" [
         "form TEXT PRIMARY KEY", "cell TEXT", "has_heights INTEGER NOT NULL",
         "base_layers INTEGER NOT NULL", "alpha_layers INTEGER NOT NULL",
@@ -201,6 +205,7 @@ tables! {
         "target2 TEXT", "target2_value INTEGER", "target2_count INTEGER", "dialogue_topic TEXT",
         "combat_style TEXT", "conditions INTEGER NOT NULL", "pkdt_size INTEGER",
         "behaviour_flags INTEGER", "behaviour_raw INTEGER", "type_flags INTEGER",
+        "patrol_repeats INTEGER",
     ];
     ActorPackages => "actor_packages" [
         "actor TEXT NOT NULL", "seq INTEGER NOT NULL", "package TEXT",
@@ -970,6 +975,25 @@ fn typed_rows(
                     f.opt(p.owner),
                 ],
             );
+            if let Some(patrol) = &p.patrol {
+                rows.push(
+                    T::PatrolPoints,
+                    vec![
+                        key(),
+                        real(patrol.idle_time),
+                        f.opt(patrol.idle),
+                        f.opt(patrol.topic),
+                        opt_text(
+                            patrol
+                                .script
+                                .source
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty()),
+                        ),
+                    ],
+                );
+                rows.embedded(fnv_esm::PATROL_CONTEXT, &patrol.script);
+            }
         }
         Record::Land(l) => {
             let cell = entry.cell.map(|k| index.form_key(k).to_string());
@@ -1518,6 +1542,7 @@ fn typed_rows(
             row.push(opt_int(d.and_then(|d| d.behaviour_flags())));
             row.push(opt_int(d.and_then(|d| d.behaviour_flags_raw())));
             row.push(opt_int(d.and_then(|d| d.type_flags())));
+            row.push(opt_int(p.patrol_repeats().map(u8::from)));
             rows.push(T::Packages, row);
             if let Some(d) = d {
                 if d.is_short_form() {

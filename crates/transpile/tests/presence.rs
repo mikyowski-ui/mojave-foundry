@@ -141,6 +141,7 @@ fn travel(editor_id: &str, near: u32, hour: Option<i8>) -> SourcePackage {
         conditions: Vec::new(),
         events: Vec::new(),
         topic: None,
+        patrol_repeats: None,
     }
 }
 
@@ -555,6 +556,34 @@ fn greet_town() -> &'static Town {
     })
 }
 
+/// The doortown where, off duty, the doctor has no bed to go to: her other
+/// package is a wander near her current location.
+fn stay_town() -> &'static Town {
+    static TOWN: OnceLock<Town> = OnceLock::new();
+    TOWN.get_or_init(|| {
+        let (mut s, slice) = town_source(true);
+        let mut wander = travel("PrBedPackage", R_BED, None);
+        wander.package_type = 5;
+        wander.location = Some(SourceLocation {
+            location_type: 2,
+            form: None,
+            value: 0,
+            radius: 128,
+        });
+        s.packages.insert(key(P_BED), wander);
+        let module = transpile::build_module(&s, &slice, &SimConfig::default()).expect("builds");
+        let facts = LowerFacts::of_slice(&slice);
+        let out = transpile::lower_layer(
+            &module,
+            &facts,
+            &BaseFiles::default(),
+            &SimConfig::default(),
+        )
+        .expect("lowers");
+        Town { module, facts, out }
+    })
+}
+
 fn gate_global(gate: u32) -> SimId {
     SimId::of(SimKind::Group, &key(gate))
 }
@@ -699,8 +728,16 @@ impl Run {
     fn enter(&mut self, map: &'static str) {
         self.world.map_index = number(map) as i32;
         self.world.self_obj = 0;
+        // 1 on a fresh map, 0 on one restored from its saved state.
+        self.world.fixed = i32::from(!self.world.restoring);
+        // The map script's entry is its first request: the engine runs its
+        // `start` alone, with the entry's event number, then the startup
+        // request of every script (SPEC-006 section 3.5).
         if let Some(instance) = self.maps.get_mut(map) {
-            instance.call(&mut self.world, "map_enter_p_proc");
+            for event in [15, 1] {
+                self.world.event = event;
+                instance.call(&mut self.world, "start");
+            }
         }
         let here: Vec<(u32, u32)> = self
             .critters
@@ -1470,4 +1507,50 @@ fn a_critter_enable_parent_switched_from_another_map_shows_on_entry() {
         !run.hidden(MAP_C, 1),
         "critter child must also show on its map entry"
     );
+}
+
+#[test]
+fn a_package_with_no_place_of_its_own_leaves_her_where_she_was_last_seen() {
+    // Never seen: her package names no place, so she is at home.
+    let mut run = Run::in_town(stay_town(), INSTANCES, 20);
+    run.enter(MAP_B);
+    assert!(run.hidden(MAP_B, 1));
+    run.enter(MAP_A);
+    assert!(!run.hidden(MAP_A, 1), "home until she was seen elsewhere");
+    // Seen at the lab by day, she stays there once her shift ends.
+    let mut run = Run::in_town(stay_town(), INSTANCES, 10);
+    run.enter(MAP_B);
+    run.tick(DOC, MAP_B);
+    assert!(!run.hidden(MAP_B, 1));
+    let at = run.obj(MAP_B, 1).hex;
+    run.world.game_time = 20 * HOUR;
+    run.tick(DOC, MAP_B);
+    assert!(!run.hidden(MAP_B, 1), "she does not vanish");
+    assert_eq!(run.obj(MAP_B, 1).hex, at);
+    // Nor is she at home, and she is still there when the player returns.
+    run.enter(MAP_A);
+    assert!(run.hidden(MAP_A, 1));
+    run.enter(MAP_B);
+    assert!(!run.hidden(MAP_B, 1));
+}
+
+/// The engine changes no visibility while it restores a map the player
+/// comes back to; the map's script asks for one update, which then shows and
+/// hides what was switched meanwhile. A fresh map needs none.
+#[test]
+fn a_map_entered_again_asks_for_an_update() {
+    let mut run = Run::at(20);
+    run.enter(MAP_A);
+    assert_eq!(run.world.map_update_requests, 0, "a fresh map");
+    assert!(!run.hidden(MAP_A, 3));
+    // Switched off while the player is on another map.
+    run.enter(MAP_B);
+    run.set_global(&group_global(), 0);
+    run.world.restoring = true;
+    run.enter(MAP_A);
+    run.world.restoring = false;
+    assert!(!run.hidden(MAP_A, 3), "nothing changes during the load");
+    assert_eq!(run.world.map_update_requests, 1);
+    run.update(MAP_A);
+    assert!(run.hidden(MAP_A, 3), "the update hides the switch");
 }

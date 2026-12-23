@@ -11,7 +11,8 @@
 //! and fall back as any actor value with no engine read when no global
 //! holds them; `SetUnconscious` sets or clears the critter program's
 //! inactive bit (`L_FLAGS` 8; waking sets `L_EVP`), as the engine has no
-//! word that knocks a critter out; `Say` and `SayTo` call the topic's
+//! word that knocks a critter out; `SetRestrained` on an actor whose patrol
+//! runs scripts sets the global that holds it at its point; `Say` and `SayTo` call the topic's
 //! `fl_<t>`, which picks its INFO at run time and runs its scripts.
 
 use super::asm::Proc;
@@ -886,6 +887,8 @@ impl Gen<'_, '_> {
                     let end = p.label();
                     p.branch_false(&no, |p| p.fetch_local(a));
                     p.branch_false(&no, |p| p.fetch_local(b));
+                    Self::unless_hidden(p, a, &no);
+                    Self::unless_hidden(p, b, &no);
                     p.fetch_local(a);
                     p.fetch_local(b);
                     p.host(hw::OBJ_CAN_SEE_OBJ);
@@ -1385,6 +1388,8 @@ impl Gen<'_, '_> {
                 self.with_object(p, &call.on, |_, p, t| {
                     let skip = p.label();
                     p.branch_false(&skip, |p| p.fetch_local(d));
+                    Self::unless_hidden(p, t, &skip);
+                    Self::unless_hidden(p, d, &skip);
                     p.fetch_local(t);
                     p.fetch_local(d);
                     p.host(hw::ATTACK_SETUP);
@@ -1422,6 +1427,22 @@ impl Gen<'_, '_> {
                 if found {
                     compiled(self);
                 }
+            }
+            "SetRestrained" if self.state_known(&call.on, crate::actor_state::RESTRAINED_AV) => {
+                // Holds a patrolling actor (`crate::actor_state`); on any
+                // other the call has no effect (below).
+                let flag = call.args.first().cloned().unwrap_or(Expr::Int(1));
+                self.with_state(
+                    p,
+                    &call.on,
+                    crate::actor_state::RESTRAINED_AV,
+                    |g, p, index| match &flag {
+                        Expr::Int(v) => g.set_global(p, index, i32::from(*v != 0)),
+                        _ => g.set_global_with(p, index, |g, p| g.expr_int(p, &flag)),
+                    },
+                    |_, _| {},
+                );
+                compiled(self);
             }
             "SetUnconscious" => {
                 let on_self = matches!(call.on, None | Some(RefExpr::SelfRef));

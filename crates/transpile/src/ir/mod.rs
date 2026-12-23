@@ -29,7 +29,8 @@ pub use module::{
 };
 pub use package::{
     ActorRun, Anchor, Beat, BeatLine, Combat, Conversation, HexAt, Location, Package, PackageEvent,
-    PackageKind, Place, RunSlot, RunTarget, Runner, Schedule, SlotPresence, Target,
+    PackageKind, PatrolEnd, PatrolPoint, Place, RunSlot, RunTarget, Runner, Schedule, SlotPresence,
+    Target,
 };
 pub use quest::{
     Journal, JournalRow, LogEntry, Objective, Quest, Stage, objective_state, quest_flags,

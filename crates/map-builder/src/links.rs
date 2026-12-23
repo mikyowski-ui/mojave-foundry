@@ -1610,14 +1610,7 @@ fn world_exit(plan: &mut MapPlan) {
         exclude.insert(h);
         exclude.extend(crate::walk::neighbours(h));
     }
-    let found = landing_grids(
-        &plan.frame,
-        &elevation.walkable,
-        point,
-        point,
-        &exclude,
-        reach,
-    );
+    let found = non_splitting_world_exit(&plan.frame, &elevation.walkable, point, &exclude, reach);
     let elevation = &mut plan.elevations[e];
     match found {
         Some((grid, _)) => elevation.town_exits.push(PlannedTown {
@@ -1637,12 +1630,60 @@ fn world_exit(plan: &mut MapPlan) {
     }
 }
 
+/// World-map exit grids beside `point` that never seal off a narrow corridor:
+/// takes [`landing_grids`] unchanged when its cluster does not split `ground`
+/// ([`exits::splits`]), else shrinks to the nearest single non-splitting hex of
+/// that cluster, else searches rings `2..=reach` for the nearest non-splitting
+/// usable hex (falling back to the cluster's single nearest hex only if every
+/// candidate splits).
+fn non_splitting_world_exit(
+    frame: &Frame,
+    ground: &[bool],
+    point: [f32; 3],
+    exclude: &BTreeSet<i32>,
+    reach: i32,
+) -> Option<(Vec<i32>, i32)> {
+    let (grid, steps) = landing_grids(frame, ground, point, point, exclude, reach)?;
+    if grid.len() <= 1 || !exits::splits(ground, &grid) {
+        return Some((grid, steps));
+    }
+    let at = frame.tile_of_source(f64::from(point[0]), f64::from(point[1]));
+    let distance = |hex: i32| {
+        frame
+            .hex_centre_tile(hex)
+            .map_or(f64::INFINITY, |c| (c[0] - at[0]).hypot(c[1] - at[1]))
+    };
+    let mut ordered = grid.clone();
+    ordered.sort_by(|a, b| distance(*a).total_cmp(&distance(*b)).then(a.cmp(b)));
+    if let Some(&hex) = ordered.iter().find(|&&h| !exits::splits(ground, &[h])) {
+        return Some((vec![hex], steps));
+    }
+    if let Some(centre) = frame.hex_of_tile(at) {
+        for r in 2..=reach {
+            let mut ring: Vec<i32> = hexes_around(centre, r, true)
+                .into_iter()
+                .filter(|&h| {
+                    ground.get(h as usize).copied().unwrap_or(false)
+                        && !exclude.contains(&h)
+                        && !on_border(h)
+                        && !exits::splits(ground, &[h])
+                })
+                .collect();
+            ring.sort_by(|a, b| distance(*a).total_cmp(&distance(*b)).then(a.cmp(b)));
+            if let Some(&hex) = ring.first() {
+                return Some((vec![hex], r));
+            }
+        }
+    }
+    Some((vec![ordered[0]], steps))
+}
+
 /// The grid of a world-map exit beside an arrival hex `entrance` (as
 /// [`world_exit`] places it once the entrance is chosen): the landing grids
 /// around the entrance, off it, its ring and `exclude`, kept to the
 /// entrance's own walkable component so that the exit is reached from
-/// where the traveller arrives. `None` when no such hex lies within
-/// `reach` steps.
+/// where the traveller arrives, and never splitting a narrow corridor. `None`
+/// when no such hex lies within `reach` steps.
 pub(crate) fn world_exit_beside(
     frame: &Frame,
     walkable: &[bool],
@@ -1662,7 +1703,7 @@ pub(crate) fn world_exit_beside(
         .hex_centre_tile(entrance)
         .map(|t| frame.source_of_tile(t))?;
     let point = [p[0] as f32, p[1] as f32, 0.0];
-    landing_grids(frame, &ground, point, point, &exclude, reach).map(|(grid, _)| grid)
+    non_splitting_world_exit(frame, &ground, point, &exclude, reach).map(|(grid, _)| grid)
 }
 
 /// After `plan::reconnect` moved a whole-world exterior's arrival on
@@ -2075,6 +2116,57 @@ mod tests {
         assert!(
             after / 200 <= crate::plan::VIEW_BORDER_ROWS.0 + 2,
             "{after}"
+        );
+    }
+
+    #[test]
+    fn world_exit_beside_shrinks_when_cluster_splits_a_narrow_room() {
+        let frame = frame();
+        let entrance = 100 * 200 + 100;
+
+        // Open ground around entrance: multi-hex cluster does not split and is kept.
+        let mut open = vec![false; HEXES];
+        for row in 94..=106 {
+            for col in 94..=106 {
+                open[row * 200 + col] = true;
+            }
+        }
+        let open_grid = world_exit_beside(&frame, &open, entrance, &BTreeSet::new(), 8)
+            .expect("open world exit");
+        assert!(
+            open_grid.len() >= 2,
+            "open exterior keeps multi-hex world-map exit: {open_grid:?}"
+        );
+        assert!(!exits::splits(&open, &open_grid));
+
+        // Narrow 3-column corridor (cols 98..=100) from row 96..=102 where the
+        // 3-hex cluster [19700, 19898, 19899] spans wall-to-wall and splits
+        // the north end (row 96) from entrance (row 100).
+        let mut narrow = vec![false; HEXES];
+        for row in 96..=102 {
+            for col in 98..=100 {
+                narrow[row * 200 + col] = true;
+            }
+        }
+        // Confirm the raw 3-hex cluster would indeed split the corridor.
+        assert!(exits::splits(&narrow, &[19700, 19898, 19899]));
+        let grid = world_exit_beside(&frame, &narrow, entrance, &BTreeSet::new(), 8)
+            .expect("narrow world exit");
+        assert_eq!(
+            grid.len(),
+            1,
+            "splitting cluster must shrink to 1 hex: {grid:?}"
+        );
+        assert!(
+            !exits::splits(&narrow, &grid),
+            "shrunk world-map exit must not split the corridor: {grid:?}"
+        );
+        // Walking from entrance (20100) to north end (19299) without stepping on grid[0] stays connected.
+        let reached =
+            crate::walk::reachable(entrance, |h| narrow[h as usize] && !grid.contains(&h));
+        assert!(
+            reached[96 * 200 + 99],
+            "north end of corridor must remain reachable around {grid:?}"
         );
     }
 }

@@ -391,6 +391,24 @@ pub struct SourcePackage {
     /// names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<FormKey>,
+    /// Whether a patrol starts over at the end of its chain of points
+    /// (`PKPT`); `None` when the record does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patrol_repeats: Option<bool>,
+}
+
+/// What a patrolling actor does at a placed reference (`XPRD` and what
+/// follows it).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SourcePatrolPoint {
+    /// How long it waits there, seconds.
+    pub idle_time: f64,
+    /// The topic it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<FormKey>,
+    /// The script it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<SourceBody>,
 }
 
 /// An actor base (`NPC_`, `CREA`, `LVLN`, `LVLC`).
@@ -578,6 +596,9 @@ pub struct SimSource {
     pub unique_refs: BTreeMap<FormKey, FormKey>,
     /// The slice's references, their enable parents and linked references.
     pub refs: BTreeMap<FormKey, SourceRef>,
+    /// The patrol points among them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub patrol_points: BTreeMap<FormKey, SourcePatrolPoint>,
     /// The bases of the slice's references.
     pub bases: BTreeMap<FormKey, SourceBase>,
     /// The actor bases among them.

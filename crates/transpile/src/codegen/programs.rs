@@ -35,6 +35,9 @@ struct TriggerVolume {
     elevation: i32,
     radius: i32,
     first_flag: u32,
+    /// The local holding the game time of the last pass, when an
+    /// `OnTrigger` block counts time.
+    last_pass: Option<u32>,
 }
 
 impl Gen<'_, '_> {
@@ -755,7 +758,7 @@ impl Gen<'_, '_> {
     }
 
     /// Whether a call of an actor's code passes `test`: its script, its
-    /// package event scripts, or the INFOs it says.
+    /// package event and patrol point scripts, or the INFOs it says.
     fn actor_calls(
         &self,
         base: &FormKey,
@@ -771,7 +774,8 @@ impl Gen<'_, '_> {
                 .into_iter()
                 .flat_map(|a| a.packages.iter())
                 .filter_map(|p| module.packages.get(p))
-                .flat_map(|p| p.events.iter().filter_map(|(_, s)| s.clone())),
+                .flat_map(|p| p.events.iter().filter_map(|(_, s)| s.clone()))
+                .chain(crate::packages::patrol_scripts(module, base)),
         );
         let scripts: Vec<SimId> = scripts.collect();
         for id in &scripts {
@@ -1081,6 +1085,19 @@ impl Gen<'_, '_> {
         }
         let first_flag = self.local_count;
         self.local_count += filters.len() as u32;
+        // An `OnTrigger` block that counts time (`GetSecondsPassed`) has the
+        // time of the volume's last pass in a local of its own: a `GameMode`
+        // block's `L_LAST_GM` runs on map updates only.
+        let counts_time = blocks.iter().any(|b| {
+            matches!(b.event, Event::OnTrigger { .. })
+                && crate::ir::visit::calls_in_stmts(&b.body).iter().any(
+                    |c| matches!(&c.func, crate::ir::Func::Known(id) if id.name() == "GetSecondsPassed"),
+                )
+        });
+        let last_pass = counts_time.then(|| {
+            self.local_count += 1;
+            self.local_count - 1
+        });
 
         let mut p = Proc::new("start");
         self.init_guard(&mut p, |_, _| {});
@@ -1094,6 +1111,7 @@ impl Gen<'_, '_> {
                 elevation: i32::from(object.elevation),
                 radius: object.trigger.unwrap_or(0) as i32,
                 first_flag,
+                last_pass,
             };
             let game_mode = Self::blocks_of(&blocks, |e| *e == Event::GameMode);
             for (name, look) in [
@@ -1260,6 +1278,20 @@ impl Gen<'_, '_> {
             p.place(&skip);
             seen.push((inside, entered, left));
         }
+        // `GetSecondsPassed`: the game time since the last pass (in seconds,
+        // ten ticks each).
+        let since = volume.last_pass.map(|local| {
+            let since = p.temp();
+            p.keep(since);
+            p.host(hw::GAME_TIME);
+            self.get_local(p, local);
+            p.binary("sub");
+            p.push_f(10.0);
+            p.binary("div");
+            p.store_local(since);
+            self.set_local_with(p, local, |_, p| p.host(hw::GAME_TIME));
+            since
+        });
         // The blocks, in the script's order.
         for block in blocks {
             let (by, which) = match &block.event {
@@ -1276,7 +1308,21 @@ impl Gen<'_, '_> {
             };
             let skip = p.label();
             p.branch_false(&skip, |p| p.fetch_local(gate));
+            if let (Some(since), 0) = (since, which) {
+                // The time before the mover came in does not count.
+                let seconds = p.temp();
+                p.keep(seconds);
+                p.fetch_local(since);
+                p.store_local(seconds);
+                let stayed = p.label();
+                p.branch_false(&stayed, |p| p.fetch_local(seen[i].1));
+                p.push_f(0.0);
+                p.store_local(seconds);
+                p.place(&stayed);
+                self.scope.seconds = Some(seconds);
+            }
             self.run_blocks(p, std::slice::from_ref(&block.body));
+            self.scope.seconds = None;
             p.place(&skip);
         }
         p.place(&end);
@@ -1544,10 +1590,42 @@ impl Gen<'_, '_> {
                 self.apply_group(&mut p, group, Some(number));
             }
             if name == "map_enter_p_proc" {
-                self.apply_locks(&mut p, &slots);
+                self.arrived_on_map(&mut p, &slots);
+            }
+            if name == "start" {
+                // The map script's entry is its first request, which runs
+                // `start` alone (SPEC-006 section 3.5, "First request"):
+                // the entry's own work is done here.
+                let later = p.label();
+                p.branch_false(&later, |p| {
+                    p.host(hw::SCRIPT_ACTION);
+                    p.push_i(hw::MAP_ENTER_ACTION);
+                    p.binary("eq");
+                });
+                self.arrived_on_map(&mut p, &slots);
+                p.place(&later);
             }
             self.asm.add(p);
         }
+    }
+
+    /// A map script's work at the map's entry, after its objects are bound
+    /// and its groups applied: the locks, and on a map the player comes
+    /// back to (`fixed_param` 0) a map update right after. The engine
+    /// changes no visibility there until the load has ended (SPEC-005
+    /// `0x80E3`), so what was switched while the player was away is shown
+    /// and hidden, by this script and by the critters', in that update.
+    fn arrived_on_map(&mut self, p: &mut Proc, slots: &[RefSlot]) {
+        self.apply_locks(p, slots);
+        let fresh = p.label();
+        p.branch_false(&fresh, |p| {
+            p.host(hw::FIXED_PARAM);
+            p.push_i(0);
+            p.binary("eq");
+        });
+        p.host(hw::MOD_REQUEST_MAP_UPDATE);
+        p.pop();
+        p.place(&fresh);
     }
 
     /// The lock states scripts gave this map's objects

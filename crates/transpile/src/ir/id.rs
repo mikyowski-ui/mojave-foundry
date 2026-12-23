@@ -194,6 +194,8 @@ pub mod script_sub {
     pub const PACKAGE_END: u32 = 4;
     /// See [`PACKAGE_BEGIN`].
     pub const PACKAGE_CHANGE: u32 = 5;
+    /// The script of a placed reference's patrol point.
+    pub const PATROL_POINT: u32 = 6;
     /// A terminal menu item's script: `MENU_ITEM + position`.
     pub const MENU_ITEM: u32 = 0x1000;
     /// A quest stage log entry's script: `STAGE + stage * 256 + entry`

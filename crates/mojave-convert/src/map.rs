@@ -744,6 +744,10 @@ pub(crate) struct Scene {
     pub(crate) open: OpenHexes,
     /// What an interior slice chose; `None` for an exterior window.
     pub(crate) interior: Option<InteriorScene>,
+    /// The objects of a whole-world layer (items, doors, containers and
+    /// usable scenery) that a script, quest, terminal or package names: one
+    /// that starts disabled is placed hidden, for the script that enables it.
+    pub(crate) named_objects: BTreeSet<String>,
     /// What the enable-group pass did (`enable_groups`); empty when off.
     pub(crate) groups: GroupsReport,
     /// The readability dials of this map (`Inputs::readability`): what a
@@ -1014,6 +1018,7 @@ pub(crate) fn scene_in(
         slicer_config,
         open,
         interior: None,
+        named_objects: BTreeSet::new(),
         groups: GroupsReport::default(),
         readability,
         yaw,
@@ -1171,6 +1176,7 @@ pub(crate) fn interior_scene_in(
         slicer_config,
         open,
         interior: Some(interior),
+        named_objects: BTreeSet::new(),
         groups: GroupsReport::default(),
         readability,
         yaw,
@@ -1476,6 +1482,12 @@ fn is_actor(reference: &mir::Reference) -> bool {
         || matches!(reference.base_kind.as_deref(), Some("NPC_" | "CREA"))
 }
 
+/// Whether an object in no enable group is a group of one: it starts
+/// disabled, and it is a usable object, or one some script names.
+fn lone_member(starts_disabled: bool, has_parent: bool, usable: bool, named: bool) -> bool {
+    starts_disabled && !has_parent && (usable || named)
+}
+
 /// `enable_groups = true` (spec 8.3): for every non-actor member of an
 /// enable group of the scene's cells, the references handed to the slicer
 /// follow the group's initial state instead of their own flag and parent:
@@ -1504,11 +1516,15 @@ pub(crate) fn apply_enable_groups(
     for reference in &mut scene.references {
         let key = reference.form.to_string();
         // A usable object of a whole-world layer (`SlicerConfig::
-        // object_references`) that starts disabled with no group is a group
-        // of one: written hidden, so that the script enabling it finds it.
-        let alone = reference.flags.initially_disabled
-            && reference.enable_parent.is_none()
-            && scene.slicer_config.object_references.contains(&key);
+        // object_references`), or an item, door or container that a script
+        // names, that starts disabled with no group is a group of one:
+        // written hidden, so that the script enabling it finds it.
+        let alone = lone_member(
+            reference.flags.initially_disabled,
+            reference.enable_parent.is_some(),
+            scene.slicer_config.object_references.contains(&key),
+            scene.named_objects.contains(&key),
+        );
         let lone = crate::placements::Member {
             root: key.clone(),
             opposite: false,
@@ -2354,6 +2370,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
         slicer_config,
         open,
         interior,
+        named_objects: _,
         groups,
         readability,
         yaw,
@@ -4282,5 +4299,21 @@ mod tests {
     fn only_a_standalone_run_opens_every_standable_hex() {
         assert_eq!(OpenPolicy::of(true), OpenPolicy::Everywhere);
         assert_eq!(OpenPolicy::of(false), OpenPolicy::NearDoors);
+    }
+
+    #[test]
+    fn a_disabled_object_that_a_script_names_is_a_group_of_one() {
+        // (starts disabled, has an enable parent, usable, named)
+        assert!(super::lone_member(true, false, true, false));
+        assert!(super::lone_member(true, false, false, true));
+        assert!(
+            !super::lone_member(true, false, false, false),
+            "nobody can show it"
+        );
+        assert!(
+            !super::lone_member(true, true, false, true),
+            "its parent's group"
+        );
+        assert!(!super::lone_member(false, false, true, true));
     }
 }

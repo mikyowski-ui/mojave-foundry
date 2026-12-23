@@ -145,7 +145,7 @@ fn without_sim_options(text: &str) -> String {
 }
 
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-37";
+const LAYER_VERSION: &str = "layer-39";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -1331,6 +1331,21 @@ struct DistrictInput<'a> {
     levels: Option<&'a map_builder::levels::LevelSplit>,
 }
 
+/// Whether an exterior `levels = "auto"` split produced a single level whose
+/// entire navmesh stands more than `max_height` above the terrain (such as a
+/// sky deck, monument observatory, rooftop worldspace, or elevated highway
+/// with no ground-level navmesh below it). Without `BuildOptions::level`, the
+/// single-level exterior walkability pass drops every triangle above
+/// `navmesh_max_height`, turning the entire navmeshed cell into `OffNavmesh`.
+fn is_elevated_single_level(split: &map_builder::levels::LevelSplit, max_height: f32) -> bool {
+    split.level_count() == 1
+        && !split.regions.is_empty()
+        && split
+            .regions
+            .iter()
+            .all(|r| r.above_terrain.is_some_and(|h| h > max_height))
+}
+
 /// Plans one exterior map: one run, or one per level with `levels = "auto"`.
 fn plan_exterior(
     inputs: &Inputs,
@@ -1871,8 +1886,16 @@ fn plan_exterior_with(
             &map_builder::levels::LevelOptions::default(),
         ),
     });
-    if let Some(split) = split.as_ref().filter(|s| s.level_count() > 1) {
+    if let Some(split) = split.as_ref().filter(|s| {
+        s.level_count() > 1 || is_elevated_single_level(s, scene.build_options.navmesh_max_height)
+    }) {
         split_lines = split.summary();
+        if split.level_count() == 1 {
+            split_lines.push(
+                "one elevated level above navmesh_max_height: built with level 0 navmesh"
+                    .to_owned(),
+            );
+        }
         // The gate a turned or spread-out window leaves off is still the
         // entrance the slice means: refused below (`check_clips`).
         let mut candidates = scene.references.clone();
@@ -4088,6 +4111,7 @@ fn world_objects(mir: &Mir, scene: &mut map::Scene) -> Result<usize, ConvertErro
     let mut interactive = BTreeSet::new();
     let mut objects = BTreeSet::new();
     let mut holders = BTreeSet::new();
+    let mut named_objects = BTreeSet::new();
     let mut holds_code: BTreeMap<String, bool> = BTreeMap::new();
     for r in &scene.references {
         let kind = r.base_kind.as_deref().unwrap_or("");
@@ -4154,9 +4178,15 @@ fn world_objects(mir: &Mir, scene: &mut map::Scene) -> Result<usize, ConvertErro
         if pin {
             objects.insert(key.clone());
         }
+        // An item, door or container that a script names (a chest a quest
+        // stage enables) is placed even when it starts disabled.
+        if plain_kinds.contains(kind) && named.contains(&r.form) {
+            named_objects.insert(key.clone());
+        }
         interactive.insert(key);
     }
     let n = interactive.len();
+    scene.named_objects.extend(named_objects);
     scene.build_options.interactive.extend(interactive);
     scene.slicer_config.object_references.extend(objects);
     scene.slicer_config.holder_references.extend(holders);
@@ -9863,6 +9893,46 @@ fn copies_allowed(hidden: bool, reasons: Option<&BTreeSet<mir::RefReason>>) -> b
         })
 }
 
+/// Where a reference stands: its map and position, and whether that map's
+/// window holds it.
+type Standing = ((usize, [f32; 3]), bool);
+
+/// Whether a reference stands on a map: always indoors; outdoors, inside
+/// the map's window. A worldspace's persistent references are all in one
+/// cell, which every map of that worldspace carries.
+fn standing_inside(map: &MapRun, r: &mir::Reference) -> bool {
+    let [x, y, _] = r.transform.position;
+    let w = &map.window;
+    map.cells.iter().all(|c| c.is_interior()) || in_window([w.x_west, w.y_north], w.size, [x, y])
+}
+
+/// Whether a source position lies in the square window of edge `size` whose
+/// north-west corner is `corner` (north is up: `y` falls southwards).
+fn in_window(corner: [f32; 2], size: f32, at: [f32; 2]) -> bool {
+    (corner[0]..=corner[0] + size).contains(&at[0])
+        && (corner[1] - size..=corner[1]).contains(&at[1])
+}
+
+/// Keeps where a reference stands: the first map whose window holds it,
+/// else the first map that carries it.
+fn keep_standing(
+    known: &mut BTreeMap<String, Standing>,
+    key: String,
+    at: (usize, [f32; 3]),
+    inside: bool,
+) {
+    match known.entry(key) {
+        std::collections::btree_map::Entry::Vacant(slot) => {
+            slot.insert((at, inside));
+        }
+        std::collections::btree_map::Entry::Occupied(mut slot) => {
+            if inside && !slot.get().1 {
+                slot.insert((at, inside));
+            }
+        }
+    }
+}
+
 fn add_presence_copies(
     inputs: &Inputs,
     mir: &Mir,
@@ -9906,7 +9976,7 @@ fn add_presence_copies(
             None => true,
         }
     };
-    let mut ref_at: BTreeMap<String, (usize, [f32; 3])> = BTreeMap::new();
+    let mut ref_at: BTreeMap<String, Standing> = BTreeMap::new();
     let mut cell_at: BTreeMap<String, usize> = BTreeMap::new();
     for (m, map) in plan.maps.iter().enumerate() {
         for cell in &map.cells {
@@ -9923,10 +9993,13 @@ fn add_presence_copies(
                 if !district_owns_ref(map, r) {
                     continue;
                 }
-                ref_at.entry(r_key).or_insert((m, r.transform.position));
+                let inside = standing_inside(map, r);
+                keep_standing(&mut ref_at, r_key, (m, r.transform.position), inside);
             }
         }
     }
+    let ref_at: BTreeMap<String, (usize, [f32; 3])> =
+        ref_at.into_iter().map(|(k, (at, _))| (k, at)).collect();
     let centre = |m: usize| {
         let w = &plan.maps[m].window;
         [w.x_west + w.size / 2.0, w.y_north - w.size / 2.0]
@@ -10136,7 +10209,7 @@ fn add_presence_copies(
     // `<ActorRef>.MoveTo <MarkerRef>` or `<ActorRef>.AddScriptPackage <Pkg>`.
     let mut script_copies = 0usize;
     if world {
-        let mut ref_by_edid: BTreeMap<String, (usize, [f32; 3])> = BTreeMap::new();
+        let mut ref_by_edid: BTreeMap<String, Standing> = BTreeMap::new();
         for (m, map) in plan.maps.iter().enumerate() {
             for cell in &map.cells {
                 for r in &cell.references {
@@ -10149,13 +10222,17 @@ fn add_presence_copies(
                         continue;
                     }
                     if let Some(edid) = r.editor_id.as_deref() {
-                        ref_by_edid
-                            .entry(edid.to_ascii_lowercase())
-                            .or_insert((m, r.transform.position));
+                        let inside = standing_inside(map, r);
+                        let at = (m, r.transform.position);
+                        keep_standing(&mut ref_by_edid, edid.to_ascii_lowercase(), at, inside);
                     }
                 }
             }
         }
+        let ref_by_edid: BTreeMap<String, (usize, [f32; 3])> = ref_by_edid
+            .into_iter()
+            .map(|(k, (at, _))| (k, at))
+            .collect();
         // Named placed critters indexed by placed reference editor id (and
         // base editor id when unique).
         let mut actor_by_edid: BTreeMap<String, (usize, String, map_builder::CritterPlacement)> =
@@ -12998,5 +13075,82 @@ mod tests {
             1,
             "marker on a dipped stair flight must pick the elevation that walks its hex"
         );
+    }
+
+    #[test]
+    fn elevated_single_level_exterior_detects_sky_decks_only() {
+        let region =
+            |level: Option<u8>, above_terrain: Option<f32>| map_builder::levels::LevelRegion {
+                kind: map_builder::levels::RegionKind::Floor,
+                level,
+                chain: 0,
+                triangles: 4,
+                area: 1000.0,
+                z_range: [5000.0, 5000.0],
+                mean_z: 5000.0,
+                min: [0.0, 0.0],
+                max: [100.0, 100.0],
+                hexes: 10,
+                above_terrain,
+                split: false,
+            };
+        let summary = |level: u8| map_builder::levels::LevelSummary {
+            level,
+            regions: 1,
+            triangles: 4,
+            area: 1000.0,
+            hexes: 10,
+            z_range: [5000.0, 5000.0],
+        };
+        let make_split = |regions: Vec<map_builder::levels::LevelRegion>, levels: Vec<u8>| {
+            let mut split = map_builder::levels::LevelSplit::default();
+            split.regions = regions;
+            split.levels = levels.into_iter().map(summary).collect();
+            split
+        };
+        // Elevated-only 1-level exterior (all regions above max_height 160).
+        let elevated = make_split(
+            vec![region(Some(0), Some(4800.0)), region(Some(0), Some(5300.0))],
+            vec![0],
+        );
+        assert!(is_elevated_single_level(&elevated, 160.0));
+
+        // Mixed 1-level exterior (one ground region, one raised roof): stays false.
+        let mixed = make_split(
+            vec![region(Some(0), Some(10.0)), region(Some(0), Some(400.0))],
+            vec![0],
+        );
+        assert!(!is_elevated_single_level(&mixed, 160.0));
+
+        // No terrain sample (above_terrain = None): stays false.
+        let no_terrain = make_split(vec![region(Some(0), None)], vec![0]);
+        assert!(!is_elevated_single_level(&no_terrain, 160.0));
+
+        // Empty or multi-level splits: stays false (multi-level takes level_count() > 1).
+        let empty = map_builder::levels::LevelSplit::default();
+        assert!(!is_elevated_single_level(&empty, 160.0));
+        let multi = make_split(
+            vec![region(Some(0), Some(4800.0)), region(Some(1), Some(5300.0))],
+            vec![0, 1],
+        );
+        assert!(!is_elevated_single_level(&multi, 160.0));
+    }
+
+    #[test]
+    fn a_reference_stands_on_the_map_whose_window_holds_it() {
+        // Two windows side by side; both maps carry the persistent cell.
+        assert!(in_window([0.0, 100.0], 100.0, [50.0, 50.0]));
+        assert!(!in_window([0.0, 100.0], 100.0, [150.0, 50.0]));
+        assert!(!in_window([0.0, 100.0], 100.0, [50.0, 150.0]));
+        assert!(!in_window([0.0, 100.0], 100.0, [50.0, -1.0]));
+        let mut known = BTreeMap::new();
+        let at = [150.0, 50.0, 0.0];
+        keep_standing(&mut known, "a".into(), (0, at), false);
+        keep_standing(&mut known, "a".into(), (1, at), true);
+        keep_standing(&mut known, "a".into(), (2, at), true);
+        assert_eq!(known["a"].0.0, 1, "the first window that holds it");
+        keep_standing(&mut known, "b".into(), (3, at), false);
+        keep_standing(&mut known, "b".into(), (4, at), false);
+        assert_eq!(known["b"].0.0, 3, "in no window: the first that carries it");
     }
 }
