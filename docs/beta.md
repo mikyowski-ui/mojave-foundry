@@ -98,6 +98,23 @@ gap, not a shortcut.
 The played opening's first run is recorded below. Each later run adds a
 line.
 
+**Correction, 2026-12-23: the rows below up to that date are not fully
+walked, and their fights were too easy.**
+
+- *Hidden teleports.* The `exit` and `travel_area` steps put the player beside
+  the exit grid by a debug teleport, on every map between the player and the
+  world map. The line "shortcuts: none" did not count them. Measured from
+  where the player really stood, 17 of the 45 in New Vegas v16 moved the
+  player 4 hexes or more (up to 94), and the one in the Fallout 3 opening about
+  40. The quest stages, dialogue, items and the ways in were played; those
+  ways out were not.
+- *Fleeing enemies.* Everyone not hostile by the records had an AI packet that
+  flees below 100 hit points. Fights against people a script turned hostile
+  prove nothing about strength or gear. Most creatures stood friendly.
+- All three are being repaired. The runs are to be walked to every grid and
+  fought again on the corrected worlds; a row counts as "no shortcuts" again
+  only from then on.
+
 | Date | Played run | Reached | First failing check |
 |---|---|---|---|
 | 2026-12-15 | `fnv_beta_played_opening` v0 | the new game in Doc Mitchell's house: 0 refusals, 0 engine errors | step 3: `VCG01` stays at stage 0. The opening never starts |
