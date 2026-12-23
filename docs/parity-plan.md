@@ -16,6 +16,8 @@ player can do in the source game can be done in the converted game by
 playing. That covers the base game and every DLC the install holds.
 "Playing" means a played run: a scenario with `"no_shortcuts": true`
 (docs/beta.md §2).
+(up to 2026-12-23 these runs hid teleports to exits and their enemies fled:
+see the correction in `docs/beta.md`)
 
 The **parity scoreboard** (§3) gives one percentage per game per
 dimension, with base and DLC shown apart and together. The goal is **99%
