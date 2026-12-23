@@ -293,10 +293,116 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// `GetInFaction`, `GetFactionRank` or `HasPerk` of an object known at
+    /// run time only (who used a door, who stands in a volume): as asked of
+    /// the player when it is the player; else by the object's PID, among the
+    /// people of the program's maps who are in the faction or whom a script
+    /// puts there; Fallout 2 keeps no perks for critters.
+    fn value_of_whoever(&mut self, p: &mut Proc, call: &Call, name: &str) -> Ty {
+        let none = if name == "GetFactionRank" { -1 } else { 0 };
+        let who = p.temp();
+        self.subject(p, &call.on);
+        p.store_local(who);
+        let value = p.temp();
+        p.push_i(none);
+        p.store_local(value);
+        let other = p.label();
+        let end = p.label();
+        p.branch_false(&other, |p| {
+            p.fetch_local(who);
+            p.host(hw::DUDE_OBJ);
+            p.binary("eq");
+        });
+        let of_player = Call {
+            on: Some(RefExpr::Player),
+            ..call.clone()
+        };
+        self.call_value(p, &of_player);
+        p.store_local(value);
+        p.jump(&end);
+        p.place(&other);
+        let members = match form_at(call, 0) {
+            Some(faction) if name != "HasPerk" => self.members_here(&faction.clone()),
+            _ => Vec::new(),
+        };
+        if !members.is_empty() {
+            p.branch_false(&end, |p| p.fetch_local(who));
+            let pid = p.temp();
+            p.fetch_local(who);
+            p.host(hw::OBJ_PID);
+            p.store_local(pid);
+            for (member, rank, global) in members {
+                let next = p.label();
+                p.branch_false(&next, |p| {
+                    p.fetch_local(pid);
+                    p.push_i(member as i32);
+                    p.binary("eq");
+                });
+                // The global holds the rank and one, 0 for no member.
+                match global {
+                    Some(g) => self.get_global(p, g),
+                    None => p.push_i(rank + 1),
+                }
+                if name == "GetFactionRank" {
+                    p.push_i(1);
+                    p.binary("sub");
+                } else {
+                    p.push_i(0);
+                    p.binary("gt");
+                }
+                p.store_local(value);
+                p.jump(&end);
+                p.place(&next);
+            }
+        }
+        p.place(&end);
+        p.fetch_local(value);
+        self.count(Outcome::Compiled, "");
+        Ty::Int
+    }
+
+    /// The people placed on the program's maps who are in `faction` by their
+    /// record or can be put there by a script: the PID, the record's rank
+    /// (-1: none) and the membership's global, if it has one.
+    fn members_here(&self, faction: &FormKey) -> Vec<(u32, i32, Option<u32>)> {
+        let maps = self.program_maps();
+        let bases: std::collections::BTreeSet<&FormKey> = self
+            .ctx
+            .facts
+            .placement
+            .objects
+            .iter()
+            .filter(|o| o.kind == crate::ir::PlacedKind::Critter && maps.contains(&o.map))
+            .filter_map(|o| o.base.as_ref())
+            .collect();
+        bases
+            .into_iter()
+            .filter_map(|base| {
+                let pid = *self.ctx.numbers.pids.get(base)?;
+                let rank = self
+                    .ctx
+                    .module
+                    .actors
+                    .get(base)?
+                    .factions
+                    .iter()
+                    .find(|(f, _)| f == faction)
+                    .map_or(-1, |(_, r)| i32::from(*r));
+                let global = self.member_global(&Whom::Base(base.clone()), faction);
+                (rank >= 0 || global.is_some()).then_some((pid, rank, global))
+            })
+            .collect()
+    }
+
     /// The value of a runtime-state function, or `None` when this lowering
     /// does not take the call.
     pub(crate) fn runtime_value(&mut self, p: &mut Proc, call: &Call, name: &str) -> Option<Ty> {
         let compiled = |g: &mut Self| g.count(Outcome::Compiled, "");
+        if matches!(name, "GetInFaction" | "GetFactionRank" | "HasPerk")
+            && matches!(call.on, Some(RefExpr::Var(_) | RefExpr::Action))
+        {
+            return Some(self.value_of_whoever(p, call, name));
+        }
         match name {
             "GetSitting" => match self.ctx.numbers.global(&crate::actor_state::sit_global()) {
                 Some(g) if self.on_player(&call.on) => {

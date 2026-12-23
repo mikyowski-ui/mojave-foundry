@@ -144,9 +144,12 @@ fn fight_row(
             format!("no `fights` row for record {id} (the replay did not reach it)"),
         );
     };
-    let standstill = end_combat && f.result == "timeout";
+    // A player killed before the step reads `no_combat`: nobody alive.
+    let dead = f.player_hp <= 0 && expect != Some("died");
+    let standstill = end_combat && f.result == "timeout" && !dead;
     let ok = standstill
         || match expect {
+            _ if dead => false,
             Some(FIGHT_ALIVE) => matches!(f.result.as_str(), "won" | "ended" | "no_combat"),
             Some(want) => f.result == want,
             None => matches!(f.result.as_str(), "won" | "ended"),
@@ -1497,6 +1500,15 @@ mod tests {
             Verdict::Fail,
             "none started"
         );
+        let hp = std::mem::replace(&mut e.fights.get_mut(&4).unwrap().player_hp, 0);
+        for end_combat in [false, true] {
+            assert_eq!(
+                fight_row(4, Some(FIGHT_ALIVE), end_combat, &e).0,
+                Verdict::Fail,
+                "no fight is left because the player is dead"
+            );
+        }
+        e.fights.get_mut(&4).unwrap().player_hp = hp;
         e.fights.get_mut(&4).unwrap().result = "timeout".into();
         assert_eq!(fight_row(4, Some(FIGHT_ALIVE), false, &e).0, Verdict::Fail);
         let (v, detail) = fight_row(4, Some(FIGHT_ALIVE), true, &e);

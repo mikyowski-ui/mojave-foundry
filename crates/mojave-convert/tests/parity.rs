@@ -2,7 +2,7 @@
 //! synthetic data: each dimension's count, the readers it uses, and the
 //! report's two files. No game data.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use mojave_convert::parity::reach::{self, Elevation, MapGrid, Placement};
@@ -14,6 +14,9 @@ use mojave_convert::parity::{self, ALL, Dimension, Status, load};
 use mojave_convert::route::{Exit, HEXES};
 use mojave_convert::story::evidence::{
     EndingSeen, StageLog, StageReached, WatchEnding, parse_endgame,
+};
+use mojave_convert::world::voice::{
+    WORLD_VOICE_SCHEMA_VERSION, WorldVoiceIndex, WorldVoicePluginCounts, WorldVoiceResponse,
 };
 
 fn row<'a>(d: &'a Dimension, file: &str, what: &str) -> &'a parity::Row {
@@ -364,11 +367,141 @@ fn dimension_7_counts_voiced_lines_and_leaves_the_source_side_unmeasured() {
     std::fs::write(dialog.join("notes.txt"), "{1}{x}{not a msg}\n").unwrap();
     let (voiced, lines) = sources::voiced_lines(dir.path()).unwrap();
     assert_eq!((voiced, lines), (1, 3));
-    let d = score::voice(&mir(), voiced, lines);
+    let d = score::voice(&mir(), voiced, lines, None, &BTreeSet::new());
     assert_eq!(d.status, Status::NotMeasured);
     let layer = row(&d, ALL, "voices");
     assert_eq!((layer.score.value, layer.score.of), (Some(1), None));
     assert_eq!(row(&d, "dlc.esm", "response").score.of, Some(2));
+}
+
+#[test]
+fn dimension_7_measures_voiced_responses_against_world_voice_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let dialog = dir.path().join("text").join("english").join("dialog");
+    let scripts = dir.path().join("scripts");
+    std::fs::create_dir_all(&dialog).unwrap();
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(
+        dialog.join("md000001.msg"),
+        "{101}{FNV/v_aaaaaaaaaaaa}{Dialogue voiced.}\n{102}{}{Silent.}\n",
+    )
+    .unwrap();
+    let asm = "\
+.procedure start
+.literal bark \"fnv/v_bbbbbbbbbbbb\"
+.literal plain \"hello\"
+.entry init
+init:
+    push.a start
+    jmp
+start:
+    push.s bark
+    pop
+    push.s plain
+    pop
+    ret
+";
+    let image = emit::int::assemble(asm, &emit::int::Words::FALLOUT2).unwrap();
+    std::fs::write(scripts.join("mo000001.int"), &image).unwrap();
+
+    let (voiced, lines) = sources::voiced_lines(dir.path()).unwrap();
+    assert_eq!((voiced, lines), (1, 2));
+    let keys = sources::voiced_sound_keys(dir.path()).unwrap();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "fnv/v_aaaaaaaaaaaa".to_owned(),
+            "fnv/v_bbbbbbbbbbbb".to_owned(),
+        ])
+    );
+
+    let index = WorldVoiceIndex {
+        schema_version: WORLD_VOICE_SCHEMA_VERSION,
+        game_prefix: "fnv".to_owned(),
+        plugins: BTreeMap::from([
+            (
+                "base.esm".to_owned(),
+                WorldVoicePluginCounts {
+                    total_responses: 9,
+                    voiced_responses: 3,
+                },
+            ),
+            (
+                "dlc.esm".to_owned(),
+                WorldVoicePluginCounts {
+                    total_responses: 2,
+                    voiced_responses: 1,
+                },
+            ),
+        ]),
+        actors_voice_types: BTreeMap::new(),
+        responses: vec![
+            // Played via default_sound in .msg
+            WorldVoiceResponse {
+                info: "base.esm:000001".to_owned(),
+                response_index: 1,
+                default_sound: "fnv/v_aaaaaaaaaaaa".to_owned(),
+                by_voice_type: BTreeMap::from([(
+                    "male01".to_owned(),
+                    "fnv/v_aaaaaaaaaaaa".to_owned(),
+                )]),
+            },
+            // Played via a non-default speaker voice type in scripts/*.int (mod_speak)
+            WorldVoiceResponse {
+                info: "base.esm:000002".to_owned(),
+                response_index: 1,
+                default_sound: "fnv/v_cccccccccccc".to_owned(),
+                by_voice_type: BTreeMap::from([
+                    ("male01".to_owned(), "fnv/v_cccccccccccc".to_owned()),
+                    ("female01".to_owned(), "fnv/v_bbbbbbbbbbbb".to_owned()),
+                ]),
+            },
+            // Voiced in source, not yet played by the layer
+            WorldVoiceResponse {
+                info: "base.esm:000003".to_owned(),
+                response_index: 1,
+                default_sound: "fnv/v_dddddddddddd".to_owned(),
+                by_voice_type: BTreeMap::from([(
+                    "male01".to_owned(),
+                    "fnv/v_dddddddddddd".to_owned(),
+                )]),
+            },
+            // DLC response, voiced in source, not yet played
+            WorldVoiceResponse {
+                info: "dlc.esm:000001".to_owned(),
+                response_index: 1,
+                default_sound: "fnv/v_eeeeeeeeeeee".to_owned(),
+                by_voice_type: BTreeMap::from([(
+                    "male01".to_owned(),
+                    "fnv/v_eeeeeeeeeeee".to_owned(),
+                )]),
+            },
+        ],
+    };
+
+    let d = score::voice(&mir(), voiced, lines, Some(&index), &keys);
+    assert_eq!(d.status, Status::Measured);
+
+    let base = row(&d, "base.esm", "voiced source");
+    assert_eq!((base.score.value, base.score.of), (Some(2), Some(3)));
+    assert_eq!(base.score.percent, Some(66.7));
+    assert_eq!(part(base, "source response lines"), 9);
+    assert_eq!(part(base, "without a voice file in the source"), 6);
+
+    let dlc = row(&d, "dlc.esm", "voiced source");
+    assert_eq!((dlc.score.value, dlc.score.of), (Some(0), Some(1)));
+    assert_eq!(dlc.score.percent, Some(0.0));
+    assert_eq!(part(dlc, "source response lines"), 2);
+    assert_eq!(part(dlc, "without a voice file in the source"), 1);
+
+    let all = row(&d, ALL, "voiced source");
+    assert_eq!((all.score.value, all.score.of), (Some(2), Some(4)));
+    assert_eq!(all.score.percent, Some(50.0));
+    assert_eq!(part(all, "source response lines"), 11);
+    assert_eq!(part(all, "without a voice file in the source"), 7);
+    assert_eq!(part(all, "dialogue message lines voiced in the layer"), 1);
+    assert_eq!(part(all, "dialogue message lines in the layer"), 2);
+    assert_eq!(part(all, "voice sound keys in the layer"), 2);
 }
 
 fn hex(c: i32, r: i32) -> i32 {

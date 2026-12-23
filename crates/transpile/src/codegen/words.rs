@@ -80,6 +80,17 @@ pub const OBJ_CAN_SEE_OBJ: HostWord = w("obj_can_see_obj", 2, true);
 pub const START_GDIALOG: HostWord = w("start_gdialog", 5, false);
 /// `end_dialogue`
 pub const END_DIALOGUE: HostWord = w("end_dialogue", 0, false);
+/// `has_trait(kind, object, selector)`: kind 1 with [`VISIBLE`] is 1 for an
+/// object that is not hidden (SPEC-005 section 3.5).
+pub const HAS_TRAIT: HostWord = w("has_trait", 3, true);
+/// The kind of an object's own attributes in [`HAS_TRAIT`].
+pub const OBJECT_TRAIT: i32 = 1;
+/// The [`HAS_TRAIT`] selector of "not hidden".
+pub const VISIBLE: i32 = 666;
+/// `script_action()`: the event number of the request being served.
+pub const SCRIPT_ACTION: HostWord = w("script_action", 0, true);
+/// `map_enter_p_proc`'s event number (SPEC-004 section 3.7).
+pub const MAP_ENTER_ACTION: i32 = 15;
 /// `set_obj_visibility(object, hidden)`
 pub const SET_OBJ_VISIBILITY: HostWord = w("set_obj_visibility", 2, false);
 /// `anim_busy(object)`
@@ -194,6 +205,8 @@ pub const ALL: &[HostWord] = &[
     OBJ_CAN_SEE_OBJ,
     START_GDIALOG,
     END_DIALOGUE,
+    HAS_TRAIT,
+    SCRIPT_ACTION,
     SET_OBJ_VISIBILITY,
     ANIM_BUSY,
     CRITTER_HEAL,

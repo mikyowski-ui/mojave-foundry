@@ -176,6 +176,7 @@ fn package(editor_id: &str, package_type: u8, near: Option<u32>) -> SourcePackag
         conditions: Vec::new(),
         events: Vec::new(),
         topic: None,
+        patrol_repeats: None,
     }
 }
 

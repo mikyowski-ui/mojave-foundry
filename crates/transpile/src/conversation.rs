@@ -389,8 +389,8 @@ fn talking_actor(pass: &Pass<'_>, reference: &FormKey) -> Option<FormKey> {
 }
 
 /// The speaker bases a script's `SelfRef` stands for: the actors running
-/// it as their object script, or the one speaker of an INFO whose result
-/// script it is.
+/// it as their object script or at a patrol point, or the one speaker of
+/// an INFO whose result script it is.
 fn self_bases(pass: &Pass<'_>, script: &SimId) -> Vec<FormKey> {
     let mut out: Vec<FormKey> = pass
         .module
@@ -408,6 +408,9 @@ fn self_bases(pass: &Pass<'_>, script: &SimId) -> Vec<FormKey> {
         && let [one] = bases.as_slice()
     {
         out.push(one.clone());
+    }
+    if script.sub == crate::ir::script_sub::PATROL_POINT {
+        out = crate::packages::patrollers(pass.module, script);
     }
     out
 }

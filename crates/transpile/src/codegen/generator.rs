@@ -107,6 +107,10 @@ pub(crate) struct Ctx<'a> {
     pub hoisted: BTreeMap<(SimId, u32), FormKey>,
     /// The codes each `ref` variable can hold, module-wide.
     pub ref_codes: BTreeMap<VarRef, BTreeSet<RefCode>>,
+    /// `ref` variables that only ever hold the action reference of the
+    /// block that reads them ([`passing_refs`]), by (script, index): they
+    /// are temporaries holding the object itself.
+    pub passing: BTreeSet<(SimId, u32)>,
     /// Group of each parent reference.
     pub group_of_parent: BTreeMap<FormKey, SimId>,
     /// Groups of each child reference, with the opposite flag.
@@ -177,6 +181,10 @@ impl<'a> Ctx<'a> {
                 Expr::Ref(RefExpr::Var(other)) | Expr::Var(other) => {
                     copies.push(((*var).clone(), other.clone()));
                 }
+                // Stored as the player or none ([`Gen::ref_code`]).
+                Expr::Ref(RefExpr::Action) => {
+                    entry.insert(-1);
+                }
                 other => {
                     if let Some(code) = static_code(other, numbers) {
                         entry.insert(code);
@@ -228,6 +236,7 @@ impl<'a> Ctx<'a> {
             settings,
             hoisted,
             ref_codes,
+            passing: passing_refs(module),
             group_of_parent,
             groups_of_child,
             units_per_hex: crate::packages::UNITS_PER_HEX,
@@ -235,6 +244,63 @@ impl<'a> Ctx<'a> {
             message_readers: BTreeMap::new(),
             activated,
             objects_by_program,
+        }
+    }
+}
+
+/// The `ref` variables `set X to GetActionRef` alone writes, where every
+/// block that names one names it first in such a `set`: who used or entered
+/// an object is no reference known at build time, so it has no code to
+/// store, and no later run needs the value.
+fn passing_refs(module: &Module) -> BTreeSet<(SimId, u32)> {
+    let mut passing = BTreeSet::new();
+    let mut kept = BTreeSet::new();
+    for script in module.scripts.values() {
+        for block in &script.blocks {
+            let mut sets: Vec<(&VarRef, bool)> = Vec::new();
+            sets_in(&block.body, &mut sets);
+            let mut seen = BTreeSet::new();
+            crate::ir::visit::vars_in_stmts(&block.body, &mut |var| {
+                let VarRef::Local {
+                    script,
+                    index,
+                    ty: VarTy::Ref,
+                } = var
+                else {
+                    return;
+                };
+                let key = (script.clone(), *index);
+                let set = sets.iter().find(|(target, _)| std::ptr::eq(*target, var));
+                let first = seen.insert(key.clone());
+                match set {
+                    Some((_, true)) => {
+                        passing.insert(key);
+                    }
+                    None if !first => {}
+                    _ => {
+                        kept.insert(key);
+                    }
+                }
+            });
+        }
+    }
+    passing.retain(|key| !kept.contains(key));
+    passing
+}
+
+/// Every `set` target of a statement list, and whether it takes the action
+/// reference.
+fn sets_in<'s>(stmts: &'s [Stmt], out: &mut Vec<(&'s VarRef, bool)>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Set(var, value) => {
+                out.push((var, matches!(value, Expr::Ref(RefExpr::Action))));
+            }
+            Stmt::If { arms, otherwise } => {
+                arms.iter().for_each(|(_, body)| sets_in(body, out));
+                sets_in(otherwise, out);
+            }
+            Stmt::Call(_) | Stmt::Return => {}
         }
     }
 }
@@ -630,8 +696,8 @@ impl<'c, 'a> Gen<'c, 'a> {
     // ---- variables ---------------------------------------------------------
 
     /// The temporary key of a variable that lives in the procedure: a
-    /// `Temp`, or a variable of a result script this program has no local
-    /// for.
+    /// `Temp`, a variable of a result script this program has no local for,
+    /// or one that only passes the action reference on ([`passing_refs`]).
     fn temp_key(&self, var: &VarRef) -> Option<TempKey> {
         match var {
             VarRef::Temp(n) => Some(TempKey::Temp(*n)),
@@ -644,6 +710,12 @@ impl<'c, 'a> Gen<'c, 'a> {
                         .scripts
                         .get(script)
                         .is_some_and(|s| matches!(s.kind, crate::ir::ScriptKind::Result(_))) =>
+            {
+                Some(TempKey::Var(script.clone(), *index))
+            }
+            VarRef::Local { script, index, .. }
+                if self.ctx.passing.contains(&(script.clone(), *index))
+                    && !self.ctx.hoisted.contains_key(&(script.clone(), *index)) =>
             {
                 Some(TempKey::Var(script.clone(), *index))
             }
@@ -912,6 +984,13 @@ impl<'c, 'a> Gen<'c, 'a> {
     /// Pushes the code of a reference value for a `ref` variable.
     fn ref_code(&mut self, p: &mut Proc, value: &Expr) {
         match value {
+            // An object at run time: the player, or nobody a code names.
+            Expr::Ref(RefExpr::Action) => self.player_code(p, |g, p| {
+                g.object(p, &RefExpr::Action);
+            }),
+            Expr::Ref(RefExpr::Var(other)) | Expr::Var(other) if self.temp_key(other).is_some() => {
+                self.player_code(p, |g, p| g.deref(p, other));
+            }
             Expr::Ref(RefExpr::Var(other)) | Expr::Var(other) => {
                 self.load_raw(p, other);
             }
@@ -925,6 +1004,16 @@ impl<'c, 'a> Gen<'c, 'a> {
                 }
             },
         }
+    }
+
+    /// Pushes the code of an object known at run time only: -1 for the
+    /// player, 0 for anyone else.
+    fn player_code(&mut self, p: &mut Proc, object: impl FnOnce(&mut Self, &mut Proc)) {
+        p.push_i(0);
+        object(self, p);
+        p.host(hw::DUDE_OBJ);
+        p.binary("eq");
+        p.binary("sub");
     }
 
     /// Pushes the object a `ref` variable's code names (a procedure
@@ -1278,6 +1367,19 @@ impl<'c, 'a> Gen<'c, 'a> {
             }
             Expr::Binary(op @ (BinOp::Div | BinOp::Mod), a, b) => {
                 let word = if *op == BinOp::Div { "div" } else { "mod" };
+                if *op == BinOp::Mod {
+                    // The remainder is of whole numbers: the engine's word
+                    // takes no float.
+                    self.expr_int(p, a);
+                    if matches!(**b, Expr::Int(v) if v != 0) {
+                        self.expr(p, b);
+                        p.binary(word);
+                        return Ty::Int;
+                    }
+                    self.expr_int(p, b);
+                    self.divide_or_zero(p, word);
+                    return Ty::Int;
+                }
                 let ta = self.expr(p, a);
                 let literal = matches!(**b, Expr::Int(v) if v != 0)
                     || matches!(**b, Expr::Float(v) if v != 0.0);
@@ -1287,21 +1389,38 @@ impl<'c, 'a> Gen<'c, 'a> {
                     return join(ta, tb);
                 }
                 let tb = self.expr(p, b);
-                let t = p.temp();
-                p.store_local(t);
-                let zero = p.label();
-                let end = p.label();
-                p.branch_false(&zero, |p| p.fetch_local(t));
-                p.fetch_local(t);
-                p.binary(word);
-                p.jump(&end);
-                p.place(&zero);
-                p.pop();
-                p.push_i(0);
-                p.place(&end);
+                self.divide_or_zero(p, word);
                 join(ta, tb)
             }
         }
+    }
+
+    /// `a word b` of the two values on the stack, 0 when `b` is 0.
+    fn divide_or_zero(&mut self, p: &mut Proc, word: &'static str) {
+        let t = p.temp();
+        p.store_local(t);
+        let zero = p.label();
+        let end = p.label();
+        p.branch_false(&zero, |p| p.fetch_local(t));
+        p.fetch_local(t);
+        p.binary(word);
+        p.jump(&end);
+        p.place(&zero);
+        p.pop();
+        p.push_i(0);
+        p.place(&end);
+    }
+
+    /// Jumps to `label` when the object in local `t` is hidden: someone who
+    /// is not here (a presence copy, a switched-off actor) neither sees,
+    /// is seen nor fights.
+    pub(crate) fn unless_hidden(p: &mut Proc, t: u32, label: &str) {
+        p.branch_false(label, |p| {
+            p.push_i(hw::OBJECT_TRAIT);
+            p.fetch_local(t);
+            p.push_i(hw::VISIBLE);
+            p.host(hw::HAS_TRAIT);
+        });
     }
 
     /// Pushes `expr` as an integer (a float is truncated, a string is 0).

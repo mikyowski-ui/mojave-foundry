@@ -49,7 +49,13 @@ pub const SCHEMA_VERSION: u32 = 3;
 /// record of any plugin of a load order resolves through the master list
 /// of the plugin that stores it (a DLC's masters are the base game alone,
 /// not the plugins before it). No JSON document changed.
-pub const RECORDS_REVISION: u32 = 3;
+///
+/// 4: `patrol_points(reference, idle_time, idle, topic, script_source)`,
+/// what a patrolling actor does at a placed reference
+/// (`Records::patrol_point`), with its script in `embedded_scripts`,
+/// `script_refs` and the three script tables under the context `"patrol"`;
+/// and `packages.patrol_repeats`. No JSON document changed.
+pub const RECORDS_REVISION: u32 = 4;
 
 /// The game a directory written before [`Manifest::game`] existed came
 /// from: every such directory was extracted from New Vegas.

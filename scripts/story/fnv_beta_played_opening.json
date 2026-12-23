@@ -2358,6 +2358,23 @@
     },
     {
       "do": "wait",
+      "name": "the NCR courier walks up with Ambassador Crocker's message",
+      "wait": 1500
+    },
+    {
+      "do": "dialogue",
+      "name": "hear the courier out ([Done])",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "leave the courier",
+      "end": true,
+      "wait": 300
+    },
+    {
+      "do": "wait",
       "name": "the Legion's messenger comes up on the Strip",
       "wait": 1500
     },
@@ -2395,23 +2412,6 @@
       "name": "VMQ02 1 (Caesar's invitation)",
       "quest": "VMQ02",
       "stage": 1
-    },
-    {
-      "do": "wait",
-      "name": "the NCR courier walks up with Ambassador Crocker's message",
-      "wait": 900
-    },
-    {
-      "do": "dialogue",
-      "name": "hear the courier out ([Done])",
-      "choice": 1,
-      "wait": 300
-    },
-    {
-      "do": "dialogue",
-      "name": "leave the dialogue",
-      "end": true,
-      "wait": 300
     },
     {
       "do": "exit",
@@ -4331,47 +4331,221 @@
     },
     {
       "do": "assert_map",
-      "name": "on Mr. House's floors",
-      "map": "lucky38"
+      "map": "lucky38",
+      "name": "on Mr. House's floors"
+    },
+    {
+      "do": "key",
+      "key": "Enter",
+      "wait": 300,
+      "name": "end the combat at a standstill"
+    },
+    {
+      "do": "walk",
+      "hex": 22101,
+      "wait": 900,
+      "name": "down the stairs: hop to hex 22101"
+    },
+    {
+      "do": "assert_map",
+      "map": "lucky38",
+      "name": "on Mr. House's floors"
+    },
+    {
+      "do": "assert_visible",
+      "target": "falloutnv.esm:15d879",
+      "name": "on the lower floor, where the antechamber's terminal is"
     },
     {
       "do": "fight",
-      "name": "House's Securitrons, if they attack",
       "wait_for_combat": 300,
       "max_ticks": 1500,
       "expect": "alive",
       "end_combat": true,
-      "repeat": 3
+      "repeat": 3,
+      "name": "House's Securitrons, if they attack"
+    },
+    {
+      "do": "assert_map",
+      "map": "lucky38",
+      "name": "on Mr. House's floors"
+    },
+    {
+      "do": "assert_visible",
+      "target": "falloutnv.esm:15d879",
+      "name": "on the lower floor, where the antechamber's terminal is"
     },
     {
       "do": "walk",
-      "name": "to the antechamber: hop to hex 21498",
-      "hex": 21498,
-      "wait": 600
+      "hex": 15509,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 15509"
     },
     {
       "do": "walk",
-      "name": "to the antechamber: hop to hex 20295",
+      "hex": 15910,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 15910"
+    },
+    {
+      "do": "walk",
+      "hex": 16510,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 16510"
+    },
+    {
+      "do": "walk",
+      "hex": 16913,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 16913"
+    },
+    {
+      "do": "walk",
+      "hex": 17315,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 17315"
+    },
+    {
+      "do": "walk",
+      "hex": 17717,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 17717"
+    },
+    {
+      "do": "walk",
+      "hex": 18119,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 18119"
+    },
+    {
+      "do": "walk",
+      "hex": 18520,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 18520"
+    },
+    {
+      "do": "walk",
+      "hex": 19120,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 19120"
+    },
+    {
+      "do": "walk",
+      "hex": 19720,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 19720"
+    },
+    {
+      "do": "walk",
+      "hex": 19921,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 19921"
+    },
+    {
+      "do": "walk",
+      "hex": 20123,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 20123"
+    },
+    {
+      "do": "walk",
+      "hex": 20522,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 20522"
+    },
+    {
+      "do": "walk",
+      "hex": 20920,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 20920"
+    },
+    {
+      "do": "walk",
+      "hex": 21317,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 21317"
+    },
+    {
+      "do": "walk",
+      "hex": 21514,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 21514"
+    },
+    {
+      "do": "walk",
+      "hex": 21911,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 21911"
+    },
+    {
+      "do": "walk",
+      "hex": 21908,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 21908"
+    },
+    {
+      "do": "walk",
+      "hex": 21705,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 21705"
+    },
+    {
+      "do": "walk",
+      "hex": 21302,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 21302"
+    },
+    {
+      "do": "walk",
+      "hex": 21099,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 21099"
+    },
+    {
+      "do": "walk",
+      "hex": 20697,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 20697"
+    },
+    {
+      "do": "walk",
       "hex": 20295,
-      "wait": 600
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 20295"
     },
     {
       "do": "walk",
-      "name": "to the antechamber: hop to hex 19492",
-      "hex": 19492,
-      "wait": 600
+      "hex": 19892,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 19892"
     },
     {
       "do": "walk",
-      "name": "to the antechamber: hop to hex 19691",
-      "hex": 19691,
-      "wait": 600
+      "hex": 19689,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 19689"
     },
     {
       "do": "walk",
-      "name": "to the antechamber: hop to hex 19086",
+      "hex": 19486,
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 19486"
+    },
+    {
+      "do": "walk",
       "hex": 19086,
-      "wait": 600
+      "wait": 600,
+      "name": "to the antechamber: hop to hex 19086"
+    },
+    {
+      "do": "assert_map",
+      "map": "lucky38",
+      "name": "on Mr. House's floors"
+    },
+    {
+      "do": "assert_visible",
+      "target": "falloutnv.esm:15d879",
+      "name": "on the lower floor, where the antechamber's terminal is"
     },
     {
       "do": "fight",

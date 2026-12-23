@@ -894,7 +894,8 @@ cargo test --workspace
 ```
 
 `vault-formats` is a git dependency pinned by revision. The pin is now
-`4fd9999` (Engine Waves 2B-7a and 2B-7b, 2026-12-20: sleeping critters,
+`0e86c7d` (Engine Wave 2B-9; before it `f4ca1e8`, Engine Wave 2B-8, and
+`4fd9999`, Engine Waves 2B-7a and 2B-7b, 2026-12-20: sleeping critters,
 map update, injury heal, quest logs, markers, `fight` at scale; before it
 `132c0b0`, Engine Wave 2B-6: mod voices, positioned sounds,
 the karma word, replay save and load; before it `49cf3d0`, Engine Wave
@@ -902,13 +903,10 @@ the karma word, replay save and load; before it `49cf3d0`, Engine Wave
 before it `3b6bc25`, the replay
 `fight` command, which hands combat to the autoplay tactician, and
 `9f44336`, the character editor word; `.cargo/config.toml.example`
-names it). That commit was local and not yet
-pushed when it was pinned, so it resolves only through the local-checkout
-override below. The scripts' engine is
-`target/engine-wave2b7/target/release/vault-platform`, an export of that
-commit (`target/engine-wave2b7/REV`), copied to
-`out/wave-n3b/engine-2b7/vault-platform` (it replaces
-`out/wave-n3b/engine/vault-platform` once the lanes' runs on `132c0b0` end). To resolve it from a local `vault-engine` checkout instead
+names it). The commit is on GitHub, so a build with access to the engine's
+repository resolves it. The scripts' engine is an export of that commit,
+built with `--release` and copied to `out/wave-n3b/engine/vault-platform`.
+To resolve it from a local `vault-engine` checkout instead
 of the network, copy `.cargo/config.toml.example` to `.cargo/config.toml` and
 set the path.
 

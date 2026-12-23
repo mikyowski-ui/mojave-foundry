@@ -35,7 +35,11 @@
 //!   references from its start (its location's reference, else the
 //!   actor's own linked reference), each once, looping where the chain
 //!   loops back (to its first point when it ends); the points on each map
-//!   are the place's `patrol`.
+//!   are the place's `patrol`. What the references of the chain carry
+//!   (`XPRD`: a wait, a script, a topic) is the place's `patrol_points`. A
+//!   chain that runs a script or says a topic on a map and does not start
+//!   over ([`crate::ir::Package::patrol_once`]) ends at its last point
+//!   ([`PatrolEnd`]), and may have one point only.
 //! - **Combat** (spec 7.5, owner decision 11): hostile to the player when
 //!   aggression is at least 1 and a faction is an enemy of `PlayerFaction`
 //!   (either side's relation), or aggression is at least 2 and no faction
@@ -103,8 +107,8 @@ use crate::cond;
 use crate::diag::{Category, Diag};
 use crate::ir::{
     ActorRun, Anchor, Combat, FormKey, Global, GlobalPurpose, HexAt, Location, Package,
-    PackageKind, Place, PlacedKind, PlacedObject, RunSlot, RunTarget, Runner, SimId, SimKind,
-    SlotPresence, Target, VarTy, actor_sub, global_name,
+    PackageKind, PatrolEnd, PatrolPoint, Place, PlacedKind, PlacedObject, RunSlot, RunTarget,
+    Runner, SimId, SimKind, SlotPresence, Target, VarTy, actor_sub, global_name,
 };
 
 /// `PKDT` general flag "always run": run rather than walk. Measured on the
@@ -320,6 +324,8 @@ fn hub_exit_places(
         candidates: Vec::new(),
         patrol: Vec::new(),
         patrol_loop: 0,
+        patrol_points: Vec::new(),
+        patrol_end: PatrolEnd::Loop,
         exit_to: Some(to),
         arrive: None,
     });
@@ -460,6 +466,19 @@ pub fn compile(pass: &mut Pass<'_>) {
         if copied && !maps.is_empty() {
             for slot in &mut slots {
                 slot.presence = presence_rows(pass, Some(slot), &objects, &maps);
+            }
+            // An actor no package takes from home is only ever there, and
+            // one with several placements has no one map it was seen on.
+            let home = objects.iter().find(|o| !o.presence).map(|o| &o.map);
+            let away = slots.iter().any(|slot| {
+                slot.presence
+                    .iter()
+                    .any(|row| row.here && !row.stays && Some(&row.map) != home)
+            });
+            if !away || actor.placements.len() != 1 {
+                for row in slots.iter_mut().flat_map(|slot| &mut slot.presence) {
+                    row.stays = false;
+                }
             }
             idle = presence_rows(pass, None, &objects, &maps);
         }
@@ -790,6 +809,8 @@ fn slot(
                 candidates,
                 patrol: Vec::new(),
                 patrol_loop: 0,
+                patrol_points: Vec::new(),
+                patrol_end: PatrolEnd::Loop,
                 exit_to: None,
                 arrive: None,
             });
@@ -803,7 +824,7 @@ fn slot(
             _ => linked.clone(),
         };
         if let Some(start) = start {
-            patrol(pass, &start, &mut places, &package.id);
+            patrol(pass, &start, &mut places, package);
         }
     }
     if needs_place(runner) && places.is_empty() && fallback.is_none() {
@@ -978,6 +999,19 @@ fn pinned(pass: &Pass<'_>, slot: &RunSlot, home: Option<&str>) -> BTreeSet<Strin
     }
 }
 
+/// Whether a slot leaves the actor where it is: its package names no place,
+/// or its current location (a wander, a force-greet of the player).
+fn stays(pass: &Pass<'_>, slot: &RunSlot) -> bool {
+    let dialogue = slot.kind == PackageKind::Dialogue;
+    (needs_place(slot.runner) || dialogue)
+        && slot.fallback.is_none()
+        && pass
+            .module
+            .packages
+            .get(&slot.package)
+            .is_some_and(|p| matches!(p.location, None | Some(Location::NearCurrent { .. })))
+}
+
 /// One slot's presence rows (module notes, "Presence"), one per map of
 /// `maps`; `slot` `None` for the actor's idle rows (no slot selected).
 fn presence_rows(
@@ -989,6 +1023,7 @@ fn presence_rows(
     let exits = &pass.slice.exits;
     let home = objects.iter().find(|o| !o.presence).map(|o| o.map.clone());
     let mut targets = slot.map_or_else(BTreeSet::new, |s| pinned(pass, s, home.as_deref()));
+    let stays = targets.is_empty() && slot.is_some_and(|s| stays(pass, s));
     if targets.is_empty() {
         targets.extend(home.clone());
     }
@@ -1022,6 +1057,7 @@ fn presence_rows(
                     enter,
                     arrive: first_door(exits, map, near, &homes),
                     door: None,
+                    stays,
                 }
             } else {
                 SlotPresence {
@@ -1030,6 +1066,7 @@ fn presence_rows(
                     enter: None,
                     arrive: None,
                     door: first_door(exits, map, near, &targets),
+                    stays,
                 }
             }
         })
@@ -1075,12 +1112,23 @@ pub fn patrol_chain(
 /// A patrol's points (spec 7.3): the chain of linked references from the
 /// package's start, on each place's map and on the elevation of its first
 /// point there; a map with fewer than two points keeps the plain travel to
-/// its anchor.
-fn patrol(pass: &mut Pass<'_>, start: &FormKey, places: &mut [Place], package: &SimId) {
+/// its anchor, unless the one there runs a script.
+fn patrol(pass: &mut Pass<'_>, start: &FormKey, places: &mut [Place], package: &Package) {
     let (chain, loop_at) = patrol_chain(start, |r| linked_of(pass, r));
+    let ended = chain.last().is_some_and(|r| linked_of(pass, r).is_none());
     let mut short = Vec::new();
+    // The points that run a script, less those some map walks to.
+    let mut unwalked: BTreeSet<usize> = chain
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| package.points.get(*r).is_some_and(|p| p.script.is_some()))
+        .map(|(i, _)| i)
+        .collect();
+    let scripted = !unwalked.is_empty();
     for place in places.iter_mut() {
         let mut points: Vec<HexAt> = Vec::new();
+        let mut data: Vec<PatrolPoint> = Vec::new();
+        let mut last = 0;
         let mut loop_to = 0;
         for (i, reference) in chain.iter().enumerate() {
             let Some(object) = pass
@@ -1104,10 +1152,25 @@ fn patrol(pass: &mut Pass<'_>, start: &FormKey, places: &mut [Place], package: &
                 elevation: object.elevation,
                 hex: object.hex,
             });
+            data.push(package.points.get(reference).cloned().unwrap_or_default());
+            last = i;
+            unwalked.remove(&i);
         }
-        if points.len() >= 2 {
+        let runs_script = data.iter().any(|d| d.script.is_some());
+        if points.len() >= 2 || runs_script {
+            // Only a chain that runs a script ends: any other walks its
+            // round, as the source's guards do under a schedule.
+            let ends = ended && package.patrol_once;
+            place.patrol_end = match (runs_script, ends, points.len()) {
+                (true, true, _) if last + 1 == chain.len() => PatrolEnd::Complete,
+                (true, true, _) | (true, false, 1) => PatrolEnd::Stand,
+                _ => PatrolEnd::Loop,
+            };
             place.patrol = points;
             place.patrol_loop = loop_to;
+            if data.iter().any(|d| !d.is_empty()) {
+                place.patrol_points = data;
+            }
         } else if chain.len() >= 2 {
             short.push(place.map.clone());
         }
@@ -1122,10 +1185,58 @@ fn patrol(pass: &mut Pass<'_>, start: &FormKey, places: &mut [Place], package: &
                     chain.len()
                 ),
             )
-            .owned_by(package)
+            .owned_by(&package.id)
             .about("Patrol"),
         );
     }
+    if scripted && !unwalked.is_empty() && !places.is_empty() {
+        pass.diag(
+            Diag::warning(
+                Category::PackageFallback,
+                format!(
+                    "{} point(s) of the patrol chain run a script but are not on the map and \
+                     elevation the patrol walks: they never run",
+                    unwalked.len()
+                ),
+            )
+            .owned_by(&package.id)
+            .about("Patrol"),
+        );
+    }
+}
+
+/// The scripts an actor base runs at the points of its patrols: those its
+/// run walks to, or, before the runs are compiled, those of every patrol
+/// package it lists.
+pub fn patrol_scripts(module: &crate::ir::Module, base: &FormKey) -> BTreeSet<SimId> {
+    match module.runs.get(base) {
+        Some(run) => run
+            .slots
+            .iter()
+            .flat_map(|s| s.places.iter())
+            .flat_map(|p| p.patrol_points.iter())
+            .filter_map(|p| p.script.clone())
+            .collect(),
+        None => module
+            .actors
+            .get(base)
+            .into_iter()
+            .flat_map(|a| a.packages.iter())
+            .filter_map(|p| module.packages.get(p))
+            .flat_map(|p| p.points.values())
+            .filter_map(|p| p.script.clone())
+            .collect(),
+    }
+}
+
+/// The actor bases that run a patrol point's script ([`patrol_scripts`]).
+pub fn patrollers(module: &crate::ir::Module, script: &SimId) -> Vec<FormKey> {
+    module
+        .actors
+        .keys()
+        .filter(|base| patrol_scripts(module, base).contains(script))
+        .cloned()
+        .collect()
 }
 
 /// Whether a faction is a crime faction: its editor id says so.

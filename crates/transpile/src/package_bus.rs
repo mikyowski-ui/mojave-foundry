@@ -243,6 +243,9 @@ fn contexts(module: &Module) -> Vec<Context> {
                 }
             }
         }
+        for script in crate::packages::patrol_scripts(module, &actor.base) {
+            script_calls(module, &script, &mut calls);
+        }
         for package in &actor.packages {
             if let Some(p) = module.packages.get(package) {
                 calls_of_cond(&p.condition, &mut calls);

@@ -265,7 +265,7 @@ fn name_of(call: &Call) -> Option<&'static str> {
 
 /// The actor bases a script body runs as (`SelfRef`): the actors whose
 /// object script it is, the speakers of an INFO's result script, the
-/// actors of a package's event script; none for quest and stage scripts.
+/// actors of a package's event script or patrol point; none for quest and stage scripts.
 pub fn self_bases(pass_module: &crate::ir::Module, script: &SimId) -> Vec<FormKey> {
     let module = pass_module;
     match script.sub {
@@ -293,6 +293,7 @@ pub fn self_bases(pass_module: &crate::ir::Module, script: &SimId) -> Vec<FormKe
                 .map(|a| a.base.clone())
                 .collect()
         }
+        script_sub::PATROL_POINT => crate::packages::patrollers(module, script),
         _ => Vec::new(),
     }
 }
@@ -418,7 +419,13 @@ impl Named {
                     self.locks.insert(r.clone());
                 }
             }
-            "GetInFaction" | "GetFactionRank" if matches!(call.on, Some(RefExpr::Player)) => {
+            // One known at run time only may be the player.
+            "GetInFaction" | "GetFactionRank"
+                if matches!(
+                    call.on,
+                    Some(RefExpr::Player | RefExpr::Var(_) | RefExpr::Action)
+                ) =>
+            {
                 self.player_factions = true;
             }
             n if MEMBERSHIP_WRITES.contains(&n) => {

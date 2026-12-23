@@ -775,6 +775,81 @@ fn a_talk_runs_on_activate_with_the_player_as_the_action_reference() {
     );
 }
 
+/// Runs the merchant's `use_p_proc` for `user` and returns the results.
+fn used_by(source: &str, user: u32) -> (i32, i32) {
+    let built = build_with(source, with_dialogue("RtMerchantRef.Activate player\n"));
+    let (mut world, mut merchant) = built.run_merchant();
+    world.self_obj = object(f::R_MERCHANT);
+    world.source_obj = user;
+    if user == DUDE {
+        merchant.call(&mut world, "talk_p_proc");
+    } else {
+        merchant.call(&mut world, "use_p_proc");
+    }
+    built.tick(&mut world, &mut merchant);
+    (
+        world.globals[built.result(1)],
+        world.globals[built.result(2)],
+    )
+}
+
+#[test]
+fn a_variable_set_to_the_action_reference_holds_who_acted() {
+    // Set and read in one block: the object itself, whoever it is.
+    let source = "set s to 0\n\
+         end\n\
+         ref who\n\
+         begin OnActivate\n\
+         set who to GetActionRef\n\
+         if who.GetIsReference player\n\
+         set RtResult to 7\n\
+         elseif who.GetIsReference RtMerchantRef\n\
+         set RtResult to 8\n\
+         else\n\
+         set RtResult2 to 9\n\
+         endif";
+    assert_eq!(used_by(source, DUDE), (7, 0), "the player");
+    assert_eq!(used_by(source, object(f::R_MERCHANT)), (8, 0), "another");
+}
+
+#[test]
+fn factions_and_perks_are_answered_for_whoever_acted() {
+    // The guard is in the gang by its record; the merchant is not.
+    let source = "set s to 0\n\
+         end\n\
+         ref who\n\
+         begin OnActivate\n\
+         set who to GetActionRef\n\
+         if who.GetInFaction PlayerFaction\n\
+         set RtResult to 7\n\
+         elseif who.GetInFaction RtGangFaction\n\
+         set RtResult to 8\n\
+         else\n\
+         set RtResult to 9\n\
+         endif\n\
+         set RtResult2 to who.GetFactionRank RtGangFaction";
+    assert_eq!(used_by(source, DUDE), (7, -1), "the player");
+    assert_eq!(used_by(source, object(f::R_GUARD)), (8, 0), "the guard");
+    assert_eq!(used_by(source, object(f::R_MERCHANT)), (9, -1), "neither");
+}
+
+#[test]
+fn an_action_reference_read_by_a_later_block_is_kept_for_the_player() {
+    // Read in another block: a stored code, which knows the player only.
+    let source = "if who.GetIsReference player\n\
+         set RtResult to 7\n\
+         endif\n\
+         if who == 0\n\
+         set RtResult2 to 1\n\
+         endif\n\
+         end\n\
+         ref who\n\
+         begin OnActivate\n\
+         set who to GetActionRef";
+    assert_eq!(used_by(source, DUDE), (7, 0), "the player");
+    assert_eq!(used_by(source, object(f::R_MERCHANT)), (0, 1), "no code");
+}
+
 #[test]
 fn show_barter_menu_inside_dialogue_opens_at_once() {
     let built = build_with("set RtResult to 0\n", with_dialogue("ShowBarterMenu\n"));

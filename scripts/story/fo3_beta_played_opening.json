@@ -809,14 +809,236 @@
       "item": "fallout3.esm:00431e"
     },
     {
+      "do": "fight",
+      "name": "the radroaches in the bedroom: the tactician fights",
+      "wait_for_combat": 300,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 4
+    },
+    {
+      "do": "wait",
+      "name": "Amata comes to wake the player (CG04's timers: stages 2 and 3)",
+      "wait": 1500
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG04 stage 3 done",
+      "quest": "CG04",
+      "stage": 3,
+      "done": true,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_visible",
+      "name": "Amata is visible in the bedroom",
+      "target": "fallout3.esm:0230e4"
+    },
+    {
+      "do": "dialogue",
+      "name": "Amata: option 2",
+      "choice": 2,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "Amata: option 2",
+      "choice": 2,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "Amata: option 5",
+      "choice": 5,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "Amata: option 1",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "Amata: option 1",
+      "choice": 1,
+      "wait": 200
+    },
+    {
+      "do": "dialogue",
+      "name": "leave Amata",
+      "end": true,
+      "wait": 200
+    },
+    {
+      "do": "assert_quest_stage",
+      "name": "CG04 stage 8 done (Amata's pistol)",
+      "quest": "CG04",
+      "stage": 8,
+      "done": true,
+      "compare": "ge"
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "the 10mm pistol is carried",
+      "item": "fallout3.esm:00434f"
+    },
+    {
+      "do": "assert_inventory_has",
+      "name": "its ammunition is carried",
+      "item": "fallout3.esm:004241",
+      "count": 10
+    },
+    {
+      "do": "key",
+      "name": "the inventory (I)",
+      "key": "KeyI",
+      "wait": 200
+    },
+    {
+      "do": "click",
+      "name": "scroll the list down",
+      "x": 220,
+      "y": 70,
+      "wait": 30
+    },
+    {
+      "do": "click",
+      "name": "scroll the list down",
+      "x": 220,
+      "y": 70,
+      "wait": 30
+    },
+    {
+      "do": "click",
+      "name": "scroll the list down",
+      "x": 220,
+      "y": 70,
+      "wait": 30
+    },
+    {
+      "do": "click",
+      "name": "scroll the list down",
+      "x": 220,
+      "y": 70,
+      "wait": 30
+    },
+    {
+      "do": "click",
+      "name": "scroll the list down",
+      "x": 220,
+      "y": 70,
+      "wait": 30
+    },
+    {
+      "do": "click",
+      "name": "scroll the list down",
+      "x": 220,
+      "y": 70,
+      "wait": 30
+    },
+    {
+      "do": "click",
+      "name": "scroll the list down",
+      "x": 220,
+      "y": 70,
+      "wait": 30
+    },
+    {
+      "do": "click",
+      "name": "scroll the list down",
+      "x": 220,
+      "y": 70,
+      "wait": 30
+    },
+    {
+      "do": "click",
+      "name": "scroll the list down",
+      "x": 220,
+      "y": 70,
+      "wait": 30
+    },
+    {
+      "do": "click",
+      "name": "scroll the list down",
+      "x": 220,
+      "y": 70,
+      "wait": 30
+    },
+    {
+      "do": "click",
+      "name": "scroll the list down",
+      "x": 220,
+      "y": 70,
+      "wait": 30
+    },
+    {
+      "do": "click",
+      "name": "scroll the list down",
+      "x": 220,
+      "y": 70,
+      "wait": 30
+    },
+    {
+      "do": "click",
+      "name": "the 10mm pistol into the active hand",
+      "x": 156,
+      "y": 202,
+      "to_x": 372,
+      "to_y": 315,
+      "wait": 100
+    },
+    {
+      "do": "key",
+      "name": "close the inventory",
+      "key": "Escape",
+      "wait": 150
+    },
+    {
+      "do": "assert_equipped",
+      "name": "the 10mm pistol is in hand",
+      "item": "fallout3.esm:00434f"
+    },
+    {
       "do": "walk",
       "name": "vault115 e1 hop 1",
       "hex": 11080,
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e1 hop 1, again after a fight",
+      "hex": 11080,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault115 e1 hop 2",
+      "hex": 13080,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e1 hop 2, again after a fight",
       "hex": 13080,
       "wait": 400
     },
@@ -833,14 +1055,59 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e1 hop 3, again after a fight",
+      "hex": 15080,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault115 e1 hop 4",
       "hex": 16486,
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e1 hop 4, again after a fight",
+      "hex": 16486,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault115 e1 to door 05669c",
+      "hex": 17687,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e1 to door 05669c, again after a fight",
       "hex": 17687,
       "wait": 400
     },
@@ -857,6 +1124,21 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e1 to door 09ba40, again after a fight",
+      "hex": 18300,
+      "wait": 400
+    },
+    {
       "do": "use",
       "name": "open vault115 e1 door 09ba40",
       "target": "fallout3.esm:09ba40",
@@ -869,8 +1151,38 @@
       "wait": 300
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "step past door 09ba40 to stairs landing (18503), again after a fight",
+      "hex": 18503,
+      "wait": 300
+    },
+    {
       "do": "walk",
       "name": "walk onto vault115 stairs e1 -> e2 exit grid (18305)",
+      "hex": 18305,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "walk onto vault115 stairs e1 -> e2 exit grid (18305), again after a fight",
       "hex": 18305,
       "wait": 400
     },
@@ -881,8 +1193,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e2 hop 1, again after a fight",
+      "hex": 16512,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault115 e2 hop 2",
+      "hex": 14512,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e2 hop 2, again after a fight",
       "hex": 14512,
       "wait": 400
     },
@@ -893,8 +1235,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault115 e2 to door 054285, again after a fight",
+      "hex": 13712,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "walk onto vault115 -> vault113 exit grid (13512)",
+      "hex": 13512,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "walk onto vault115 -> vault113 exit grid (13512), again after a fight",
       "hex": 13512,
       "wait": 400
     },
@@ -918,6 +1290,21 @@
       "wait": 300
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e0 to door 0ae04d, again after a fight",
+      "hex": 16911,
+      "wait": 300
+    },
+    {
       "do": "use",
       "name": "open vault113 e0 door 0ae04d",
       "target": "fallout3.esm:0ae04d",
@@ -930,8 +1317,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e0 hop 1, again after a fight",
+      "hex": 16106,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault113 e0 hop 2",
+      "hex": 15096,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e0 hop 2, again after a fight",
       "hex": 15096,
       "wait": 400
     },
@@ -942,8 +1359,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "walk onto vault113 stairs e0 -> e1 exit grid (15089), again after a fight",
+      "hex": 15089,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault113 e1 hop 1",
+      "hex": 13687,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 hop 1, again after a fight",
       "hex": 13687,
       "wait": 400
     },
@@ -954,8 +1401,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 hop 2, again after a fight",
+      "hex": 14295,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault113 e1 hop 3",
+      "hex": 16295,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 hop 3, again after a fight",
       "hex": 16295,
       "wait": 400
     },
@@ -966,8 +1443,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 hop 4, again after a fight",
+      "hex": 18097,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault113 e1 hop 5",
+      "hex": 19899,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 hop 5, again after a fight",
       "hex": 19899,
       "wait": 400
     },
@@ -978,8 +1485,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 hop 6, again after a fight",
+      "hex": 21701,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault113 e1 to CG04SecurityCenterDoor",
+      "hex": 23699,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 to CG04SecurityCenterDoor, again after a fight",
       "hex": 23699,
       "wait": 400
     },
@@ -992,6 +1529,21 @@
     {
       "do": "walk",
       "name": "walk up to CG04OverseerREF",
+      "near": "editor:CG04OverseerREF",
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "walk up to CG04OverseerREF, again after a fight",
       "near": "editor:CG04OverseerREF",
       "wait": 400
     },
@@ -1037,8 +1589,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 back hop 1, again after a fight",
+      "hex": 23304,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault113 e1 back hop 2",
+      "hex": 21304,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 back hop 2, again after a fight",
       "hex": 21304,
       "wait": 400
     },
@@ -1049,8 +1631,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 to Overseer office south floor, again after a fight",
+      "hex": 19705,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault113 e1 to Overseer office west floor",
+      "hex": 19698,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 to Overseer office west floor, again after a fight",
       "hex": 19698,
       "wait": 400
     },
@@ -1061,8 +1673,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 northwest of terminal (clear of secret stairs), again after a fight",
+      "hex": 18699,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault113 e1 directly beside Overseer's terminal (18901)",
+      "hex": 18901,
+      "wait": 300
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault113 e1 directly beside Overseer's terminal (18901), again after a fight",
       "hex": 18901,
       "wait": 300
     },
@@ -1110,8 +1752,38 @@
       "wait": 250
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "step east past Overseer terminal toward secret stairs, again after a fight",
+      "hex": 18903,
+      "wait": 250
+    },
+    {
       "do": "walk",
       "name": "walk down Overseer secret tunnel stairs (19104 -> e0 19098)",
+      "hex": 19104,
+      "wait": 300
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "walk down Overseer secret tunnel stairs (19104 -> e0 19098), again after a fight",
       "hex": 19104,
       "wait": 300
     },
@@ -1122,8 +1794,38 @@
       "wait": 300
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "step onto secret tunnel stair grid if needed (19304), again after a fight",
+      "hex": 19304,
+      "wait": 300
+    },
+    {
       "do": "walk",
       "name": "tunnel to door 05396d",
+      "hex": 19095,
+      "wait": 300
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "tunnel to door 05396d, again after a fight",
       "hex": 19095,
       "wait": 300
     },
@@ -1140,8 +1842,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "tunnel hop 1, again after a fight",
+      "hex": 19088,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "tunnel hop 2",
+      "hex": 18280,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "tunnel hop 2, again after a fight",
       "hex": 18280,
       "wait": 400
     },
@@ -1152,8 +1884,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "tunnel to door 052196, again after a fight",
+      "hex": 16479,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "walk onto vault113 -> vault114 tunnel exit grid (16478)",
+      "hex": 16478,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "walk onto vault113 -> vault114 tunnel exit grid (16478), again after a fight",
       "hex": 16478,
       "wait": 400
     },
@@ -1165,6 +1927,21 @@
     {
       "do": "walk",
       "name": "vault114 e1 to CG04SecretDoorREF",
+      "hex": 18109,
+      "wait": 300
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 to CG04SecretDoorREF, again after a fight",
       "hex": 18109,
       "wait": 300
     },
@@ -1181,8 +1958,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 past CG04SecretDoorREF (17907), again after a fight",
+      "hex": 17907,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault114 e1 onto cave bridge (16502)",
+      "hex": 16502,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 onto cave bridge (16502), again after a fight",
       "hex": 16502,
       "wait": 400
     },
@@ -1193,8 +2000,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 east edge past ramp stairs (15101), again after a fight",
+      "hex": 15101,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault114 e1 east edge north of ramp stairs (14501)",
+      "hex": 14501,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 east edge north of ramp stairs (14501), again after a fight",
       "hex": 14501,
       "wait": 400
     },
@@ -1210,8 +2047,38 @@
       "wait": 400
     },
     {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 north toward cave door (hop 1), again after a fight",
+      "hex": 12700,
+      "wait": 400
+    },
+    {
       "do": "walk",
       "name": "vault114 e1 to Vault101CaveDoorInterior",
+      "hex": 11299,
+      "wait": 400
+    },
+    {
+      "do": "fight",
+      "name": "vault security and radroaches, if they attack: the tactician fights",
+      "wait_for_combat": 60,
+      "max_ticks": 3000,
+      "expect": "alive",
+      "end_combat": true,
+      "repeat": 3
+    },
+    {
+      "do": "walk",
+      "name": "vault114 e1 to Vault101CaveDoorInterior, again after a fight",
       "hex": 11299,
       "wait": 400
     },

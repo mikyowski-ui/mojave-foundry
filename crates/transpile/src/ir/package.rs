@@ -1,5 +1,7 @@
 //! AI packages (contracts 11.1, spec 3.7).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::expr::Cond;
@@ -36,6 +38,48 @@ pub struct Package {
     /// slice has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<SimId>,
+    /// A patrol's points that carry data, by reference: those on the chains
+    /// of linked references from its starts (`crate::packages`, "Patrols").
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub points: BTreeMap<FormKey, PatrolPoint>,
+    /// A patrol that does not start over at the end of its chain
+    /// (`fnv_esm::Package::patrol_repeats` false).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub patrol_once: bool,
+}
+
+/// What an actor walking a patrol does at one of its points (`XPRD` and
+/// what follows it on the placed reference).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PatrolPoint {
+    /// How long it waits there, game ticks (a tenth of a second each).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub idle: u32,
+    /// What it runs on arrival, itself the running reference
+    /// ([`super::script_sub::PATROL_POINT`]): the point's script, then a
+    /// block that says its topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<SimId>,
+}
+
+impl PatrolPoint {
+    /// Whether nothing happens there: the actor walks on.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// What a patrol does after its last point on a map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatrolEnd {
+    /// It goes on to [`Place::patrol_loop`].
+    #[default]
+    Loop,
+    /// The actor stands there until its package changes.
+    Stand,
+    /// The package completes there and the actor stands.
+    Complete,
 }
 
 /// A package type; the stored numbers are in [`PackageKind::from_code`].
@@ -326,6 +370,11 @@ pub struct SlotPresence {
     /// then hides; `None`: it hides at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub door: Option<HexAt>,
+    /// The slot names no place of its own: the actor stays on the map the
+    /// player last saw it on (`actor_state::SEEN_AV`), and `here` holds
+    /// only until it was seen once.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stays: bool,
 }
 
 /// A package location resolved on one map (spec 7.3, "Locations to
@@ -347,13 +396,20 @@ pub struct Place {
     /// references' hexes"): the chain of linked references from the
     /// package's start, in chain order, each once, on the elevation of
     /// the first. Empty unless the slot is a patrol with at least two
-    /// points here.
+    /// points here, or one that runs a script.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub patrol: Vec<HexAt>,
     /// The point a patrol goes on to after its last: where its chain loops
     /// back (0 for a chain that ends, which restarts from its first point).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub patrol_loop: u32,
+    /// What the actor does at each point of `patrol`, in its order; empty
+    /// when no point here carries data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patrol_points: Vec<PatrolPoint>,
+    /// What follows the last point.
+    #[serde(default, skip_serializing_if = "is_loop")]
+    pub patrol_end: PatrolEnd,
     /// A town-map hub's exit on the actor's home map (`packages` notes,
     /// "Hubs"): the map it leads to. The actor walks to the anchor (the
     /// exit) and, there, hides until the slot ends; it then shows again
@@ -366,6 +422,10 @@ pub struct Place {
     /// every other place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrive: Option<HexAt>,
+}
+
+fn is_loop(value: &PatrolEnd) -> bool {
+    *value == PatrolEnd::Loop
 }
 
 fn is_zero(value: &u32) -> bool {

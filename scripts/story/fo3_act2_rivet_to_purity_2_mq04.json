@@ -332,12 +332,17 @@
   {
    "do": "teleport",
    "name": "beside the exit door (setup)",
-   "near": "fallout3.esm:0252d8"
+   "near": "fallout3.esm:0553ed"
+  },
+  {
+   "do": "assert_visible",
+   "name": "the exit door is shown",
+   "target": "fallout3.esm:0553ed"
   },
   {
    "do": "use",
-   "name": "TEMPORARY (map-stage fault: the exit's activator MQ04ExitDoorActRef, which MQ04 stage 70 enables, is skipped as initially disabled; its hidden twin door MQ04ExitDoorRef carries the same OnActivate, TLExitDoorScript: Player.MoveTo MQ04PlayerPod): use the hidden exit door",
-   "target": "fallout3.esm:0252d8",
+   "name": "use the exit door's activator, MQ04ExitDoorActRef, which MQ04 stage 70 enabled (TranquilityLaneExitDoorScript: Player.MoveTo MQ04PlayerPod)",
+   "target": "fallout3.esm:0553ed",
    "wait": 600
   },
   {

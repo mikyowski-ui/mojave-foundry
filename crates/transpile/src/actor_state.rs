@@ -54,6 +54,19 @@ const AV_FUNCTIONS: &[&str] = &[
 /// function reads it.
 pub const ACTIVATION_AV: u32 = 0xFF;
 
+/// The pseudo actor value of a patrolling actor's restraint
+/// (`SetRestrained`): 1 holds it where it stands while its patrol package
+/// runs (`codegen::packages`, "Patrol points"). Kept in a global, as any
+/// program may set or clear it. Only an actor whose patrol runs a script
+/// at some point has one; `SetRestrained` on any other actor does nothing.
+pub const RESTRAINED_AV: u32 = 0xFE;
+
+/// The pseudo actor value of the map the player last saw an actor with
+/// presence copies on (its number and one; 0: not yet seen). Only an actor
+/// with a package that leaves it where it is has one
+/// ([`crate::ir::SlotPresence::stays`]).
+pub const SEEN_AV: u32 = 0xFD;
+
 /// The global of state value `av` of a placed reference.
 pub fn av_global(reference: &FormKey, av: u32) -> SimId {
     SimId::new(SimKind::Ref, reference.clone(), actor_sub::AV + av)
@@ -196,6 +209,10 @@ fn contexts(pass: &Pass<'_>) -> Vec<Context> {
                     }
                 }
             }
+        }
+        // What it runs at its patrol points.
+        for script in crate::packages::patrol_scripts(module, &actor.base) {
+            context.bodies.extend(script_bodies(pass, &script));
         }
         for package in &actor.packages {
             if let Some(p) = module.packages.get(package) {
@@ -780,6 +797,41 @@ fn furniture(pass: &mut Pass<'_>, contexts: &[Context]) {
     });
 }
 
+/// The placed actors `SetRestrained` can hold: those whose run walks a
+/// patrol that runs a script, when some code restrains them.
+fn restrained(pass: &Pass<'_>, contexts: &[Context]) -> BTreeSet<FormKey> {
+    let module = &*pass.module;
+    let patrollers: BTreeSet<&FormKey> = module
+        .actors
+        .values()
+        .filter(|a| {
+            module.runs.contains_key(&a.base)
+                && !crate::packages::patrol_scripts(module, &a.base).is_empty()
+        })
+        .flat_map(|a| a.placements.iter())
+        .collect();
+    if patrollers.is_empty() {
+        return BTreeSet::new();
+    }
+    let quests = unplaced_contexts(pass);
+    let mut out = BTreeSet::new();
+    for context in contexts.iter().chain(&quests) {
+        for call in &Found::of(context).calls {
+            if matches!(&call.func, Func::Known(id) if id.name() == "SetRestrained")
+                && call.args.first() != Some(&Expr::Int(0))
+            {
+                let on = call.on.clone().unwrap_or(RefExpr::SelfRef);
+                out.extend(
+                    named(pass, context, &on)
+                        .into_iter()
+                        .filter(|r| patrollers.contains(r) && is_critter(pass, r)),
+                );
+            }
+        }
+    }
+    out
+}
+
 /// Records linked references and allocates the state values' globals.
 pub fn compile(pass: &mut Pass<'_>) {
     let contexts = contexts(pass);
@@ -858,6 +910,23 @@ pub fn compile(pass: &mut Pass<'_>) {
             values.insert((reference, ACTIVATION_AV));
         }
     }
+    for reference in restrained(pass, &contexts) {
+        values.insert((reference, RESTRAINED_AV));
+    }
+    for (base, run) in &pass.module.runs {
+        let stays = run
+            .slots
+            .iter()
+            .any(|slot| slot.presence.iter().any(|row| row.stays));
+        let placements = pass
+            .module
+            .actors
+            .get(base)
+            .map(|a| a.placements.as_slice());
+        if let (Some([only]), true) = (placements, stays) {
+            values.insert((only.clone(), SEEN_AV));
+        }
+    }
     for (reference, av) in values {
         need_ref(pass, &reference, RefUses::SCRIPT);
         let label = pass
@@ -880,6 +949,10 @@ pub fn compile(pass: &mut Pass<'_>) {
             });
         let value = if av == ACTIVATION_AV {
             "ACTIVATION"
+        } else if av == RESTRAINED_AV {
+            "RESTRAINED"
+        } else if av == SEEN_AV {
+            "SEEN"
         } else {
             ActorValue(av).name().unwrap_or("AV")
         };

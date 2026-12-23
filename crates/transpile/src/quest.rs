@@ -71,9 +71,12 @@ fn new_game_hand_off(module: &Module) -> (Vec<FormKey>, Vec<FormKey>) {
             ScriptKind::Result(ResultOwner::InfoBegin(info) | ResultOwner::InfoEnd(info)) => {
                 module.infos.get(info).map(|i| &i.quest.form)
             }
-            // A package's event script is the code of the quest the
+            // A package's event or patrol point script is the code of the
+            // quest the
             // package's conditions need running (or past stage 0).
-            ScriptKind::Result(ResultOwner::PackageEvent(package, _)) => module
+            ScriptKind::Result(
+                ResultOwner::PackageEvent(package, _) | ResultOwner::PatrolPoint(package),
+            ) => module
                 .packages
                 .get(package)
                 .and_then(|p| quest_needed(&p.condition)),

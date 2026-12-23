@@ -5375,6 +5375,10 @@ the layer is built as `all` builds a layer file, with the mode flags given.
   with no enable group is a group of one (`map::apply_enable_groups`):
   handed to the slicer enabled and written hidden, so that the script
   that enables it finds it (the Tranquility Lane exit door's activator).
+  Since 2026-12-23 (`layer-39`) so is an item, door or container that a
+  script, quest, terminal or package names (`Scene::named_objects`): a chest
+  a quest stage enables was never placed before. One that nothing names stays
+  off the map, since nobody could show it.
 - **Far doorsteps stand on ground** (2026-12-05): a doorstep sought beyond
   the door's reach (the four-times fallback of the doorsteps rule) only
   stands on a walkable component of at least
@@ -6106,3 +6110,119 @@ Written by Lane B; lead review.
   not run; the catalogue notes it. A gadget only ever carried by a person,
   named by no code and placed nowhere, is not watched. No box with buttons
   can open from the block.
+
+### 14.24 Patrol points (2026-12-22, `fix26`, records revision 4)
+
+A placed reference with an `XPRD` is a patrol point: a wait in seconds, then
+optionally `XPPA`, an idle (`INAM`, stored but not played), an embedded script
+and a topic (`TNAM`). `mir` keeps it in `patrol_points(reference, idle_time,
+idle, topic, script_source)` (`Records::patrol_point`, `patrol_points`), with
+the script under context `"patrol"` in the script tables, and `PKPT` in
+`packages.patrol_repeats`.
+
+- **Build.** The points on the chains of each patrol package are compiled
+  (`build::patrols`, `Package::points`, `script_sub::PATROL_POINT`); a topic
+  becomes a `Say` block after the script, so its lines are built like any
+  said topic's. A place with data carries one `PatrolPoint { idle, script }`
+  per point.
+- **Run.** On arrival within one hex, once per arrival, the runner runs the
+  script with the actor as the running reference, says the topic, waits the
+  idle time and goes on; a point with no data is passed as before. `L_PHASE`
+  is `i` on the way to point `i` and `count + i` once there, and `L_STUCK`
+  holds the end of the wait. A walk of a scripted chain that stands on one hex
+  for five seconds is moved to its point.
+- **`SetRestrained`** sets a global (`actor_state::RESTRAINED_AV`) for an actor
+  whose patrol runs a script or topic and whom some code restrains; while it
+  is set the patrol waits, and any program may clear it (typically the
+  actor's `SayToDone`). On any other actor the call has no effect.
+- **Ends.** A chain that runs a script or topic and whose package does not
+  repeat ends at its last point (`PatrolEnd`): the package completes there.
+  A chain of one scripted point runs it once. Every other chain loops.
+- **Counts.** New Vegas: 1,347 points, 106 scripts, 14 topics, 1,173 with a
+  wait. Fallout 3: 1,877 points, no script, 5 topics, 1,845 with a wait.
+- **Limits.** Only Patrol packages run points. `Look`, `PlayIdle`, `GetLOS`
+  and a few single calls in the scripts still do not lower. Another package
+  that interrupts a patrol starts it again at the first point.
+
+### 14.25 Coming back to a map, and staying put (2026-12-22, `fix26`)
+
+- **A map entered again** (`fixed_param` 0). The engine changes no visibility
+  until the load has ended (SPEC-005 `0x80E3`), so what scripts switched on
+  that map while the player was away stayed as it was until the next
+  scheduled map update. Every map script asks for one update then
+  (`mod_request_map_update`), from its `start` (14.27).
+- **A package that names no place** (none, or "near the current location": a
+  wander, a force-greet of the player) leaves an actor with presence copies
+  on the map the player last saw it on (`SlotPresence::stays`,
+  `actor_state::SEEN_AV`, `<REF>_SEEN`: the map's number and one). Before, it
+  counted as home, and the actor vanished under the player's eyes. Until it
+  was seen once, it is at home. Only an actor that some package takes to
+  another map, with one placement, has the global.
+
+### 14.26 Raised single-level exteriors and world exits that split a room (2026-12-23, `layer-38`)
+
+- **A raised single-level exterior** (`is_elevated_single_level`, in
+  `layer.rs`). With `levels = "auto"`, a split that has one level, has
+  regions, and whose regions all stand more than `navmesh_max_height` above
+  the terrain (`above_terrain`) counts as elevated: a sky deck, a rooftop, a
+  raised road with no ground navmesh under it. A region with no terrain
+  sample does not count, nor does a split with a ground-level region.
+- **Where it is used.** `plan_exterior_with` took the per-level path only for
+  a split of more than one level. It now takes it also for an elevated
+  single level, so the map is built with `BuildOptions::level` set to level
+  0 and not "one level: built as before", whose walkability pass drops every
+  triangle above `navmesh_max_height` and leaves the whole cell off the
+  navmesh. The summary gets the line "one elevated level above
+  navmesh_max_height: built with level 0 navmesh". A single level with a
+  ground-level region is built as before.
+- **A world-map exit that does not split a room**
+  (`non_splitting_world_exit`, in `links.rs`). `exits::splits` (a hex-set
+  check that the walkable neighbours outside it fall into more than one
+  component, within 12 steps) is now `pub(crate)`. The function takes the
+  `landing_grids` result as it was when it is one hex or does not split the
+  walkable ground. Otherwise it keeps the single hex of that cluster nearest
+  the exit point that does not split. If none does, it searches the rings
+  `2..=reach` around the point for the nearest usable hex that does not
+  split (walkable, not excluded, not on the border), and only if every
+  candidate splits it falls back to the cluster's nearest hex.
+- **Callers.** `world_exit` and `world_exit_beside` place the exit through
+  it, in place of `landing_grids`. An exit in open ground keeps its
+  multi-hex grid; one that would run wall to wall across a narrow room
+  becomes one hex.
+- **Layer version:** `layer-38` (from `layer-37`). Tests:
+  `elevated_single_level_exterior_detects_sky_decks_only` and
+  `world_exit_beside_shrinks_when_cluster_splits_a_narrow_room`.
+
+### 14.27 What the engine runs at a map's entry, who is there, and clocks (2026-12-23, `fix28`, `layer-39`)
+
+- **A map script's entry.** The map script's `map_enter_p_proc` request is
+  its first request, and a first request runs `start` alone (SPEC-006 section
+  3.5, "First request"); its `map_enter_p_proc` is never called. The work of
+  the entry, the lock states scripts set while the player was away and the
+  map update of a map entered again (14.25), is done in `start` when
+  `script_action` is 15. Both were in `map_enter_p_proc` before and never
+  ran.
+- **Someone hidden is not there.** `GetDetected` is 0 and `StartCombat` does
+  nothing when either of the two is hidden (`has_trait(1, object, 666)`): the
+  engine's own perception does not look at the hidden flag, so a presence
+  copy or a switched-off actor near the player saw and attacked them.
+- **`GetSecondsPassed` in an `OnTrigger` block** is the game time since the
+  volume's last pass, 0 on the pass its mover comes in. It was always 0, so
+  no timer there ended. A mover who stands still is seen at map updates only,
+  so such a timer ends at the next step or map update.
+- **`set X to GetActionRef`** stored "none", so `X.GetIsReference player` was
+  never true. A `ref` variable written only so, and in every block that names
+  it before it is read, is now a temporary of the procedure that holds the
+  object itself (`passing_refs`, `Ctx::passing`): it can be anyone. Any other
+  one keeps a stored code: -1 for the player, 0 for anyone else
+  (`Gen::player_code`).
+  `GetInFaction`, `GetFactionRank` and `HasPerk` of such a person are asked of
+  the player when it is the player, and else answered by PID among the people
+  placed on the program's maps (`Gen::value_of_whoever`); they read "none"
+  before, which made the Strip gate's guards attack a player they had
+  cleared.
+- **`%`** takes the remainder of whole numbers: both sides are truncated (the
+  engine's word takes no float).
+- **Presence copies** stand on the map whose window holds their place: a
+  worldspace's persistent references are all in one cell, which every map of
+  that worldspace carries, and the first such map was taken.

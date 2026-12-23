@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Common, TypedRecord};
+use super::{Common, ScriptBody, TypedRecord};
 use crate::bytes::{Rd, Wr, one_f32, one_form, one_i32, set};
 use crate::formid::FormId;
 use crate::header::{RecordFlags, RecordMeta};
@@ -131,6 +131,70 @@ impl Primitive {
     pub const SHAPE_PORTAL_BOX: u32 = 3;
 }
 
+/// What an actor walking a patrol does at a reference (`XPRD` and the
+/// subrecords after it): the reference is a point of a chain of linked
+/// references that a patrol package walks.
+///
+/// Measured on both retail masters: 1,877 references of Fallout 3 and
+/// 1,347 of New Vegas have an `XPRD` (always 4 bytes), nearly all followed
+/// by `XPPA`, `INAM`, a script header and `TNAM`, in that order, as a
+/// package's event block is. 106 of New Vegas have script source and 14 a
+/// topic; Fallout 3 has 5 topics and no source.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PatrolPoint {
+    /// How long the actor waits there, seconds (`XPRD`).
+    pub idle_time: f32,
+    /// The empty marker `XPPA` is present.
+    pub marker: bool,
+    /// The idle played (`INAM`); null when there is none.
+    pub idle: Option<FormId>,
+    /// The script run with the patrolling actor as the running reference;
+    /// blank when there is none.
+    pub script: ScriptBody,
+    /// The topic the actor says (`TNAM`); null when there is none.
+    pub topic: Option<FormId>,
+}
+
+impl PatrolPoint {
+    /// A point the actor waits at for `idle_time` seconds.
+    pub fn new(idle_time: f32) -> Self {
+        Self {
+            idle_time,
+            marker: true,
+            ..Self::default()
+        }
+    }
+
+    /// Sets the script.
+    #[must_use]
+    pub fn with_script(mut self, script: ScriptBody) -> Self {
+        self.script = script;
+        self
+    }
+
+    /// Sets the topic.
+    #[must_use]
+    pub fn with_topic(mut self, topic: impl Into<FormId>) -> Self {
+        self.topic = Some(topic.into());
+        self
+    }
+
+    /// Offers a subrecord after the `XPRD`. Returns whether it was
+    /// consumed.
+    fn take(&mut self, sub: &SubrecordRef<'_>) -> bool {
+        let d = sub.data;
+        match &sub.sig.0 {
+            b"XPPA" if d.is_empty() && !self.marker => {
+                self.marker = true;
+                true
+            }
+            b"INAM" => set(&mut self.idle, one_form(d)),
+            b"TNAM" => set(&mut self.topic, one_form(d)),
+            _ => self.script.take(sub),
+        }
+    }
+}
+
 /// A placed object, NPC or creature.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlacedRef {
@@ -169,6 +233,8 @@ pub struct PlacedRef {
     pub primitive: Option<Primitive>,
     /// Emittance source (`XEMI`): a light or a region.
     pub emittance: Option<FormId>,
+    /// What a patrolling actor does here (`XPRD` and what follows it).
+    pub patrol: Option<Box<PatrolPoint>>,
     /// Subrecords the decoder did not consume.
     pub unknown: Vec<RawSubrecord>,
 }
@@ -192,6 +258,7 @@ impl Default for PlacedRef {
             radius: None,
             primitive: None,
             emittance: None,
+            patrol: None,
             unknown: Vec::new(),
         }
     }
@@ -260,6 +327,13 @@ impl PlacedRef {
         self
     }
 
+    /// Sets the patrol data.
+    #[must_use]
+    pub fn with_patrol(mut self, patrol: PatrolPoint) -> Self {
+        self.patrol = Some(Box::new(patrol));
+        self
+    }
+
     /// Whether the persistent record flag is set.
     pub fn is_persistent(&self) -> bool {
         self.common.meta.flags.is_persistent()
@@ -310,6 +384,18 @@ impl PlacedRef {
                 b"XRDS" => set(&mut self.radius, one_f32(d)),
                 b"XPRM" => set(&mut self.primitive, parse_xprm(d)),
                 b"XEMI" => set(&mut self.emittance, one_form(d)),
+                b"XPRD" => set(
+                    &mut self.patrol,
+                    one_f32(d).map(|idle_time| {
+                        Box::new(PatrolPoint {
+                            idle_time,
+                            ..PatrolPoint::default()
+                        })
+                    }),
+                ),
+                // Only after an `XPRD`: a map marker has a `TNAM` of its own.
+                b"XPPA" | b"INAM" | b"TNAM" | b"SCHR" | b"SCDA" | b"SCTX" | b"SLSD" | b"SCVR"
+                | b"SCRO" | b"SCRV" => self.patrol.as_mut().is_some_and(|p| p.take(s)),
                 _ => false,
             }
         });
@@ -343,6 +429,15 @@ impl PlacedRef {
                     .done()
             }),
         );
+        if let Some(patrol) = &self.patrol {
+            out.f32(b"XPRD", Some(patrol.idle_time));
+            if patrol.marker {
+                out.raw(b"XPPA", Vec::new());
+            }
+            out.form(b"INAM", patrol.idle);
+            patrol.script.emit(out);
+            out.form(b"TNAM", patrol.topic);
+        }
         out.form(b"XOWN", self.owner);
         out.i32(b"XRNK", self.owner_rank);
         out.opt(

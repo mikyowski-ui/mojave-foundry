@@ -79,6 +79,10 @@
 //!   parameter (`param1_ref`, `param2_ref`).
 //! - Since [`RECORDS_REVISION`] 3: `plugin_masters(load_order, seq,
 //!   master)`, each plugin's own master list ([`Records::plugin_masters`]).
+//! - Since [`RECORDS_REVISION`] 4: `patrol_points(reference, idle_time,
+//!   idle, topic, script_source)`, what a patrolling actor does at a placed
+//!   reference ([`Records::patrol_point`]), its script under the context
+//!   `"patrol"` in the script tables; `packages.patrol_repeats`.
 //!
 //! # Load order
 //!
@@ -139,7 +143,7 @@ pub use index::content_hash;
 pub use landscape::{DEFAULT_LAND_TEXTURE, DefaultLandTexture, default_land_texture};
 pub use logic::{
     ConditionRow, NoteRow, PackageEventRow, PackageLocationRow, PackageRow, PackageTargetRow,
-    QuestTargetRow, RefReason, Referral, TerminalItemRow, TerminalRow,
+    PatrolPointRow, QuestTargetRow, RefReason, Referral, TerminalItemRow, TerminalRow,
 };
 pub use model::{
     ActorAnimations, ActorDoc, ActorEntry, ActorKind, ActorPart, ActorTint, ActorWeapon,

@@ -335,9 +335,19 @@ pub fn build(options: &ParityOptions) -> Result<Report, String> {
     }
     drop(span);
     let runs_given = !options.runs.is_empty();
+    let world_voice = crate::world::voice::read_world_voice_index(world)
+        .filter(|v| v.schema_version == crate::world::voice::WORLD_VOICE_SCHEMA_VERSION);
+    if let Some(idx) = &world_voice {
+        read.push(format!(
+            "{}: {} voiced source responses",
+            crate::world::voice::WORLD_VOICE_FILE,
+            idx.responses.len()
+        ));
+    }
     // The layer.
     let span = crate::timings::span("parity: dialogue messages");
     let (voiced, lines) = sources::voiced_lines(&layer)?;
+    let sound_keys = sources::voiced_sound_keys(&layer)?;
     drop(span);
     let span = crate::timings::span("parity: programs");
     let sizes = sources::program_sizes(&layer)?;
@@ -360,7 +370,7 @@ pub fn build(options: &ParityOptions) -> Result<Report, String> {
         score::shortcuts(&mir.files, &mir.game, &scenarios),
         score::lowering(&sim),
         score::dialogue(&mir, &sim),
-        score::voice(&mir, voiced, lines),
+        score::voice(&mir, voiced, lines, world_voice.as_ref(), &sound_keys),
         {
             let mut d = score::reachability(&mir.files, &classes, reach_note);
             if let Some(h) = hidden_reached {

@@ -391,6 +391,9 @@ pub fn dynamic_factions(pass: &Pass<'_>) -> BTreeMap<FormKey, BTreeSet<FormKey>>
                     _ => all.clone(),
                 }
             }
+            ScriptKind::Result(ResultOwner::PatrolPoint(_)) => {
+                crate::packages::patrollers(pass.module, &script.id)
+            }
             _ => pass
                 .module
                 .actors

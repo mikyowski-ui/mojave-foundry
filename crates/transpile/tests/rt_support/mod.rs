@@ -786,6 +786,9 @@ impl VmHost for World {
                 None
             }
             "obj_can_see_obj" => Some(1),
+            // No test object here is hidden.
+            "has_trait" if (ops[0], ops[2]) == (1, 666) => Some(1),
+            "script_action" => Some(0),
             "critter_state" => Some(self.objects.get(&obj(0)).map_or(1, |o| o.damage)),
             "critter_injure" => {
                 if let Some(o) = self.objects.get_mut(&obj(0)) {

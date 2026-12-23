@@ -1687,6 +1687,7 @@ fn probe_world(stages: &BTreeSet<i16>, objectives: &BTreeSet<i32>) -> (SimSource
             conditions: Vec::new(),
             events: Vec::new(),
             topic: None,
+            patrol_repeats: None,
         },
     );
     s.factions.insert(

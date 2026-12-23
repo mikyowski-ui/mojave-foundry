@@ -83,7 +83,8 @@ gap, not a shortcut.
   and the Vault 87 capture trigger is still open.
 - **Fights.** 22 Fallout 3 fights are stood in by `kill` steps, for
   creatures without rigged art.
-- **Engine pin.** The converter is pinned to engine `4fd9999` (Engine
+- **Engine pin.** The converter is pinned to engine `0e86c7d` (Engine
+  Wave 2B-9; before it `f4ca1e8`, Engine Wave 2B-8, and `4fd9999`, Engine
   Waves 2B-7a and 2B-7b, 2026-12-20: sleeping critters, the map-update
   request, injury healing, per-quest logs, objective markers, `fight` at
   scale; before it `132c0b0`, Engine Wave 2B-6, 2026-12-20: voice for speakers with no talking head and
@@ -116,7 +117,9 @@ line.
 | 2026-12-22 | `fnv_beta_played_opening` v13 (layer-36) | the same route against enemies that can shoot (before, the test build's people had no armed animations): a rest until noon before Francine, combat ended by key at a standstill (`end_combat`); 318 of 318 checks | none up to `VMQ02` 20. Open: 16 attacks in the Bison Steve fights are refused for missing art (weapon type 0); not traced |
 | 2026-12-22 | `fnv_beta_played_opening` v14 (layer-36) | on from v13: scrap metal from the Fort and Cerulean Robotics, Nellis's gate, Mother Pearl, the scrap to Jack, Doctor raised to 40 with unspent skill points, one of Argyll's patients treated: the Boomers' trust (`VMS15` 30), then Pearl and Loyal, who hands over the ballast (objective 40) | none up to objective 40. Found on the way: scripts and lines on patrol points are not extracted (New Vegas 106 and 14, Fallout 3 5 lines), so Pete never tells his story; a click on an unconscious person opens the loot screen, not its script |
 | 2026-12-22 | `fnv_beta_played_opening` v15 (layer-37, fix25) | on from v14: the wreck in Lake Mead, both ballasts, the shore, and Loyal's detonator used from the hand: the bomber rises (`VMS15` 40); 373 of 373 checks | none up to `VMS15` 40 |
+| 2026-12-23 | `fnv_beta_played_opening` v16 (layer-39, fix28) | the same route on a world where scripts know who acted: the NCR courier now reaches the player before Vulpes, and the Securitron fight on the Lucky 38's penthouse floor ends before the stairs; 380 of 380 checks, no shortcuts | Fixed on the way: the Strip gate's guards attacked a cleared player, because `GetInFaction` of whoever acted read 0. Open: the penthouse has a world-map exit the source does not have |
 | 2026-12-22 | `fo3_beta_played_opening` (layer-37, fix24; Lane B) | from Jonas on: the BB gun lesson, the G.O.A.T., the escape from Vault 101 and out to Megaton; 82 of 82 checks, no shortcuts; played main-quest stages 36 to 67 of 256 | see `scripts/story/fo3_beta_played_opening.json` |
+| 2026-12-23 | `fo3_beta_played_opening` (layer-39, fix28) | the same route with Amata answered in the bedroom (`CG04` 8, her pistol taken and put in hand) and the radroaches and guards fought on the way out; 227 of 227 checks, no shortcuts | Before `set X to GetActionRef` and the map entry fixes her talk never opened, so the inventory stayed locked for the rest of the game. Open: she gives 36 packs of 10mm, not 36 rounds |
 
 Work list from v0, in order:
 
