@@ -224,6 +224,9 @@ pub fn markdown(
             moved.join(", ")
         }
     );
+    if let Some(spacing) = &projection.spacing {
+        let _ = writeln!(out, "- city spacing {spacing}");
+    }
     out.push('\n');
     let _ = writeln!(out, "## Areas\n");
     let _ = writeln!(

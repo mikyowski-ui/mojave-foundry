@@ -11,10 +11,10 @@ use crate::diag::{Category, Diag};
 use crate::ir::{
     Cond, FormKey, Info, InfoFlags, Location, LogEntry, MenuItem, Note, NoteBody, Objective,
     Package, PackageEvent, PackageKind, Quest, RefUses, Response, ResultOwner, Schedule,
-    ScriptKind, SimId, SimKind, SpeakerSet, Stage, Target, Terminal, TextRole, Topic, TopicKind,
-    script_sub,
+    ScriptKind, Shooting, SimId, SimKind, SpeakerSet, Stage, Target, Terminal, TextRole, Topic,
+    TopicKind, script_sub,
 };
-use crate::source::{CondValue, SourceCondition};
+use crate::source::{CondValue, SourceCondition, SourceTarget};
 use crate::texts::without_directions;
 
 /// `INFO` flag bits (first byte, then second byte), as the editor names
@@ -144,7 +144,7 @@ impl Builder<'_> {
                     _ => return None,
                 })
             });
-            let target = package.target.as_ref().and_then(|t| {
+            let mut target_of = |t: &SourceTarget| {
                 let form = t.form.clone();
                 if let Some(f) = &form {
                     self.uses.mark(f, RefUses::PACKAGE);
@@ -155,6 +155,20 @@ impl Builder<'_> {
                     2 => Target::ObjectType(t.value),
                     3 => Target::LinkedRef,
                     _ => return None,
+                })
+            };
+            let target = package.target.as_ref().and_then(&mut target_of);
+            let shooting = self.source.shooting.get(form).and_then(|s| {
+                let ticks = |seconds: f32| (seconds.clamp(0.0, 3600.0) * 10.0).round() as u32;
+                let pause = (ticks(s.pause.0), ticks(s.pause.1));
+                Some(Shooting {
+                    target: target_of(s.target.as_ref()?)?,
+                    harmless: s.flags & 0x100 != 0,
+                    always_hits: s.flags & 1 != 0,
+                    holds_fire: s.flags & 0x100_0000 != 0,
+                    bursts: s.bursts,
+                    shots: (s.shots.0.max(1), s.shots.1.max(s.shots.0).max(1)),
+                    pause: (pause.0, pause.1.max(pause.0)),
                 })
             });
             let schedule = package
@@ -183,6 +197,7 @@ impl Builder<'_> {
                     type_flags: package.type_flags,
                     location,
                     target,
+                    target_distance: package.target.as_ref().map_or(0, |t| t.count.max(0)),
                     schedule,
                     condition,
                     events,
@@ -192,6 +207,7 @@ impl Builder<'_> {
                         .as_ref()
                         .filter(|t| self.source.topics.contains_key(*t))
                         .map(|t| SimId::of(SimKind::Topic, t)),
+                    shooting,
                     points,
                     patrol_once: package.patrol_repeats == Some(false),
                 },
@@ -232,6 +248,7 @@ impl Builder<'_> {
             };
             let flags = InfoFlags {
                 goodbye: info.flags & info_flag::GOODBYE != 0,
+                same_speaker: info.next_speaker == 1,
                 random: info.flags & info_flag::RANDOM != 0,
                 random_end: info.flags & info_flag::RANDOM_END != 0,
                 say_once: info.flags & info_flag::SAY_ONCE != 0,
@@ -522,6 +539,7 @@ impl Builder<'_> {
                 editor_id,
                 name,
                 start_enabled: quest.flags & 0x01 != 0,
+                repeat_stages: quest.flags & 0x08 != 0,
                 priority: quest.priority,
                 delay_seconds: quest.delay,
                 script,
@@ -560,6 +578,14 @@ impl Builder<'_> {
                 .map(|(info_form, info)| (&info.order, SimId::of(SimKind::Info, info_form)))
                 .collect();
             infos.sort();
+            let mut infos: Vec<SimId> = infos.into_iter().map(|(_, id)| id).collect();
+            if let Some(lines) = source.shared_lines.get(form) {
+                infos = lines
+                    .iter()
+                    .filter(|line| source.infos.contains_key(*line))
+                    .map(|line| SimId::of(SimKind::Info, line))
+                    .collect();
+            }
             self.module.topics.insert(
                 id.clone(),
                 Topic {
@@ -569,9 +595,34 @@ impl Builder<'_> {
                     name,
                     priority: topic.priority,
                     top_level: topic.flags & TOP_LEVEL != 0,
-                    infos: infos.into_iter().map(|(_, id)| id).collect(),
+                    infos,
                 },
             );
+        }
+        if !source.lost_lines.is_empty() {
+            let named: Vec<String> = source
+                .lost_lines
+                .iter()
+                .map(|(topic, line)| {
+                    let topic = self
+                        .source
+                        .topics
+                        .get(topic)
+                        .and_then(|t| t.editor_id.clone());
+                    format!(
+                        "{line} of {}",
+                        topic.as_deref().unwrap_or("a topic nobody uses")
+                    )
+                })
+                .collect();
+            self.diag(Diag::warning(
+                Category::LostLine,
+                format!(
+                    "{} lines a topic borrows are in no plugin; it goes without them: {}",
+                    named.len(),
+                    named.join(", ")
+                ),
+            ));
         }
     }
 
@@ -589,6 +640,7 @@ impl Builder<'_> {
             .iter()
             .cloned()
             .chain(placed_notes)
+            .chain(source.carried_recordings.iter().cloned())
             .collect();
         for form in wanted {
             let id = SimId::of(SimKind::Note, &form);

@@ -93,6 +93,8 @@ pub const HACK_ATTEMPTS: u8 = 4;
 pub const MENU_ENTRIES: usize = 9;
 /// The longest record written (the writer's limit is 1,023 bytes).
 const RECORD_BYTES: usize = 900;
+/// The part of a note item's reader id after its program's row.
+const NOTE_READER: &str = "1";
 /// The most blocks of a body.
 const BODY_BLOCKS: usize = 499;
 
@@ -435,12 +437,12 @@ struct ItemAction {
 
 impl Gen<'_, '_> {
     /// A reader id of this program, from its script row.
-    fn reader_id(&self, what: &str) -> String {
+    pub(crate) fn reader_id(&self, what: &str) -> String {
         format!("r{}-{what}", self.list - 1)
     }
 
     /// The program's readers, made on first use.
-    fn book(&mut self) -> &mut ReaderBook {
+    pub(crate) fn book(&mut self) -> &mut ReaderBook {
         self.book.get_or_insert_with(ReaderBook::default)
     }
 
@@ -463,6 +465,7 @@ impl Gen<'_, '_> {
             p.push_i(0);
         }
         p.host(hw::MOD_READER_OPEN);
+        self.arm_tick(p);
     }
 
     /// A document reader of this program.
@@ -533,36 +536,10 @@ impl Gen<'_, '_> {
         let (title, body) = self.note_paragraphs(note);
         let copy = self.ctx.numbers.global(note);
         let owner = note.form.to_string();
-        let id = self.document_reader("1", ReaderWhat::Note, &title, &body, copy, &owner);
+        let id = self.document_reader(NOTE_READER, ReaderWhat::Note, &title, &body, copy, &owner);
         let mut p = Proc::new("use_p_proc");
         self.open_reader(&mut p, &id, true);
-        let results = self.voice_results(note);
-        if results.is_empty() {
-            p.pop();
-        } else {
-            let r = p.temp();
-            p.store_local(r);
-            let end = p.label();
-            p.branch_false(&end, |p| {
-                p.fetch_local(r);
-                p.push_i(1);
-                p.binary("ge");
-            });
-            for (cond, body) in results {
-                let next = p.label();
-                self.cond_false(&mut p, &cond, &next);
-                self.block(&mut p, &body);
-                p.at_statement();
-                p.jump(&end);
-                p.place(&next);
-            }
-            p.place(&end);
-            self.count_in(
-                Section::Terminals,
-                Outcome::Compiled,
-                "voice note: its INFO's result scripts run when it has played",
-            );
-        }
+        self.results_when_read(&mut p, note);
         p.host(hw::SCRIPT_OVERRIDES);
         self.asm.add(p);
         self.count_in(
@@ -572,32 +549,108 @@ impl Gen<'_, '_> {
         );
     }
 
+    /// Takes a reader's result from the stack: when `note` is a recording
+    /// with a result script and was read to its last page (or a copy taken),
+    /// the script runs ([`Self::play_results`]).
+    pub(crate) fn results_when_read(&mut self, p: &mut Proc, note: &SimId) {
+        if crate::recordings::scripted_lines(self.ctx.module, note).is_empty() {
+            p.pop();
+            return;
+        }
+        let r = p.temp();
+        p.store_local(r);
+        let end = p.label();
+        p.branch_false(&end, |p| {
+            p.fetch_local(r);
+            p.push_i(1);
+            p.binary("ge");
+        });
+        self.play_results(p, note);
+        p.place(&end);
+        self.count_in(
+            Section::Terminals,
+            Outcome::Compiled,
+            "voice note: its INFO's result scripts run when it has played",
+        );
+    }
+
+    /// Runs a recording's result scripts, those of its first line whose
+    /// conditions pass, unless they have run (`crate::recordings`). The
+    /// global is set before they run: a script that ends its procedure or
+    /// opens a box of its own does not run again.
+    pub(crate) fn play_results(&mut self, p: &mut Proc, note: &SimId) {
+        let played = self.global(&crate::recordings::played_global(note));
+        let end = p.label();
+        if let Some(played) = played {
+            p.branch_false(&end, |p| {
+                p.push_i(played as i32);
+                p.host(hw::GLOBAL_VAR);
+                p.push_i(crate::recordings::PLAYED);
+                p.binary("ne");
+            });
+        }
+        for (cond, body) in self.voice_results(note) {
+            let next = p.label();
+            self.cond_false(p, &cond, &next);
+            if let Some(played) = played {
+                self.set_global(p, played, crate::recordings::PLAYED);
+            }
+            self.block(p, &body);
+            p.at_statement();
+            p.jump(&end);
+            p.place(&next);
+        }
+        p.place(&end);
+    }
+
+    /// The program of a note's item, when one is placed.
+    fn note_program(&self, note: &SimId) -> Option<&crate::numbering::ProgramNumber> {
+        self.ctx
+            .numbers
+            .program(&crate::numbering::ProgramKey::Note(note.clone()))
+    }
+
+    /// The id [`Self::note_reader`] gives the note's reader.
+    pub(crate) fn note_reader_id(&self, note: &SimId, n: usize) -> String {
+        match self.note_program(note) {
+            Some(program) => format!("r{}-{NOTE_READER}", program.row),
+            None => self.reader_id(&format!("n{n}")),
+        }
+    }
+
+    /// The reader of a note for the item watcher: the one its item's
+    /// program has, else one of this program, `n` telling them apart.
+    pub(crate) fn note_reader(&mut self, note: &SimId, n: usize) -> String {
+        if self.note_program(note).is_some() {
+            return self.note_reader_id(note, n);
+        }
+        let (title, body) = self.note_paragraphs(note);
+        let owner = note.form.to_string();
+        self.document_reader(
+            &format!("n{n}"),
+            ReaderWhat::Note,
+            &title,
+            &body,
+            None,
+            &owner,
+        )
+    }
+
     /// A voice note's INFOs with a result script, in topic order: each
     /// INFO's condition with the speaker's identity terms taken as true,
     /// and its begin then end result script (module notes). Empty for any
     /// other note.
     fn voice_results(&self, note: &SimId) -> Vec<(Cond, Vec<crate::ir::Stmt>)> {
-        let module = self.ctx.module;
-        let Some(crate::ir::NoteBody::Voice { topic: Some(topic) }) =
-            module.notes.get(note).map(|n| &n.body)
-        else {
-            return Vec::new();
-        };
-        let Some(topic) = module.topics.get(topic) else {
-            return Vec::new();
-        };
-        topic
-            .infos
-            .iter()
-            .filter_map(|i| module.infos.get(i))
-            .filter_map(|info| {
+        crate::recordings::scripted_lines(self.ctx.module, note)
+            .into_iter()
+            .map(|info| {
                 let body: Vec<crate::ir::Stmt> = info
                     .begin
                     .iter()
                     .chain(info.end.iter())
                     .flat_map(|b| b.body.iter().cloned())
                     .collect();
-                (!body.is_empty()).then(|| (without_speaker(&info.condition), body))
+                (without_speaker(&info.condition), body)
             })
             .collect()
     }
@@ -835,6 +888,7 @@ impl Gen<'_, '_> {
                     p.binary("eq");
                 });
             }
+            self.unless_destroyed(&mut p, &closed);
             if !skill && !activate.is_empty() {
                 // The script's activation: the terminal opens only when it
                 // calls `Activate`.
@@ -849,6 +903,9 @@ impl Gen<'_, '_> {
                 self.scope.section = saved;
                 self.scope.activation = None;
                 p.branch_false(&closed, |p| p.fetch_local(flag));
+            } else if !skill {
+                // Its activation children (`crate::activation_parents`).
+                self.pass_on(&mut p);
             }
             p.call_stmt("t_run");
             p.place(&closed);
@@ -1027,11 +1084,22 @@ impl Gen<'_, '_> {
             .program(&crate::numbering::ProgramKey::Dispatcher)
             .is_some();
         let r = p.temp();
+        let again = self.scope.shown.get(message).map(|&shown| {
+            let again = p.label();
+            p.branch_false(&again, |p| {
+                p.fetch_local(shown);
+                p.unary("not");
+            });
+            p.push_i(1);
+            p.store_local(shown);
+            again
+        });
         // The caller the button is for, kept while the message waits too.
         if let Some(owner) = self.ctx.numbers.global(&SimId::button_owner()) {
             self.set_global_with(p, owner, |g, p| g.push_button_owner(p));
         }
         self.set_visibility(p, &reader.visibility);
+        self.hold_the_search(p);
         self.open_reader(p, &reader.id, false);
         p.store_local(r);
         let opened = p.label();
@@ -1053,6 +1121,9 @@ impl Gen<'_, '_> {
         p.place(&opened);
         self.store_button(p, button, r, &reader);
         p.place(&end);
+        if let Some(again) = again {
+            p.place(&again);
+        }
         true
     }
 

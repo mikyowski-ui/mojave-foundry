@@ -129,6 +129,11 @@ pub(crate) struct ElevationPlan<'a> {
     /// Items and containers moved off link hexes ([`crate::clearance`]).
     pub moved_off_links: usize,
     pub opened: BTreeSet<i32>,
+    /// Hexes a door's exit grid gave back because they are the only way
+    /// ([`crate::ways`]): no person stands on them.
+    pub ways: BTreeSet<i32>,
+    /// What closes a way here, and where ([`crate::closers`]).
+    pub closed_ways: Vec<crate::closers::ClosedWay>,
     pub border: Vec<i32>,
     pub entrance: Option<EntranceReport>,
     pub spots: Vec<Spot>,
@@ -136,6 +141,7 @@ pub(crate) struct ElevationPlan<'a> {
     /// ([`crate::CritterPlacement::hidden`]), after the visible ones.
     pub hidden_spots: Vec<Spot>,
     pub skipped_critters: Vec<SkippedCritter>,
+    pub places_off_cuts: crate::PlaceCutCounts,
     /// The furniture footprints that apply here, and the hexes they alone
     /// blocked.
     pub footprints: crate::furniture::ElevationFootprints,
@@ -181,6 +187,20 @@ pub(crate) struct DistrictCounts {
 }
 
 impl ElevationPlan<'_> {
+    /// Whether `other` is the door that `door` of this elevation leads to.
+    pub(crate) fn is_partner(&self, door: &str, other: &str) -> bool {
+        self.doors
+            .iter()
+            .any(|d| d.door == door && d.teleport.door.to_string() == other)
+    }
+
+    /// Whether the thing of this reference is written hidden.
+    pub(crate) fn starts_hidden(&self, reference: &str) -> bool {
+        self.hidden_placements
+            .iter()
+            .any(|p| p.reference == reference)
+    }
+
     /// Every exit grid hex of the elevation: stub exits and links.
     pub(crate) fn grid_hexes(&self) -> BTreeSet<i32> {
         self.door_exits
@@ -258,6 +278,8 @@ pub(crate) struct MapPlan<'a> {
     pub routes: Option<crate::routes::RouteBuildReport>,
     /// A hub pocket: placements and critters of other levels left off.
     pub hub_dropped: Vec<String>,
+    /// The ground its window cuts off ([`crate::cut_off`]).
+    pub cut_off: Vec<crate::cut_off::CutOffReport>,
 }
 
 /// A district map's own facts ([`crate::districts`]).
@@ -1750,9 +1772,28 @@ pub(crate) fn plan_map<'a>(
                     crate::exits::interior_back(input.cells, teleport, cell)
                 }
             };
+            // A door hidden at the start that leads to another map of the
+            // layer has its exit too; what shows and hides the door parks
+            // and fetches it (contracts 14.140). The doors that are there
+            // choose their hexes first.
+            let late: Vec<Placement> = hidden_placements
+                .iter()
+                .filter(|p| {
+                    p.role == Role::Door
+                        && hub.is_none_or(|h| !h.town_doors.contains(&p.reference))
+                        && references
+                            .get(&p.reference)
+                            .and_then(|r| r.teleport.as_ref()?.cell.as_ref())
+                            .is_some_and(|cell| {
+                                classify(mode, interior_map, index, cell) == Ok(DoorKind::Link)
+                            })
+                })
+                .cloned()
+                .collect();
             crate::exits::door_grids(
                 &frame,
                 &placements,
+                &late,
                 input.cells,
                 &verdicts,
                 options.door_reach,
@@ -1849,11 +1890,14 @@ pub(crate) fn plan_map<'a>(
             placed_before_closing: None,
             moved_off_links: 0,
             opened: BTreeSet::new(),
+            ways: BTreeSet::new(),
+            closed_ways: Vec::new(),
             border: Vec::new(),
             entrance: None,
             spots: Vec::new(),
             hidden_spots: Vec::new(),
             skipped_critters: Vec::new(),
+            places_off_cuts: crate::PlaceCutCounts::default(),
             footprints,
             footprint_blocked,
             wall_hexes,
@@ -2018,6 +2062,15 @@ pub(crate) fn plan_map<'a>(
             other_critters,
         }
     });
+    // Who stands at the window's edge is placed last ([`crate::edge`]).
+    for person in &input.options.edge_people {
+        for (i, critter) in input.critters.iter().enumerate() {
+            if critter.reference == person.reference {
+                critter_foreign[i] = true;
+                critter_radius[i] = Err(OTHER_ELEVATION.to_owned());
+            }
+        }
+    }
     Ok(MapPlan {
         input,
         stem,
@@ -2040,6 +2093,7 @@ pub(crate) fn plan_map<'a>(
         critter_foreign,
         routes: None,
         hub_dropped,
+        cut_off: Vec::new(),
     })
 }
 
@@ -2327,6 +2381,33 @@ fn place_on(
 /// location may lie outside what the map draws.
 pub(crate) const HIDDEN_CRITTER_RADIUS: i32 = 3 * critters::CRITTER_RADIUS;
 
+/// Hexes on elevation `e` that people need to reach: exits, arrivals,
+/// entrance, arrival markers, doors, containers, items, and interactive
+/// scenery.
+pub(crate) fn elevation_needed_hexes(plan: &MapPlan, e: usize) -> BTreeSet<i32> {
+    let elevation = &plan.elevations[e];
+    let mut needed = elevation.grid_hexes();
+    needed.extend(elevation.arrival_hexes());
+    if e == plan.entrance_elevation
+        && let Some(entry) = plan.entrance_hex()
+    {
+        needed.insert(entry);
+    }
+    let ground = crate::walk::without_rim(&elevation.walkable);
+    for a in arrival_markers(plan, e) {
+        needed.insert(crate::walk::inward(a, &ground));
+    }
+    needed.extend(elevation.door_hexes.iter().copied());
+    for p in elevation.placements.iter() {
+        if matches!(p.role, Role::Door | Role::Container | Role::Item)
+            || interactive_placement(p, &plan.input.options.interactive)
+        {
+            needed.insert(p.hex);
+        }
+    }
+    needed
+}
+
 /// Phase C, third part: the hidden critters of every elevation, after the
 /// visible ones and everything that moves them (passages, closing,
 /// clearance). Each takes the nearest walkable hex ([`critters::place`])
@@ -2339,6 +2420,13 @@ pub(crate) fn place_hidden_critters(plan: &mut MapPlan) {
     for e in 0..plan.elevations.len() {
         let mut reserved = critter_reserved(plan, e);
         reserved.extend(plan.elevations[e].spots.iter().map(|s| s.hex));
+        let occupied_living: BTreeSet<i32> = plan.elevations[e]
+            .spots
+            .iter()
+            .filter(|s| !plan.input.critters[s.index].dead)
+            .map(|s| s.hex)
+            .collect();
+        let floor_needed = elevation_needed_hexes(plan, e);
         let walkable = &plan.elevations[e].walkable;
         let radius = |index: usize| {
             let critter = &plan.input.critters[index];
@@ -2349,15 +2437,19 @@ pub(crate) fn place_hidden_critters(plan: &mut MapPlan) {
                 Ok(HIDDEN_CRITTER_RADIUS)
             }
         };
-        let (spots, skipped) = critters::place(
+        let (spots, skipped, cut_counts, cut_notes) = critters::place_with_occupied(
             &plan.frame,
             plan.input.critters,
             walkable,
+            walkable,
             &reserved,
+            &occupied_living,
+            &floor_needed,
             radius,
             plan.input.options.place_every_critter,
             &arrival_markers(plan, e),
         );
+        let spots = company_apart(plan, e, spots, &reserved);
         let skipped: Vec<SkippedCritter> = skipped
             .into_iter()
             .filter(|s| {
@@ -2368,7 +2460,97 @@ pub(crate) fn place_hidden_critters(plan: &mut MapPlan) {
             .collect();
         plan.elevations[e].hidden_spots = spots;
         plan.elevations[e].skipped_critters.extend(skipped);
+        plan.elevations[e].places_off_cuts.add(cut_counts);
+        for note in cut_notes {
+            plan.notes.push(format!("elevation {e}: {note}"));
+        }
     }
+}
+
+/// Who stands here for somebody else ([`CritterPlacement::with`]) takes the
+/// nearest free hex that is not next to one who is followed, and that, with
+/// the others so placed, cuts nothing off the ground of the one it follows: a
+/// critter walks round nobody, so six of them round a leader hold it for good
+/// (contracts 14.127). Without such a hex within reach it keeps its own.
+fn company_apart(
+    plan: &MapPlan,
+    e: usize,
+    mut spots: Vec<critters::Spot>,
+    reserved: &BTreeSet<i32>,
+) -> Vec<critters::Spot> {
+    let critter = |spot: &critters::Spot| &plan.input.critters[spot.index];
+    let followed: BTreeSet<&str> = plan
+        .input
+        .critters
+        .iter()
+        .filter_map(|c| c.with.as_deref())
+        .collect();
+    if followed.is_empty() {
+        return spots;
+    }
+    let ground = walk::without_rim(&plan.elevations[e].walkable);
+    // Where everybody stands who does not move here, by reference.
+    let mut at: BTreeMap<&str, i32> = plan.elevations[e]
+        .spots
+        .iter()
+        .chain(spots.iter().filter(|s| critter(s).with.is_none()))
+        .map(|s| (critter(s).reference.as_str(), s.hex))
+        .collect();
+    let mut company: BTreeSet<i32> = BTreeSet::new();
+    for i in 0..spots.len() {
+        let me = critter(&spots[i]);
+        let Some(leader) = me.with.as_deref() else {
+            continue;
+        };
+        let followed_too = followed.contains(me.reference.as_str());
+        let own = spots[i].hex;
+        let taken: BTreeSet<i32> = (0..spots.len())
+            .filter(|j| *j != i)
+            .map(|j| spots[j].hex)
+            .collect();
+        let origin = at.get(leader).copied().unwrap_or(own);
+        let next_to = |hex: i32| {
+            walk::neighbours(hex).any(|n| {
+                at.iter().any(|(r, h)| *h == n && followed.contains(r))
+                    || (followed_too && company.contains(&n))
+            })
+        };
+        let reached = |with: Option<i32>| {
+            walk::reachable(origin, |h| {
+                h == origin || ground[h as usize] && !company.contains(&h) && Some(h) != with
+            })
+        };
+        let size = |reached: &[bool]| reached.iter().filter(|b| **b).count();
+        let all = reached(None);
+        let found = (1..=critters::CRITTER_RADIUS).find_map(|r| {
+            let mut ring: Vec<i32> = crate::exits::hexes_around(origin, r, true);
+            ring.sort_unstable();
+            ring.into_iter().find(|h| {
+                all[*h as usize]
+                    && ground[*h as usize]
+                    && !reserved.contains(h)
+                    && !taken.contains(h)
+                    && !next_to(*h)
+                    && size(&reached(Some(*h))) + 1 == size(&all)
+            })
+        });
+        if let Some(hex) = found {
+            let [x, y] = me.position.map(f64::from);
+            let target = plan.frame.tile_of_source(x, y);
+            spots[i].hex = hex;
+            if let (Some(from), Some(c)) = (
+                plan.frame.hex_of_tile(target),
+                plan.frame.hex_centre_tile(hex),
+            ) {
+                let far = (c[0] - target[0]).hypot(c[1] - target[1]);
+                spots[i].steps = HexGrid::lattice_distance(from, hex).unwrap_or(0);
+                spots[i].moved = far * plan.frame.tile_units();
+            }
+        }
+        company.insert(spots[i].hex);
+        at.insert(me.reference.as_str(), spots[i].hex);
+    }
+    spots
 }
 
 /// Whether `entry_hexes` (stairs, door exit grids, or arrivals) touch at least
@@ -2407,12 +2589,12 @@ fn elevation_has_secondary_entry_wing(elevation: &ElevationPlan<'_>, hub: Option
 /// Phase C, first half: per elevation, join the islands holding exits,
 /// arrivals and critters to the largest component, lay the sealing border,
 /// and choose the entrance on the entrance elevation.
-pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
+pub(crate) fn reconnect(plan: &mut MapPlan, m: usize) -> Result<(), BuildError> {
     // An exterior entrance target (crate notes, "Entrance"): the entrance
     // elevation's islands join the component nearest it.
     let target = plan.exterior_entrance;
-    for e in 0..plan.elevations.len() {
-        let hub = match target {
+    let hubs: Vec<Option<i32>> = (0..plan.elevations.len())
+        .map(|e| match target {
             Some(t) if e == plan.entrance_elevation => {
                 let at = plan.frame.tile_of_source(t[0], t[1]);
                 walk::nearest_walkable(
@@ -2423,7 +2605,12 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
                 )
             }
             _ => None,
-        };
+        })
+        .collect();
+    // No passage leads round a thing that closes a way.
+    let mut sides = crate::closers::sides(plan, m);
+    for e in 0..plan.elevations.len() {
+        let hub = hubs[e];
         let provisional: Vec<(String, i32)> = if plan.input.critters.is_empty() {
             Vec::new()
         } else {
@@ -2506,6 +2693,45 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
             &provisional,
         );
         let mut walkable = std::mem::take(&mut elevation.walkable);
+        let slopes = {
+            let protected = passages::protected(&elevation.options, &elevation.placements, |p| {
+                effective_blocking(p.role, p.blocking)
+            });
+            let cover = &elevation.cover;
+            crate::slopes::open(
+                frame,
+                elevation.input.sampler,
+                cells,
+                &elevation.options,
+                &elevation.verdicts,
+                |h| !protected[h as usize] && !crate::islands::on_border(h) && !cover.stands_on(h),
+                &mut walkable,
+                sides.as_mut().map(|sides| (sides, e)),
+            )
+        };
+        let raised = {
+            let elevation = &*elevation;
+            let protected = passages::protected(&elevation.options, &elevation.placements, |p| {
+                effective_blocking(p.role, p.blocking)
+            });
+            crate::raised::open(
+                frame,
+                elevation.input.sampler,
+                cells,
+                &elevation.options,
+                &elevation.verdicts,
+                |h| {
+                    !protected[h as usize]
+                        && !elevation.engine_blocked[h as usize]
+                        && !elevation.input.blocked_hexes.contains(&h)
+                        && !crate::islands::on_border(h)
+                        && !elevation.cover.stands_on(h)
+                },
+                &provisional,
+                &mut walkable,
+                sides.as_mut().map(|sides| (sides, e)),
+            )
+        };
         let (passages, islands_left) = {
             let elevation = &*elevation;
             passages::reconnect(
@@ -2538,9 +2764,11 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
                 &elevation.options,
                 elevation.options.reconnect,
                 hub,
+                sides.as_mut().map(|sides| (sides, e)),
             )
         };
         elevation.walkable = walkable;
+        let passages: Vec<_> = slopes.into_iter().chain(raised).chain(passages).collect();
         elevation.opened = passages
             .iter()
             .flat_map(|p| p.opened.iter().copied())
@@ -2565,6 +2793,14 @@ pub(crate) fn reconnect(plan: &mut MapPlan) -> Result<(), BuildError> {
             }
         }
         elevation.passages = passages;
+        for island in &islands_left {
+            if island.reason == passages::ROUND {
+                plan.notes.push(format!(
+                    "no passage on elevation {e} round what closes a way, to the ground of {}",
+                    island.holds.join(", ")
+                ));
+            }
+        }
         elevation.islands_left = islands_left;
         elevation.border = walk::sealing_border(
             &elevation.walkable,
@@ -2757,17 +2993,49 @@ pub(crate) fn place_critters(plan: &mut MapPlan) {
         return;
     }
     for e in 0..plan.elevations.len() {
+        let floor_needed = elevation_needed_hexes(plan, e);
         let elevation = &plan.elevations[e];
         let reserved = critter_reserved(plan, e);
-        let (spots, skipped) = place_on(plan, e, &elevation.walkable, &reserved);
+        let empty = BTreeSet::new();
+        let radius = |index: usize| {
+            if plan.critter_elevation[index] != e || plan.input.critters[index].hidden {
+                Err(OTHER_ELEVATION.to_owned())
+            } else {
+                plan.critter_radius[index].clone()
+            }
+        };
+        let (spots, skipped, cut_counts, cut_notes) = critters::place_with_occupied(
+            &plan.frame,
+            plan.input.critters,
+            &elevation.walkable,
+            &elevation.walkable,
+            &reserved,
+            &empty,
+            &floor_needed,
+            radius,
+            plan.input.options.place_every_critter,
+            &arrival_markers(plan, e),
+        );
+        let skipped = skipped
+            .into_iter()
+            .filter(|s| {
+                plan.critter_elevation[s.index] == e
+                    && !plan.input.critters[s.index].hidden
+                    && !plan.critter_foreign[s.index]
+            })
+            .collect();
         plan.elevations[e].spots = spots;
         plan.elevations[e].skipped_critters = skipped;
+        plan.elevations[e].places_off_cuts.add(cut_counts);
+        for note in cut_notes {
+            plan.notes.push(format!("elevation {e}: {note}"));
+        }
     }
 }
 
 /// The hexes no critter of elevation `e` may take: exit grids, doors, the
 /// entrance, arrivals, passages and the keep-clear set of links.
-fn critter_reserved(plan: &MapPlan, e: usize) -> BTreeSet<i32> {
+pub(crate) fn critter_reserved(plan: &MapPlan, e: usize) -> BTreeSet<i32> {
     let elevation = &plan.elevations[e];
     let mut reserved = elevation.grid_hexes();
     if e == plan.entrance_elevation {
@@ -2776,6 +3044,7 @@ fn critter_reserved(plan: &MapPlan, e: usize) -> BTreeSet<i32> {
     reserved.extend(elevation.arrival_hexes());
     reserved.extend(&elevation.door_hexes);
     reserved.extend(&elevation.opened);
+    reserved.extend(&elevation.ways);
     reserved.extend(crate::clearance::elevation_keep_clear(elevation));
     if e == 0 {
         for border in &plan.input.options.seamless_borders {
@@ -3175,23 +3444,39 @@ pub(crate) const APPROACH_GROUND_MAX: usize = 3;
 /// taken, gets an approach ([`approaches_after_passages`]), and the
 /// sealing border is laid again. Each move and opening is named in the
 /// map's notes.
+///
+/// Under the open sky the plan sought its approaches toward the largest
+/// ground there was, which may be ground nobody comes to (the city beyond a
+/// plaza's barricades). There, painted or not, a usable object with no
+/// neighbour on ground somebody arrives on ([`walked_ground`]), a door or a
+/// hidden one too, gets its approach now, to the largest such ground; nobody
+/// is moved.
 pub(crate) fn last_approaches(plan: &mut MapPlan) {
     for e in 0..plan.elevations.len() {
         let elevation = &plan.elevations[e];
+        let outdoors = elevation.options.interior.is_none();
         if !elevation.options.open_object_approaches
-            || elevation.input.backdrop.is_some()
-            || elevation.options.interior.is_none()
+            || (elevation.input.backdrop.is_some() && !outdoors)
         {
             continue;
         }
-        // People never close a way.
-        let people: Vec<i32> = elevation.spots.iter().map(|s| s.hex).collect();
-        let moves = people_off_pinches(
+        // People never close a way; a body closes none and stays.
+        let dead = |s: &Spot| plan.input.critters[s.index].dead;
+        let living: Vec<usize> = (0..elevation.spots.len())
+            .filter(|i| !dead(&elevation.spots[*i]))
+            .collect();
+        let people: Vec<i32> = living.iter().map(|i| elevation.spots[*i].hex).collect();
+        let mut reserved = critter_reserved(plan, e);
+        reserved.extend(elevation.spots.iter().filter(|s| dead(s)).map(|s| s.hex));
+        let moves: Vec<(usize, i32)> = people_off_pinches(
             &elevation.walkable,
-            &people,
-            &critter_reserved(plan, e),
+            if outdoors { &[] } else { &people },
+            &reserved,
             critters::CRITTER_RADIUS,
-        );
+        )
+        .into_iter()
+        .map(|(i, to)| (living[i], to))
+        .collect();
         if !moves.is_empty() {
             let lines: Vec<String> = moves
                 .iter()
@@ -3214,11 +3499,27 @@ pub(crate) fn last_approaches(plan: &mut MapPlan) {
         }
         let elevation = &plan.elevations[e];
         let interactive = &elevation.options.interactive;
-        let taken: BTreeSet<i32> = elevation.spots.iter().map(|s| s.hex).collect();
+        let taken: BTreeSet<i32> = elevation
+            .spots
+            .iter()
+            .filter(|s| !plan.input.critters[s.index].dead)
+            .map(|s| s.hex)
+            .collect();
+        // Under the open sky doors too (a locked one is opened by hand), and
+        // what a script shows later.
+        let hidden: &[Placement] = if outdoors {
+            &elevation.hidden_placements
+        } else {
+            &[]
+        };
+        let used = |p: &&Placement| {
+            interactive_placement(p, interactive) || (outdoors && p.role == Role::Door)
+        };
         let mut targets: Vec<Target> = elevation
             .placements
             .iter()
-            .filter(|p| interactive_placement(p, interactive))
+            .chain(hidden)
+            .filter(used)
             .map(|p| Target {
                 reference: p.reference.clone(),
                 hex: p.hex,
@@ -3242,6 +3543,8 @@ pub(crate) fn last_approaches(plan: &mut MapPlan) {
         if targets.is_empty() {
             continue;
         }
+        let mut arrivals = elevation.arrival_hexes();
+        arrivals.extend(plan.entrance_hex().filter(|_| e == plan.entrance_elevation));
         let target_hexes: BTreeSet<i32> = elevation
             .placements
             .iter()
@@ -3250,14 +3553,26 @@ pub(crate) fn last_approaches(plan: &mut MapPlan) {
             .chain(taken.iter().copied())
             .collect();
         let elevation = &mut plan.elevations[e];
-        let outcome = approaches_after_passages(
-            &elevation.verdicts,
-            &mut elevation.walkable,
-            &elevation.engine_blocked,
-            &taken,
-            &target_hexes,
-            &targets,
-        );
+        let outcome = if outdoors {
+            approaches_outdoors(
+                &elevation.verdicts,
+                &mut elevation.walkable,
+                &elevation.engine_blocked,
+                &taken,
+                &target_hexes,
+                &mut targets,
+                &arrivals,
+            )
+        } else {
+            approaches_after_passages(
+                &elevation.verdicts,
+                &mut elevation.walkable,
+                &elevation.engine_blocked,
+                &taken,
+                &target_hexes,
+                &targets,
+            )
+        };
         if outcome.opened.is_empty() {
             continue;
         }
@@ -3302,6 +3617,16 @@ pub(crate) fn last_approaches(plan: &mut MapPlan) {
             }
         ));
     }
+}
+
+/// The ground of `walkable` somebody comes to: the components that hold one of
+/// `arrivals`.
+fn walked_ground(walkable: &[bool], arrivals: &BTreeSet<i32>) -> Vec<bool> {
+    let comps = crate::islands::components(|h| walkable[h as usize]);
+    let entered: BTreeSet<usize> = arrivals.iter().filter_map(|h| comps.of(*h)).collect();
+    (0..HEXES as i32)
+        .map(|h| comps.of(h).is_some_and(|c| entered.contains(&c)))
+        .collect()
 }
 
 /// People never close a way, and nobody stands off the ground
@@ -3446,6 +3771,51 @@ pub(crate) fn approaches_after_passages(
             (&unblocked_ground, APPROACH_GROUND_MAX),
             (&any_ground, APPROACH_GROUND_MAX),
         ],
+        targets,
+    );
+    for &hex in &outcome.opened {
+        walkable[hex as usize] = true;
+    }
+    outcome
+}
+
+/// [`approaches_after_passages`] under the open sky: only toward ground
+/// somebody comes to from one of `arrivals` ([`walked_ground`]), and only for
+/// the `targets` nobody can stand beside there (the others are taken out).
+/// Nothing is opened beside ground nobody comes to: the way to a thing leads
+/// nowhere else.
+fn approaches_outdoors(
+    verdicts: &[Verdict],
+    walkable: &mut [bool],
+    engine_blocked: &[bool],
+    taken: &BTreeSet<i32>,
+    target_hexes: &BTreeSet<i32>,
+    targets: &mut Vec<Target>,
+    arrivals: &BTreeSet<i32>,
+) -> Approaches {
+    let mut walked = walked_ground(walkable, arrivals);
+    if !walked.contains(&true) {
+        return Approaches::default();
+    }
+    targets.retain(|t| {
+        !walked[t.hex as usize] && !walk::neighbours(t.hex).any(|n| walked[n as usize])
+    });
+    let beyond = |h: i32| walkable[h as usize] && !walked[h as usize];
+    let verdicts: Vec<Verdict> = (0..HEXES as i32)
+        .map(|h| {
+            if walk::neighbours(h).any(beyond) {
+                Verdict::OffGrid
+            } else {
+                verdicts[h as usize]
+            }
+        })
+        .collect();
+    let outcome = approaches_after_passages(
+        &verdicts,
+        &mut walked,
+        engine_blocked,
+        taken,
+        target_hexes,
         targets,
     );
     for &hex in &outcome.opened {
@@ -3744,6 +4114,71 @@ mod approach_tests {
         for h in from..=to {
             verdicts[h as usize] = Verdict::Walkable;
         }
+    }
+
+    #[test]
+    fn outdoors_an_approach_leads_to_the_ground_somebody_arrives_on() {
+        // A plaza with an arrival, an intercom two steps off its edge, and
+        // beyond it a far larger ground nobody comes to.
+        let mut verdicts = vec![Verdict::OffNavmesh; HEXES];
+        for row in 95..105 {
+            line(&mut verdicts, row * 200 + 90, row * 200 + 99);
+        }
+        for row in 60..140 {
+            line(&mut verdicts, row * 200 + 110, row * 200 + 150);
+        }
+        let plaza = 100 * 200 + 99;
+        let intercom = plaza + 2;
+        let walkable: Vec<bool> = verdicts.iter().map(|v| *v == Verdict::Walkable).collect();
+        let none = vec![false; HEXES];
+        let (nobody, hexes) = (BTreeSet::new(), BTreeSet::from([intercom]));
+        let target = [Target::at("intercom", intercom)];
+        // Toward the largest ground there is no way.
+        let mut ground = walkable.clone();
+        let out =
+            approaches_after_passages(&verdicts, &mut ground, &none, &nobody, &hexes, &target);
+        assert!(out.opened.is_empty() && out.unreachable.len() == 1);
+        // Toward the plaza there is.
+        let arrive = |arrivals: &[i32]| {
+            let mut ground = walkable.clone();
+            let mut targets = target.to_vec();
+            targets.push(Target::at("beside the plaza", plaza + 1 - 200));
+            let arrivals = arrivals.iter().copied().collect();
+            let out = approaches_outdoors(
+                &verdicts,
+                &mut ground,
+                &none,
+                &nobody,
+                &hexes,
+                &mut targets,
+                &arrivals,
+            );
+            (out, ground, targets.len())
+        };
+        let (out, ground, left) = arrive(&[100 * 200 + 92]);
+        assert_eq!((out.opened.len(), left), (1, 1));
+        let step = *out.opened.first().unwrap();
+        assert!(ground[step as usize] && walk::neighbours(step).any(|n| n == intercom));
+        assert!(walk::neighbours(step).any(|n| walkable[n as usize]));
+        // Where nobody arrives nothing is opened.
+        assert!(arrive(&[]).0.opened.is_empty());
+        // Nor where the step would lead on to ground nobody comes to.
+        for row in 97..104 {
+            line(&mut verdicts, row * 200 + 102, row * 200 + 109);
+        }
+        let walkable: Vec<bool> = verdicts.iter().map(|v| *v == Verdict::Walkable).collect();
+        let mut ground = walkable.clone();
+        let out = approaches_outdoors(
+            &verdicts,
+            &mut ground,
+            &none,
+            &nobody,
+            &hexes,
+            &mut target.to_vec(),
+            &BTreeSet::from([100 * 200 + 92]),
+        );
+        let joined = crate::islands::components(|h| ground[h as usize]);
+        assert_ne!(joined.of(plaza), joined.of(100 * 200 + 120), "{out:?}");
     }
 
     #[test]

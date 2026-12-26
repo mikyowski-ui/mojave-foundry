@@ -21,15 +21,22 @@ use transpile::source::{
 const INTRO: u32 = 0x8B0;
 const TOPIC_A: u32 = 0x8B1;
 const TOPIC_B: u32 = 0x8B2;
+/// Said between A and B, and only after A.
+const TOPIC_C: u32 = 0x8B3;
 
 const SCRIPT: &str = "scn RtMerchantScript\n\
 begin SayToDone RtEndIntro\n\
-if RtResult2 == 7\n\
+if RtResult2 == 7 && RtResult != 6\n\
 SwapTexture RtGuardRef \"##GS01:0\" \"interface\\endgame\\endscrn_a\"\n\
 SayTo Player RtEndA\n\
+else\n\
+SayTo Player RtEndB\n\
 endif\n\
 end\n\
 begin SayToDone RtEndA\n\
+SayTo Player RtEndC\n\
+end\n\
+begin SayToDone RtEndC\n\
 SwapTexture RtGuardRef \"##GS01:0\" \"interface\\endgame\\endscrn_b\"\n\
 SayTo Player RtEndB\n\
 end\n\
@@ -72,6 +79,7 @@ fn line(n: u32, topic: u32, step: Option<f64>, text: &str, picture: Option<&str>
         quest: Some(key(f::QUEST)),
         order: (0, u64::from(n)),
         info_type: 0,
+        next_speaker: 0,
         flags: 0,
         speaker: None,
         prompt: None,
@@ -107,6 +115,7 @@ fn ending(source: &mut SimSource) {
         (INTRO, "RtEndIntro"),
         (TOPIC_A, "RtEndA"),
         (TOPIC_B, "RtEndB"),
+        (TOPIC_C, "RtEndC"),
     ] {
         name(source, form, "DIAL", editor_id);
         source.topics.insert(
@@ -137,6 +146,7 @@ fn ending(source: &mut SimSource) {
         ),
         (0x8C2, line(2, TOPIC_A, None, "The other ending.", None)),
         (0x8C3, line(3, TOPIC_B, None, "And then it ended.", None)),
+        (0x8C4, line(4, TOPIC_C, None, "A word about A.", None)),
     ] {
         source.infos.insert(key(form), info);
     }
@@ -164,7 +174,11 @@ fn an_ending_chain_is_found_from_its_say_to_done_blocks() {
     let chain = &endings.chains[0];
     assert_eq!(chain.start, SimId::of(SimKind::Topic, &key(INTRO)));
     let slots: Vec<_> = chain.slots.iter().map(|s| s.editor_id.as_str()).collect();
-    assert_eq!(slots, ["RtEndIntro", "RtEndA", "RtEndB"]);
+    assert_eq!(
+        slots,
+        ["RtEndIntro", "RtEndA", "RtEndC", "RtEndB"],
+        "each after what leads to it"
+    );
     let pictures: Vec<Vec<Option<&str>>> = chain
         .slots
         .iter()
@@ -178,6 +192,7 @@ fn an_ending_chain_is_found_from_its_say_to_done_blocks() {
                 Some("interface/endgame/endscrn_a1"),
                 Some("interface/endgame/endscrn_a")
             ],
+            vec![None],
             vec![Some("interface/endgame/endscrn_b")],
         ]
     );
@@ -188,7 +203,8 @@ fn an_ending_chain_is_found_from_its_say_to_done_blocks() {
 #[test]
 fn the_chain_start_picks_each_slot_line_then_requests_the_slideshow() {
     let built = built();
-    for (step, a) in [(5, 1), (0, 2)] {
+    // At 6 the intro leads to B alone: A and what only A leads to stay out.
+    for (step, a, c) in [(5, 1, 1), (0, 2, 1), (6, 0, 0)] {
         let (mut world, mut merchant) = built.run_merchant();
         world.globals[built.global(&SimId::of(SimKind::Global, &key(f::RESULT)))] = step;
         world.globals[built.global(&SimId::of(SimKind::Global, &key(f::RESULT2)))] = 7;
@@ -203,6 +219,7 @@ fn the_chain_start_picks_each_slot_line_then_requests_the_slideshow() {
             a,
             "topic A's first line that holds (RtResult {step})"
         );
+        assert_eq!(world.globals[slot_global(&built, TOPIC_C)], c, "at {step}");
         assert_eq!(world.globals[slot_global(&built, TOPIC_B)], 1);
         assert_eq!(world.calls_of("endgame_slideshow").len(), 1);
     }
@@ -238,8 +255,9 @@ fn the_slides_table_and_subtitles_are_written_in_show_order() {
         (global(INTRO), "1", "ends001", "endn001"),
         (global(TOPIC_A), "1", "ends002", "endn002"),
         (global(TOPIC_A), "2", "ends003", "endn003"),
-        (global(TOPIC_B), "1", "ends004", "endn004"),
-        (bink, "1", "ends005", "endn005"),
+        (global(TOPIC_C), "1", "ends001", "endn004"),
+        (global(TOPIC_B), "1", "ends004", "endn005"),
+        (bink, "1", "ends005", "endn006"),
     ]
     .into_iter()
     .map(|(g, v, a, n)| vec![g, v.to_owned(), a.to_owned(), n.to_owned()])
@@ -251,7 +269,7 @@ fn the_slides_table_and_subtitles_are_written_in_show_order() {
         "the stage direction left out, spaces folded"
     );
     assert!(
-        !files.contains_key("text/english/cuts/endn005.txt"),
+        !files.contains_key("text/english/cuts/endn006.txt"),
         "a video has no subtitles"
     );
 }

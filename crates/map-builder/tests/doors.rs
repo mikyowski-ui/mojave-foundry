@@ -262,3 +262,45 @@ fn the_tile_target_keeps_its_doors_as_they_were() {
     assert!(!notes.contains("inner doors:"), "{notes}");
     assert!(!notes.contains("with the doors open"), "{notes}");
 }
+
+/// `BuildOptions::state_doors`: the door's art has two equal frames, so
+/// that the engine's frame number can say it is open; without it, one, and
+/// nothing else of the layer differs.
+#[test]
+fn a_door_whose_state_a_script_reads_has_an_open_frame() {
+    let (mut scene, _) = scene();
+    let art = |scene: &Scene| -> std::collections::BTreeMap<String, Vec<u8>> {
+        build_map(&scene.input())
+            .unwrap()
+            .layer
+            .files()
+            .iter()
+            .map(|(p, b)| (p.clone(), b.clone()))
+            .collect()
+    };
+    let before = art(&scene);
+    scene.options.state_doors.insert(form(0x7aff));
+    assert_eq!(art(&scene), before, "no such door");
+    scene.options.state_doors.insert(form(DOOR));
+    let after = art(&scene);
+    assert!(before.keys().eq(after.keys()));
+    let changed: Vec<&String> = before.keys().filter(|p| before[*p] != after[*p]).collect();
+    let [path] = changed.as_slice() else {
+        panic!("only the door's art changes: {changed:?}");
+    };
+    assert!(path.starts_with("art/scenery/"), "{path}");
+    let frames = |bytes: &[u8]| {
+        let frm = vault_formats::FrmArchive::parse(bytes).unwrap();
+        (0..frm.frame_count())
+            .map(|f| {
+                let f = frm.frame(0, f).unwrap();
+                (f.width, f.height, f.displacement, f.pixels().to_vec())
+            })
+            .collect::<Vec<_>>()
+    };
+    let (one, two) = (frames(&before[*path]), frames(&after[*path]));
+    assert_eq!(one.len(), 1);
+    assert_eq!(two.len(), 2);
+    assert_eq!(two[0], one[0]);
+    assert_eq!(two[1], one[0]);
+}

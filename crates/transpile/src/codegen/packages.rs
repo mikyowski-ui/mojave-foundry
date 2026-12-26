@@ -16,11 +16,26 @@
 //! current map (`L_FLAGS` bit `HERE` while shown); a shown instance whose
 //! slot puts it elsewhere walks to its row's door while watched (bit
 //! `LEAVING`, the door in `L_GOAL`) and hides there; one that is hidden or
-//! leaving runs no package behaviour.
+//! leaving runs no package behaviour. With several placed references of
+//! the base, each reference with copies has rows, a dead global, a presence
+//! move and a last seen map of its own (contracts 14.30): its instances,
+//! the original and its copies, know themselves by its slot (`L_SLOT`,
+//! found from the hex each was placed on). An instance of a reference with
+//! no copy runs no presence rule.
+//! An instance that is not shown runs no `GameMode` block
+//! ([`Gen::unless_running`], contracts 14.51).
+//!
+//! **Several references** (contracts 14.50). Where the references of a base
+//! have places of their own ([`RunSlot::own`]), a slot's behaviour on a map
+//! is one per place, chosen by the hex the instance was placed on
+//! (`L_ANCHOR`; no slot number, which only some programs know). A sandbox
+//! near the editor location, the crowds' package, is one behaviour for all:
+//! who stays put goes by `L_ANCHOR` alone, and who wanders draws from hexes
+//! of its own ([`Gen::shared_sandbox`]), fewer each in a large crowd.
 //!
 //! **Disabled instances.** An instance its groups hide (by the base's one
-//! reference, or with several by the instance's own: its slot, or the
-//! reference it is a presence copy of, [`Gen::push_instance_disabled`])
+//! reference, or with several by the instance's own, its slot:
+//! [`Gen::push_instance_disabled`])
 //! runs no package aimed at the player (a target or a place anchored on
 //! the player): it neither walks up to, follows nor greets the player.
 //!
@@ -55,7 +70,10 @@
 //! one hex outside the place's radius, the actor is moved to the place
 //! (`move_to`) and completes there, as the source's actor would have
 //! walked round. A walk that has a route enters a new hex several times a
-//! second and never trips it; travels that do not complete, patrols that
+//! second and never trips it. A way longer than the engine finds a route for
+//! is walked by points first ([`Gen::or_by_points`]), and on ground where
+//! there are such ways the jump waits [`IN_VIEW_TICKS`] longer while the
+//! player is near. Travels that do not complete, patrols that
 //! run no script and places that move (the player, an actor) keep their plain walk.
 //!
 //! **Patrol points.** A place whose patrol has `patrol_points` data runs
@@ -91,22 +109,97 @@
 //! the greeting then starts as before. A conversation with another actor still approaches
 //! that actor.
 //!
-//! **Elevations.** A walk stays on the actor's elevation. When an actor's
-//! run anchors places on more than one elevation of one map (fixed hexes
-//! or references that never move), a travel or guard to such a place
-//! first checks the actor's elevation: on another one, the actor is moved
-//! to the place (`move_to`, as a hub exit's arrival); on the same one it
-//! walks as before. Its completion also needs the place's elevation. An
-//! actor whose places on a map share one elevation gets no extra code.
+//! **Elevations.** A walk stays on the actor's elevation. Where an actor
+//! can stand on more than one elevation of a map ([`Gen::storeys`]: its
+//! places there, where it and its copies are placed, where a script moves
+//! it), a slot with a place on a known elevation ([`Gen::storey`]) first
+//! checks the actor's: on another one, the actor is moved to the place
+//! (`move_to`, as a hub exit's arrival); on the same one it walks as
+//! before. A travel's completion also needs the place's elevation. A move
+//! back to where the actor itself is placed waits while the player is
+//! near, as a sandbox's walks do. An actor with one elevation on a map
+//! gets no extra code there.
+//!
+//! **Followers.** A walk does not take the stairs either, so a slot that
+//! follows somebody puts the actor beside that one
+//! (`critter_attempt_placement`) when that one is on another elevation
+//! ([`Gen::follow`]): the player, or another person who lives and is shown
+//! (contracts 14.211). A map the player enters shows the follower's copy
+//! beside him too, not where the copy was placed ([`Gen::presence_row`]).
+//! Such a follower is no member of the party: he takes no orders and no
+//! companion's place, and stays behind when the slot ends. Who guards the
+//! player instead ([`RunSlot::guards`]) takes the stairs with him and no
+//! door, and is on his side in a fight (`guards`, contracts 14.116).
+
+use std::collections::BTreeSet;
 
 use super::asm::Proc;
 use super::generator::{Gen, Section, locals};
 use super::words::{self as hw};
 use crate::ir::{
-    Anchor, Event, HexAt, PackageEvent, PackageKind, PatrolEnd, Place, RunSlot, RunTarget, Runner,
-    Schedule, SimId, SlotPresence, Stmt,
+    Anchor, Company, Event, FormKey, HexAt, OwnPlaces, PackageEvent, PackageKind, PatrolEnd,
+    PatrolPoint, Place, ReferencePresence, RunSlot, RunTarget, Runner, Schedule, SimId,
+    SlotPresence, Stmt, WayIn,
 };
 use crate::lowered::Outcome;
+use crate::numbering::ProgramKey;
+
+/// The points an actor walks on one storey ([`Gen::stretch_behaviour`]).
+pub(super) struct Stretch<'a> {
+    pub points: &'a [HexAt],
+    /// What it does at each.
+    pub data: &'a [PatrolPoint],
+    /// What `L_PHASE` counts from here.
+    pub base: i32,
+    pub end: StretchEnd<'a>,
+}
+
+/// What follows the last point of a [`Stretch`].
+pub(super) enum StretchEnd<'a> {
+    /// The whole patrol: its end, and the point it loops to.
+    Here(PatrolEnd, usize),
+    /// One leg of several.
+    Leg(&'a super::patrol_legs::Step),
+}
+
+impl StretchEnd<'_> {
+    fn loops_to(&self, last: usize) -> Option<usize> {
+        match self {
+            Self::Here(PatrolEnd::Loop, to) => Some((*to).min(last)),
+            _ => None,
+        }
+    }
+
+    fn completes(&self) -> bool {
+        matches!(self, Self::Here(PatrolEnd::Complete, _))
+    }
+}
+
+/// The globals that say where somebody with copies was last.
+#[derive(Debug, Clone, Copy)]
+struct Trace {
+    /// The map the player last saw them on ([`crate::actor_state::SEEN_AV`]).
+    seen: Option<u32>,
+    /// When whom a script sent off is through the door, and from which map
+    /// ([`crate::actor_state::DUE_IN_AV`],
+    /// [`crate::actor_state::CAME_FROM_AV`]).
+    sent: Option<(u32, u32)>,
+}
+
+/// Where an instance of one of several references was placed on its map.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct OwnSpot {
+    hex: u32,
+    /// Its elevation, when another of them has that hex on another one.
+    storey: Option<u8>,
+}
+
+/// The hexes a sandbox draws from for the instances placed on `spots`.
+#[derive(Debug)]
+pub(super) struct Drawn {
+    spots: Vec<OwnSpot>,
+    hexes: Vec<HexAt>,
+}
 
 impl Gen<'_, '_> {
     pub(crate) fn run_slots(&self) -> Vec<RunSlot> {
@@ -147,13 +240,20 @@ impl Gen<'_, '_> {
 
     /// `obj_can_see_obj(self, player)` (its own perception test) starts
     /// combat with `attack_setup` (E23).
+    /// One who is hidden is not here, whatever the
+    /// presence rule's own notes say, and attacks no one.
     pub fn hostile_tick(&mut self, p: &mut Proc) {
         let skip = p.label();
+        let me = p.temp();
+        p.host(hw::SELF_OBJ);
+        p.store_local(me);
+        Self::unless_hidden(p, me, &skip);
         p.branch_false(&skip, |p| {
             p.host(hw::SELF_OBJ);
             p.host(hw::DUDE_OBJ);
             p.host(hw::OBJ_CAN_SEE_OBJ);
         });
+        self.began_it(p, me);
         p.host(hw::SELF_OBJ);
         p.host(hw::DUDE_OBJ);
         p.host(hw::ATTACK_SETUP);
@@ -296,6 +396,7 @@ impl Gen<'_, '_> {
                 p.binary("add");
             });
         }
+        self.let_go(p, package);
         self.package_event(p, package, PackageEvent::End);
         for body in self.package_done_blocks(package) {
             self.block(p, &body);
@@ -359,21 +460,25 @@ impl Gen<'_, '_> {
     /// ([`PatrolEnd::Complete`]), a force-greet (its dialogue with the
     /// player opened, or a talk the player started while it waited), or a
     /// conversation with another actor (its last line said:
-    /// `super::conversation`), whose package has an `End` event.
+    /// `super::conversation`), whose package has an `End` event or is let
+    /// go then (`super::let_go`).
     pub(crate) fn completes(&self, slot: &RunSlot) -> bool {
         let travel = matches!(
             slot.kind,
             PackageKind::Travel | PackageKind::UseItemAt | PackageKind::Find
         ) && slot.runner == Runner::Travel;
         let patrol = slot.kind == PackageKind::Patrol
-            && slot
-                .places
-                .iter()
-                .any(|p| p.patrol_end == PatrolEnd::Complete);
+            && if slot.legs.is_empty() {
+                slot.all_places()
+                    .any(|p| p.patrol_end == PatrolEnd::Complete)
+            } else {
+                slot.legs_loop.is_none()
+            };
         let talk = matches!(slot.runner, Runner::Greet | Runner::Converse);
-        (travel || patrol || talk)
+        let shots = slot.aim.as_ref().is_some_and(|a| a.bursts.is_some());
+        (travel || patrol || talk || shots)
             && slot.fallback.is_none()
-            && self.has_completion_event(&slot.package)
+            && (slot.let_go || self.has_completion_event(&slot.package))
     }
 
     /// Whether any slot of the actor completes.
@@ -385,10 +490,12 @@ impl Gen<'_, '_> {
     /// (module notes, "Completion"): once, when the goal is reached, the
     /// `DONE` bit, the `End` event and a new evaluation.
     fn completion(&mut self, p: &mut Proc, slot: &RunSlot, place: &Place) {
-        if !place.patrol.is_empty() {
+        // A shooter's end is its last burst (`super::shooting`).
+        if !place.patrol.is_empty() || slot.runner == Runner::Shoot {
             return;
         }
         let skip = p.label();
+        self.unless_it_ends(p, &slot.package, &skip);
         Self::unless_flag(p, locals::DONE, false, &skip);
         let goal = p.temp();
         self.anchor_hex(p, &place.anchor);
@@ -463,19 +570,38 @@ impl Gen<'_, '_> {
             p.push_i(locals::STUCK as i32);
             p.host(hw::LOCAL_VAR);
             p.binary("sub");
+            if self.goes_far() {
+                // Before the player's eyes he waits longer for a way.
+                p.host(hw::SELF_OBJ);
+                p.host(hw::DUDE_OBJ);
+                p.host(hw::TILE_DISTANCE_OBJS);
+                p.push_i(IN_VIEW_HEXES);
+                p.binary("le");
+                p.push_i(IN_VIEW_TICKS);
+                p.binary("mul");
+                p.binary("sub");
+            }
             p.push_i(STUCK_TICKS);
             p.binary("ge");
         });
-        p.host(hw::SELF_OBJ);
-        p.fetch_local(goal);
-        match elevation {
-            Some(e) => p.push_i(i32::from(e)),
-            None => {
+        let asks = self.self_is_waited_for();
+        self.moving(
+            p,
+            asks,
+            |p| p.host(hw::SELF_OBJ),
+            |_, p| {
                 p.host(hw::SELF_OBJ);
-                p.host(hw::ELEVATION);
-            }
-        }
-        p.host_stmt(hw::MOVE_TO);
+                p.fetch_local(goal);
+                match elevation {
+                    Some(e) => p.push_i(i32::from(e)),
+                    None => {
+                        p.host(hw::SELF_OBJ);
+                        p.host(hw::ELEVATION);
+                    }
+                }
+                p.host_stmt(hw::MOVE_TO);
+            },
+        );
         self.set_local(p, locals::STUCK, 0);
         p.jump(&end);
         // A new hex (or no time yet): remember it and when.
@@ -515,7 +641,7 @@ impl Gen<'_, '_> {
 
     /// Walks toward the hex in the temporary `goal` when not there and not
     /// busy.
-    fn walk_to(p: &mut Proc, goal: u32, run: i32) {
+    pub(super) fn walk_to(&mut self, p: &mut Proc, goal: u32, run: i32) {
         let skip = p.label();
         p.branch_false(&skip, |p| {
             p.host(hw::SELF_OBJ);
@@ -532,6 +658,7 @@ impl Gen<'_, '_> {
         p.fetch_local(goal);
         p.push_i(run);
         p.host(hw::ANIMATE_MOVE_OBJ_TO_TILE);
+        self.or_by_points(p, |p| p.fetch_local(goal), |p| p.push_i(run));
         p.place(&skip);
     }
 
@@ -552,25 +679,152 @@ impl Gen<'_, '_> {
         }
     }
 
-    /// The elevation a place's fixed anchor stands on, when the actor's
-    /// run uses more than one elevation of that map (module notes,
-    /// "Elevations"); `None` otherwise, and the place keeps its plain
-    /// same-elevation walk and test.
+    /// The elevation a place lies on, when it is known: its patrol's, its
+    /// fixed anchor's, its sandbox hexes', or, for where the actor itself
+    /// is placed, that of its placements on the map when they share one.
+    fn storey(&self, place: &Place) -> Option<u8> {
+        // Where he is, on whatever elevation that is.
+        if place.anchor == Anchor::Current {
+            return None;
+        }
+        if let Some(first) = place.patrol.first() {
+            return Some(first.elevation);
+        }
+        if place.anchor == Anchor::Editor {
+            let mut own = self.own_storeys(&place.map);
+            return own.pop_first().filter(|_| own.is_empty());
+        }
+        self.anchor_elevation(&place.anchor)
+            .or_else(|| place.candidates.first().map(|at| at.elevation))
+    }
+
+    /// The elevations of a map the actor's placements stand on, its
+    /// presence copies' included, or a script makes it on.
+    fn own_storeys(&self, map: &str) -> BTreeSet<u8> {
+        let Some(base) = self.actor.as_ref() else {
+            return BTreeSet::new();
+        };
+        let run = self.ctx.module.runs.get(base);
+        let made = run.into_iter().flat_map(|r| &r.made_on);
+        let made = made.filter(|(on, _)| on == map).map(|(_, e)| *e);
+        self.ctx
+            .objects_by_program
+            .get(&ProgramKey::Critter(base.clone()))
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.ctx.facts.placement.objects[i])
+            .filter(|o| o.map == map)
+            .map(|o| o.elevation)
+            .chain(made)
+            .collect()
+    }
+
+    /// The elevations of a map the actor can stand on: where it and its
+    /// copies are placed, where its slots' places lie, and where a script
+    /// moves it (`Module::moved`).
+    fn storeys(&self, map: &str) -> BTreeSet<u8> {
+        let mut out = self.own_storeys(map);
+        for slot in &self.run_slots() {
+            for place in slot.all_places().filter(|p| p.map == map) {
+                out.extend(self.anchor_elevation(&place.anchor));
+                out.extend(place.patrol.iter().map(|at| at.elevation));
+                out.extend(place.candidates.iter().map(|at| at.elevation));
+                out.extend(place.arrive.map(|at| at.elevation));
+            }
+            for leg in slot.legs.iter().filter(|l| l.map == map) {
+                out.extend(leg.points.first().map(|at| at.elevation));
+            }
+        }
+        for reference in self.own_references() {
+            for (to, elevation) in self.ctx.module.moved.get(&reference).into_iter().flatten() {
+                if to == map {
+                    out.insert(*elevation);
+                }
+            }
+        }
+        out
+    }
+
+    /// The elevation of a place, when the actor can also stand on another
+    /// one of that map (module notes, "Elevations"); `None` otherwise, and
+    /// the place keeps its plain same-elevation walk and test.
     fn cross_elevation(&self, place: &Place) -> Option<u8> {
-        let elevation = self.anchor_elevation(&place.anchor)?;
-        let spans = self.run_slots().iter().any(|slot| {
-            slot.places.iter().any(|other| {
-                other.map == place.map
-                    && self
-                        .anchor_elevation(&other.anchor)
-                        .is_some_and(|e| e != elevation)
-            })
+        let elevation = self.storey(place)?;
+        self.storeys(&place.map)
+            .iter()
+            .any(|e| *e != elevation)
+            .then_some(elevation)
+    }
+
+    /// Before a slot's behaviour at a place: an actor on another elevation
+    /// than the place's is moved to the hex `goal` pushes, and `skip` ends
+    /// the tick (module notes, "Elevations"). Nothing for a place with no
+    /// such elevation.
+    pub(super) fn change_storey(
+        &mut self,
+        p: &mut Proc,
+        place: &Place,
+        evaluated: Option<u32>,
+        skip: &str,
+        goal: impl FnOnce(&mut Self, &mut Proc),
+    ) {
+        let Some(elevation) = self.cross_elevation(place) else {
+            return;
+        };
+        let same = p.label();
+        p.branch_false(&same, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::ELEVATION);
+            p.push_i(i32::from(elevation));
+            p.binary("ne");
         });
-        spans.then_some(elevation)
+        if place.anchor == Anchor::Editor {
+            Self::unless_player_away(p, skip);
+        }
+        // Never yank an actor across elevations on a cached slot before
+        // re-evaluating: a script `MoveTo` onto another elevation without
+        // `evp` would otherwise be undone on the very next tick.
+        if let Some(ev) = evaluated {
+            let fresh = p.label();
+            p.branch_false(&fresh, |p| {
+                p.fetch_local(ev);
+                p.push_i(0);
+                p.binary("eq");
+            });
+            self.set_local(p, locals::EVP, 1);
+            p.jump(skip);
+            p.place(&fresh);
+        }
+        // Made ones come several at once (contracts 14.163): nobody onto
+        // somebody's hex, where neither would see past the other.
+        let run = self
+            .actor
+            .as_ref()
+            .and_then(|b| self.ctx.module.runs.get(b));
+        let several = run.is_some_and(|r| !r.made_on.is_empty());
+        let asks = self.self_is_waited_for();
+        self.moving(
+            p,
+            asks,
+            |p| p.host(hw::SELF_OBJ),
+            |g, p| {
+                p.host(hw::SELF_OBJ);
+                goal(g, p);
+                p.push_i(i32::from(elevation));
+                if several {
+                    p.host(hw::CRITTER_ATTEMPT_PLACEMENT);
+                    p.pop();
+                } else {
+                    p.host_stmt(hw::MOVE_TO);
+                }
+            },
+        );
+        p.jump(skip);
+        p.place(&same);
     }
 
     /// Pushes the anchor's hex, or -1 when it has none (stand).
-    fn anchor_hex(&mut self, p: &mut Proc, anchor: &Anchor) {
+    pub(super) fn anchor_hex(&mut self, p: &mut Proc, anchor: &Anchor) {
         match anchor {
             Anchor::Hex(at) => p.push_i(at.hex as i32),
             Anchor::Editor => {
@@ -612,10 +866,16 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// The storey of a patrol: moved onto its first point.
+    fn patrol_storey(&mut self, p: &mut Proc, place: &Place, evaluated: Option<u32>, skip: &str) {
+        let first = place.patrol[0].hex as i32;
+        self.change_storey(p, place, evaluated, skip, |_, p| p.push_i(first));
+    }
+
     /// A patrol (spec 7.3): walks to point `L_PHASE` of the place's chain;
     /// within one hex of it, goes on to the next, after the last to the
     /// point the chain loops back to.
-    fn patrol_behaviour(p: &mut Proc, place: &Place, run: i32) {
+    fn patrol_behaviour(&mut self, p: &mut Proc, place: &Place, run: i32) {
         let points: Vec<i32> = place.patrol.iter().map(|at| at.hex as i32).collect();
         let count = points.len();
         let next_of = |i: usize| {
@@ -625,7 +885,7 @@ impl Gen<'_, '_> {
                 (place.patrol_loop as usize).min(count - 1)
             }
         };
-        let goal = Self::patrol_goal(p, &points);
+        let goal = Self::patrol_goal(p, &points, 0);
         // Arrived: the next point.
         let walk = p.label();
         p.branch_false(&walk, |p| {
@@ -656,12 +916,12 @@ impl Gen<'_, '_> {
         }
         p.place(&advanced);
         p.place(&walk);
-        Self::walk_to(p, goal, run);
+        self.walk_to(p, goal, run);
     }
 
     /// The hex of the point `L_PHASE` names, in a new temporary; out of
-    /// range, the first point's, and `L_PHASE` is 0 again.
-    fn patrol_goal(p: &mut Proc, points: &[i32]) -> u32 {
+    /// range, the first point's, and `L_PHASE` is at it (`base`) again.
+    fn patrol_goal(p: &mut Proc, points: &[i32], base: i32) -> u32 {
         let goal = p.temp();
         p.push_i(points[0]);
         p.store_local(goal);
@@ -672,7 +932,7 @@ impl Gen<'_, '_> {
             p.branch_false(&next, |p| {
                 p.push_i(locals::PHASE as i32);
                 p.host(hw::LOCAL_VAR);
-                p.push_i(i as i32);
+                p.push_i(base + i as i32);
                 p.binary("eq");
             });
             p.push_i(hex);
@@ -681,7 +941,7 @@ impl Gen<'_, '_> {
             p.place(&next);
         }
         p.push_i(locals::PHASE as i32);
-        p.push_i(0);
+        p.push_i(base);
         p.host(hw::SET_LOCAL_VAR);
         p.place(&picked);
         goal
@@ -689,11 +949,29 @@ impl Gen<'_, '_> {
 
     /// A patrol with data at its points (module notes, "Patrol points").
     fn patrol_points_behaviour(&mut self, p: &mut Proc, slot: &RunSlot, place: &Place) {
-        let points: Vec<i32> = place.patrol.iter().map(|at| at.hex as i32).collect();
-        let count = points.len() as i32;
+        let stretch = Stretch {
+            points: &place.patrol,
+            data: &place.patrol_points,
+            base: 0,
+            end: StretchEnd::Here(place.patrol_end, place.patrol_loop as usize),
+        };
+        self.stretch_behaviour(p, slot, &stretch);
+    }
+
+    /// Walks a [`Stretch`]: a patrol on one map, or one leg of a patrol over
+    /// several (`super::patrol_legs`).
+    pub(super) fn stretch_behaviour(
+        &mut self,
+        p: &mut Proc,
+        slot: &RunSlot,
+        stretch: &Stretch<'_>,
+    ) {
+        let base = stretch.base;
+        let points: Vec<i32> = stretch.points.iter().map(|at| at.hex as i32).collect();
+        // `L_PHASE`: `base + i` on the way to point `i`, `count + i` there.
+        let count = base + points.len() as i32;
         let last = points.len() - 1;
-        let loop_to = (place.patrol_loop as usize).min(last);
-        let elevation = place.patrol[0].elevation;
+        let elevation = stretch.points[0].elevation;
         let scripts = self.point_scripts();
         let skip = p.label();
         self.when_restrained(p, |g, p| {
@@ -731,11 +1009,15 @@ impl Gen<'_, '_> {
         let onward = p.label();
         let left = p.label();
         p.branch_false(&onward, |p| phase_is(p, count + last as i32));
-        if place.patrol_end == PatrolEnd::Loop {
-            self.set_local(p, locals::PHASE, loop_to as i32);
+        if let StretchEnd::Leg(step) = &stretch.end {
+            self.leg_over(p, slot, step);
+            p.jump(&skip);
+        } else if let Some(to) = stretch.end.loops_to(last) {
+            self.set_local(p, locals::PHASE, to as i32);
             p.jump(&left);
         } else {
-            if place.patrol_end == PatrolEnd::Complete && self.completes(slot) {
+            if stretch.end.completes() && self.completes(slot) {
+                self.unless_it_ends(p, &slot.package, &skip);
                 Self::unless_flag(p, locals::DONE, false, &skip);
                 self.flag_bit(p, locals::DONE, true);
                 self.package_completed(p, &slot.package);
@@ -747,13 +1029,13 @@ impl Gen<'_, '_> {
         self.set_local_with(p, locals::PHASE, |_, p| {
             p.push_i(locals::PHASE as i32);
             p.host(hw::LOCAL_VAR);
-            p.push_i(count - 1);
+            p.push_i(count - base - 1);
             p.binary("sub");
         });
         p.place(&left);
         self.set_local(p, locals::STUCK, 0);
         p.place(&walking);
-        let goal = Self::patrol_goal(p, &points);
+        let goal = Self::patrol_goal(p, &points, base);
         // Arrived?
         let walk = p.label();
         p.branch_false(&walk, |p| {
@@ -770,13 +1052,22 @@ impl Gen<'_, '_> {
             p.push_i(1);
             p.binary("le");
         });
-        for (i, data) in place.patrol_points.iter().enumerate() {
+        for (i, data) in stretch.data.iter().enumerate() {
             let next = p.label();
-            p.branch_false(&next, |p| phase_is(p, i as i32));
-            if data.is_empty() && (i < last || place.patrol_end == PatrolEnd::Loop) {
+            p.branch_false(&next, |p| phase_is(p, base + i as i32));
+            if let StretchEnd::Leg(step) = &stretch.end {
+                self.leg_reached(p, step, i);
+            }
+            let onward = if i < last {
+                Some(i + 1)
+            } else {
+                stretch.end.loops_to(last)
+            };
+            if data.is_empty()
+                && let Some(to) = onward
+            {
                 // Nothing to do there: on to the next, as a plain patrol.
-                let to = if i < last { i + 1 } else { loop_to };
-                self.set_local(p, locals::PHASE, to as i32);
+                self.set_local(p, locals::PHASE, base + to as i32);
                 p.push_i(points[to]);
                 p.store_local(goal);
                 p.jump(&walk);
@@ -801,16 +1092,20 @@ impl Gen<'_, '_> {
             p.place(&next);
         }
         p.place(&walk);
-        if place.patrol_points.iter().any(|d| d.script.is_some()) {
+        if stretch.data.iter().any(|d| d.script.is_some()) {
             self.stuck_step(p, goal, Some(elevation));
         }
-        Self::walk_to(p, goal, i32::from(slot.run));
+        self.walk_to(p, goal, i32::from(slot.run));
         p.place(&skip);
     }
 
     /// Runs `body`, which jumps away, while the running actor is
     /// restrained; nothing for an actor no code restrains.
-    fn when_restrained(&mut self, p: &mut Proc, body: impl FnOnce(&mut Self, &mut Proc)) {
+    pub(super) fn when_restrained(
+        &mut self,
+        p: &mut Proc,
+        body: impl FnOnce(&mut Self, &mut Proc),
+    ) {
         let av = crate::actor_state::RESTRAINED_AV;
         if !self.state_known(&None, av) {
             return;
@@ -835,7 +1130,7 @@ impl Gen<'_, '_> {
     }
 
     /// The scripts the actor runs at patrol points, in id order.
-    fn point_scripts(&self) -> Vec<SimId> {
+    pub(super) fn point_scripts(&self) -> Vec<SimId> {
         self.actor
             .as_ref()
             .map(|b| crate::packages::patrol_scripts(self.ctx.module, b))
@@ -868,7 +1163,7 @@ impl Gen<'_, '_> {
 
     /// Travel to the player: walks toward the player's tile while farther
     /// than the place's radius (at least one hex).
-    fn to_player(p: &mut Proc, place: &Place, run: i32) {
+    fn walk_to_player(&mut self, p: &mut Proc, place: &Place, run: i32) {
         let goal = p.temp();
         let skip = p.label();
         p.branch_false(&skip, |p| {
@@ -881,7 +1176,7 @@ impl Gen<'_, '_> {
         p.host(hw::DUDE_OBJ);
         p.host(hw::TILE_NUM);
         p.store_local(goal);
-        Self::walk_to(p, goal, run);
+        self.walk_to(p, goal, run);
         p.place(&skip);
     }
 
@@ -895,13 +1190,19 @@ impl Gen<'_, '_> {
         let run = i32::from(slot.run);
         match slot.runner {
             Runner::Travel | Runner::Guard if !place.patrol_points.is_empty() => {
+                let skip = p.label();
+                self.patrol_storey(p, place, evaluated, &skip);
                 self.patrol_points_behaviour(p, slot, place);
+                p.place(&skip);
             }
             Runner::Travel | Runner::Guard if place.patrol.len() >= 2 => {
-                Self::patrol_behaviour(p, place, run);
+                let skip = p.label();
+                self.patrol_storey(p, place, evaluated, &skip);
+                self.patrol_behaviour(p, place, run);
+                p.place(&skip);
             }
             Runner::Travel | Runner::Guard if place.anchor == Anchor::Player => {
-                Self::to_player(p, place, run);
+                self.walk_to_player(p, place, run);
             }
             Runner::Travel | Runner::Guard => {
                 let goal = p.temp();
@@ -913,48 +1214,26 @@ impl Gen<'_, '_> {
                     p.push_i(0);
                     p.binary("ge");
                 });
-                if let Some(elevation) = self.cross_elevation(place) {
-                    // On another elevation of the map: no walk reaches it
-                    // (module notes, "Elevations"), so the actor is moved.
-                    // Never yank an actor across elevations on a cached slot
-                    // before re-evaluating: a script `MoveTo` onto another
-                    // elevation without `evp` would otherwise be undone on the
-                    // very next tick.
-                    let same = p.label();
-                    p.branch_false(&same, |p| {
-                        p.host(hw::SELF_OBJ);
-                        p.host(hw::ELEVATION);
-                        p.push_i(i32::from(elevation));
-                        p.binary("ne");
-                    });
-                    if let Some(ev) = evaluated {
-                        let fresh = p.label();
-                        p.branch_false(&fresh, |p| {
-                            p.fetch_local(ev);
-                            p.push_i(0);
-                            p.binary("eq");
-                        });
-                        self.set_local(p, locals::EVP, 1);
-                        p.jump(&skip);
-                        p.place(&fresh);
-                    }
-                    p.host(hw::SELF_OBJ);
-                    p.fetch_local(goal);
-                    p.push_i(i32::from(elevation));
-                    p.host_stmt(hw::MOVE_TO);
-                    p.jump(&skip);
-                    p.place(&same);
-                }
-                Self::walk_to(p, goal, run);
+                self.change_storey(p, place, evaluated, &skip, |_, p| p.fetch_local(goal));
+                self.walk_to(p, goal, run);
                 p.place(&skip);
             }
+            Runner::Shoot => self.shoot_behaviour(p, slot, place, evaluated),
             Runner::Sandbox => {
                 // Every 100 to 300 ticks (L_PHASE), one of the candidates;
                 // when the slot starts (L_PHASE 0) it first stands that
-                // long, and it starts no walk while the player is near
+                // long, and in its place it starts no walk while the player is near
                 // (`HOLD_HEXES`): the engine's talk walks to where a
                 // person stands when clicked and does not follow it.
                 let skip = p.label();
+                let drawn = self.drawn.take();
+                let shared = drawn.is_some();
+                self.change_storey(p, place, evaluated, &skip, |g, p| {
+                    match (g.anchor_elevation(&place.anchor), place.candidates.first()) {
+                        (None, Some(at)) if !shared => p.push_i(at.hex as i32),
+                        _ => g.anchor_hex(p, &place.anchor),
+                    }
+                });
                 p.branch_false(&skip, |p| {
                     p.host(hw::GAME_TIME);
                     p.push_i(locals::PHASE as i32);
@@ -972,6 +1251,12 @@ impl Gen<'_, '_> {
                 p.push_i(0);
                 p.binary("eq");
                 p.store_local(first);
+                // Without hexes he stands, as the source's flags say.
+                let current =
+                    place.anchor == Anchor::Current && (shared || !place.candidates.is_empty());
+                if current {
+                    self.keep_the_begin(p, first);
+                }
                 p.push_i(locals::PHASE as i32);
                 p.host(hw::GAME_TIME);
                 p.push_i(100);
@@ -983,34 +1268,81 @@ impl Gen<'_, '_> {
                     p.fetch_local(first);
                     p.unary("not");
                 });
+                // Someone away from its place (a fight, a script or a greeting
+                // took it there) goes back though the player is near: it
+                // would else stand in a passage for as long as the player
+                // waits there for it to leave.
+                let hold = p.label();
+                let free = p.label();
+                let home = p.temp();
+                let picked = p.label();
+                let mut goal = None;
+                // Round his own hex he has the hexes of the map stage's
+                // ground; whom something moved goes short ways round where
+                // the package began, and is not held: he may have stopped
+                // in a door.
+                if current {
+                    let own = p.label();
+                    self.unless_moved_away(p, place, &own);
+                    let short = p.temp();
+                    Self::short_way(p, place.radius, short);
+                    goal = Some(short);
+                    p.jump(&picked);
+                    p.place(&own);
+                }
+                match (
+                    self.anchor_elevation(&place.anchor),
+                    place.candidates.first(),
+                ) {
+                    (None, Some(at)) if !shared => p.push_i(at.hex as i32),
+                    _ if current => {
+                        self.anchor_hex(p, &Anchor::Editor);
+                    }
+                    // Several people: each its own (`L_ANCHOR`).
+                    _ => self.anchor_hex(p, &place.anchor),
+                }
+                p.store_local(home);
+                p.branch_false(&hold, |p| {
+                    p.fetch_local(home);
+                    p.push_i(0);
+                    p.binary("ge");
+                });
+                p.branch_false(&hold, |p| {
+                    p.host(hw::SELF_OBJ);
+                    p.host(hw::TILE_NUM);
+                    p.fetch_local(home);
+                    p.host(hw::TILE_DISTANCE);
+                    p.push_i(place.radius.max(AWAY_HEXES) as i32);
+                    p.binary("gt");
+                });
+                p.jump(&free);
+                p.place(&hold);
                 Self::unless_player_away(p, &skip);
-                let goal = p.temp();
+                p.place(&free);
+                let goal = goal.unwrap_or_else(|| p.temp());
+                for own in drawn.unwrap_or_default() {
+                    let mark = p.mark();
+                    let next = p.label();
+                    Self::unless_placed(p, &own.spots, &next);
+                    Self::draw(p, &own.hexes, goal);
+                    p.jump(&picked);
+                    p.place(&next);
+                    p.release(mark);
+                }
                 if place.candidates.is_empty() {
                     self.anchor_hex(p, &place.anchor);
                     p.store_local(goal);
-                    self.count_in(
-                        Section::Packages,
-                        Outcome::Fallback,
-                        "sandbox with no walkable candidates: stays at its anchor",
-                    );
-                } else {
-                    let draw = p.temp();
-                    p.push_i(1);
-                    p.push_i(place.candidates.len() as i32);
-                    p.host(hw::RANDOM);
-                    p.store_local(draw);
-                    for (i, at) in place.candidates.iter().enumerate() {
-                        let next = p.label();
-                        p.branch_false(&next, |p| {
-                            p.fetch_local(draw);
-                            p.push_i(i as i32 + 1);
-                            p.binary("eq");
-                        });
-                        p.push_i(at.hex as i32);
-                        p.store_local(goal);
-                        p.place(&next);
+                    if !shared {
+                        self.count_in(
+                            Section::Packages,
+                            Outcome::Fallback,
+                            "sandbox with no walkable candidates: stays at its anchor",
+                        );
                     }
+                } else {
+                    Self::draw(p, &place.candidates, goal);
                 }
+                p.place(&picked);
                 p.branch_false(&skip, |p| {
                     p.fetch_local(goal);
                     p.push_i(0);
@@ -1020,6 +1352,14 @@ impl Gen<'_, '_> {
                 p.fetch_local(goal);
                 p.push_i(run);
                 p.host(hw::ANIMATE_MOVE_OBJ_TO_TILE);
+                // On his way there he draws again at once, not after the
+                // stay a place is worth.
+                if self.or_by_points(p, |p| p.fetch_local(goal), |p| p.push_i(run)) {
+                    let still = p.label();
+                    p.branch_false(&still, |p| self.point_taken(p));
+                    self.set_local_with(p, locals::PHASE, |_, p| p.host(hw::GAME_TIME));
+                    p.place(&still);
+                }
                 p.place(&skip);
             }
             Runner::Follow | Runner::Wait | Runner::None | Runner::Converse | Runner::Greet => {}
@@ -1042,17 +1382,14 @@ impl Gen<'_, '_> {
         };
         let run = i32::from(slot.run);
         let mut any = false;
-        for place in &slot.places {
-            if !place.patrol.is_empty()
-                || place.exit_to.is_some()
-                || matches!(place.anchor, Anchor::Player | Anchor::Current)
-            {
-                continue;
-            }
-            let Some(map) = self.ctx.numbers.map_number(&place.map) else {
-                continue;
-            };
+        let wanted = |place: &Place| {
+            place.patrol.is_empty()
+                && place.exit_to.is_none()
+                && !matches!(place.anchor, Anchor::Player | Anchor::Current)
+        };
+        for (stem, map) in self.place_maps(slot, wanted) {
             any = true;
+            let mark = p.mark_all();
             let next = p.label();
             p.branch_false(&next, |p| {
                 p.push_i(state as i32);
@@ -1065,71 +1402,13 @@ impl Gen<'_, '_> {
                 p.push_i(map as i32);
                 p.binary("eq");
             });
-            if let Anchor::Hex(at) = &place.anchor {
-                let elevation = i32::from(at.elevation);
-                p.branch_false(&next, |p| {
-                    p.host(hw::SELF_OBJ);
-                    p.host(hw::ELEVATION);
-                    p.push_i(elevation);
-                    p.binary("eq");
-                });
-            }
-            let goal = p.temp();
-            self.anchor_hex(p, &place.anchor);
-            p.store_local(goal);
-            p.branch_false(&next, |p| {
-                p.fetch_local(goal);
-                p.push_i(0);
-                p.binary("ge");
+            self.by_reference(p, slot, &stem, |g, p, place| {
+                if wanted(place) {
+                    g.greet_place(p, place, (time, run), &next, label);
+                }
             });
-            let radius = place.radius.max(1) as i32;
-            let there = p.label();
-            p.branch_false(&there, |p| {
-                p.host(hw::SELF_OBJ);
-                p.host(hw::TILE_NUM);
-                p.fetch_local(goal);
-                p.host(hw::TILE_DISTANCE);
-                p.push_i(radius);
-                p.binary("gt");
-            });
-            Self::walk_to(p, goal, run);
-            p.jump(label);
-            // At its place, it greets the player who comes up to it
-            // (within the two hexes its approach stops at); until then it
-            // waits there. Not the wider talk range: a talk the player
-            // starts from there must come first, or the greeting's
-            // dialogue request would open a second dialogue after it.
-            p.place(&there);
-            let beside = p.label();
-            Self::unless_player_beside(p, &beside);
-            self.set_local(p, time, 0);
-            p.jump(label);
-            p.place(&beside);
-            // Beside it: the greeting waits `GREET_DWELL` first, so that a
-            // player who walked up to talk starts that dialogue first (it
-            // is then the greeting); one who stays is greeted.
-            let armed = p.label();
-            p.branch_false(&armed, |p| {
-                p.push_i(time as i32);
-                p.host(hw::LOCAL_VAR);
-                p.push_i(0);
-                p.binary("eq");
-            });
-            self.set_local_with(p, time, |_, p| {
-                p.host(hw::GAME_TIME);
-                p.push_i(GREET_DWELL);
-                p.binary("add");
-            });
-            p.jump(label);
-            p.place(&armed);
-            p.branch_false(&next, |p| {
-                p.host(hw::GAME_TIME);
-                p.push_i(time as i32);
-                p.host(hw::LOCAL_VAR);
-                p.binary("lt");
-            });
-            p.jump(label);
             p.place(&next);
+            self.free_alternative(p, mark);
         }
         if any {
             self.count_in(
@@ -1138,6 +1417,138 @@ impl Gen<'_, '_> {
                 "force-greet with a location: the actor walks there before greeting",
             );
         }
+    }
+
+    /// [`Gen::greet_place_first`] at one place, on its map: `next` starts
+    /// the greeting, `label` waits. `(time, run)`: the conversation's time
+    /// local, and whether the actor runs.
+    fn greet_place(
+        &mut self,
+        p: &mut Proc,
+        place: &Place,
+        (time, run): (u32, i32),
+        next: &str,
+        label: &str,
+    ) {
+        if let Anchor::Hex(at) = &place.anchor {
+            let elevation = i32::from(at.elevation);
+            p.branch_false(next, |p| {
+                p.host(hw::SELF_OBJ);
+                p.host(hw::ELEVATION);
+                p.push_i(elevation);
+                p.binary("eq");
+            });
+        }
+        let goal = p.temp();
+        self.anchor_hex(p, &place.anchor);
+        p.store_local(goal);
+        p.branch_false(next, |p| {
+            p.fetch_local(goal);
+            p.push_i(0);
+            p.binary("ge");
+        });
+        let radius = place.radius.max(1) as i32;
+        let there = p.label();
+        p.branch_false(&there, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::TILE_NUM);
+            p.fetch_local(goal);
+            p.host(hw::TILE_DISTANCE);
+            p.push_i(radius);
+            p.binary("gt");
+        });
+        self.walk_to(p, goal, run);
+        p.jump(label);
+        // At its place, it greets the player who comes up to it
+        // (within the two hexes its approach stops at); until then it
+        // waits there. Not the wider talk range: a talk the player
+        // starts from there must come first, or the greeting's
+        // dialogue request would open a second dialogue after it.
+        p.place(&there);
+        let beside = p.label();
+        Self::unless_player_beside(p, &beside);
+        self.set_local(p, time, 0);
+        p.jump(label);
+        p.place(&beside);
+        // Beside it: the greeting waits `GREET_DWELL` first, so that a
+        // player who walked up to talk starts that dialogue first (it
+        // is then the greeting); one who stays is greeted.
+        let armed = p.label();
+        p.branch_false(&armed, |p| {
+            p.push_i(time as i32);
+            p.host(hw::LOCAL_VAR);
+            p.push_i(0);
+            p.binary("eq");
+        });
+        self.set_local_with(p, time, |_, p| {
+            p.host(hw::GAME_TIME);
+            p.push_i(GREET_DWELL);
+            p.binary("add");
+        });
+        p.jump(label);
+        p.place(&armed);
+        p.branch_false(next, |p| {
+            p.host(hw::GAME_TIME);
+            p.push_i(time as i32);
+            p.host(hw::LOCAL_VAR);
+            p.binary("lt");
+        });
+        p.jump(label);
+    }
+
+    /// The hex a package round the current place begins on, kept in
+    /// `L_GOAL` (a sandbox has no other use for it) when `first` is set.
+    fn keep_the_begin(&mut self, p: &mut Proc, first: u32) {
+        let later = p.label();
+        p.branch_false(&later, |p| p.fetch_local(first));
+        self.set_local_with(p, locals::GOAL, |_, p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::TILE_NUM);
+        });
+        p.place(&later);
+    }
+
+    /// Jumps to `label` when the package began near the actor's own hex: on
+    /// its elevation, and no farther off than the place's radius.
+    fn unless_moved_away(&self, p: &mut Proc, place: &Place, label: &str) {
+        let moved = p.label();
+        let mut storeys = self.own_storeys(&place.map);
+        if let Some(own) = storeys.pop_first().filter(|_| storeys.is_empty()) {
+            p.branch_false(&moved, |p| {
+                p.host(hw::SELF_OBJ);
+                p.host(hw::ELEVATION);
+                p.push_i(i32::from(own));
+                p.binary("eq");
+            });
+        }
+        p.branch_false(&moved, |p| {
+            p.push_i(locals::GOAL as i32);
+            p.host(hw::LOCAL_VAR);
+            p.push_i(locals::ANCHOR as i32);
+            p.host(hw::LOCAL_VAR);
+            p.host(hw::TILE_DISTANCE);
+            p.push_i(place.radius.max(AWAY_HEXES) as i32);
+            p.binary("le");
+        });
+        p.jump(label);
+        p.place(&moved);
+    }
+
+    /// A hex round the package's begin (`L_GOAL`) into `goal`, drawn while
+    /// the game runs: a way in one of the six directions, at most
+    /// [`SHORT_WAY`] hexes. On one nobody can reach the engine starts no
+    /// walk, and the next draw is another.
+    fn short_way(p: &mut Proc, radius: u32, goal: u32) {
+        p.push_i(locals::GOAL as i32);
+        p.host(hw::LOCAL_VAR);
+        p.push_i(0);
+        p.push_i(5);
+        p.host(hw::RANDOM);
+        p.push_i(1);
+        p.push_i(radius.clamp(1, SHORT_WAY) as i32);
+        p.host(hw::RANDOM);
+        p.host(hw::TILE_NUM_IN_DIRECTION);
+        p.store_local(goal);
     }
 
     /// Jumps to `label` while the player stands within
@@ -1188,7 +1599,7 @@ impl Gen<'_, '_> {
     }
 
     /// Jumps to `label` unless `L_FLAGS` has `mask` (`set`) or lacks it.
-    fn unless_flag(p: &mut Proc, mask: i32, set: bool, label: &str) {
+    pub(super) fn unless_flag(p: &mut Proc, mask: i32, set: bool, label: &str) {
         p.branch_false(label, |p| {
             p.push_i(locals::FLAGS as i32);
             p.host(hw::LOCAL_VAR);
@@ -1208,7 +1619,7 @@ impl Gen<'_, '_> {
     }
 
     /// `move_to(self, hex, elevation)`.
-    fn move_self(p: &mut Proc, at: HexAt) {
+    pub(super) fn move_self(p: &mut Proc, at: HexAt) {
         p.host(hw::SELF_OBJ);
         p.push_i(at.hex as i32);
         p.push_i(i32::from(at.elevation));
@@ -1218,7 +1629,13 @@ impl Gen<'_, '_> {
     /// A hub exit place on the home map (`packages` notes, "Hubs"): unless
     /// already away, walks to the exit; within the place's radius of it,
     /// hides and is away.
-    fn exit_behaviour(&mut self, p: &mut Proc, slot: &RunSlot, place: &Place) {
+    fn exit_behaviour(
+        &mut self,
+        p: &mut Proc,
+        slot: &RunSlot,
+        place: &Place,
+        evaluated: Option<u32>,
+    ) {
         let Anchor::Hex(at) = place.anchor else {
             return;
         };
@@ -1227,6 +1644,7 @@ impl Gen<'_, '_> {
         let goal = p.temp();
         p.push_i(at.hex as i32);
         p.store_local(goal);
+        self.change_storey(p, place, evaluated, &done, |_, p| p.fetch_local(goal));
         let walk = p.label();
         p.branch_false(&walk, |p| {
             p.host(hw::SELF_OBJ);
@@ -1240,7 +1658,7 @@ impl Gen<'_, '_> {
         self.flag_bit(p, locals::AWAY, true);
         p.jump(&done);
         p.place(&walk);
-        Self::walk_to(p, goal, i32::from(slot.run));
+        self.walk_to(p, goal, i32::from(slot.run));
         p.place(&done);
     }
 
@@ -1250,7 +1668,7 @@ impl Gen<'_, '_> {
         let done = p.label();
         Self::unless_flag(p, locals::HERE, false, &done);
         Self::move_self(p, at);
-        Self::visibility(p, false);
+        self.show_self(p);
         self.flag_bit(p, locals::HERE, true);
         p.place(&done);
     }
@@ -1258,35 +1676,29 @@ impl Gen<'_, '_> {
     /// When `slot` stops being selected: back from a hub exit (shown on
     /// it again), or a copy gone again (hidden), on the current map.
     fn leave(&mut self, p: &mut Proc, slot: &RunSlot) {
-        for place in &slot.places {
-            if place.exit_to.is_none() && place.arrive.is_none() {
-                continue;
-            }
-            let Some(map) = self.ctx.numbers.map_number(&place.map) else {
-                continue;
-            };
+        self.leave_guarded(p, slot);
+        let crosses = |p: &Place| p.exit_to.is_some() || p.arrive.is_some();
+        for (stem, map) in self.place_maps(slot, crosses) {
             let skip = p.label();
-            p.branch_false(&skip, |p| {
-                p.host(hw::CUR_MAP_INDEX);
-                p.push_i(map as i32);
-                p.binary("eq");
+            Self::unless_on_map(p, map, &skip);
+            self.unless_staying(p, &skip);
+            self.by_reference(p, slot, &stem, |g, p, place| {
+                if let (Some(_), Anchor::Hex(at)) = (&place.exit_to, &place.anchor) {
+                    Self::unless_flag(p, locals::AWAY, true, &skip);
+                    Self::move_self(p, *at);
+                    g.show_self(p);
+                    g.flag_bit(p, locals::AWAY, false);
+                } else if place.arrive.is_some() {
+                    Self::unless_flag(p, locals::HERE, true, &skip);
+                    Self::visibility(p, true);
+                    g.flag_bit(p, locals::HERE, false);
+                }
             });
-            if let (Some(_), Anchor::Hex(at)) = (&place.exit_to, &place.anchor) {
-                let at = *at;
-                Self::unless_flag(p, locals::AWAY, true, &skip);
-                Self::move_self(p, at);
-                Self::visibility(p, false);
-                self.flag_bit(p, locals::AWAY, false);
-            } else if place.arrive.is_some() {
-                Self::unless_flag(p, locals::HERE, true, &skip);
-                Self::visibility(p, true);
-                self.flag_bit(p, locals::HERE, false);
-            }
             p.place(&skip);
         }
     }
 
-    fn follow(&mut self, p: &mut Proc, target: &Option<RunTarget>) {
+    fn follow(&mut self, p: &mut Proc, slot: &RunSlot, target: &Option<RunTarget>) {
         let t = p.temp();
         match target {
             Some(RunTarget::Ref(r)) => self.slot_object(p, r),
@@ -1295,6 +1707,27 @@ impl Gen<'_, '_> {
         p.store_local(t);
         let skip = p.label();
         p.branch_false(&skip, |p| p.fetch_local(t));
+        // Whom he follows took the stairs.
+        let same = p.label();
+        p.branch_false(&same, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::ELEVATION);
+            p.fetch_local(t);
+            p.host(hw::ELEVATION);
+            p.binary("ne");
+        });
+        if let Some(RunTarget::Ref(_)) = target {
+            // To nobody who lies dead or stands unseen on another storey.
+            Self::when_dead(p, t, &skip);
+            Self::unless_hidden(p, t, &skip);
+        }
+        Self::beside(p, t);
+        p.jump(&skip);
+        p.place(&same);
+        if slot.guards.is_some() {
+            self.side_with(p, t, !matches!(target, Some(RunTarget::Ref(_))));
+        }
+        let units = slot.guards.filter(|units| *units > 0);
         p.branch_false(&skip, |p| {
             p.host(hw::SELF_OBJ);
             p.fetch_local(t);
@@ -1302,6 +1735,17 @@ impl Gen<'_, '_> {
             p.push_i(2);
             p.binary("gt");
         });
+        if let Some(units) = units {
+            p.branch_false(&skip, |p| {
+                p.host(hw::SELF_OBJ);
+                p.fetch_local(t);
+                p.host(hw::TILE_DISTANCE_OBJS);
+                self.push_units(p);
+                p.binary("mul");
+                p.push_i(units);
+                p.binary("gt");
+            });
+        }
         p.branch_false(&skip, |p| {
             p.host(hw::SELF_OBJ);
             p.host(hw::ANIM_BUSY);
@@ -1316,7 +1760,92 @@ impl Gen<'_, '_> {
         p.push_i(7);
         p.binary("gt");
         p.host(hw::ANIMATE_MOVE_OBJ_TO_TILE);
+        self.or_by_points(
+            p,
+            |p| {
+                p.fetch_local(t);
+                p.host(hw::TILE_NUM);
+            },
+            |p| p.push_i(1),
+        );
         p.place(&skip);
+    }
+
+    /// Puts the actor on a free hex beside the player ([`Self::beside`]).
+    fn beside_player(p: &mut Proc) {
+        let mark = p.mark();
+        let t = p.temp();
+        p.host(hw::DUDE_OBJ);
+        p.store_local(t);
+        Self::beside(p, t);
+        p.release(mark);
+    }
+
+    /// Puts the actor on a free hex beside the person in local `t`, on that
+    /// one's elevation (module notes, "Followers"), but on no exit: nobody
+    /// passes one that is taken. Beside that one first, then a hex farther in
+    /// each direction; with none free it stays where it was. Its temporaries
+    /// are given back: a presence rule has one such place a package.
+    fn beside(p: &mut Proc, t: u32) {
+        let mark = p.mark();
+        let (hex, elevation) = (p.temp(), p.temp());
+        p.host(hw::SELF_OBJ);
+        p.host(hw::TILE_NUM);
+        p.store_local(hex);
+        p.host(hw::SELF_OBJ);
+        p.host(hw::ELEVATION);
+        p.store_local(elevation);
+        let (at, direction) = (p.temp(), p.temp());
+        p.fetch_local(t);
+        p.host(hw::TILE_NUM);
+        p.store_local(at);
+        p.push_i(0);
+        p.store_local(direction);
+        let (attempt, next, none, placed) = (p.label(), p.label(), p.label(), p.label());
+        p.place(&attempt);
+        p.branch_false(&next, |p| {
+            p.host(hw::SELF_OBJ);
+            p.fetch_local(at);
+            p.fetch_local(t);
+            p.host(hw::ELEVATION);
+            p.host(hw::CRITTER_ATTEMPT_PLACEMENT);
+            p.push_i(0);
+            p.binary("eq");
+        });
+        p.branch_false(&next, |p| {
+            p.host(hw::SELF_OBJ);
+            p.host(hw::TILE_NUM);
+            p.host(hw::SELF_OBJ);
+            p.host(hw::ELEVATION);
+            p.push_i(super::gates::EXIT_GRID_PID);
+            p.host(hw::TILE_CONTAINS_PID_OBJ);
+            p.unary("not");
+        });
+        p.jump(&placed);
+        p.place(&next);
+        p.branch_false(&none, |p| {
+            p.fetch_local(direction);
+            p.push_i(6);
+            p.binary("lt");
+        });
+        p.fetch_local(t);
+        p.host(hw::TILE_NUM);
+        p.fetch_local(direction);
+        p.push_i(1);
+        p.host(hw::TILE_NUM_IN_DIRECTION);
+        p.store_local(at);
+        p.fetch_local(direction);
+        p.push_i(1);
+        p.binary("add");
+        p.store_local(direction);
+        p.jump(&attempt);
+        p.place(&none);
+        p.host(hw::SELF_OBJ);
+        p.fetch_local(hex);
+        p.fetch_local(elevation);
+        p.host_stmt(hw::MOVE_TO);
+        p.place(&placed);
+        p.release(mark);
     }
 
     fn behave(&mut self, p: &mut Proc, slot: &RunSlot, evaluated: Option<u32>) {
@@ -1327,7 +1856,7 @@ impl Gen<'_, '_> {
             self.count_in(Section::Packages, Outcome::Compiled, "");
         }
         if slot.runner == Runner::Follow {
-            self.follow(p, &slot.target);
+            self.follow_own(p, slot, evaluated);
             return;
         }
         if matches!(slot.runner, Runner::Converse | Runner::Greet) {
@@ -1339,29 +1868,309 @@ impl Gen<'_, '_> {
             p.place(&not_yet);
             return;
         }
-        let completes = self.completes(slot);
-        for place in &slot.places {
-            let Some(map) = self.ctx.numbers.map_number(&place.map) else {
-                continue;
-            };
+        let legs_done = (!slot.legs.is_empty() || slot.round.is_some()).then(|| p.label());
+        if let Some(done) = &legs_done
+            && self.keeps_post(p, slot, done)
+        {
+            p.place(done);
+            return;
+        }
+        if let Some(done) = &legs_done
+            && self.legs_behaviour(p, slot, done)
+        {
+            p.place(done);
+            return;
+        }
+        for (stem, map) in self.place_maps(slot, |_| true) {
+            let mark = p.mark_all();
             let skip = p.label();
-            p.branch_false(&skip, |p| {
-                p.host(hw::CUR_MAP_INDEX);
-                p.push_i(map as i32);
-                p.binary("eq");
-            });
-            if place.exit_to.is_some() {
-                self.exit_behaviour(p, slot, place);
+            Self::unless_on_map(p, map, &skip);
+            if let Some((place, drawn)) = self.shared_sandbox(slot, &stem) {
+                self.drawn = Some(drawn);
+                self.behave_at(p, slot, &place, evaluated, &skip);
             } else {
-                if let Some(at) = place.arrive {
-                    self.arrive(p, at);
-                }
-                self.place_behaviour(p, slot, place, evaluated);
-                if completes {
-                    self.completion(p, slot, place);
-                }
+                self.by_reference(p, slot, &stem, |g, p, place| {
+                    g.behave_at(p, slot, place, evaluated, &skip);
+                });
             }
             p.place(&skip);
+            // One map's code alone runs.
+            self.free_alternative(p, mark);
+        }
+        if let Some(done) = &legs_done {
+            p.place(done);
+        }
+    }
+
+    /// A slot's behaviour at one of its places, on that place's map.
+    fn behave_at(
+        &mut self,
+        p: &mut Proc,
+        slot: &RunSlot,
+        place: &Place,
+        evaluated: Option<u32>,
+        skip: &str,
+    ) {
+        if place.exit_to.is_some() {
+            self.unless_staying(p, skip);
+            self.exit_behaviour(p, slot, place, evaluated);
+            return;
+        }
+        if let Some(at) = place.arrive {
+            self.arrive(p, at);
+        }
+        self.place_behaviour(p, slot, place, evaluated);
+        if self.completes(slot) {
+            self.completion(p, slot, place);
+        }
+    }
+
+    pub(super) fn unless_on_map(p: &mut Proc, map: u32, label: &str) {
+        p.branch_false(label, |p| {
+            p.host(hw::CUR_MAP_INDEX);
+            p.push_i(map as i32);
+            p.binary("eq");
+        });
+    }
+
+    /// The maps (stem, number) where the slot has a `wanted` place, its
+    /// single references' included.
+    fn place_maps(&self, slot: &RunSlot, wanted: impl Fn(&Place) -> bool) -> Vec<(String, u32)> {
+        let mut out: Vec<(String, u32)> = Vec::new();
+        for place in slot.all_places().filter(|p| wanted(p)) {
+            if out.iter().any(|(stem, _)| *stem == place.map) {
+                continue;
+            }
+            if let Some(map) = self.ctx.numbers.map_number(&place.map) {
+                out.push((place.map.clone(), map));
+            }
+        }
+        out
+    }
+
+    /// Who of the actor's references on a map the slot sends to a place or
+    /// target of its own ([`RunSlot::own`]), each with the spots its
+    /// instances were placed on there, and whether any other is there.
+    fn own_on<'s>(
+        &self,
+        slot: &'s RunSlot,
+        map: &str,
+    ) -> (Vec<(Vec<OwnSpot>, &'s OwnPlaces)>, bool) {
+        if slot.own.is_empty() {
+            return (Vec::new(), true);
+        }
+        let placed: Vec<(FormKey, HexAt)> = self
+            .own_references()
+            .into_iter()
+            .flat_map(|r| {
+                self.ctx
+                    .facts
+                    .placement
+                    .of_reference(&r)
+                    .filter(|o| o.map == map)
+                    .map(|o| HexAt {
+                        elevation: o.elevation,
+                        hex: o.hex,
+                    })
+                    .map(|at| (r.clone(), at))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let spots = |own: &OwnPlaces| -> Vec<OwnSpot> {
+            placed
+                .iter()
+                .filter(|(r, _)| own.references.contains(r))
+                .map(|(_, at)| OwnSpot {
+                    hex: at.hex,
+                    storey: placed
+                        .iter()
+                        .any(|(_, o)| o.hex == at.hex && o.elevation != at.elevation)
+                        .then_some(at.elevation),
+                })
+                .collect()
+        };
+        let own = slot
+            .own
+            .iter()
+            .map(|o| (spots(o), o))
+            .filter(|(spots, _)| !spots.is_empty())
+            .collect();
+        let others = placed
+            .iter()
+            .any(|(r, _)| !slot.own.iter().any(|o| o.references.contains(r)));
+        (own, others)
+    }
+
+    /// Jumps to `label` unless the running instance was placed on one of
+    /// `spots` of the current map: which of its base's references it is,
+    /// read from the hex it keeps (`L_ANCHOR`).
+    fn unless_placed(p: &mut Proc, spots: &[OwnSpot], label: &str) {
+        p.branch_false(label, |p| {
+            for (n, spot) in spots.iter().enumerate() {
+                p.push_i(locals::ANCHOR as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(spot.hex as i32);
+                p.binary("eq");
+                if let Some(storey) = spot.storey {
+                    p.host(hw::SELF_OBJ);
+                    p.host(hw::ELEVATION);
+                    p.push_i(i32::from(storey));
+                    p.binary("eq");
+                    p.binary("band");
+                }
+                if n > 0 {
+                    p.binary("bor");
+                }
+            }
+        });
+    }
+
+    /// Runs `visit` for the slot's place on the map `stem`, the current
+    /// one: each reference with places of its own there for its own, the
+    /// others for the slot's.
+    fn by_reference(
+        &mut self,
+        p: &mut Proc,
+        slot: &RunSlot,
+        stem: &str,
+        mut visit: impl FnMut(&mut Self, &mut Proc, &Place),
+    ) {
+        let (own, others) = self.own_on(slot, stem);
+        let on = |list: &[Place]| list.iter().find(|p| p.map == stem).cloned();
+        let end = p.label();
+        for (spots, own) in &own {
+            let mark = p.mark();
+            let next = p.label();
+            Self::unless_placed(p, spots, &next);
+            if let Some(place) = on(&own.places) {
+                visit(self, p, &place);
+            }
+            p.jump(&end);
+            p.place(&next);
+            p.release(mark);
+        }
+        if others && let Some(place) = on(&slot.places) {
+            visit(self, p, &place);
+        }
+        p.place(&end);
+    }
+
+    /// A sandbox whose references on a map differ only in the hexes they
+    /// draw (each stays near where it is placed) runs one behaviour: the
+    /// place, and each one's spots and hexes for the draw. `None` for any
+    /// other slot.
+    fn shared_sandbox(&self, slot: &RunSlot, stem: &str) -> Option<(Place, Vec<Drawn>)> {
+        if slot.runner != Runner::Sandbox || slot.own.is_empty() {
+            return None;
+        }
+        let on = |list: &[Place]| list.iter().find(|p| p.map == stem).cloned();
+        let (own, others) = self.own_on(slot, stem);
+        let mut drawn = Vec::new();
+        let mut shared: Option<Place> = others.then(|| on(&slot.places)).flatten();
+        if others && shared.is_none() {
+            return None;
+        }
+        for (spots, own) in own {
+            let place = on(&own.places)?;
+            let like = shared.get_or_insert_with(|| Place {
+                candidates: Vec::new(),
+                ..place.clone()
+            });
+            let same = Place {
+                candidates: like.candidates.clone(),
+                ..place.clone()
+            } == *like;
+            let near_himself = matches!(place.anchor, Anchor::Editor | Anchor::Current);
+            if !same || !near_himself || place.candidates.is_empty() {
+                return None;
+            }
+            drawn.push(Drawn {
+                spots,
+                hexes: place.candidates,
+            });
+        }
+        let mut shared = shared?;
+        // Who does not wander stands on its own hex, which it knows
+        // (`L_ANCHOR`): no table. The others' tables share a budget.
+        if shared.candidates.len() <= 1 {
+            shared.candidates.clear();
+            drawn.retain(|own: &Drawn| own.hexes.len() > 1);
+        }
+        let most = (CROWD_HEXES / drawn.len().max(1)).max(CROWD_LEAST);
+        for hexes in drawn
+            .iter_mut()
+            .map(|own| &mut own.hexes)
+            .chain([&mut shared.candidates])
+        {
+            let n = hexes.len();
+            if n > most {
+                *hexes = (0..most).map(|i| hexes[i * n / most]).collect();
+            }
+        }
+        Some((shared, drawn))
+    }
+
+    /// A follow: each reference its own target, where they differ.
+    fn follow_own(&mut self, p: &mut Proc, slot: &RunSlot, evaluated: Option<u32>) {
+        if slot.own.is_empty() {
+            self.follow(p, slot, &slot.target);
+            return;
+        }
+        let maps: BTreeSet<(String, u32)> = self
+            .own_references()
+            .iter()
+            .flat_map(|r| self.ctx.facts.placement.of_reference(r))
+            .map(|o| (o.map.clone(), o.map_number))
+            .collect();
+        let end = p.label();
+        for (stem, map) in maps {
+            let (own, others) = self.own_on(slot, &stem);
+            let elsewhere = p.label();
+            Self::unless_on_map(p, map, &elsewhere);
+            for (spots, own) in own {
+                let mark = p.mark();
+                let next = p.label();
+                Self::unless_placed(p, &spots, &next);
+                if own.target.is_some() {
+                    self.follow(p, slot, &own.target);
+                } else if let Some(place) = own.places.iter().find(|pl| pl.map == stem) {
+                    // Who guards a thing, or himself, stands there.
+                    let stands = RunSlot {
+                        runner: Runner::Guard,
+                        ..slot.clone()
+                    };
+                    self.behave_at(p, &stands, place, evaluated, &end);
+                }
+                p.jump(&end);
+                p.place(&next);
+                p.release(mark);
+            }
+            if others {
+                self.follow(p, slot, &slot.target);
+            }
+            p.jump(&end);
+            p.place(&elsewhere);
+        }
+        p.place(&end);
+    }
+
+    /// Draws one of `hexes` into the temporary `goal`.
+    fn draw(p: &mut Proc, hexes: &[HexAt], goal: u32) {
+        let draw = p.temp();
+        p.push_i(1);
+        p.push_i(hexes.len() as i32);
+        p.host(hw::RANDOM);
+        p.store_local(draw);
+        for (i, at) in hexes.iter().enumerate() {
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.fetch_local(draw);
+                p.push_i(i as i32 + 1);
+                p.binary("eq");
+            });
+            p.push_i(at.hex as i32);
+            p.store_local(goal);
+            p.place(&next);
         }
     }
 
@@ -1373,16 +2182,18 @@ impl Gen<'_, '_> {
         }
         let copied = self.copied();
         let has_cross_elev = slots.iter().any(|s| {
-            matches!(s.runner, Runner::Travel | Runner::Guard)
-                && s.places.iter().any(|pl| {
-                    pl.patrol.is_empty()
-                        && pl.anchor != Anchor::Player
-                        && self.cross_elevation(pl).is_some()
-                })
+            (matches!(s.runner, Runner::Travel | Runner::Guard | Runner::Sandbox)
+                || s.guards.is_some())
+                && s.all_places()
+                    .any(|pl| pl.anchor != Anchor::Player && self.cross_elevation(pl).is_some())
         });
         self.scope.section = Some(Section::Packages);
+        let ended = self.ended_procedure();
         let mut p = Proc::new("pk_tick");
         self.scope.temps.clear();
+        if ended {
+            p.call_stmt(super::let_go::ENDED);
+        }
         let evaluated = has_cross_elev.then(|| {
             let ev = p.temp();
             p.keep(ev);
@@ -1417,11 +2228,24 @@ impl Gen<'_, '_> {
             p.binary("add");
         });
         let selected = p.temp();
+        let (held, chosen) = (p.label(), p.label());
+        let can_be_held = self.held_by_talk(&mut p, &held);
         if copied {
             p.call(PICK);
             p.store_local(selected);
         } else {
             self.select_walk(&mut p, &slots, selected);
+        }
+        if can_be_held {
+            // In a talk between two people: the package he has, and the
+            // choice again at the next tick.
+            p.jump(&chosen);
+            p.place(&held);
+            self.set_local(&mut p, locals::EVP, 1);
+            p.push_i(locals::PKG as i32);
+            p.host(hw::LOCAL_VAR);
+            p.store_local(selected);
+            p.place(&chosen);
         }
         let same = p.label();
         p.branch_false(&same, |p| {
@@ -1463,6 +2287,7 @@ impl Gen<'_, '_> {
         if self.any_completes(&slots) {
             self.flag_bit(&mut p, locals::DONE, false);
         }
+        self.unless_held_again(&mut p, selected, &same);
         self.slot_switch(
             &mut p,
             |p| p.fetch_local(selected),
@@ -1472,14 +2297,15 @@ impl Gen<'_, '_> {
         p.place(&same);
         if copied {
             // Where it belongs now (spec 7.6), at every evaluation.
-            self.presence_rule(&mut p, false);
+            self.presence_rule(&mut p, Judged::Selected);
         }
         p.place(&behave);
+        self.legs_step(&mut p, Judged::Selected);
         // An instance the presence rule hides, or one on its way out,
         // runs no package behaviour.
         let after = p.label();
         if copied {
-            Self::unless_flag(&mut p, locals::HERE, true, &after);
+            self.unless_here(&mut p, &after);
             Self::unless_flag(&mut p, locals::LEAVING, false, &after);
         }
         self.slot_switch(
@@ -1518,7 +2344,7 @@ impl Gen<'_, '_> {
     /// The selection walk (spec 7.2): the script package when one is set,
     /// else the first slot whose schedule holds and whose condition passes;
     /// its ordinal (0 none) into the temporary `selected`.
-    fn select_walk(&mut self, p: &mut Proc, slots: &[RunSlot], selected: u32) {
+    pub(super) fn select_walk(&mut self, p: &mut Proc, slots: &[RunSlot], selected: u32) {
         let chosen = p.label();
         let none_scripted = p.label();
         p.branch_false(&none_scripted, |p| {
@@ -1568,17 +2394,170 @@ impl Gen<'_, '_> {
         p.place(&chosen);
     }
 
-    /// The actor's run when it has presence copies (spec 7.6): its maps,
-    /// its idle rows and its slots' rows.
-    pub(crate) fn copied_run(&self) -> Option<&crate::ir::ActorRun> {
-        let run = self.ctx.module.runs.get(self.actor.as_ref()?)?;
-        (!run.presence.is_empty() && run.idle.len() == run.presence.len()).then_some(run)
+    /// Who of the program's actor has presence copies (spec 7.6), with its
+    /// maps and rows: its one placed reference, or, with several, each of
+    /// them that has copies (contracts 14.30), told apart by its slot.
+    pub(super) fn copied_runs(&self) -> Vec<CopiedRun> {
+        let Some(base) = &self.actor else {
+            return Vec::new();
+        };
+        let module = self.ctx.module;
+        let (Some(run), Some(actor)) = (module.runs.get(base), module.actors.get(base)) else {
+            return Vec::new();
+        };
+        if let [only] = actor.placements.as_slice() {
+            if run.presence.is_empty() || run.idle.len() != run.presence.len() {
+                return Vec::new();
+            }
+            return vec![CopiedRun {
+                slot: None,
+                presence: ReferencePresence {
+                    reference: only.clone(),
+                    presence: run.presence.clone(),
+                    idle: run.idle.clone(),
+                    slots: run.slots.iter().map(|s| s.presence.clone()).collect(),
+                },
+            }];
+        }
+        run.references
+            .iter()
+            .filter_map(|r| {
+                Some(CopiedRun {
+                    slot: Some(self.ctx.numbers.slots.get(&r.reference)?.k),
+                    presence: r.clone(),
+                })
+            })
+            .collect()
     }
 
     /// Whether this program's actor has presence copies with presence
-    /// rows (spec 7.6).
+    /// rows (spec 7.6): it, or one of its several references.
     pub(crate) fn copied(&self) -> bool {
-        self.copied_run().is_some()
+        !self.copied_runs().is_empty()
+    }
+
+    /// Whether the program's actor has several placed references.
+    pub(crate) fn several(&self) -> bool {
+        self.actor
+            .as_ref()
+            .and_then(|b| self.ctx.module.actors.get(b))
+            .is_some_and(|a| a.placements.len() > 1)
+    }
+
+    /// Pushes 1 when the running instance is one of a reference with
+    /// copies, among several references of the actor.
+    fn push_has_copies(p: &mut Proc, slots: &[u32]) {
+        for (n, k) in slots.iter().enumerate() {
+            p.push_i(locals::SLOT as i32);
+            p.host(hw::LOCAL_VAR);
+            p.push_i(*k as i32);
+            p.binary("eq");
+            if n > 0 {
+                p.binary("bor");
+            }
+        }
+    }
+
+    /// The slots of the actor's references with copies, when it has
+    /// several references.
+    fn copied_slots(&self) -> Vec<u32> {
+        self.copied_runs().iter().filter_map(|r| r.slot).collect()
+    }
+
+    /// Jumps to `label` when the presence rule does not show the running
+    /// instance here. With several references, an instance of one without
+    /// copies is always here. Nothing for an actor with no copies.
+    pub(crate) fn unless_here(&mut self, p: &mut Proc, label: &str) {
+        if !self.copied() {
+            return;
+        }
+        let slots = self.copied_slots();
+        if slots.is_empty() {
+            Self::unless_flag(p, locals::HERE, true, label);
+            return;
+        }
+        let here = p.label();
+        p.branch_false(&here, |p| Self::push_has_copies(p, &slots));
+        Self::unless_flag(p, locals::HERE, true, label);
+        p.place(&here);
+    }
+
+    /// Jumps to `label` when the running instance is one of a reference
+    /// without copies, among several references of the actor.
+    pub(crate) fn unless_has_copies(&self, p: &mut Proc, label: &str) {
+        let slots = self.copied_slots();
+        if !slots.is_empty() {
+            p.branch_false(label, |p| Self::push_has_copies(p, &slots));
+        }
+    }
+
+    /// Jumps to `label` when the running instance's `GameMode` blocks do not
+    /// run (contracts 14.51): the presence rule does not show it here, so
+    /// its person is elsewhere, and the source runs an object's `GameMode`
+    /// only while its reference is loaded. The person in the player's
+    /// party is wherever the player is. While away the clock of the blocks
+    /// goes on, so that `GetSecondsPassed` does not count the absence.
+    /// Nothing for an actor with no copies.
+    pub(crate) fn unless_running(&mut self, p: &mut Proc, label: &str) {
+        if !self.copied() {
+            return;
+        }
+        let runs = p.label();
+        let away = p.label();
+        self.unless_here(p, &away);
+        p.jump(&runs);
+        p.place(&away);
+        if self.follows_player() {
+            let absent = p.label();
+            p.branch_false(&absent, |p| {
+                p.host(hw::SELF_OBJ);
+                p.host(hw::OBJ_PID);
+                p.host(super::runtime::words::PARTY_MEMBER_OBJ);
+                p.host(hw::SELF_OBJ);
+                p.binary("eq");
+            });
+            p.jump(&runs);
+            p.place(&absent);
+        }
+        self.set_local_with(p, locals::LAST_GM, |_, p| p.host(hw::GAME_TIME));
+        p.jump(label);
+        p.place(&runs);
+    }
+
+    /// True when a package keeps a reference with copies with the player,
+    /// as those of everyone who can join the party do.
+    fn follows_player(&self) -> bool {
+        self.copied_runs()
+            .iter()
+            .flat_map(|run| {
+                run.presence
+                    .slots
+                    .iter()
+                    .flatten()
+                    .chain(&run.presence.idle)
+            })
+            .any(|row| {
+                matches!(
+                    row.with,
+                    Some(Company {
+                        target: RunTarget::Player,
+                        ..
+                    })
+                )
+            })
+    }
+
+    /// Jumps to `label` when the running instance is of a reference with
+    /// copies, among several references: its presence rows do what a hub
+    /// exit's place does for the others. Nothing with one reference.
+    fn unless_staying(&mut self, p: &mut Proc, label: &str) {
+        let slots = self.copied_slots();
+        if !slots.is_empty() {
+            p.branch_false(label, |p| {
+                Self::push_has_copies(p, &slots);
+                p.unary("not");
+            });
+        }
     }
 
     /// `pk_pick`, the selection walk as a procedure returning the slot
@@ -1598,16 +2577,95 @@ impl Gen<'_, '_> {
         let mut p = Proc::with_result(PICK);
         self.scope.temps.clear();
         let result = p.result_slot().unwrap_or(0);
-        self.select_walk(&mut p, &slots, result);
+        self.pick_as_one_who_comes(&mut p, &slots, result);
         self.asm.add(p);
         self.scope.owner = owner;
         self.scope.section = section;
         true
     }
 
+    /// The selection walk of somebody with copies. A hidden copy asks first
+    /// as one who is not here. When the slot found puts the actor on this
+    /// map, or leads into a larger place the map is part of
+    /// ([`Gen::leads_into`]), he comes in here: then it asks again as one who
+    /// is here, and that answer counts (contracts 14.181).
+    fn pick_as_one_who_comes(&mut self, p: &mut Proc, slots: &[RunSlot], selected: u32) {
+        let runs = self.copied_runs();
+        // Per reference and map, the slots that bring him.
+        let mut ways: Vec<(Option<u32>, u32, Vec<i32>)> = Vec::new();
+        for run in runs {
+            for map in &run.presence.presence {
+                let Some(number) = self.ctx.numbers.map_number(map) else {
+                    continue;
+                };
+                let brings = |(k, slot): (usize, &RunSlot)| {
+                    let here = run.presence.slots.get(k).is_some_and(|rows| {
+                        rows.iter()
+                            .any(|r| r.map == *map && r.here && !r.stays && r.with.is_none())
+                    });
+                    (here || self.leads_into(slot, map)).then_some(k as i32 + 1)
+                };
+                let ordinals: Vec<i32> = slots.iter().enumerate().filter_map(brings).collect();
+                if !ordinals.is_empty() {
+                    ways.push((run.slot, number, ordinals));
+                }
+            }
+        }
+        if ways.is_empty() || !slots.iter().any(|s| self.asks_where_he_is(&s.condition)) {
+            self.select_walk(p, slots, selected);
+            return;
+        }
+        let arrived = p.temp();
+        p.keep(arrived);
+        p.push_i(0);
+        p.store_local(arrived);
+        let again = p.label();
+        let end = p.label();
+        p.place(&again);
+        self.arrived = Some(arrived);
+        self.select_walk(p, slots, selected);
+        self.arrived = None;
+        // Once is enough; and who is here has been asked as such.
+        p.branch_false(&end, |p| {
+            p.fetch_local(arrived);
+            p.unary("not");
+        });
+        let there = p.temp();
+        self.object_there(p, &crate::ir::RefExpr::SelfRef);
+        p.store_local(there);
+        p.branch_false(&end, |p| {
+            p.fetch_local(there);
+            p.unary("not");
+        });
+        for (slot, map, ordinals) in ways {
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.host(hw::CUR_MAP_INDEX);
+                p.push_i(map as i32);
+                p.binary("eq");
+            });
+            if let Some(k) = slot {
+                p.branch_false(&next, |p| {
+                    p.push_i(locals::SLOT as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(k as i32);
+                    p.binary("eq");
+                });
+            }
+            Self::unless_selected(p, selected, &ordinals, &next);
+            p.push_i(1);
+            p.store_local(arrived);
+            p.push_i(0);
+            p.store_local(selected);
+            p.jump(&again);
+            p.place(&next);
+        }
+        p.place(&end);
+    }
+
     /// Shows the instance (spec 7.6): one not yet shown first moves, at map
     /// entry onto `row.enter`, while watched onto `row.arrive`.
-    fn presence_here(&mut self, p: &mut Proc, row: &SlotPresence, entering: bool) {
+    fn presence_here(&mut self, p: &mut Proc, row: &SlotPresence, trace: Trace, entering: bool) {
         let shown = p.label();
         let arrive = p.label();
         if entering {
@@ -1622,14 +2680,19 @@ impl Gen<'_, '_> {
         }
         Self::unless_flag(p, locals::HERE, false, &shown);
         p.place(&arrive);
+        let placed = p.label();
+        if entering && let Some(sent) = trace.sent {
+            self.by_the_door(p, &row.ways_in, sent, &placed);
+        }
         if let Some(at) = if entering { row.enter } else { row.arrive } {
             Self::move_self(p, at);
         }
+        p.place(&placed);
         self.flag_bit(p, locals::HERE, true);
         p.place(&shown);
         self.flag_bit(p, locals::LEAVING, false);
-        Self::visibility(p, false);
-        if let Some(g) = self.seen_global() {
+        self.show_self(p);
+        if let Some(g) = trace.seen {
             self.set_global_with(p, g, |_, p| {
                 p.host(hw::CUR_MAP_INDEX);
                 p.push_i(1);
@@ -1638,29 +2701,74 @@ impl Gen<'_, '_> {
         }
     }
 
-    /// The global of the map the player last saw this actor on
-    /// ([`crate::actor_state::SEEN_AV`]), when it has one.
-    fn seen_global(&self) -> Option<u32> {
-        let base = self.actor.as_ref()?;
-        let [only] = self.ctx.module.actors.get(base)?.placements.as_slice() else {
-            return None;
-        };
-        self.ctx.numbers.global(&crate::actor_state::av_global(
-            only,
-            crate::actor_state::SEEN_AV,
-        ))
+    /// At a map entry: whom a script sent here from a map next door, and who
+    /// cannot be at his place yet, stands at the door he comes in by and
+    /// goes on to `placed` (contracts 14.221).
+    fn by_the_door(&mut self, p: &mut Proc, ways: &[WayIn], sent: (u32, u32), placed: &str) {
+        let (due, from) = sent;
+        for way in ways {
+            let Some(number) = self.ctx.numbers.map_number(&way.from) else {
+                continue;
+            };
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                self.get_global(p, from);
+                p.push_i(number as i32 + 1);
+                p.binary("eq");
+            });
+            p.branch_false(&next, |p| {
+                p.host(hw::GAME_TIME);
+                self.get_global(p, due);
+                p.push_i(way.ticks as i32);
+                p.binary("add");
+                p.binary("lt");
+            });
+            Self::move_self(p, way.at);
+            p.jump(placed);
+            p.place(&next);
+        }
+    }
+
+    /// The globals of where this reference was last, those it has.
+    fn trace(&self, reference: &FormKey) -> Trace {
+        use crate::actor_state::{CAME_FROM_AV, DUE_IN_AV, SEEN_AV, av_global};
+        let global = |av| self.ctx.numbers.global(&av_global(reference, av));
+        Trace {
+            seen: global(SEEN_AV),
+            sent: global(DUE_IN_AV).zip(global(CAME_FROM_AV)),
+        }
     }
 
     /// Hides the instance (spec 7.6). While watched, a shown instance with
     /// a door to leave by walks there first ([`Gen::leave_step`]); at map
     /// entry it is moved onto that door, hidden, so that it reappears
     /// there.
-    fn presence_gone(&mut self, p: &mut Proc, row: &SlotPresence, entering: bool) {
+    fn presence_gone(&mut self, p: &mut Proc, row: &SlotPresence, trace: Trace, entering: bool) {
         match row.door {
             Some(door) if !entering => {
                 let hidden = p.label();
                 let end = p.label();
                 Self::unless_flag(p, locals::HERE, true, &hidden);
+                if let (true, Some((due, from))) = (row.sent, trace.sent) {
+                    let noted = p.label();
+                    Self::unless_flag(p, locals::LEAVING, false, &noted);
+                    self.set_global_with(p, due, |_, p| {
+                        p.host(hw::GAME_TIME);
+                        p.host(hw::SELF_OBJ);
+                        p.host(hw::TILE_NUM);
+                        p.push_i(door.hex as i32);
+                        p.host(hw::TILE_DISTANCE);
+                        p.push_i(crate::patrol_legs::HEX_TICKS as i32);
+                        p.binary("mul");
+                        p.binary("add");
+                    });
+                    self.set_global_with(p, from, |_, p| {
+                        p.host(hw::CUR_MAP_INDEX);
+                        p.push_i(1);
+                        p.binary("add");
+                    });
+                    p.place(&noted);
+                }
                 self.set_local(p, locals::GOAL, door.hex as i32);
                 self.set_local(p, locals::STUCK, 0);
                 self.flag_bit(p, locals::LEAVING, true);
@@ -1680,26 +2788,49 @@ impl Gen<'_, '_> {
     }
 
     /// The presence rule of an actor with copies (spec 7.6), in
-    /// `map_enter_p_proc` (`entering`, judged by a fresh selection) and at
-    /// every package evaluation (by the selected slot): a dead instance is
-    /// left as it lies; with the shared dead global set, or a group hiding
-    /// the actor, the instance hides; a presence move then decides alone
+    /// `map_enter_p_proc` (judged by a fresh selection) and at every
+    /// package evaluation (by the selected slot): a dead instance is left
+    /// as it lies; with the shared dead global set, or a group hiding the
+    /// actor, the instance hides; a presence move then decides alone
     /// (shown on its map, where [`Gen::presence_check`] put it, hidden
-    /// elsewhere); otherwise it shows when the slot (or, with none, the
+    /// elsewhere) unless the slot ends it ([`Gen::end_move`]); otherwise it
+    /// shows when the slot (or, with none, the
     /// idle row) puts the actor on the current map, and hides, or leaves by
     /// its door, when the slot puts it elsewhere.
-    pub(crate) fn presence_rule(&mut self, p: &mut Proc, entering: bool) {
-        let Some(run) = self.copied_run().cloned() else {
-            return;
-        };
-        let reference = self
-            .actor
-            .as_ref()
-            .and_then(|b| self.ctx.module.actors.get(b))
-            .and_then(|a| match a.placements.as_slice() {
-                [only] => Some(only.clone()),
-                _ => None,
+    ///
+    /// With several references each with copies has its own rule, run by its
+    /// instances alone; those of a reference without copies stay as they
+    /// are.
+    pub(crate) fn presence_rule(&mut self, p: &mut Proc, judged: Judged) {
+        let runs = self.copied_runs();
+        let end = p.label();
+        for run in &runs {
+            let Some(k) = run.slot else {
+                self.presence_rule_of(p, &run.presence, judged);
+                continue;
+            };
+            let mark = p.mark();
+            let next = p.label();
+            p.branch_false(&next, |p| {
+                p.push_i(locals::SLOT as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(k as i32);
+                p.binary("eq");
             });
+            self.presence_rule_of(p, &run.presence, judged);
+            p.jump(&end);
+            p.place(&next);
+            p.release(mark);
+        }
+        if runs.iter().any(|r| r.slot.is_some()) {
+            p.place(&end);
+        }
+    }
+
+    /// The presence rule of one reference ([`Gen::presence_rule`]).
+    fn presence_rule_of(&mut self, p: &mut Proc, run: &ReferencePresence, judged: Judged) {
+        let reference = &run.reference;
+        let trace = self.trace(reference);
         let end = p.label();
         // A dead instance stays as it lies.
         let alive = p.label();
@@ -1712,23 +2843,41 @@ impl Gen<'_, '_> {
         p.jump(&end);
         p.place(&alive);
         let hide = p.label();
-        if let Some(d) = reference
-            .as_ref()
-            .and_then(|r| self.ctx.numbers.global(&crate::numbering::derived::dead(r)))
+        if let Some(d) = self
+            .ctx
+            .numbers
+            .global(&crate::numbering::derived::dead(reference))
         {
             let t = p.temp();
             self.get_global(p, d);
             p.store_local(t);
             let living = p.label();
             p.branch_false(&living, |p| p.fetch_local(t));
+            // Killed by script while the player was elsewhere: he stands
+            // where his day has him until his program ends him there
+            // (`super::deaths`).
+            if let Some(g) = self.ctx.numbers.global(&crate::actor_state::av_global(
+                reference,
+                crate::deaths::KILLED_AV,
+            )) {
+                let done = p.label();
+                p.branch_false(&done, |p| self.get_global(p, g));
+                p.branch_false(&done, |p| {
+                    self.get_global(p, g);
+                    p.push_i(crate::deaths::BODY);
+                    p.binary("band");
+                    p.unary("not");
+                });
+                p.jump(&living);
+                p.place(&done);
+            }
             self.flag_bit(p, locals::HERE | locals::LEAVING, false);
             p.jump(&hide);
             p.place(&living);
         }
-        // A group hiding the instance: by the base's one reference, or, with
-        // several placements, by the instance's own reference (its slot or
-        // the copy it is, `Gen::push_instance_disabled`).
-        if self.push_instance_disabled(p) {
+        // A group hiding the reference.
+        let groups = self.memberships(reference);
+        if self.push_hidden(p, &groups) {
             let t = p.temp();
             p.store_local(t);
             let enabled = p.label();
@@ -1738,12 +2887,17 @@ impl Gen<'_, '_> {
         }
         // A presence move decides alone: shown on its map, hidden elsewhere
         // (`Gen::presence_check` has moved the instance there).
-        if let Some(g) = self.own_presence() {
+        if let Some(g) = self
+            .ctx
+            .numbers
+            .global(&crate::package_bus::presence_global(reference))
+        {
             let t = p.temp();
             self.get_global(p, g);
             p.store_local(t);
             let packages = p.label();
             p.branch_false(&packages, |p| p.fetch_local(t));
+            self.end_move(p, run, g, t, judged, &packages);
             let elsewhere = p.label();
             p.branch_false(&elsewhere, |p| {
                 p.fetch_local(t);
@@ -1753,25 +2907,26 @@ impl Gen<'_, '_> {
                 p.binary("eq");
             });
             self.flag_bit(p, locals::HERE, true);
-            Self::visibility(p, false);
+            self.show_self(p);
             p.jump(&end);
             p.place(&elsewhere);
             self.flag_bit(p, locals::HERE | locals::LEAVING, false);
             p.jump(&hide);
             p.place(&packages);
         }
-        let selected = p.temp();
-        if entering {
-            if self.run_slots().is_empty() {
-                p.push_i(0);
-            } else {
-                p.call(PICK);
-            }
-        } else {
-            p.push_i(locals::PKG as i32);
-            p.host(hw::LOCAL_VAR);
-        }
-        p.store_local(selected);
+        // On a first visit nothing is selected yet when the first tick
+        // decides about a merchant's company (contracts 14.182).
+        let company = |r: &SlotPresence| match r.with.as_ref().map(|w| &w.target) {
+            Some(RunTarget::Ref(whom)) => self.goes_round(whom),
+            _ => false,
+        };
+        let afresh = self.first_tick && run.slots.iter().flatten().any(company);
+        let selected = match afresh {
+            true => self.judged_slot(p, Judged::Entering),
+            false => self.judged_slot(p, judged),
+        };
+        // Each row ends the rule: what one needed, the next may use.
+        let mark = p.mark();
         for (i, map) in run.presence.iter().enumerate() {
             let Some(number) = self.ctx.numbers.map_number(map) else {
                 continue;
@@ -1786,7 +2941,7 @@ impl Gen<'_, '_> {
             // The slots whose row here differs from the idle one, by row.
             let mut groups: Vec<(SlotPresence, Vec<i32>)> = Vec::new();
             for (k, slot) in run.slots.iter().enumerate() {
-                let Some(row) = slot.presence.iter().find(|r| r.map == *map) else {
+                let Some(row) = slot.iter().find(|r| r.map == *map) else {
                     continue;
                 };
                 if *row == idle {
@@ -1809,13 +2964,15 @@ impl Gen<'_, '_> {
                         }
                     }
                 });
-                self.presence_row(p, &row, entering);
+                self.presence_row(p, &row, trace, judged);
                 p.jump(&end);
                 p.place(&skip);
+                p.release(mark);
             }
-            self.presence_row(p, &idle, entering);
+            self.presence_row(p, &idle, trace, judged);
             p.jump(&end);
             p.place(&next);
+            p.release(mark);
         }
         p.jump(&end);
         p.place(&hide);
@@ -1823,99 +2980,278 @@ impl Gen<'_, '_> {
         p.place(&end);
     }
 
-    /// Pushes 1 when the groups of the running instance hide it, with
-    /// several placed references: the instance is a reference's when it is
-    /// its presence copy (on a map other than the reference's own, placed
-    /// on the copy's hex: `L_ANCHOR`, its hex at its first run) or its slot
-    /// (`L_SLOT`) is the reference's; an instance of no reference in a group reads 0. A
-    /// presence copy of a reference in no group reads 1: nothing shows it
-    /// (the copies of an actor with several placements have no presence
-    /// rule). False, with nothing pushed, when no own reference is in a
-    /// group or has a copy.
-    pub(crate) fn push_disabled_by_slot(&mut self, p: &mut Proc) -> bool {
-        if self.actor.is_none() || !self.scope.has_self {
-            return false;
-        }
-        let own: Vec<OwnInstance> = self
-            .own_references()
-            .iter()
-            .filter_map(|r| {
-                // A reference no code names has no slot; its copies are
-                // still told apart by their hex.
-                let k = self.ctx.numbers.slots.get(r).map(|s| s.k);
-                let list = self.memberships(r);
-                let home = self
-                    .ctx
-                    .facts
-                    .placement
-                    .of_reference(r)
-                    .find(|o| !o.presence)
-                    .map(|o| o.map_number);
-                let copies: Vec<(u32, u32)> = self
-                    .copy_places(r)
-                    .into_iter()
-                    .filter(|(m, _, _)| Some(*m) != home)
-                    .map(|(m, hex, _)| (m, hex))
-                    .collect();
-                let any = (k.is_some() && !list.is_empty()) || !copies.is_empty();
-                any.then_some((k, copies, list))
-            })
-            .collect();
-        if own.is_empty() {
-            return false;
-        }
-        let result = p.temp();
-        p.push_i(0);
-        p.store_local(result);
-        let end = p.label();
-        for (k, copies, list) in own {
-            let next = p.label();
-            let mine = p.label();
-            for (m, hex) in copies {
-                let other = p.label();
-                p.branch_false(&other, |p| {
-                    p.host(hw::CUR_MAP_INDEX);
-                    p.push_i(m as i32);
-                    p.binary("eq");
-                });
-                p.branch_false(&other, |p| {
-                    p.push_i(locals::ANCHOR as i32);
-                    p.host(hw::LOCAL_VAR);
-                    p.push_i(hex as i32);
-                    p.binary("eq");
-                });
-                p.jump(&mine);
-                p.place(&other);
+    /// The slot an instance's presence is judged by, into a temporary.
+    pub(super) fn judged_slot(&mut self, p: &mut Proc, judged: Judged) -> u32 {
+        let selected = p.temp();
+        // Who stays where the player last saw him must not be shown by the
+        // slot of an earlier visit: that would be where he was seen last.
+        // Nor who goes with another: before his first evaluation he has none.
+        let afresh = judged == Judged::Again
+            && self.copied_runs().iter().any(|run| {
+                let mut rows = run.presence.slots.iter().flatten();
+                rows.any(|r| r.stays || leader(r).is_some())
+            });
+        if matches!(judged, Judged::Entering | Judged::Joining) || afresh {
+            if self.run_slots().is_empty() {
+                p.push_i(0);
+            } else {
+                p.call(PICK);
             }
-            match k {
-                Some(k) if !list.is_empty() => {
-                    p.branch_false(&next, |p| {
-                        p.push_i(locals::SLOT as i32);
-                        p.host(hw::LOCAL_VAR);
-                        p.push_i(k as i32);
-                        p.binary("eq");
-                    });
-                    if self.push_hidden(p, &list) {
-                        p.store_local(result);
-                    }
-                    p.jump(&end);
+        } else {
+            p.push_i(locals::PKG as i32);
+            p.host(hw::LOCAL_VAR);
+        }
+        p.store_local(selected);
+        selected
+    }
+
+    /// Jumps to `label` unless temporary `selected` holds one of `ordinals`.
+    fn unless_selected(p: &mut Proc, selected: u32, ordinals: &[i32], label: &str) {
+        p.branch_false(label, |p| {
+            for (n, ordinal) in ordinals.iter().enumerate() {
+                p.fetch_local(selected);
+                p.push_i(*ordinal);
+                p.binary("eq");
+                if n > 0 {
+                    p.binary("bor");
                 }
-                _ => p.jump(&next),
             }
-            p.place(&mine);
-            // A copy: by its reference's groups; with none, nothing ever
-            // shows it (it is written hidden and no state of its own
-            // switches it), so it counts as hidden.
-            if !self.push_hidden(p, &list) {
-                p.push_i(1);
+        });
+    }
+
+    /// Ends a presence move the selected slot takes the actor away from
+    /// (`crate::package_bus`, "Presence move"), by a jump to `packages` with
+    /// the global `g` (its value in temporary `t`) back at 0. In the source
+    /// a move is made once and the packages go on. It ends when a freshly
+    /// selected slot has a place elsewhere that a way leads to from the map
+    /// it was moved to ([`SlotPresence::leaves`]):
+    ///
+    /// - on that map, only while the player watches (never at the entry
+    ///   itself) and with a door to leave by;
+    /// - on any other map, once the player has seen it there (settled);
+    ///   before that only when the player enters the very map the slot puts
+    ///   it on;
+    /// - for a slot that follows someone, only on a map where that one is.
+    fn end_move(
+        &mut self,
+        p: &mut Proc,
+        run: &ReferencePresence,
+        g: u32,
+        t: u32,
+        judged: Judged,
+        packages: &str,
+    ) {
+        use crate::package_bus::at;
+        if matches!(judged, Judged::Again | Judged::Joining) {
+            return;
+        }
+        let numbers = self.ctx.numbers;
+        // The rows of a map `keep` holds for, as ordinals.
+        let slots_on = |map: &str, keep: &dyn Fn(&SlotPresence) -> bool| -> Vec<i32> {
+            run.slots
+                .iter()
+                .enumerate()
+                .filter(|(_, rows)| rows.iter().any(|r| r.map == map && keep(r)))
+                .map(|(k, _)| k as i32 + 1)
+                .collect()
+        };
+        // The maps it can have been moved to, by the slots that leave them.
+        let mut from: Vec<(Vec<i32>, Vec<i32>)> = Vec::new();
+        for map in &run.presence {
+            let Some(number) = numbers.map_number(map) else {
+                continue;
+            };
+            let slots = slots_on(map, &|r| r.leaves);
+            if slots.is_empty() {
+                continue;
             }
-            p.store_local(result);
-            p.jump(&end);
+            match from.iter_mut().find(|(s, _)| *s == slots) {
+                Some((_, maps)) => maps.push(number as i32),
+                None => from.push((slots, vec![number as i32])),
+            }
+        }
+        if from.is_empty() {
+            return;
+        }
+        let selected = self.judged_slot(p, judged);
+        let keep = p.label();
+        let may = p.label();
+        let ends = p.label();
+        for (slots, maps) in &from {
+            let next = p.label();
+            Self::unless_selected(p, selected, slots, &next);
+            p.branch_false(&next, |p| {
+                for (n, map) in maps.iter().enumerate() {
+                    p.fetch_local(t);
+                    p.push_i(at::MAP_UNIT);
+                    p.binary("div");
+                    p.push_i(*map);
+                    p.binary("eq");
+                    if n > 0 {
+                        p.binary("bor");
+                    }
+                }
+            });
+            p.jump(&may);
             p.place(&next);
         }
-        p.place(&end);
-        p.fetch_local(result);
-        true
+        p.jump(&keep);
+        p.place(&may);
+        // On the map it was moved to.
+        let away = p.label();
+        p.branch_false(&away, |p| {
+            p.fetch_local(t);
+            p.push_i(at::MAP_UNIT);
+            p.binary("div");
+            p.host(hw::CUR_MAP_INDEX);
+            p.binary("eq");
+        });
+        if judged == Judged::Selected {
+            for map in &run.presence {
+                let slots = slots_on(map, &|r| r.leaves && r.with.is_none() && r.door.is_some());
+                self.jump_when_on(p, map, selected, &slots, &ends);
+            }
+        }
+        p.jump(&keep);
+        p.place(&away);
+        // A slot that follows someone: where that one is now.
+        let mut leaders: Vec<FormKey> = Vec::new();
+        for row in run.slots.iter().flatten() {
+            if let Some(Company {
+                target: RunTarget::Ref(r),
+                ..
+            }) = &row.with
+                && !leaders.contains(r)
+            {
+                leaders.push(r.clone());
+            }
+        }
+        let after = |r: &SlotPresence, leader: Option<&FormKey>| match &r.with {
+            Some(Company {
+                target: RunTarget::Ref(own),
+                ..
+            }) => leader == Some(own),
+            _ => leader.is_none(),
+        };
+        let unsettled = p.label();
+        p.branch_false(&unsettled, |p| {
+            p.fetch_local(t);
+            p.push_i(at::HEX_UNIT);
+            p.binary("mod");
+            p.push_i(at::SETTLED);
+            p.binary("eq");
+        });
+        for leader in &leaders {
+            let mut slots: Vec<i32> = run
+                .presence
+                .iter()
+                .flat_map(|map| slots_on(map, &|r| after(r, Some(leader))))
+                .collect();
+            slots.sort_unstable();
+            slots.dedup();
+            let next = p.label();
+            Self::unless_selected(p, selected, &slots, &next);
+            if judged == Judged::Selected {
+                let absent = p.label();
+                self.unless_with(p, leader, &absent);
+                p.jump(&ends);
+                p.place(&absent);
+            }
+            p.jump(&keep);
+            p.place(&next);
+        }
+        p.jump(&ends);
+        p.place(&unsettled);
+        if judged == Judged::Entering {
+            for map in &run.presence {
+                let slots = slots_on(map, &|r| r.here && after(r, None));
+                self.jump_when_on(p, map, selected, &slots, &ends);
+            }
+        }
+        p.jump(&keep);
+        p.place(&ends);
+        if let Some(seen) = self.trace(&run.reference).seen {
+            // It was seen where it was moved, once the move was settled.
+            let unseen = p.label();
+            p.branch_false(&unseen, |p| {
+                p.fetch_local(t);
+                p.push_i(at::HEX_UNIT);
+                p.binary("mod");
+                p.push_i(at::SETTLED);
+                p.binary("eq");
+            });
+            self.set_global_with(p, seen, |_, p| {
+                p.fetch_local(t);
+                p.push_i(at::MAP_UNIT);
+                p.binary("div");
+                p.push_i(1);
+                p.binary("add");
+            });
+            p.place(&unseen);
+        }
+        self.set_global(p, g, 0);
+        p.jump(packages);
+        p.place(&keep);
+    }
+
+    /// Jumps to `label` on map `map` with one of `slots` selected.
+    fn jump_when_on(&self, p: &mut Proc, map: &str, selected: u32, slots: &[i32], label: &str) {
+        let Some(number) = self
+            .ctx
+            .numbers
+            .map_number(map)
+            .filter(|_| !slots.is_empty())
+        else {
+            return;
+        };
+        let next = p.label();
+        p.branch_false(&next, |p| {
+            p.host(hw::CUR_MAP_INDEX);
+            p.push_i(number as i32);
+            p.binary("eq");
+        });
+        Self::unless_selected(p, selected, slots, &next);
+        p.jump(label);
+        p.place(&next);
+    }
+
+    /// Jumps to `label` unless `target` is on the current map and shown.
+    fn unless_with(&mut self, p: &mut Proc, target: &FormKey, label: &str) {
+        let t = p.temp();
+        self.slot_object(p, target);
+        p.store_local(t);
+        p.branch_false(label, |p| p.fetch_local(t));
+        Self::unless_hidden(p, t, label);
+    }
+
+    /// Jumps to `label` when `target` is nowhere: switched off by a group,
+    /// or dead.
+    fn when_nowhere(&mut self, p: &mut Proc, target: &FormKey, label: &str) {
+        let groups = self.memberships(target);
+        if self.push_hidden(p, &groups) {
+            let t = p.temp();
+            p.store_local(t);
+            let next = p.label();
+            p.branch_false(&next, |p| p.fetch_local(t));
+            p.jump(label);
+            p.place(&next);
+        }
+        let dead = crate::numbering::derived::dead(target);
+        if let Some(d) = self.ctx.numbers.global(&dead) {
+            let next = p.label();
+            p.branch_false(&next, |p| self.get_global(p, d));
+            p.jump(label);
+            p.place(&next);
+        }
+    }
+
+    /// Pushes 1 when the groups of the running instance hide it, with
+    /// several placed references: the instance is a reference's, the
+    /// original or a copy, when its slot (`L_SLOT`, `Gen::find_slot`) is
+    /// the reference's; one of no reference in a group reads 0. False, with
+    /// nothing pushed, when no own reference is in a group.
+    pub(crate) fn push_disabled_by_slot(&mut self, p: &mut Proc) -> bool {
+        self.actor.is_some() && self.get_disabled_by_slot(p)
     }
 
     /// Whether a slot's package is aimed at the player: it follows, faces
@@ -1947,14 +3283,158 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// Whether some slot of the actor goes with another person.
+    pub(crate) fn goes_with_another(&self) -> bool {
+        self.copied_runs().iter().any(|run| {
+            run.presence
+                .slots
+                .iter()
+                .flatten()
+                .any(|r| leader(r).is_some())
+        })
+    }
+
+    /// Whether somebody of the module goes with a reference of the actor's.
+    fn leads_another(&self) -> bool {
+        let own: Vec<FormKey> = self
+            .copied_runs()
+            .into_iter()
+            .map(|run| run.presence.reference)
+            .collect();
+        self.ctx.module.runs.values().any(|run| {
+            let single = run.slots.iter().flat_map(|s| &s.presence);
+            let several = run.references.iter().flat_map(|r| r.slots.iter().flatten());
+            single
+                .chain(several)
+                .filter_map(leader)
+                .any(|r| own.contains(r))
+        })
+    }
+
+    /// In the map update an entry ends with: who goes with another is there
+    /// when that one is, before anybody has had a turn (contracts 14.201). The
+    /// engine gives one critter a turn at a time and none in a fight, so
+    /// whoever waited for his own missed a fight that opened before it. Who
+    /// appears or goes here and leads others asks for one more update, for
+    /// them.
+    pub(crate) fn join_leader(&mut self, p: &mut Proc) {
+        let end = p.label();
+        p.branch_false(&end, |p| {
+            p.push_i(locals::FLAGS as i32);
+            p.host(hw::LOCAL_VAR);
+            p.push_i(locals::ENTERED);
+            p.binary("band");
+        });
+        let before = self.leads_another().then(|| p.temp());
+        if let Some(before) = before {
+            Self::push_visible(p);
+            p.store_local(before);
+        }
+        self.appearing(p, |g, p| {
+            g.apply_self_groups(p);
+            g.presence_rule(p, Judged::Joining);
+        });
+        if let Some(before) = before {
+            p.branch_false(&end, |p| {
+                Self::push_visible(p);
+                p.fetch_local(before);
+                p.binary("ne");
+            });
+            Self::look_again(p);
+        }
+        p.place(&end);
+    }
+
     /// One row: shown or hidden. A row that leaves the actor where it is
     /// ([`SlotPresence::stays`]) shows it on the map it was last seen on,
     /// where it stands, and hides it at once on any other; before it was
     /// seen anywhere the row's own rule holds.
-    fn presence_row(&mut self, p: &mut Proc, row: &SlotPresence, entering: bool) {
+    fn presence_row(&mut self, p: &mut Proc, row: &SlotPresence, trace: Trace, judged: Judged) {
+        let entering = matches!(judged, Judged::Entering | Judged::Joining);
         let end = p.label();
+        // Taken into the party, the party's own object is the one that comes
+        // along, whomever a package follows (contracts 14.127).
+        let joins = match row.with.as_ref().map(|w| &w.target) {
+            Some(RunTarget::Player) => true,
+            Some(_) => self.follows_player(),
+            None => false,
+        };
+        if joins && !self.several() {
+            let mark = p.mark();
+            let t = p.temp();
+            p.host(hw::SELF_OBJ);
+            p.host(hw::OBJ_PID);
+            p.host(super::runtime::words::PARTY_MEMBER_OBJ);
+            p.store_local(t);
+            let own = p.label();
+            p.branch_false(&own, |p| p.fetch_local(t));
+            p.branch_false(&own, |p| {
+                p.fetch_local(t);
+                p.host(hw::SELF_OBJ);
+                p.binary("ne");
+            });
+            Self::visibility(p, true);
+            self.flag_bit(p, locals::HERE | locals::LEAVING, false);
+            p.jump(&end);
+            p.place(&own);
+            p.release(mark);
+        }
+        match &row.with {
+            Some(Company {
+                target: RunTarget::Player,
+                ..
+            }) => {
+                if entering && row.here {
+                    // He came in with the player, by the same door.
+                    self.presence_here(p, row, trace, entering);
+                    Self::beside_player(p);
+                    p.jump(&end);
+                }
+            }
+            Some(Company {
+                target: RunTarget::Ref(target),
+                home,
+            }) => {
+                if judged == Judged::Entering {
+                    // Not every instance of this map has judged yet: as it
+                    // was left, until the map update that ends the entry.
+                    let hidden = p.label();
+                    Self::unless_flag(p, locals::HERE, true, &hidden);
+                    self.show_self(p);
+                    p.jump(&end);
+                    p.place(&hidden);
+                    Self::visibility(p, true);
+                    p.jump(&end);
+                    p.place(&end);
+                    return;
+                }
+                // Whom a round took elsewhere meanwhile has gone with his
+                // company, and nobody sees them walk after him.
+                let entering = entering || (self.first_tick && self.goes_round(target));
+                let here = p.label();
+                let gone = p.label();
+                if row.here {
+                    let absent = p.label();
+                    self.unless_with(p, target, &absent);
+                    p.jump(&here);
+                    p.place(&absent);
+                }
+                if *home {
+                    self.when_nowhere(p, target, &here);
+                }
+                p.jump(&gone);
+                p.place(&here);
+                self.presence_here(p, row, trace, entering);
+                p.jump(&end);
+                p.place(&gone);
+                self.presence_gone(p, row, trace, entering);
+                p.place(&end);
+                return;
+            }
+            None => {}
+        }
         if row.stays
-            && let Some(g) = self.seen_global()
+            && let Some(g) = trace.seen
         {
             let unseen = p.label();
             let elsewhere = p.label();
@@ -1962,6 +3442,8 @@ impl Gen<'_, '_> {
                 enter: None,
                 arrive: None,
                 door: None,
+                sent: false,
+                ways_in: Vec::new(),
                 ..row.clone()
             };
             p.branch_false(&unseen, |p| self.get_global(p, g));
@@ -1972,17 +3454,17 @@ impl Gen<'_, '_> {
                 p.binary("add");
                 p.binary("eq");
             });
-            self.presence_here(p, &there, entering);
+            self.presence_here(p, &there, trace, entering);
             p.jump(&end);
             p.place(&elsewhere);
-            self.presence_gone(p, &there, entering);
+            self.presence_gone(p, &there, trace, entering);
             p.jump(&end);
             p.place(&unseen);
         }
         if row.here {
-            self.presence_here(p, row, entering);
+            self.presence_here(p, row, trace, entering);
         } else {
-            self.presence_gone(p, row, entering);
+            self.presence_gone(p, row, trace, entering);
         }
         p.place(&end);
     }
@@ -2032,6 +3514,15 @@ impl Gen<'_, '_> {
         p.host(hw::LOCAL_VAR);
         p.push_i(0);
         p.host(hw::ANIMATE_MOVE_OBJ_TO_TILE);
+        // A point reached is no try that failed.
+        let goal = |p: &mut Proc| {
+            p.push_i(locals::GOAL as i32);
+            p.host(hw::LOCAL_VAR);
+        };
+        if self.or_by_points(p, goal, |p| p.push_i(0)) {
+            p.branch_false(&skip, |p| self.point_taken(p));
+            self.set_local(p, locals::STUCK, 0);
+        }
         p.jump(&skip);
         p.place(&gone);
         Self::visibility(p, true);
@@ -2041,12 +3532,12 @@ impl Gen<'_, '_> {
 }
 
 /// The procedure of the actor's `n`-th patrol point script.
-fn point_proc(n: usize) -> String {
+pub(super) fn point_proc(n: usize) -> String {
     format!("pp_{}", n + 1)
 }
 
 /// The selection procedure of an actor with presence copies.
-const PICK: &str = "pk_pick";
+pub(super) const PICK: &str = "pk_pick";
 
 /// A sandboxing actor starts no walk while the player stands this many
 /// hexes from it or nearer, on its elevation (spec 7.3): one beyond the
@@ -2054,10 +3545,54 @@ const PICK: &str = "pk_pick";
 /// where the person stood when clicked, and fails when it has moved on).
 pub const HOLD_HEXES: i32 = 10;
 
-/// One placed reference of a critter program with several, for telling
-/// which its instance is: its slot ordinal (none when no code names it),
-/// its presence copies elsewhere (map number, hex) and its groups' rules.
-type OwnInstance = (Option<u32>, Vec<(u32, u32)>, Vec<(SimId, bool)>);
+/// The longest way, in hexes, of somebody who wanders round a place the
+/// running game chose (contracts 14.183): no hex there is known to be free.
+const SHORT_WAY: u32 = 6;
+
+/// A sandboxing actor farther than this many hexes from its place, and
+/// outside the place's radius, is away from it: it goes back though the
+/// player is near ([`HOLD_HEXES`]). More than 1, since the hex itself can be
+/// taken.
+pub const AWAY_HEXES: u32 = 2;
+
+/// The hexes the sandboxes of one base's people on one map draw from, all
+/// together, and the least each one gets: a crowd's program grows by a hex
+/// per entry.
+const CROWD_HEXES: usize = 160;
+const CROWD_LEAST: usize = 3;
+
+/// The person a presence row goes with, the player apart.
+fn leader(row: &SlotPresence) -> Option<&FormKey> {
+    match row.with.as_ref().map(|w| &w.target) {
+        Some(RunTarget::Ref(r)) => Some(r),
+        _ => None,
+    }
+}
+
+/// When a presence rule judges an instance ([`Gen::presence_rule`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Judged {
+    /// At map entry, by a selection of its own.
+    Entering,
+    /// At a package evaluation, by the slot just selected.
+    Selected,
+    /// Again, by whatever slot was selected last; by a selection of its own
+    /// for someone who may stay where he was last seen, or who goes with
+    /// another.
+    Again,
+    /// In the map update an entry ends with, by a selection of its own: who
+    /// goes with another looks whether that one is there, now that everybody
+    /// has judged (contracts 14.201).
+    Joining,
+}
+
+/// One placed reference with presence copies, for the program of its actor.
+pub(super) struct CopiedRun {
+    /// Its slot, when the actor has several placed references.
+    pub(super) slot: Option<u32>,
+    /// Its maps and rows.
+    pub(super) presence: ReferencePresence,
+}
 
 /// Game ticks (a tenth of a second each) a force-greet waiting at its
 /// location lets the player stand beside it before it greets (three
@@ -2073,3 +3608,11 @@ const LEAVE_TRIES: i32 = 4;
 /// moved there ("Stuck walks" in the module notes): five seconds. A walk
 /// that has a route enters a new hex several times a second.
 pub const STUCK_TICKS: i32 = 50;
+
+/// How many game ticks longer than [`STUCK_TICKS`] somebody on wide ground
+/// waits for a way while the player is within [`IN_VIEW_HEXES`]: the move is
+/// a jump, and he would see it.
+pub const IN_VIEW_TICKS: i32 = 250;
+
+/// As far as the player sees a person on the screen, about.
+pub const IN_VIEW_HEXES: i32 = 20;

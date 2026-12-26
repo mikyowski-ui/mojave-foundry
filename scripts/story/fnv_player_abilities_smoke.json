@@ -1,0 +1,234 @@
+{
+  "name": "fnv_player_abilities_smoke",
+  "description": "Every step played by a player's hands on the screens (contracts 13.8) once, in Goodsprings of the whole-world New Vegas layer: equip a weapon, an armour and a stimpak, use items from the inventory screen and from the hand, first aid from the skilldex, loot a body, a counted item and everything, barter with Chet by the dialogue's Barter button, hack a terminal, pick a safe. The shortcuts (skills, given items, a kill, a teleport) only set the scene. The barter needs a layer whose traders carry the barter flag (map stage map-12 or later).",
+  "game": "fnv",
+  "start_map": "goodspri",
+  "premade": 1,
+  "steps": [
+    {
+      "do": "set_global",
+      "name": "set the scene: character creation is over",
+      "global": "MF_ACTOR_CHARGEN_DONE",
+      "value": 1
+    },
+    {
+      "do": "set_skill",
+      "name": "set the scene: a skilled lock picker",
+      "skill": "lockpick",
+      "value": 100
+    },
+    {
+      "do": "set_skill",
+      "name": "set the scene: a skilled hacker",
+      "skill": "science",
+      "value": 100
+    },
+    {
+      "do": "give_item",
+      "name": "set the scene: 1 carried",
+      "item": "falloutnv.esm:004334",
+      "count": 1
+    },
+    {
+      "do": "give_item",
+      "name": "set the scene: 1 carried",
+      "item": "falloutnv.esm:0a472f",
+      "count": 1
+    },
+    {
+      "do": "give_item",
+      "name": "set the scene: 4 carried",
+      "item": "falloutnv.esm:015169",
+      "count": 4
+    },
+    {
+      "do": "give_item",
+      "name": "set the scene: 1 carried",
+      "item": "falloutnv.esm:0ec4b1",
+      "count": 1
+    },
+    {
+      "do": "give_item",
+      "name": "set the scene: 3 carried",
+      "item": "falloutnv.esm:0cb05c",
+      "count": 3
+    },
+    {
+      "do": "give_item",
+      "name": "set the scene: 2000 carried",
+      "item": "falloutnv.esm:00000f",
+      "count": 2000
+    },
+    {
+      "do": "equip",
+      "name": "the knife into the active hand",
+      "item": "falloutnv.esm:004334"
+    },
+    {
+      "do": "equip",
+      "name": "the outfit into the armour slot",
+      "item": "falloutnv.esm:0a472f",
+      "slot": "armor"
+    },
+    {
+      "do": "assert_equipped",
+      "item": "falloutnv.esm:0a472f"
+    },
+    {
+      "do": "use_item",
+      "name": "a stimpak from the inventory screen",
+      "item": "falloutnv.esm:015169"
+    },
+    {
+      "do": "use_item",
+      "name": "read the magazine",
+      "item": "falloutnv.esm:0ec4b1"
+    },
+    {
+      "do": "equip",
+      "name": "the stimpaks into item slot 2",
+      "item": "falloutnv.esm:015169",
+      "slot": "item2"
+    },
+    {
+      "do": "use_item",
+      "name": "a stimpak from the hand",
+      "item": "falloutnv.esm:015169",
+      "from": "hand"
+    },
+    {
+      "do": "equip",
+      "name": "the knife again",
+      "item": "falloutnv.esm:004334"
+    },
+    {
+      "do": "assert_equipped",
+      "item": "falloutnv.esm:004334"
+    },
+    {
+      "do": "use_skill",
+      "name": "first aid on the player",
+      "skill": "first_aid"
+    },
+    {
+      "do": "kill",
+      "name": "set the scene: a body",
+      "target": "editor:GoodspringsSettler03Ref"
+    },
+    {
+      "do": "loot",
+      "name": "the body",
+      "target": "editor:GoodspringsSettler03Ref",
+      "everything": true
+    },
+    {
+      "do": "exit",
+      "name": "into the saloon",
+      "to": "saloon",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "map": "saloon"
+    },
+    {
+      "do": "teleport",
+      "name": "set the scene: at the back office's terminal",
+      "near": "falloutnv.esm:10872f"
+    },
+    {
+      "do": "hack",
+      "name": "the terminal",
+      "target": "falloutnv.esm:10872f"
+    },
+    {
+      "do": "close"
+    },
+    {
+      "do": "pick_lock",
+      "name": "the safe",
+      "target": "falloutnv.esm:10873f"
+    },
+    {
+      "do": "loot",
+      "name": "all that is in the safe",
+      "target": "falloutnv.esm:10873f",
+      "everything": true
+    },
+    {
+      "do": "exit",
+      "name": "back out",
+      "to": "goodspri",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "map": "goodspri"
+    },
+    {
+      "do": "exit",
+      "name": "into the general store",
+      "to": "gsgenera",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "map": "gsgenera"
+    },
+    {
+      "do": "loot",
+      "name": "two caps out of the store's caps",
+      "target": "falloutnv.esm:105820",
+      "item": "falloutnv.esm:00000f",
+      "count": 2
+    },
+    {
+      "do": "loot",
+      "name": "the rest of them",
+      "target": "falloutnv.esm:105820",
+      "item": "falloutnv.esm:00000f",
+      "count": "all"
+    },
+    {
+      "do": "talk",
+      "name": "Chet",
+      "target": "editor:GSChetRef",
+      "wait": 300
+    },
+    {
+      "do": "barter",
+      "name": "sell two doctor's bags, buy a stimpak",
+      "sell": [
+        {
+          "item": "falloutnv.esm:0cb05c",
+          "count": 2
+        }
+      ],
+      "buy": [
+        {
+          "item": "falloutnv.esm:015169"
+        }
+      ],
+      "caps": "falloutnv.esm:00000f"
+    },
+    {
+      "do": "dialogue",
+      "end": true,
+      "wait": 120
+    },
+    {
+      "do": "exit",
+      "name": "back out",
+      "to": "goodspri",
+      "wait": 300
+    },
+    {
+      "do": "assert_map",
+      "name": "the store let the player go",
+      "map": "goodspri"
+    },
+    {
+      "do": "assert_zero_refusals"
+    }
+  ]
+}

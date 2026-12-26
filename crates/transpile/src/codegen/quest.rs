@@ -13,6 +13,22 @@ use crate::ir::{Event, Quest, SimId, quest_sub};
 pub const MAX_DUE_BUCKETS: usize = 64;
 use crate::lowered::Outcome;
 
+/// The head of a program that is bound to no map (a manifest global
+/// script): it does nothing while no map is loaded, which the returned label
+/// ends (contracts 14.131). With the world map open `cur_map_index` is -1:
+/// the player is in no cell, world or region, far from every place, and
+/// nobody placed is there. The engine runs such a script once more in the
+/// frame in which he leaves the map.
+pub(super) fn only_on_a_map(p: &mut Proc) -> String {
+    let end = p.label();
+    p.branch_false(&end, |p| {
+        p.host(hw::CUR_MAP_INDEX);
+        p.push_i(0);
+        p.binary("ge");
+    });
+    end
+}
+
 impl Gen<'_, '_> {
     fn quest_body(&self, quest: &Quest) -> Vec<Vec<crate::ir::Stmt>> {
         let Some(script) = quest
@@ -71,6 +87,11 @@ impl Gen<'_, '_> {
 
         let mut p = Proc::new("start");
         self.scope.temps.clear();
+        // The due times stay: what fell due on the way is polled on the
+        // next map's first run.
+        let away = only_on_a_map(&mut p);
+        self.renew_figure(&mut p);
+        self.open_asked_tags(&mut p);
         let ready = p.label();
         p.branch_false(&ready, |p| {
             p.fetch_global(inited);
@@ -241,10 +262,12 @@ impl Gen<'_, '_> {
             p.call_stmt(&name);
         }
         p.call_stmt("pend");
+        self.afterlives(&mut p);
         let pending = self.pending_messages();
         if pending.is_some() {
             p.call_stmt("msg_pend");
         }
+        p.place(&away);
         self.asm.add(p);
         if let Some(pending) = pending {
             self.asm.add(pending);

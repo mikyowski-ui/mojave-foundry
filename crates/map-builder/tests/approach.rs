@@ -270,6 +270,7 @@ fn a_reference_reached_on_another_storey_is_listed_apart() {
         }
     }
     let input = LayerInput {
+        landing: None,
         layer_id: "synthetic-layer",
         layer_name: "Synthetic layer",
         base_files: &s.base,

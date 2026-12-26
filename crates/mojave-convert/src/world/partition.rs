@@ -428,6 +428,29 @@ fn keeps_window_contents(
         .any(|p| contains(c, w_side, *p) && !contains(moved, w_side, *p) && !held_elsewhere(*p))
 }
 
+/// A marker's display name, else its editor id, else its form.
+fn marker_name(facts: &WorldFacts, i: usize) -> String {
+    let m = &facts.markers[i];
+    m.name
+        .clone()
+        .or_else(|| m.editor_id.clone())
+        .unwrap_or_else(|| m.form.clone())
+}
+
+/// The name of the first interior (by form) behind a door in a window: what
+/// an area is called whose only marker the player never sees (contracts
+/// 14.107).
+fn door_name(facts: &WorldFacts, w: &Window) -> Option<String> {
+    facts
+        .clusters
+        .iter()
+        .flat_map(|c| &c.exits)
+        .filter(|e| e.world == w.world && contains(w.centre, w.side, e.at))
+        .filter_map(|e| Some((&e.cell, facts.interiors.get(&e.cell)?.name.clone()?)))
+        .min()
+        .map(|(_, name)| name)
+}
+
 /// Moves a window of `world` beside `at` so that it holds `at` (contracts
 /// 14.2, "Anchor windows"): tries the marker margin first, then tighter edge
 /// clearances (`2%`, `0.5%` of the side); first moving one non-override window
@@ -1119,14 +1142,51 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
                 m.at[1] + (mean[1] - m.at[1]) * CENTRE_PULL,
             ];
         }
-        centre = [
-            centre[0].clamp(m.at[0] - reach, m.at[0] + reach),
-            centre[1].clamp(m.at[1] - reach, m.at[1] + reach),
-        ];
+        let keep_marker = |c: [f32; 2]| {
+            [
+                c[0].clamp(m.at[0] - reach, m.at[0] + reach),
+                c[1].clamp(m.at[1] - reach, m.at[1] + reach),
+            ]
+        };
+        centre = keep_marker(centre);
+        // The points its override says it holds, by the least move.
+        if let Some(over) = claimed.get(&i).map(|&o| &config.overrides[o])
+            && !over.hold.is_empty()
+        {
+            for p in &over.hold {
+                centre = [
+                    centre[0].clamp(p[0] - reach, p[0] + reach),
+                    centre[1].clamp(p[1] - reach, p[1] + reach),
+                ];
+            }
+            centre = keep_marker(centre);
+            let out: Vec<String> = over
+                .hold
+                .iter()
+                .filter(|p| !contains(centre, side, **p))
+                .map(|p| format!("({}, {})", p[0], p[1]))
+                .collect();
+            if !out.is_empty() {
+                return Err(PartitionError::Input(format!(
+                    "override {}: one window cannot hold its marker and {}",
+                    over.area,
+                    out.join(", ")
+                )));
+            }
+        }
         let weight = anchored.get(m.form.as_str()).copied().unwrap_or(0) * 1000 + near.len();
         order.push((i, centre, weight));
     }
-    order.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    // Markers the player never sees come last (contracts 14.107): one gets a
+    // window only where a door stands that no other window has, and joins
+    // none. One an override names is as good as shown.
+    let never_shown = |i: usize| facts.markers[i].never_shown && !claimed.contains_key(&i);
+    order.sort_by(|a, b| {
+        (never_shown(a.0).cmp(&never_shown(b.0)))
+            .then(b.2.cmp(&a.2))
+            .then(a.0.cmp(&b.0))
+    });
+    let mut unseen: Vec<String> = Vec::new();
     let overlaps = |windows: &[Window], world: &str, c: [f32; 2]| -> bool {
         windows.iter().any(|w| {
             w.world == world
@@ -1140,6 +1200,11 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
     let mut joined_base = 0usize;
     for (i, wanted, _) in order {
         let m = &facts.markers[i];
+        let holds = |w: &Window, at: [f32; 2]| w.world == m.world && contains(w.centre, w.side, at);
+        if never_shown(i) && windows.iter().any(|w| holds(w, m.at)) {
+            unseen.push(marker_name(facts, i));
+            continue;
+        }
         // Standing in a base window: it joins it, which stays as it is.
         if let Some(k) = windows.iter().position(|w| {
             w.base && joinable(w) && w.world == m.world && contains(w.centre, w.side, m.at)
@@ -1186,6 +1251,21 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
             }
             place = best.map(|(_, c)| c);
         }
+        if never_shown(i) {
+            let door = place.is_some_and(|centre| {
+                content.get(m.world.as_str()).is_some_and(|list| {
+                    list.iter().any(|r| {
+                        r.door
+                            && contains(centre, side, r.at)
+                            && !windows.iter().any(|w| holds(w, r.at))
+                    })
+                })
+            });
+            if !door {
+                unseen.push(marker_name(facts, i));
+                continue;
+            }
+        }
         match place {
             Some(centre) => windows.push(Window {
                 world: m.world.clone(),
@@ -1225,6 +1305,13 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
                 }
             }
         }
+    }
+    if !unseen.is_empty() {
+        notes.push(format!(
+            "{} markers the player never sees in the source get no area: {}",
+            unseen.len(),
+            unseen.join(", ")
+        ));
     }
     if joined_base > 0 {
         notes.push(format!(
@@ -1753,13 +1840,6 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
     }
 
     // Areas: one per marker window; one per marker-less worldspace.
-    let marker_name = |i: usize| -> String {
-        let m = &facts.markers[i];
-        m.name
-            .clone()
-            .or_else(|| m.editor_id.clone())
-            .unwrap_or_else(|| m.form.clone())
-    };
     let mut areas: Vec<Area> = Vec::new();
     let mut window_area: Vec<usize> = vec![usize::MAX; windows.len()];
     // Each window's markers, its area's name first (`Partition::windows`).
@@ -1791,7 +1871,7 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
         // first; markers joining it follow.
         let mut seeds = w.seeds.clone();
         seeds[w.base_seeds.min(w.seeds.len())..].sort_by(|&a, &b| {
-            let named = |i: usize| facts.markers[i].name.is_none();
+            let named = |i: usize| (never_shown(i), facts.markers[i].name.is_none());
             let anchored = |i: usize| {
                 std::cmp::Reverse(
                     facts
@@ -1818,7 +1898,8 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
         let over = w.from_override.map(|o| &config.overrides[o]);
         let name = over
             .and_then(|o| o.name.clone())
-            .unwrap_or_else(|| marker_name(first));
+            .or_else(|| never_shown(first).then(|| door_name(facts, w)).flatten())
+            .unwrap_or_else(|| marker_name(facts, first));
         let area = Area {
             name,
             markers: vec![facts.markers[first].form.clone()],
@@ -1964,7 +2045,7 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
         left.markers_sharing
             .push((m.form.clone(), areas[primary].name.clone()));
         areas.push(Area {
-            name: marker_name(s),
+            name: marker_name(facts, s),
             markers: vec![m.form.clone()],
             editor_id: m.editor_id.clone().unwrap_or_else(|| m.form.clone()),
             worldspace: editor_of(&windows[k].world),
@@ -2313,9 +2394,19 @@ pub fn partition(request: &Request<'_>) -> Result<Partition, PartitionError> {
         area.entrances = entrances;
         area.no_entrance = no_entrance;
     }
-    // A satellite's one entrance: its window's map.
+    // A satellite is entered on its window's map, and behind that at its own
+    // interiors whose doors stand on no map (contracts 14.138).
     for (a, k) in &satellite_window {
-        areas[*a].entrances = vec![maps[*k].stem.clone()];
+        let window = maps[*k].stem.clone();
+        let own = std::mem::take(&mut areas[*a].entrances);
+        let own = own.into_iter().filter(|stem| {
+            let map = maps.iter().find(|m| &m.stem == stem);
+            map.is_some_and(|m| m.entry == Some(Entry::Remote))
+        });
+        areas[*a].entrances = std::iter::once(window)
+            .chain(own)
+            .take(MAX_ENTRANCES)
+            .collect();
     }
     // An area without an entrance cannot be a city: its maps stay, as
     // maps of no area.

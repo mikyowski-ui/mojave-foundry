@@ -13,6 +13,9 @@
 
 mod common;
 
+#[path = "../../transpile/tests/support/critical.rs"]
+mod critical;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,6 +70,9 @@ fn check_programs(layer: &BTreeMap<String, Vec<u8>>) -> (usize, Vec<String>) {
                             "{path} (sfall {sfall}): {}",
                             stack_check::summary(&findings)
                         ));
+                    }
+                    if let Some(fault) = critical::critical_fault(&program) {
+                        failures.push(format!("{path}: {fault}"));
                     }
                 }
             }
@@ -313,8 +319,22 @@ fn all_with_sim_writes_a_layer_the_engine_loads_and_reruns_change_nothing() {
         &String::from_utf8(layer["vault-mod.toml"].clone()).expect("utf-8"),
     )
     .expect("manifest");
-    assert_eq!(manifest.global_scripts.len(), 1, "{manifest:?}");
-    assert_eq!(manifest.hooks.len(), 1);
+    // The quest dispatcher, and who shoots: the layer has weapons.
+    assert_eq!(manifest.global_scripts.len(), 2, "{manifest:?}");
+    assert_eq!(manifest.hooks.len(), 2);
+
+    // The quest gives 36 rounds; the converted cartridge comes 12 a pack
+    // (its prototype's pack size), so its program adds three objects:
+    // `push 3; add_mult_objs_to_inven`.
+    let adds = |n: u8| {
+        let code = [0xc0, 0x01, 0, 0, 0, n, 0x81, 0x16];
+        layer
+            .iter()
+            .filter(|(path, _)| path.ends_with(".int"))
+            .any(|(_, bytes)| bytes.windows(code.len()).any(|w| w == code))
+    };
+    assert!(adds(3), "three packs");
+    assert!(!adds(36), "not 36 packs");
 
     // The clerk's object carries its program; the store has its map
     // script.
@@ -350,6 +370,8 @@ fn all_with_sim_writes_a_layer_the_engine_loads_and_reruns_change_nothing() {
         "## Sections (the lowering)",
         "| dialogue |",
         "| packages |",
+        "- Unknown to the converter: ",
+        "## Commands and conditions the converter does not know",
         "## Tables written",
         "## Attachments per map",
         "## Engine gaps hit",
@@ -411,6 +433,63 @@ fn all_with_sim_writes_a_layer_the_engine_loads_and_reruns_change_nothing() {
     assert!(out.join(sim::REPORT_FILE).is_file());
     assert_eq!(tree_of(&layer_dir), layer);
     assert_eq!(tree_of(&out.join("cache")), cache_before);
+
+    // The report names what is nearest to the engine's limits.
+    assert_eq!(only_report.headroom.len(), 6);
+    assert!(only_report.headroom.iter().all(|l| !l.nearest.is_empty()));
+    // A program that came out empty fails the stage by name, unless the
+    // options allow it.
+    let mut inputs = SimInputs::load(&out, &writing(&run.f2)).expect("the run");
+    let mut built = sim::build(&inputs);
+    let plan = &mut built.lowered.as_mut().expect("lowered").plan;
+    plan.fallbacks.push(transpile::lowered::ProgramFallback {
+        stem: "md000001".to_owned(),
+        kind: "critter",
+        owner: "Raider".to_owned(),
+        reason: "too deep".to_owned(),
+    });
+    let named = "program md000001 (critter for Raider) fell back to an empty program: too deep";
+    let refused = sim::SimReport::new(&inputs, &built, Vec::new(), true);
+    assert_eq!(refused.errors, [named]);
+    assert!(refused.failure().is_some());
+    inputs.config.empty_programs = true;
+    let allowed = sim::SimReport::new(&inputs, &built, Vec::new(), true);
+    assert!(allowed.failure().is_none());
+    assert!(allowed.warnings.iter().any(|w| w == named));
+
+    // Lines that topics borrow and no plugin has are named in words (14.159).
+    let lost = "2 lines a topic borrows are in no plugin";
+    let found = transpile::diag::Diag::warning(transpile::diag::Category::LostLine, lost);
+    let module = built.module.as_mut().expect("a module");
+    module.diagnostics.push(found);
+    let told = sim::SimReport::new(&inputs, &built, Vec::new(), true);
+    assert_eq!(told.warnings.iter().filter(|w| *w == lost).count(), 1);
+
+    // A program the engine could end in the middle of a run (14.72) is named
+    // like an empty one; one that takes exactly what a run may is not.
+    inputs.config.empty_programs = false;
+    let plan = &mut built.lowered.as_mut().expect("lowered").plan;
+    plan.fallbacks.clear();
+    let most = transpile::codegen::MAX_INSTRUCTIONS;
+    let program = &mut plan.programs[0];
+    program.size.instructions = most;
+    program.size.run_from = "start".to_owned();
+    let (stem, kind, owner) = (program.stem.clone(), program.kind, program.owner.clone());
+    let fits = sim::SimReport::new(&inputs, &built, Vec::new(), true);
+    assert_eq!(fits.errors, [""; 0]);
+    let plan = &mut built.lowered.as_mut().expect("lowered").plan;
+    plan.programs[0].size.instructions = most + 1;
+    let named = format!(
+        "program {stem} ({kind} for {owner}) can execute 1000001 instructions in one run, from \
+         start (the engine ends it at 1000000)"
+    );
+    let refused = sim::SimReport::new(&inputs, &built, Vec::new(), true);
+    assert_eq!(refused.errors, std::slice::from_ref(&named));
+    assert!(refused.failure().is_some());
+    inputs.config.empty_programs = true;
+    let allowed = sim::SimReport::new(&inputs, &built, Vec::new(), true);
+    assert!(allowed.failure().is_none());
+    assert!(allowed.warnings.contains(&named));
 
     // Writing without an install is refused before anything is touched.
     let error = sim::sim(
@@ -620,4 +699,16 @@ fn real_layers_pass_the_stack_model() {
         assert!(count > 0, "{dir}: no programs");
         assert!(failures.is_empty(), "{dir}: {failures:#?}");
     }
+}
+
+/// `GetDistance` counts a floor between two people as the storey the maps
+/// are drawn with (contracts 14.75).
+#[test]
+fn a_storey_of_the_scripts_is_the_pictures() {
+    let projection =
+        foundry_render::Projection::new(&foundry_render::Calibration::default()).unwrap();
+    assert_eq!(
+        projection.storey_units(),
+        transpile::packages::UNITS_PER_STOREY as f32
+    );
 }

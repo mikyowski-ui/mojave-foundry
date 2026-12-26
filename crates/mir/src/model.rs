@@ -55,7 +55,23 @@ pub const SCHEMA_VERSION: u32 = 3;
 /// (`Records::patrol_point`), with its script in `embedded_scripts`,
 /// `script_refs` and the three script tables under the context `"patrol"`;
 /// and `packages.patrol_repeats`. No JSON document changed.
-pub const RECORDS_REVISION: u32 = 4;
+///
+/// 5: the carried weapon of an actor document is the best of the inventory
+/// ([`crate::actors::weapon_rank`]), not the first.
+///
+/// 6: `activate_parents(reference, seq, parent, delay, parent_only)`, the
+/// activation parents of a placed reference (`Records::activate_parents`),
+/// and the reason `ActivateParent` of `Records::ref_referrals`. No JSON document changed.
+///
+/// 7: the creature type of an actor document is that of the record that
+/// supplies its body ([`CreatureFacts`]), not its statistics.
+///
+/// 8: a cell's references hold the mines the world laid
+/// ([`Reference::armed`]).
+///
+/// 9: `topic_lines(topic, seq, quest, info, place)`, the lines a topic names
+/// that stand under another one (`Records::topic_info_rows`).
+pub const RECORDS_REVISION: u32 = 9;
 
 /// The game a directory written before [`Manifest::game`] existed came
 /// from: every such directory was extracted from New Vegas.
@@ -550,6 +566,26 @@ pub struct Reference {
     /// reference has none or its bounds are not finite numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primitive: Option<PrimitiveDoc>,
+    /// A mine laid by the world (`PGRE`): `base` is then the weapon it is
+    /// taken up as, `model` the laid projectile's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armed: Option<ArmedDoc>,
+}
+
+/// What a laid mine does, from its projectile's and its explosion's records.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ArmedDoc {
+    /// How near somebody comes, game units; under the sky with the factor of
+    /// the setting `fMineExteriorRadiusMult`.
+    pub proximity: f32,
+    /// The seconds from there to the explosion.
+    pub timer: f32,
+    /// The shortest such time (`fMinesDelayMin`).
+    pub shortest: f32,
+    /// The experience for taking it up (`iMineDisarmExperience`).
+    pub experience: i32,
+    /// The explosion's radius, game units.
+    pub radius: f32,
 }
 
 /// The shape of a primitive volume.
@@ -811,7 +847,8 @@ pub struct InteriorEntry {
     pub id: String,
     /// The cell record.
     pub form: FormKey,
-    /// Teleport-door hops from the slice's exterior cells, from 1.
+    /// Teleport-door hops from the slice's exterior cells, from 1; 0 for a
+    /// cell read for its people alone ([`crate::WorldWindows::people`]).
     pub depth: u32,
 }
 
@@ -907,8 +944,8 @@ pub struct ActorWeapon {
     /// ([`crate::actors::weapon_family`]): the file prefix of its
     /// animations (`1hp`, `2hr`, ...).
     pub family: String,
-    /// Whether the actor carries it (its first weapon in inventory
-    /// order); `false` for a default model of a family.
+    /// Whether the actor carries it (the best weapon of its
+    /// inventory); `false` for a default model of a family.
     pub carried: bool,
 }
 
@@ -992,7 +1029,8 @@ pub struct ActorDoc {
 }
 
 /// What a creature record says about its body and fighting, after its
-/// templates (stats from the stats group, the rest from the model group).
+/// templates (skills, damage and attributes from the stats group, the
+/// creature type and scale from the model group).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CreatureFacts {
     /// The creature type as stored: 0 animal, 1 mutated animal, 2 mutated

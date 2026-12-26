@@ -69,6 +69,9 @@ const R_SWITCH: u32 = 0x207;
 const R_SHELF: u32 = 0x208;
 const R_SIGN: u32 = 0x209;
 const R_BEAM: u32 = 0x20A;
+/// A second group, off at the start: the latch parents the panel.
+const R_LATCH: u32 = 0x20B;
+const R_PANEL: u32 = 0x20C;
 
 /// Hexes on the maps.
 const GUARD_HEX: u32 = 10_100;
@@ -85,9 +88,9 @@ const SIGN_HEX: u32 = 10_520;
 const BEAM_HEX: u32 = 12_500;
 
 /// Local indices of a critter program (spec 5.4, 7.4).
-const L_PKG: usize = 5;
-const L_SCRIPTPKG: usize = 11;
-const L_EVP: usize = 12;
+const L_PKG: usize = 9;
+const L_SCRIPTPKG: usize = 15;
+const L_EVP: usize = 16;
 
 fn key(id: u32) -> FormKey {
     FormKey::new(PLUGIN, id)
@@ -103,6 +106,10 @@ fn pid(base: u32) -> u32 {
 
 /// The stage scripts, by stage.
 const STAGES: &[(i16, &str)] = &[
+    (170, "BusLatchRef.Enable"),
+    (171, "BusLatchRef.Disable"),
+    (172, "BusPanelRef.Disable"),
+    (173, "BusPanelRef.Enable"),
     (10, "BusGuardRef.EvaluatePackage"),
     (20, "BusGuardRef.AddScriptPackage BusScriptPackage"),
     (
@@ -238,6 +245,8 @@ fn town_source() -> (SimSource, SimSlice) {
         (R_SHELF, "REFR", "BusShelfRef"),
         (R_SIGN, "REFR", "BusSignRef"),
         (R_BEAM, "REFR", "BusBeamRef"),
+        (R_LATCH, "REFR", "BusLatchRef"),
+        (R_PANEL, "REFR", "BusPanelRef"),
     ];
     for &(id, sig, name) in named {
         s.names.push(SourceName {
@@ -259,6 +268,8 @@ fn town_source() -> (SimSource, SimSlice) {
         (R_SHELF, "REFR", SHELF),
         (R_SIGN, "REFR", SIGN),
         (R_BEAM, "REFR", BEAM),
+        (R_LATCH, "REFR", SWITCH),
+        (R_PANEL, "REFR", SHELF),
     ];
     for &(reference, sig, base) in refs {
         let editor_id = named
@@ -275,9 +286,12 @@ fn town_source() -> (SimSource, SimSlice) {
                 enable_parent: match reference {
                     R_SHELF | R_BEAM => Some((key(R_SWITCH), false)),
                     R_SIGN => Some((key(R_SWITCH), true)),
+                    R_PANEL => Some((key(R_LATCH), false)),
                     _ => None,
                 },
-                initially_disabled: false,
+                // As the source has it: the child's flag says what its
+                // parent makes of it at the start.
+                initially_disabled: matches!(reference, R_SIGN | R_LATCH | R_PANEL),
                 persistent: true,
                 lock: None,
                 cell: None,
@@ -434,6 +448,19 @@ fn town_source() -> (SimSource, SimSlice) {
             initially_enabled: !opposite,
         });
         o.hidden = opposite;
+        objects.push(o);
+    }
+    for (reference, base, hex, id) in [
+        (R_LATCH, SWITCH, SWITCH_HEX + 2, 7),
+        (R_PANEL, SHELF, SHELF_HEX + 2, 8),
+    ] {
+        let mut o = placed(MAP_A, reference, base, PlacedKind::Scenery, hex, Some(id));
+        o.group = Some(PlacedGroup {
+            root: key(R_LATCH),
+            opposite: false,
+            initially_enabled: false,
+        });
+        o.hidden = true;
         objects.push(o);
     }
     // The map stage's presence copy of the hermit on the other map,
@@ -922,6 +949,80 @@ fn a_targeted_child_keeps_a_state_of_its_own_beside_its_parents() {
     assert!(run.hidden(MAP_A, 6));
     run.stage(145);
     assert_eq!(run.global(&global), 1);
+}
+
+/// The source marks a child as disabled when its parent starts off. That
+/// is the parent's doing: once the parent is on, the child is there
+/// (contracts 14.80; Kimball's vertibird, the legion at Hoover Dam).
+#[test]
+fn a_targeted_child_appears_with_its_parent() {
+    let mut run = Run::new();
+    assert!(run.hidden(MAP_A, 7));
+    assert!(run.hidden(MAP_A, 8));
+    run.stage(170);
+    assert!(!run.hidden(MAP_A, 7));
+    assert!(!run.hidden(MAP_A, 8));
+    // Its own switch still counts, and is kept.
+    run.stage(172);
+    assert!(run.hidden(MAP_A, 8));
+    run.stage(171);
+    run.stage(170);
+    assert!(run.hidden(MAP_A, 8));
+    run.stage(173);
+    assert!(!run.hidden(MAP_A, 8));
+    // Disabled before the parent comes on: it stays away.
+    let mut run = Run::new();
+    run.stage(172);
+    run.stage(170);
+    assert!(!run.hidden(MAP_A, 7));
+    assert!(run.hidden(MAP_A, 8));
+}
+
+/// Where a child's own state starts, by the parent's flag, the child's and
+/// the opposite flag.
+#[test]
+fn a_childs_own_state_starts_off_only_against_its_parent() {
+    // Parent disabled, child disabled, opposite, the child's own state.
+    let cases = [
+        (false, false, false, 1),
+        (true, true, false, 1),
+        (false, true, false, 0),
+        (true, false, false, 1),
+        (false, true, true, 1),
+        // `L38Securitron01REF` in the Lucky 38: marked disabled though its
+        // parent, off itself, shows it as an opposite child.
+        (true, true, true, 0),
+        (false, false, true, 1),
+        (true, false, true, 1),
+    ];
+    let own = |change: &dyn Fn(&mut SimSource)| {
+        let (mut source, slice) = town_source();
+        change(&mut source);
+        let module =
+            transpile::build_module(&source, &slice, &SimConfig::default()).expect("builds");
+        module.globals[&SimId::of(SimKind::Group, &key(R_BEAM))].initial
+    };
+    for (parent, child, opposite, wanted) in cases {
+        let plain = own(&|s| {
+            s.refs.get_mut(&key(R_SWITCH)).unwrap().initially_disabled = parent;
+            let beam = s.refs.get_mut(&key(R_BEAM)).unwrap();
+            beam.initially_disabled = child;
+            beam.enable_parent = Some((key(R_SWITCH), opposite));
+        });
+        assert_eq!(plain, wanted, "{parent} {child} {opposite}");
+        // The same through a chain: the lamp's opposite between the two
+        // turns the rule round once more.
+        for turned in [false, true] {
+            let chained = own(&|s| {
+                s.refs.get_mut(&key(R_SWITCH)).unwrap().initially_disabled = parent;
+                s.refs.get_mut(&key(R_LAMP)).unwrap().enable_parent = Some((key(R_SWITCH), turned));
+                let beam = s.refs.get_mut(&key(R_BEAM)).unwrap();
+                beam.initially_disabled = child;
+                beam.enable_parent = Some((key(R_LAMP), opposite ^ turned));
+            });
+            assert_eq!(chained, wanted, "{parent} {child} {opposite} by {turned}");
+        }
+    }
 }
 
 #[test]

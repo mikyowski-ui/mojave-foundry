@@ -43,6 +43,7 @@ mod resolve;
 mod texture;
 mod tone;
 mod walkway;
+mod water;
 
 pub use calibration::Calibration;
 pub use cpu::{CpuRenderer, NO_INSTANCE};
@@ -61,6 +62,7 @@ pub use projection::Projection;
 pub use texture::{MAX_TEXTURE_SIDE, NoTextures, Texture, TextureSource};
 pub use tone::{ClassTones, Tone};
 pub use walkway::{WALKWAY_EDGE, WALKWAY_FULL, Walkway};
+pub use water::{CellWater, CellWaterMap, MAX_WATER_ALPHA, WaterLook, blend_water, water_view_cos};
 
 /// The revision of what the renderers draw. Bump it whenever the pixels,
 /// depths or counts a renderer returns for the same scene, window and
@@ -101,6 +103,15 @@ pub struct Instance<'a> {
     /// its colour instead of vanishing. `None` (the default) keeps the
     /// material's.
     pub alpha_cutoff: Option<f32>,
+    /// Override for the resolve coverage threshold (`Calibration::alpha_threshold`):
+    /// the fraction of sub-samples in a pixel that must be covered for the
+    /// pixel to be opaque. `Some(0.0)` resolves any pixel with at least one
+    /// covered sub-sample, rescuing sub-pixel thin props without darkening
+    /// their colour. `None` (the default) keeps the calibration's threshold.
+    /// The resolve runs once for the whole scene, with the lowest override any
+    /// of its instances sets: give all instances of a scene the same value (a
+    /// sprite's scene holds one look, so it always does).
+    pub alpha_threshold: Option<f32>,
 }
 
 impl<'a> Instance<'a> {
@@ -124,6 +135,7 @@ impl<'a> Instance<'a> {
             shading: Shading::Lit,
             two_sided: false,
             alpha_cutoff: None,
+            alpha_threshold: None,
         }
     }
 
@@ -143,6 +155,13 @@ impl<'a> Instance<'a> {
     /// ([`Instance::alpha_cutoff`]).
     pub fn with_alpha_cutoff(mut self, cutoff: Option<f32>) -> Self {
         self.alpha_cutoff = cutoff;
+        self
+    }
+
+    /// The same instance with a resolve coverage threshold of its own
+    /// ([`Instance::alpha_threshold`]).
+    pub fn with_alpha_threshold(mut self, threshold: Option<f32>) -> Self {
+        self.alpha_threshold = threshold;
         self
     }
 }

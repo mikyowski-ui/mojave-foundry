@@ -12,15 +12,51 @@ use super::package::{ActorRun, HexAt, Package};
 use super::quest::{Journal, Quest};
 use super::script::Script;
 use super::world::{
-    Actor, EnableGroup, Global, Holodisk, Lock, MessageBox, Note, RefEntry, StateChild, Terminal,
-    TerminalProgram,
+    Actor, EnableGroup, Global, Holodisk, Lock, MessageBox, Note, RecordStats, RefEntry, Region,
+    StateChild, Terminal, TerminalProgram,
 };
 use crate::diag::Diag;
+
+/// What an item does for a time to the damage of the player's hits: the
+/// perk that its effect's script lends the player.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DamageAid {
+    /// The perk: two items that lend the same one do not add up.
+    pub perk: FormKey,
+    /// What it leaves of the damage, in percent.
+    pub percent: i32,
+    /// How long, in the source's seconds.
+    pub seconds: u32,
+}
+
+/// What the scripts of an item's effects give the player who used it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UseGift {
+    /// The scripts, whose `ScriptEffectStart` blocks run.
+    pub scripts: Vec<SimId>,
+    /// They give the item itself back, and it does nothing else: it is kept
+    /// instead.
+    pub kept: bool,
+}
+
+/// What the use of an item does to its target's crippled limbs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimbUse {
+    /// The limbs it makes whole at once (`critter_state` bits); 0: it mends
+    /// one a use.
+    pub limbs: i32,
+    /// It does nothing else: with none of them crippled it is kept.
+    pub only: bool,
+}
 
 /// Everything the front end built, in [`SimId`] order.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Module {
     /// Every text, indexed by [`super::TextId`].
+    /// Each map's world-map exit grids, when some code switches fast
+    /// travel (contracts 14.115).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub world_exits: BTreeMap<String, Vec<crate::fast_travel::WorldExit>>,
     pub texts: Vec<Text>,
     /// Topics.
     pub topics: BTreeMap<SimId, Topic>,
@@ -44,12 +80,49 @@ pub struct Module {
     pub refs: BTreeMap<FormKey, RefEntry>,
     /// The actor bases placed in the slice.
     pub actors: BTreeMap<FormKey, Actor>,
+    /// The race of the player's own base record (`GetPCIsRace`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_race: Option<FormKey>,
+    /// The `ACBS` figures of the actor bases.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub record_stats: BTreeMap<FormKey, RecordStats>,
+    /// The actors that cannot move ([`crate::immobile`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub immobile: BTreeSet<FormKey>,
+    /// Those of them the records call a robot: turrets ([`crate::aim`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub turrets: BTreeSet<FormKey>,
+    /// Who may stand by the player in a fight ([`crate::helpers`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub helpers: BTreeMap<FormKey, crate::helpers::Helper>,
+    /// Who guards the player and may be his enemy, with the factions that
+    /// decide ([`crate::helpers`], contracts 14.173).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub guards: BTreeMap<FormKey, Vec<crate::helpers::Bond>>,
+    /// Whose aggression a script sets and who may be the player's friend,
+    /// likewise (contracts 14.190).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tempers: BTreeMap<FormKey, Vec<crate::helpers::Bond>>,
+    /// Who meets an enemy by faction ([`crate::enemies`]).
+    #[serde(default, skip_serializing_if = "crate::enemies::Enemies::is_empty")]
+    pub enemies: crate::enemies::Enemies,
+    /// The regions (`IsPlayerInRegion`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub regions: BTreeMap<FormKey, Region>,
+    /// The grid places of the exterior cells.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cell_grids: BTreeMap<FormKey, [i32; 2]>,
     /// The report's source: everything not tied to one script.
     pub diagnostics: Vec<Diag>,
     // ---- task T5 and T6 (additive; absent in older snapshots)
     /// Per-speaker dialogues ([`crate::dialogue`]), by speaker base.
     #[serde(default)]
     pub dialogues: BTreeMap<FormKey, Dialogue>,
+    /// The talking activators that speak with a person's voice or that a
+    /// script asks to talk ([`crate::voices`]), by base; left out when
+    /// empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub talkers: BTreeMap<FormKey, crate::ir::Talker>,
     /// The plugin's check, hacking and lock-picking settings.
     #[serde(default)]
     pub settings: CheckSettings,
@@ -87,6 +160,11 @@ pub struct Module {
     /// by reference ([`crate::actor_state`]). Left out when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub linked: BTreeMap<FormKey, FormKey>,
+    /// Where scripts move a person (`MoveTo`), by placed reference: the map
+    /// and elevation of each target the code names
+    /// ([`crate::package_bus`]). Left out when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub moved: BTreeMap<FormKey, BTreeSet<(String, u8)>>,
     /// The endgame slides ([`crate::ending`]). Left out when empty.
     #[serde(default, skip_serializing_if = "crate::ending::Endings::is_empty")]
     pub endings: crate::ending::Endings,
@@ -109,6 +187,23 @@ pub struct Module {
     /// empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub item_scripts: BTreeMap<FormKey, SimId>,
+    /// The source's skill books, each with its skill as an actor value
+    /// ([`crate::item_events`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_books: BTreeMap<FormKey, u8>,
+    /// The items whose use mends crippled limbs ([`crate::item_events`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub limb_aids: BTreeMap<FormKey, LimbUse>,
+    /// The items whose use gives something ([`crate::item_events`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub use_gifts: BTreeMap<FormKey, UseGift>,
+    /// The items that change the damage of the player's hits for a time
+    /// ([`crate::item_events`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub damage_aids: BTreeMap<FormKey, Vec<DamageAid>>,
+    /// The perks that add to a skill book's points, with what each adds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_perks: BTreeMap<FormKey, i32>,
     /// The exit grid hexes on its own map of each teleport door a script
     /// activates (another script's `X.Activate`, or the door's own script
     /// outside an `OnActivate` block), by door reference
@@ -117,6 +212,56 @@ pub struct Module {
     /// out when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub door_exits: BTreeMap<FormKey, Vec<HexAt>>,
+    /// The things whose damage the layer keeps ([`crate::destruction`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub breakables: BTreeMap<FormKey, crate::destruction::Breakable>,
+    /// The explosions of their stages, those that hurt, and those scripts
+    /// make.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blasts: BTreeMap<FormKey, crate::destruction::Blast>,
+    /// What the explosions scripts make break.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blown: Vec<crate::destruction::Blown>,
+    /// The explosions scripts make that are no quest's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_blasts: Vec<crate::destruction::OwnBlast>,
+    /// The placed things a script sets destroyed (`SetDestroyed`), and
+    /// whether the state is in a global
+    /// ([`crate::actor_state::DESTROYED_AV`]) or, when only the thing's own
+    /// script knows it (a plant that is picked), in a local of its instance.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub destroyed: BTreeMap<FormKey, bool>,
+    /// The teleport doors whose programs move their exit grids
+    /// ([`crate::gates`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gates: BTreeMap<FormKey, crate::gates::Gate>,
+    /// The shots scripts ask for ([`crate::shooting`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<super::ScriptedShot>,
+    /// Who shoots at whom so that his `OnHit` blocks run, by the reference
+    /// shot at ([`super::Aim::strikes`]). A shooter's place in the list is
+    /// his number.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub strikers: BTreeMap<FormKey, Vec<FormKey>>,
+    /// The load doors with a script that a script activates without naming
+    /// an actor ([`crate::actor_state`]): the door itself is the actor
+    /// (contracts 14.106).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub asked_by_nobody: BTreeSet<FormKey>,
+    /// The placed things with `OnActivate` blocks that code activates by a
+    /// `ref` variable alone (contracts 14.229): only a variable that can hold
+    /// one looks for its mailbox.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub held_things: BTreeSet<FormKey>,
+    /// Who else than the player activates a reference whose `OnActivate`
+    /// blocks ask who did, by a script (contracts 14.142): the mailbox says
+    /// which of them ([`crate::actor_state`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub activators: BTreeMap<FormKey, BTreeSet<FormKey>>,
+    /// Whom lines said in a talk tell an actor to attack; `None` is the
+    /// player ([`crate::fights`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub talk_fights: BTreeMap<FormKey, BTreeSet<Option<FormKey>>>,
     /// The placed furniture references (base `FURN`) whose script has an
     /// `OnActivate` block, when some code reads `GetSitting`
     /// ([`crate::actor_state`]): the player sits on one when its default
@@ -124,11 +269,26 @@ pub struct Module {
     /// when empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub furniture: BTreeSet<FormKey>,
+    /// The placed beds that are the player's own ([`codegen::beds`]): their
+    /// default action asks how long to sleep. Left out when empty.
+    ///
+    /// [`codegen::beds`]: crate::codegen
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub beds: BTreeSet<FormKey>,
+    /// Unscripted water activators placed in this slice (`ACTI` `WNAM` ->
+    /// `WATR` `XNAM` -> `SPEL`, contracts 14.170), by base form key. Left out
+    /// when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub water_sources: BTreeMap<FormKey, crate::effects::WaterEffect>,
     /// Each speaker's scripted conversations (`crate::conversation`), by
     /// base: its dialogue packages' first, in package order, then the
     /// requests scripts make with `StartConversation`. Left out when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub conversations: BTreeMap<FormKey, Vec<crate::ir::Conversation>>,
+    /// The ambient lines and who asks for them ([`crate::barks`]); left out
+    /// of a snapshot when there are none.
+    #[serde(default, skip_serializing_if = "crate::barks::Barks::is_empty")]
+    pub barks: crate::barks::Barks,
     /// Runtime form-list and leveled-list injection state
     /// ([`crate::list_injection`]): startup no-op records, dynamic
     /// `AddFormToFormList` membership flags, and `AddItemToLeveledList`
@@ -138,6 +298,34 @@ pub struct Module {
         skip_serializing_if = "crate::list_injection::ListInjection::is_empty"
     )]
     pub list_injection: crate::list_injection::ListInjection,
+    /// What activating a placed reference activates (`XAPR`:
+    /// [`crate::activation_parents`]). Left out when empty.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::activation_parents::Activations::is_empty"
+    )]
+    pub activations: crate::activation_parents::Activations,
+    /// Who can die by script, and by whom ([`crate::deaths`]). Left out
+    /// when empty.
+    #[serde(default, skip_serializing_if = "crate::deaths::Deaths::is_empty")]
+    pub deaths: crate::deaths::Deaths,
+    /// What dead persons' scripts still do ([`crate::afterlife`]). Left out
+    /// when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub afterlives: Vec<crate::afterlife::Afterlife>,
+    /// Who is dead from the start ([`crate::bodies`]). Left out when empty.
+    #[serde(default, skip_serializing_if = "crate::bodies::Bodies::is_empty")]
+    pub bodies: crate::bodies::Bodies,
+    /// The doors to another map whose pair has one lock, both sides, each
+    /// with the side whose lock state is the pair's (contracts 14.77).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lock_pairs: BTreeMap<FormKey, FormKey>,
+    /// Who locks and unlocks which door by the hour (contracts 14.141).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub door_hours: Vec<super::DoorHours>,
+    /// The sides of such doors that are inside: no lock holds there.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub inner_sides: BTreeSet<FormKey>,
 }
 
 impl Module {
@@ -177,6 +365,38 @@ pub enum PlacedKind {
     /// Scenery the caller names.
     #[default]
     Scenery,
+}
+
+/// A further object of a placed reference: a piece of it, or a hex it closes
+/// (contracts 14.82).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PlacedPart {
+    pub elevation: u8,
+    pub hex: u32,
+    pub pid: u32,
+    /// A closed hex: where somebody who stands on it is put when it closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out: Option<u32>,
+}
+
+/// What a mine the world laid does ([`crate::mines`], contracts 14.112).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+pub struct PlacedMine {
+    /// How near somebody comes, in hexes.
+    pub reach: u32,
+    /// The ticks from there to the explosion, by the player's skill: at 0
+    /// and at 100.
+    pub delay: [u32; 2],
+    /// How far the explosion goes, in hexes.
+    pub blast: u32,
+    /// The damage at the centre, least and most, and its kind.
+    pub damage: [i32; 2],
+    pub kind: i32,
+    /// The experience for taking it up.
+    pub experience: i32,
+    /// Who laid it: a faction or a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<FormKey>,
 }
 
 /// One placed reference of the slice, as the map stage placed it: a plain
@@ -219,6 +439,10 @@ pub struct PlacedObject {
     /// The catalogue marks the critter hostile (index field `hostile`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hostile: bool,
+    /// The critter is dead from the start, a body (index field `body`,
+    /// contracts 14.88).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub body: bool,
     /// A presence copy of this reference (index field `presence_of`):
     /// `reference` is then the copied actor's reference itself (the
     /// `sim` stage strips the index's `@<stem>` suffix).
@@ -238,6 +462,79 @@ pub struct PlacedObject {
     /// the source's initially disabled flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<u32>,
+    /// A trigger volume's sides, when it is a box: the hexes within
+    /// `trigger` it covers. Without them it covers the whole radius.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_box: Option<TriggerBox>,
+    /// The people who stand outside a trigger box in the source, on a hex it
+    /// covers here (contracts 14.54): on that hex they are not in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trigger_outside: Vec<FormKey>,
+    /// Its further objects, shown and hidden with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<PlacedPart>,
+    /// It closes a way and opens and shuts when it is activated: open, it is
+    /// off the map with all its parts (contracts 14.82).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opens: bool,
+    /// Of what opens: only a script moves it, by its animation
+    /// (`X.PlayGroup Forward`, `Backward`); no hand and no activation does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub played: bool,
+    /// The arrival hexes of its elevation whose traveller passes a trigger
+    /// volume in the source and not here (contracts 14.109).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trigger_passed: Vec<u32>,
+    /// The elevations beside its own on which people stand in a trigger
+    /// volume, sorted (contracts 14.192).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trigger_storeys: Vec<u8>,
+    /// A mine the world laid: what it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mine: Option<PlacedMine>,
+    /// What a merchant on a round carries (index field `goods`, contracts
+    /// 14.182): PIDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goods: Vec<u32>,
+}
+
+impl PlacedObject {
+    /// Whether people on `elevation` can stand in a trigger volume.
+    pub fn trigger_reaches(&self, elevation: u8) -> bool {
+        elevation == self.elevation || self.trigger_storeys.contains(&elevation)
+    }
+
+    /// Whether a trigger volume covers `hex` of its elevations.
+    pub fn trigger_covers(&self, hex: u32) -> bool {
+        self.trigger.is_some_and(|radius| {
+            vault_formats::HexGrid::lattice_distance(self.hex as i32, hex as i32)
+                .is_ok_and(|d| d <= radius as i32)
+        }) && self.trigger_box.is_none_or(|b| b.covers(hex as i32))
+    }
+}
+
+/// A trigger box over the hexes of a map: two pairs of parallel sides, each
+/// `[a, b, c, d]`, and a hex is in the box when `|a * u + b * v + c| <= d`
+/// for both, with `[u, v]` its [`TriggerBox::lattice`] coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TriggerBox {
+    pub sides: [[i32; 4]; 2],
+}
+
+impl TriggerBox {
+    /// A hex's place in the plane: its column, and its row counted in half
+    /// rows (an even column lies half a row further down).
+    pub fn lattice(hex: i32) -> [i32; 2] {
+        [hex % 200, 2 * (hex / 200) + (hex + 1) % 2]
+    }
+
+    /// Whether the box covers `hex`.
+    pub fn covers(&self, hex: i32) -> bool {
+        let [u, v] = Self::lattice(hex);
+        self.sides
+            .iter()
+            .all(|[a, b, c, d]| (a * u + b * v + c).abs() <= *d)
+    }
 }
 
 /// An enable group as the placement index states it (schema 2 `group`).
@@ -390,11 +687,20 @@ pub struct SimSlice {
     pub name: String,
     /// The placed objects.
     pub placement: Placement,
+    /// The people scripts make who have a prototype, and the references they
+    /// are made at (contracts 14.163). Some stand nowhere else: they have a
+    /// script and ways of their own like the placed ones.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub made: BTreeMap<FormKey, BTreeSet<FormKey>>,
     /// The walkable hexes, by map stem (task T6; the `sim` stage fills it
     /// from the map stage's walkable masks). Absent: sandbox locations get
     /// no candidates beyond their anchor, reported.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub walkable: BTreeMap<String, Vec<WalkMask>>,
+    /// The hexes of each map's world-map exit grids, by map stem
+    /// (contracts 14.115).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub world_exits: BTreeMap<String, Vec<HexAt>>,
     /// Hexes of the slice's teleport doors by destination map, for
     /// presence copies that leave while watched (spec 7.6), by map stem:
     /// `(door reference, hex, destination map stem)`. May be empty. A
@@ -411,6 +717,21 @@ pub struct SimSlice {
     /// door's own hex is taken.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub door_grids: BTreeMap<String, Vec<(FormKey, HexAt)>>,
+    /// Every exit hex of a map, by map stem, as the finished map has them:
+    /// doors, stairs, seams and the ways to the town map alike
+    /// ([`crate::exit_places`]). May be empty: no goal is moved.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exit_hexes: BTreeMap<String, Vec<HexAt>>,
+    /// The exit grids of stairs that a door of the map lies flat over, by map
+    /// stem: `(door reference, grid hex)`, those of both ends, each on its
+    /// own elevation ([`crate::gates`]). May be empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub door_stairs: BTreeMap<String, Vec<(FormKey, HexAt)>>,
+    /// The exteriors, by map stem: a way leads from any of them to any
+    /// other, which [`Self::exits`] does not list. May be empty: doors
+    /// alone then join maps.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub outdoors: BTreeSet<String>,
 }
 
 /// The `[sim]` table of `foundry.toml`: build options. Every default is an
@@ -421,7 +742,8 @@ pub struct SimConfig {
     /// sfall mode (owner decision 6: off). The front end only records it;
     /// code generation must not emit sfall words when it is off.
     pub sfall: bool,
-    /// Hello barks (owner decision 14: off).
+    /// Barks as floating text ([`crate::barks`]): on (owner decision 14,
+    /// reversed in parity P2).
     pub hello_barks: bool,
     /// Follow quests named by quest scripts and stage scripts, to this
     /// many levels beyond the quests the slice's own code names.
@@ -443,6 +765,11 @@ pub struct SimConfig {
     /// Default empty (left out of the table).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub units_per_hex_maps: BTreeMap<String, f64>,
+    /// Whether a layer may hold empty programs in place of those that could
+    /// not be compiled (contracts 14.72). Off: the `sim` stage fails and
+    /// names them. For fixtures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_programs: bool,
 }
 
 impl SimConfig {
@@ -469,11 +796,12 @@ impl Default for SimConfig {
     fn default() -> Self {
         Self {
             sfall: false,
-            hello_barks: false,
+            hello_barks: true,
             quest_depth: 1,
             team_factions: Vec::new(),
             units_per_hex: None,
             units_per_hex_maps: BTreeMap::new(),
+            empty_programs: false,
         }
     }
 }

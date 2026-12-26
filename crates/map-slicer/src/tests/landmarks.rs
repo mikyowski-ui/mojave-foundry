@@ -772,3 +772,38 @@ fn a_meshless_non_trigger_script_holder_is_also_placed_as_one_object() {
     assert_eq!(sliced.art[p.art].source, crate::HOLDER_SOURCE);
     assert_eq!(sliced.report.skips["no mesh"], 1);
 }
+
+#[test]
+fn a_sprite_told_where_to_stand_is_drawn_where_it_was() {
+    let assets = TestAssets::standard();
+    let ground = flat();
+    let desk = reference(1, "ACTI", "x", "crate", &ground, [0.0, 0.0], 0.0, 0.0);
+    let [x, y, _] = desk.transform.position;
+    let of = |stands: BTreeMap<String, [f32; 2]>| {
+        let config = SlicerConfig {
+            stands,
+            object_references: [desk.form.to_string()].into(),
+            ..SlicerConfig::default()
+        };
+        run(
+            &assets,
+            std::slice::from_ref(&desk),
+            &ground,
+            &big_budget(),
+            &config,
+        )
+        .unwrap()
+    };
+    let plain = of(BTreeMap::new());
+    let there = of([(desk.form.to_string(), [x + 600.0, y - 300.0])].into());
+    let same = of([(desk.form.to_string(), [x, y])].into());
+    assert_eq!(same.placements, plain.placements);
+    let (a, b) = (&plain.placements[0], &there.placements[0]);
+    assert_ne!(a.hex, b.hex);
+    assert_eq!(plain.art[a.art], there.art[b.art]);
+    let drawn = |p: &crate::Placement| {
+        let c = hex::center(p.hex).unwrap();
+        [0, 1].map(|k| c[k] + i64::from(p.displacement[k]))
+    };
+    assert_eq!(drawn(a), drawn(b), "only its hex is another");
+}

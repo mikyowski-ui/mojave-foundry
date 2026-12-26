@@ -225,6 +225,46 @@ pub struct AiData {
     pub assistance: u8,
 }
 
+/// The figures of an actor's `ACBS` that a script can ask for as actor
+/// values, after its stats template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RecordStats {
+    /// Fatigue.
+    pub fatigue: u16,
+    /// Speed multiplier, per cent.
+    pub speed: u16,
+}
+
+/// A region (`REGN`) with its areas.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Region {
+    /// The worldspace it lies in (`WNAM`).
+    pub worldspace: FormKey,
+    /// Its polygons (`RPLD`), in source units.
+    pub areas: Vec<Vec<[i32; 2]>>,
+}
+
+impl Region {
+    /// Whether the centre of exterior cell `grid` lies in one of the areas.
+    pub fn holds_cell(&self, grid: [i32; 2]) -> bool {
+        let x = f64::from(grid[0]) * 4096.0 + 2048.0;
+        let y = f64::from(grid[1]) * 4096.0 + 2048.0;
+        self.areas.iter().any(|area| {
+            let mut inside = false;
+            let mut last = area.len().wrapping_sub(1);
+            for (i, point) in area.iter().enumerate() {
+                let [ax, ay] = point.map(f64::from);
+                let [bx, by] = area[last].map(f64::from);
+                if (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax {
+                    inside = !inside;
+                }
+                last = i;
+            }
+            inside
+        })
+    }
+}
+
 /// An actor base placed in the slice (`Module::actors`, keyed by base).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Actor {
@@ -291,6 +331,12 @@ pub enum GlobalPurpose {
     /// player, the count carried, a watched script's variables. Last, for
     /// the same reason.
     Item,
+    /// Where hexes are shut around a creature that cannot move
+    /// ([`crate::immobile`]). Last, for the same reason.
+    Held,
+    /// Since when a companion lies knocked out ([`crate::companions`]). Last,
+    /// for the same reason.
+    Fallen,
 }
 
 /// One campaign global the layer appends to `vault13.gam`

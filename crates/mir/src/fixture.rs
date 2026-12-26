@@ -37,8 +37,8 @@ mod dlc;
 mod fallout3;
 
 pub use dlc::{
-    DLC_A, DLC_A_INTERIOR, DLC_B, SplicedTopic, TOPIC_ADD_ON, TOPIC_BASE, TownAddOns,
-    spliced_topic, town_add_ons,
+    DLC_A, DLC_A_INTERIOR, DLC_B, SplicedTopic, TOPIC_ADD_ON, TOPIC_BASE, TalkingConsole,
+    TownAddOns, spliced_topic, talking_console, town_add_ons,
 };
 pub use fallout3::{
     CHILD_WORLDSPACE, FALLOUT3_PLUGIN, Fallout3Town, PARENT_WORLDSPACE, fallout3_town,

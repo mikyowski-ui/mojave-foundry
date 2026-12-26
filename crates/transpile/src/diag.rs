@@ -6,7 +6,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ir::SimId;
+use crate::ir::{SimId, SimKind};
 
 /// A position in a script's source: line and column, from 1. The column
 /// counts characters.
@@ -145,8 +145,9 @@ pub enum Category {
     /// rest of the layer was written.
     ProgramFallback,
     // ---- dialogue (task T5, spec 4)
-    /// Bark INFOs of a speaker that are not lowered (hello, combat,
-    /// detection, conversation; owner decision 14).
+    /// Bark INFOs of a speaker that are not lowered: the target engine has
+    /// no event for their topic, or their line cannot be shared
+    /// ([`crate::barks`]).
     DialogueBark,
     /// A speaker whose every greeting INFO folds away: the converter
     /// greeting label opens the hub (spec 4.9).
@@ -157,6 +158,9 @@ pub enum Category {
     PerkLabel,
     /// A topic an INFO links to that is not in the MIR.
     MissingTopic,
+    /// Lines a topic borrows that are in no plugin (contracts 14.159), all
+    /// of the world in one finding.
+    LostLine,
     /// A dialogue topic a script says (`Say`, `SayTo`) that its speaker
     /// cannot say.
     SayUnresolved,
@@ -166,6 +170,15 @@ pub enum Category {
     StageOrdering,
     /// Statements after a self-destroying word (spec 5.5).
     SelfDestroyOrdering,
+    /// Statements of a dead person's script that need the person
+    /// ([`crate::afterlife`]).
+    AfterDeath,
+    /// A script that makes nobody, because one of its people has no
+    /// prototype (`codegen::made::held_back`).
+    HeldBack,
+    /// Packages whose shooter waits, because they may hurt a person
+    /// (`shooting::report_waiting`).
+    ShotWaits,
     /// A quest without a name or objective text gets no Pip-Boy rows.
     NoJournal,
     // ---- world state (spec 8)
@@ -199,6 +212,11 @@ pub enum Category {
     FurnitureAction,
     /// No walkable data for a sandbox: its anchor is its only candidate.
     NoWalkable,
+    /// A package's goal on an exit hex ([`crate::exit_places`]).
+    ExitPlace,
+    /// A way longer than the engine's route search manages goes by points,
+    /// or ends before a place nothing leads to (contracts 14.104).
+    LongWay,
     /// A package location on a map the slice does not hold.
     LocationOutsideSlice,
     /// A presence copy (spec 7.6), for the report.
@@ -305,15 +323,15 @@ impl Category {
             | ConditionRunOn
             | ConditionComparison => "condition",
             MissingRecord | RefOutsideSlice | IgnoredFlag | QuestDepth | MissingSetting
-            | ProgramFallback => "build",
-            DialogueBark | GreetingLabel | NoFailureTopic | PerkLabel | MissingTopic
+            | ProgramFallback | ShotWaits => "build",
+            DialogueBark | GreetingLabel | NoFailureTopic | PerkLabel | MissingTopic | LostLine
             | SayUnresolved => "dialogue",
-            StageOrdering | SelfDestroyOrdering | NoJournal => "quest",
+            StageOrdering | SelfDestroyOrdering | AfterDeath | HeldBack | NoJournal => "quest",
             GroupMismatch | ChildNotPlaced | NotAGroup => "state",
             MissingSubTerminal | KeyNotConverted | LockLevelRounded | NoteTitleOnly | EmptyNote
             | MissingMessage | MessageFormat => "terminal",
-            PackageFallback | FurnitureAction | NoWalkable | LocationOutsideSlice
-            | PresenceCopy | UnknownTeamFaction => "package",
+            PackageFallback | FurnitureAction | NoWalkable | ExitPlace | LongWay
+            | LocationOutsideSlice | PresenceCopy | UnknownTeamFaction => "package",
         }
     }
 
@@ -333,12 +351,22 @@ impl Category {
         }
     }
 
+    /// Whether the build's report prints the finding in words among its
+    /// warnings: one finding speaks for the whole world, and a count alone
+    /// would hide what it names.
+    pub fn told(self) -> bool {
+        matches!(
+            self,
+            Category::LostLine | Category::HeldBack | Category::ShotWaits
+        )
+    }
+
     /// What the finding counts as.
     pub fn outcome(self, severity: Severity) -> Outcome {
         use Category::*;
         match self {
             DialogueBark | UnsupportedBlock | DroppedFunction | UnknownFunction | EmptyBlock
-            | MissingTopic | MissingSubTerminal | MissingMessage | ChildNotPlaced
+            | MissingTopic | LostLine | MissingSubTerminal | MissingMessage | ChildNotPlaced
             | SayUnresolved => Outcome::Dropped,
             ConditionFallback if severity == Severity::Note => Outcome::Note,
             ConditionFallback
@@ -483,6 +511,15 @@ pub struct SectionSummary {
 }
 
 impl SectionSummary {
+    /// How many reasons [`Self::top_reasons`] of `n` leaves out, and how
+    /// often those were met.
+    pub fn left_out(&self, n: usize) -> (usize, u64) {
+        let all: u64 = self.reasons.values().sum();
+        let shown = self.top_reasons(n);
+        let told: u64 = shown.iter().map(|(_, count)| count).sum();
+        (self.reasons.len() - shown.len(), all - told)
+    }
+
     /// The `n` commonest reasons, most first, then by name.
     pub fn top_reasons(&self, n: usize) -> Vec<(&str, u64)> {
         let mut out: Vec<(&str, u64)> =
@@ -491,6 +528,69 @@ impl SectionSummary {
         out.truncate(n);
         out
     }
+}
+
+/// A script command or a condition no table of the converter knows
+/// (contracts 14.150): what the source asks and nothing answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownCall {
+    /// The command as first written, or the condition by its index.
+    pub name: String,
+    /// Whether it is a condition.
+    pub condition: bool,
+    /// How often the source uses it.
+    pub calls: u64,
+    /// The editor ids of the quests with objectives, the ones a player
+    /// sees, whose scripts, stages or lines use it.
+    pub quests: std::collections::BTreeSet<String>,
+}
+
+/// Every command and condition of the module that no table knows, commands
+/// first, the most used first, then by name.
+pub fn unknown_calls(module: &crate::ir::Module) -> Vec<UnknownCall> {
+    let mut out: std::collections::BTreeMap<(bool, String), UnknownCall> = Default::default();
+    for diag in diags_of(module) {
+        let condition = match diag.category {
+            Category::UnknownFunction => false,
+            Category::ConditionUnknownFunction => true,
+            _ => continue,
+        };
+        let entry = out
+            .entry((condition, diag.subject.to_ascii_lowercase()))
+            .or_insert_with(|| UnknownCall {
+                name: diag.subject.clone(),
+                condition,
+                calls: 0,
+                quests: Default::default(),
+            });
+        entry.calls += 1;
+        let quest = diag.owner.as_ref().and_then(|o| quest_of(module, o));
+        if let Some(quest) = quest.filter(|q| !q.objectives.is_empty()) {
+            entry.quests.insert(quest.editor_id.clone());
+        }
+    }
+    let mut out: Vec<UnknownCall> = out.into_values().collect();
+    out.sort_by(|a, b| (a.condition, b.calls, &a.name).cmp(&(b.condition, a.calls, &b.name)));
+    out
+}
+
+/// The quest a finding's owner belongs to: the quest itself, its script, a
+/// stage's script, or a line of it.
+fn quest_of<'a>(module: &'a crate::ir::Module, owner: &SimId) -> Option<&'a crate::ir::Quest> {
+    let of = |kind| SimId::of(kind, &owner.form);
+    module
+        .quests
+        .get(&of(SimKind::Quest))
+        .or_else(|| {
+            let info = module.infos.get(&of(SimKind::Info))?;
+            module.quests.get(&info.quest)
+        })
+        .or_else(|| {
+            module
+                .quests
+                .values()
+                .find(|q| q.script.as_ref() == Some(owner))
+        })
 }
 
 fn diags_of(module: &crate::ir::Module) -> Vec<&Diag> {
@@ -651,7 +751,7 @@ pub fn summarize(module: &crate::ir::Module) -> Vec<SectionSummary> {
     put(
         Section::Packages,
         "presence copies",
-        module.runs.values().map(|r| r.presence.len()).sum(),
+        module.runs.values().map(|r| r.presence_maps()).sum(),
     );
     out.into_values().collect()
 }

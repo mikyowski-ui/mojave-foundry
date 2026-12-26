@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use emit::map::{CritterPlacement as CritterRecord, MAP_NAME_BYTES, empty_map, plain_object};
 use emit::proto::{self, DoorSpec, ItemStats, Material, ObjectFlags, ProtoCommon};
 use emit::{
-    CRITTER_LIST_PATH, CritterList, CritterSpec, FID_INDEX_CAP, ProtoList, critter_object,
-    critter_prototype,
+    CRITTER_LIST_PATH, CritterList, CritterSpec, FID_INDEX_CAP, ProtoList, WeaponCode,
+    critter_object, critter_prototype,
 };
 use vault_formats::map::{MAX_OBJECTS, MapObject, ObjectDetail, ObjectState, TilePair};
 use vault_formats::pro::{BasicFlags, Category, LockFlags};
@@ -68,6 +68,7 @@ fn note_objects(
             hex,
             pid: object.pid,
             hidden,
+            closes: None,
         });
         if hidden {
             hidden_objects.push((placement.reference.clone(), level, hex));
@@ -85,6 +86,18 @@ fn role_category(role: Role) -> Category {
         Role::Scenery | Role::Door | Role::FloorPiece => Category::Scenery,
         Role::Container | Role::Item => Category::Item,
     }
+}
+
+/// Whether a placement is scenery the hand uses: named so by the caller
+/// ([`crate::Interaction::usable`]), or a thing that opens a way.
+fn usable(plan: &plan::MapPlan, e: usize, placement: &crate::Placement) -> bool {
+    let named = plan.input.options.interaction.as_ref();
+    let opens = plan.elevations[e].closed_ways.iter();
+    placement.role == Role::Scenery
+        && (named.is_some_and(|i| i.usable.contains(&placement.reference))
+            || opens
+                .filter(|way| way.opens && !way.played)
+                .any(|way| way.reference == placement.reference))
 }
 
 pub(crate) fn object_flags(role: Role, blocking: bool) -> ObjectFlags {
@@ -144,6 +157,29 @@ fn proto_extra(
             .map(|name| format!("\u{1}name {name}")),
         None => None,
     }
+}
+
+/// How many doors of its picture stand on a hidden door's hex before it: a
+/// script finds an object by hex and PID, so two that take turns there need
+/// a PID each. 0 for everything else.
+fn like_doors(elevation: &crate::plan::ElevationPlan, placement: &crate::Placement) -> usize {
+    if placement.role != Role::Door {
+        return 0;
+    }
+    let hidden = &elevation.hidden_placements;
+    let Some(own) = hidden
+        .iter()
+        .position(|p| p.reference == placement.reference && p.hex == placement.hex)
+    else {
+        return 0;
+    };
+    let before = hidden.iter().take(own);
+    elevation
+        .placements
+        .iter()
+        .chain(before)
+        .filter(|p| p.role == Role::Door && p.hex == placement.hex && p.art == placement.art)
+        .count()
 }
 
 /// A prototype's name and description that never name a model path
@@ -489,6 +525,7 @@ pub(crate) fn build(input: &BuildInput) -> Result<Built, BuildError> {
         ..LayerOptions::default()
     };
     let layer = LayerInput {
+        landing: None,
         layer_id: input.layer_id,
         layer_name: input.layer_name,
         base_files: input.base_files,
@@ -531,6 +568,7 @@ pub(crate) fn build(input: &BuildInput) -> Result<Built, BuildError> {
         furniture: map.furniture,
         backdrop: map.backdrop,
         routes: map.routes,
+        places_off_cuts: map.places_off_cuts,
     })
 }
 
@@ -721,8 +759,8 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     // Every map's failure at once (`map <stem>: ...; map <other>: ...`), so
     // that a caller rebuilding the maps that failed finds them in one build.
     let mut unplaced: Vec<String> = Vec::new();
-    for plan in &mut plans {
-        match plan::reconnect(plan) {
+    for (m, plan) in plans.iter_mut().enumerate() {
+        match plan::reconnect(plan, m) {
             Ok(()) => {}
             Err(BuildError::NoWalkableHex) if !single => {
                 let walkable: Vec<String> = plan
@@ -782,6 +820,12 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     // Hub maps: every arrival keeps a way out and off the exit grids
     // (crate::hub notes, "Arrivals").
     crate::links::settle_hub_arrivals(&mut plans);
+    // Every passage is open now: no door's exit grid on the only way.
+    for plan in &mut plans {
+        crate::ways::keep_ways(plan);
+        // What closes a way, with the ways as they are now.
+        crate::closers::plan_closers(plan);
+    }
     // Islands, diagnosed before anything is closed (crate notes, "Reach").
     let diagnoses: Vec<Vec<Vec<crate::reach::IslandDiagnosis>>> = plans
         .iter()
@@ -805,9 +849,20 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     // Each route destination against the builder's own reach.
     crate::routes::check(&mut plans);
     // Nothing to pick up on a link's hexes (crate notes, "Link clearance").
-    for plan in &mut plans {
+    let mut landed = Vec::new();
+    for (m, plan) in plans.iter_mut().enumerate() {
         crate::clearance::move_off_links(plan);
         crate::clearance::move_hidden_off_links(plan);
+        // Where everything stands now: no exit on the way to it.
+        crate::ways::off_walks(plan);
+        // A way out beside a landing far from the others.
+        if let Some(rules) = &input.landing {
+            landed.push(crate::arrival_exits::plan_exits(plan, m, rules.landing));
+        }
+    }
+    // Ground a window cuts off, with every exit of the layer in place.
+    if let Some(rules) = &input.landing {
+        crate::cut_off::plan_entrances(&mut plans, rules, &landed);
     }
     // Link cues in the floor art, when asked (crate::marks).
     let cue_grounds = crate::marks::draw(&mut plans, &builder);
@@ -827,6 +882,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         .maps
         .iter()
         .flat_map(|map| map.critters.iter().map(|c| c.art))
+        .chain(options.moulds.iter().map(|m| m.critter.art))
         .chain(figure_sets.iter().copied());
     for art in wanted_sets {
         if let std::collections::btree_map::Entry::Vacant(slot) = critter_files.entry(art) {
@@ -836,6 +892,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     for plan in &mut plans {
         plan::place_critters(plan);
         plan::place_hidden_critters(plan);
+        crate::edge::place(plan);
         // Target B, last: what Phase C and the people left without a way
         // (plan::last_approaches).
         plan::last_approaches(plan);
@@ -844,7 +901,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         p.elevations
             .iter()
             .any(|e| !e.spots.is_empty() || !e.hidden_spots.is_empty())
-    });
+    }) || !options.moulds.is_empty();
     let used_sets: BTreeSet<usize> = plans
         .iter()
         .flat_map(|p| {
@@ -855,6 +912,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     .map(|s| p.input.critters[s.index].art)
             })
         })
+        .chain(options.moulds.iter().map(|m| m.critter.art))
         .chain(figure_sets.iter().copied())
         .collect();
     let mut critter_list = None;
@@ -1127,9 +1185,21 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     for plan in &plans {
         let mut per = Vec::new();
         for elevation in &plan.elevations {
+            let states = &plan.input.options.state_doors;
+            let state_art: BTreeSet<usize> = elevation
+                .input
+                .placements
+                .iter()
+                .filter(|p| p.role == Role::Door && states.contains(&p.reference))
+                .map(|p| p.art)
+                .collect();
             let mut fids = Vec::with_capacity(elevation.input.art.len());
-            for image in elevation.input.art {
-                fids.push(builder.add_sprite(image)?);
+            for (i, image) in elevation.input.art.iter().enumerate() {
+                fids.push(if state_art.contains(&i) {
+                    builder.add_state_door(image)?
+                } else {
+                    builder.add_sprite(image)?
+                });
             }
             per.push(fids);
         }
@@ -1248,17 +1318,26 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             .iter()
             .map(|(art, (_, stand))| (*art, *stand))
             .collect();
-        loot.write_items(&mut builder, &figures)?;
+        loot.write_items(&mut builder, &figures, input.base_files)?;
     }
 
     // Prototypes: per map, one per distinct (elevation, art, role,
     // blocking), and with a catalogue per distinct extra (a reference's
     // name, a container's capacity, a door's key); catalogue items lying
     // on the map take their definition's prototype instead.
-    type ProtoKey = (usize, usize, Role, bool, Option<String>, bool);
-    let mut prototypes: Vec<BTreeMap<ProtoKey, (u32, BasicFlags)>> = Vec::new();
-    for (m, plan) in plans.iter().enumerate() {
-        let mut map_protos = BTreeMap::new();
+    // A hidden door on the hex of a like one has its own ([`like_doors`]),
+    // made after all the others.
+    type ProtoKey = (usize, usize, Role, bool, Option<String>, bool, usize, u8);
+    let mut prototypes: Vec<BTreeMap<ProtoKey, (u32, BasicFlags)>> =
+        vec![BTreeMap::new(); plans.len()];
+    let passes = [false, true].into_iter().flat_map(|own| {
+        plans
+            .iter()
+            .enumerate()
+            .map(move |(m, plan)| (own, m, plan))
+    });
+    for (own, m, plan) in passes {
+        let map_protos = &mut prototypes[m];
         for (e, elevation) in plan.elevations.iter().enumerate() {
             for placement in elevation
                 .placements
@@ -1272,18 +1351,19 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 {
                     continue;
                 }
+                let like = like_doors(elevation, placement);
+                if (like > 0) != own {
+                    continue;
+                }
                 let blocking = effective_blocking(placement.role, placement.blocking);
                 let extra = loot
                     .as_ref()
                     .and_then(|l| l.extra(&placement.reference, placement.role));
                 // A terminal or scripted activator is usable (either target).
-                let usable = placement.role == Role::Scenery
-                    && plan
-                        .input
-                        .options
-                        .interaction
-                        .as_ref()
-                        .is_some_and(|i| i.usable.contains(&placement.reference));
+                let usable = usable(plan, e, placement);
+                let sound = loot
+                    .as_ref()
+                    .map_or(0, |l| l.opening(&placement.reference, placement.role));
                 let key = (
                     e,
                     placement.art,
@@ -1291,9 +1371,20 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     blocking,
                     proto_extra(&plan.input.options, placement, extra.as_ref()),
                     usable,
+                    like,
+                    sound,
                 );
                 if map_protos.contains_key(&key) {
                     continue;
+                }
+                if sound != 0 {
+                    let door = placement.role == Role::Door;
+                    crate::loot_build::add_opening_sounds(
+                        &mut builder,
+                        door,
+                        sound,
+                        input.base_files,
+                    )?;
                 }
                 let role = placement.role;
                 let fid = art_fid[m][e][placement.art];
@@ -1320,6 +1411,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     .unwrap_or(plan.input.options.container_capacity);
                 let door = DoorSpec {
                     key: extra.as_ref().and_then(|x| x.key).unwrap_or(-1),
+                    sound,
                     ..DoorSpec::default()
                 };
                 let make = |common| match role {
@@ -1328,7 +1420,11 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     Role::Scenery | Role::FloorPiece => proto::scenery(common),
                     Role::Door => proto::door(common, door),
                     Role::Container => {
-                        proto::container(common, ItemStats::default(), capacity, false)
+                        let stats = ItemStats {
+                            sound,
+                            ..ItemStats::default()
+                        };
+                        proto::container(common, stats, capacity, false)
                     }
                     Role::Item => proto::misc_item(common, ItemStats::default()),
                 };
@@ -1361,7 +1457,70 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 }
             }
         }
-        prototypes.push(map_protos);
+    }
+    // Containers only scripts make, after every placed one: no other number
+    // moves.
+    let mut chests = Vec::with_capacity(options.chests.len());
+    for chest in &options.chests {
+        let mut spots = plans.iter().enumerate().flat_map(|(m, plan)| {
+            let elevations = plan.elevations.iter().enumerate();
+            elevations.flat_map(move |(e, elevation)| {
+                let all = elevation.placements.iter();
+                all.chain(&elevation.hidden_placements)
+                    .map(move |p| (m, e, p))
+            })
+        });
+        let like = spots.find(|(.., p)| p.role == Role::Container && p.reference == chest.like);
+        let Some((m, e, like)) = like else {
+            chests.push(None);
+            continue;
+        };
+        let extra = loot
+            .as_ref()
+            .and_then(|l| l.extra(&chest.reference, Role::Container));
+        let capacity = extra
+            .as_ref()
+            .and_then(|x| x.capacity)
+            .unwrap_or(plans[m].input.options.container_capacity);
+        let common = |pid, message_base| ProtoCommon {
+            pid,
+            fid: art_fid[m][e][like.art],
+            message_base,
+            flags: object_flags(
+                Role::Container,
+                effective_blocking(Role::Container, like.blocking),
+            ),
+            material: material(Role::Container),
+        };
+        let make = |common| proto::container(common, ItemStats::default(), capacity, false);
+        let category = role_category(Role::Container);
+        let prototype = match extra.as_ref().and_then(|x| x.text.as_ref()) {
+            Some(text) => {
+                let lists = &mut builder.lists;
+                lists
+                    .add_described(&mut builder.layer, category, common, make, text)?
+                    .0
+            }
+            None => builder.lists.add_prototype(
+                &mut builder.layer,
+                category,
+                common,
+                make,
+                "Container",
+                "A container.",
+            )?,
+        };
+        chests.push(Some(crate::MouldReport {
+            reference: chest.reference.clone(),
+            pid: prototype.pid,
+            kit: loot
+                .as_ref()
+                .map_or_else(Vec::new, |l| l.contents(&chest.reference)),
+        }));
+        if let Some(loot) = loot.as_mut() {
+            loot.report.named_prototypes += usize::from(extra.is_some());
+            loot.set.insert(prototype);
+        }
     }
     let blocker = builder.lists.add_prototype(
         &mut builder.layer,
@@ -1399,6 +1558,31 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         }
         None => None,
     };
+    // What closes a way (crate::closers): one prototype per thing that
+    // closes the same hex, so that a script finds each one's own object.
+    let sharing = plans
+        .iter()
+        .flat_map(|plan| &plan.elevations)
+        .map(|e| crate::closers::most_on_one_hex(&e.closed_ways))
+        .max()
+        .unwrap_or(0);
+    let mut way_blockers = Vec::with_capacity(sharing);
+    for _ in 0..sharing {
+        way_blockers.push(builder.lists.add_prototype(
+            &mut builder.layer,
+            Category::Scenery,
+            |pid, message_base| ProtoCommon {
+                pid,
+                fid: blocker_fid,
+                message_base,
+                flags: BLOCKER_FLAGS,
+                material: Material::Stone,
+            },
+            proto::scenery,
+            "Closed way",
+            "The way is closed.",
+        )?);
+    }
     let exit_flags = ObjectFlags::DECAL.bits();
     if let Some(exit_fid) = exit_fid {
         // Exit grids are misc PIDs 16 to 23 by number: a base list that
@@ -1432,108 +1616,141 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
     // Critter prototypes: one per distinct character, in placement order
     // (maps, elevations, spots); with a catalogue, per distinct fighter
     // spec, AI packet and team too.
-    type CritterKey = (usize, String, String, i32, bool, Option<String>, bool);
+    type CritterKey = (usize, String, String, i32, bool, Option<String>, [bool; 2]);
     let mut critter_protos: BTreeMap<CritterKey, Prototype> = BTreeMap::new();
     let mut critter_prototypes = Vec::new();
-    let mut spot_keys: Vec<Vec<Vec<CritterKey>>> = Vec::new();
+    let mut spot_keys: Vec<Vec<Vec<CritterKey>>> = plans
+        .iter()
+        .map(|plan| vec![Vec::new(); plan.elevations.len()])
+        .collect();
+    let mut mould_keys: Vec<CritterKey> = Vec::new();
     let ai_table = input.base_files.get(AI_TXT).map(Vec::as_slice);
-    for plan in &plans {
-        let mut per = Vec::new();
-        for elevation in &plan.elevations {
-            let mut keys = Vec::with_capacity(elevation.spots.len());
+    // Everybody who stands somewhere, then those only scripts make.
+    let mut wanted = Vec::new();
+    for (m, plan) in plans.iter().enumerate() {
+        for (e, elevation) in plan.elevations.iter().enumerate() {
             for spot in elevation.spots.iter().chain(elevation.hidden_spots.iter()) {
                 let critter = &plan.input.critters[spot.index];
-                let name = message_text(&critter.name, 128);
-                let description = critter_description(&critter.description, &name);
-                let creature = creature_of(&plan.input.options, critter);
-                // A hidden person (a copy, or one a script enables later)
-                // takes its catalogue entry too: the same kit, side and
-                // inventory as when shown.
-                let kit = match &loot {
-                    Some(loot) => loot.critter_proto(critter, creature, critter_ai, ai_table)?,
-                    None => None,
-                };
-                // A creature the catalogue does not name (crate notes,
-                // "Creatures").
-                let own = match (&kit, creature) {
-                    (None, Some(creature)) => {
-                        Some(creature_proto(creature, critter, critter_ai, ai_table)?)
-                    }
-                    _ => None,
-                };
-                // A person the player can talk to (either target).
-                let talk = plan
+                // A person the player can talk to, and one who trades
+                // (either target).
+                let flags = plan
                     .input
                     .options
                     .interaction
                     .as_ref()
-                    .is_some_and(|i| i.talk.contains(&critter.reference));
-                let key = (
-                    critter.art,
-                    name.clone(),
-                    description.clone(),
-                    critter.hit_points,
-                    critter.female,
-                    kit.as_ref()
-                        .or(own.as_ref())
-                        .map(|(label, _)| label.clone()),
-                    talk,
-                );
-                keys.push(key.clone());
-                if critter_protos.contains_key(&key) {
-                    continue;
-                }
-                let (stem, stand) = set_art[&critter.art].clone();
-                let mut spec = CritterSpec::human(critter.hit_points, critter_ai.0, critter_ai.1);
-                spec.female = critter.female;
-                let (prototype, file) = builder.lists.add_prototype_file(
-                    &mut builder.layer,
-                    Category::Critter,
-                    |pid, message_base| ProtoCommon {
-                        pid,
-                        fid: stand,
-                        message_base,
-                        flags: ObjectFlags::SOLID,
-                        material: Material::default(),
-                    },
-                    |common| {
-                        let made = match kit.as_ref().or(own.as_ref()) {
-                            Some((_, kit)) => kit.make(common),
-                            None => critter_prototype(common, &spec),
-                        };
-                        if talk {
-                            made.map(proto::with_talk)
-                        } else {
-                            made
-                        }
-                    },
-                    &name,
-                    &description,
-                )?;
-                critter_prototypes.push(CritterPrototypeReport {
-                    pid: prototype.pid,
-                    file,
-                    stem,
-                    name,
-                    description,
-                    hit_points: kit
-                        .as_ref()
-                        .or(own.as_ref())
-                        .map_or(critter.hit_points, |(_, kit)| kit.hit_points()),
-                    female: kit
-                        .as_ref()
-                        .or(own.as_ref())
-                        .map_or(critter.female, |(_, kit)| kit.female()),
-                });
-                if let Some(loot) = loot.as_mut() {
-                    loot.report.critter_prototypes += usize::from(kit.is_some());
-                    loot.set.insert(prototype.clone());
-                }
-                critter_protos.insert(key, prototype);
+                    .map_or([false; 2], |i| {
+                        [&i.talk, &i.barter].map(|set| set.contains(&critter.reference))
+                    });
+                let creature = creature_of(&plan.input.options, critter);
+                wanted.push((Some((m, e)), critter, creature, flags));
             }
-            per.push(keys);
         }
-        spot_keys.push(per);
+    }
+    for mould in &options.moulds {
+        let flags = [mould.talk, false];
+        wanted.push((None, &mould.critter, mould.creature.as_ref(), flags));
+    }
+    for (spot, critter, creature, flags) in wanted {
+        let name = message_text(&critter.name, 128);
+        let description = critter_description(&critter.description, &name);
+        // A hidden person (a copy, or one a script enables later) takes its
+        // catalogue entry too: the same kit, side and inventory as when
+        // shown.
+        let kit = match &loot {
+            Some(loot) => loot.critter_proto(critter, creature, critter_ai, ai_table)?,
+            None => None,
+        };
+        // A creature the catalogue does not name (crate notes, "Creatures").
+        let own = match (&kit, creature) {
+            (None, Some(creature)) => {
+                Some(creature_proto(creature, critter, critter_ai, ai_table)?)
+            }
+            _ => None,
+        };
+        let [talk, barter] = flags;
+        let key = (
+            critter.art,
+            name.clone(),
+            description.clone(),
+            critter.hit_points,
+            critter.female,
+            kit.as_ref()
+                .or(own.as_ref())
+                .map(|(label, _)| label.clone()),
+            flags,
+        );
+        match spot {
+            Some((m, e)) => spot_keys[m][e].push(key.clone()),
+            None => mould_keys.push(key.clone()),
+        }
+        if critter_protos.contains_key(&key) {
+            continue;
+        }
+        let (stem, stand) = set_art[&critter.art].clone();
+        let mut spec = CritterSpec::human(critter.hit_points, critter_ai.0, critter_ai.1);
+        spec.female = critter.female;
+        let (prototype, file) = builder.lists.add_prototype_file(
+            &mut builder.layer,
+            Category::Critter,
+            |pid, message_base| ProtoCommon {
+                pid,
+                fid: stand,
+                message_base,
+                flags: ObjectFlags::SOLID,
+                material: Material::default(),
+            },
+            |common| {
+                let made = match kit.as_ref().or(own.as_ref()) {
+                    Some((_, kit)) => kit.make(common),
+                    None => critter_prototype(common, &spec),
+                };
+                let made = if talk {
+                    made.map(proto::with_talk)
+                } else {
+                    made
+                };
+                if barter {
+                    made.map(proto::with_barter)
+                } else {
+                    made
+                }
+            },
+            &name,
+            &description,
+        )?;
+        critter_prototypes.push(CritterPrototypeReport {
+            pid: prototype.pid,
+            file,
+            stem,
+            name,
+            description,
+            hit_points: kit
+                .as_ref()
+                .or(own.as_ref())
+                .map_or(critter.hit_points, |(_, kit)| kit.hit_points()),
+            female: kit
+                .as_ref()
+                .or(own.as_ref())
+                .map_or(critter.female, |(_, kit)| kit.female()),
+        });
+        if let Some(loot) = loot.as_mut() {
+            loot.report.critter_prototypes += usize::from(kit.is_some());
+            loot.set.insert(prototype.clone());
+        }
+        critter_protos.insert(key, prototype);
+    }
+
+    let mut moulds = Vec::with_capacity(mould_keys.len());
+    for (mould, key) in options.moulds.iter().zip(&mould_keys) {
+        let kit = match &loot {
+            Some(loot) => loot.kit(&mould.critter, &critter_files[&mould.critter.art]),
+            None => Vec::new(),
+        };
+        moulds.push(crate::MouldReport {
+            reference: mould.critter.reference.clone(),
+            pid: critter_protos[key].pid,
+            kit,
+        });
     }
 
     // Stub maps: per owning map, one per door (sorted by form key),
@@ -1627,6 +1844,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         };
         let mut per_objects: Vec<Vec<MapObject>> = Vec::new();
         let mut object_refs: Vec<ObjectRef> = Vec::new();
+        let mut world_grids: Vec<(u8, i32)> = Vec::new();
         let mut hidden_objects: Vec<(String, u8, i32)> = Vec::new();
         let mut hidden_critters: Vec<HiddenCritter> = Vec::new();
         let mut placed_critters: Vec<(u8, PlacedCritter)> = Vec::new();
@@ -1666,13 +1884,10 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 let extra = loot
                     .as_ref()
                     .and_then(|l| l.extra(&placement.reference, placement.role));
-                let usable = placement.role == Role::Scenery
-                    && plan
-                        .input
-                        .options
-                        .interaction
-                        .as_ref()
-                        .is_some_and(|i| i.usable.contains(&placement.reference));
+                let usable = usable(plan, e, placement);
+                let sound = loot
+                    .as_ref()
+                    .map_or(0, |l| l.opening(&placement.reference, placement.role));
                 let (pid, flags) = prototypes[m][&(
                     e,
                     placement.art,
@@ -1680,6 +1895,8 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     blocking,
                     proto_extra(&plan.input.options, placement, extra.as_ref()),
                     usable,
+                    like_doors(elevation, placement),
+                    sound,
                 )];
                 if let Some(loot) = loot.as_mut() {
                     counts.named_placements +=
@@ -1802,6 +2019,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 for town in &elevation.town_exits {
                     for hex in &town.grid {
                         if placed_grids.insert(*hex) {
+                            world_grids.push((level, *hex));
                             objects.push(exit_object(
                                 take_id(),
                                 exit_fid,
@@ -1858,7 +2076,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 let kitted = match loot.as_mut() {
                     Some(loot) => loot.critter_object(
                         &record,
-                        &critter.reference,
+                        critter,
                         &critter_files[&critter.art],
                         &mut take_id,
                         &mut counts,
@@ -1879,6 +2097,21 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                 {
                     state.results.0 |= crate::KNOCKED_OUT;
                 }
+                if critter.dead {
+                    let files = &critter_files[&critter.art];
+                    let anim = critters::BODY_ART
+                        .into_iter()
+                        .find(|a| a.suffix_str(WeaponCode::Unarmed).is_ok_and(|s| files.contains_key(&s)))
+                        .ok_or_else(|| {
+                            BuildError::Input(format!(
+                                "critter {} is a body and its sprite set has no lying picture (ra or rb)",
+                                critter.reference
+                            ))
+                        })?;
+                    emit::map::lay_down(&mut object, anim).map_err(|e| {
+                        BuildError::emit(format!("critter {}", critter.reference), e)
+                    })?;
+                }
                 object_refs.push(ObjectRef {
                     reference: critter.reference.clone(),
                     elevation: level,
@@ -1886,6 +2119,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     hex: spot.hex,
                     pid: object.pid,
                     hidden: critter.hidden,
+                    closes: None,
                 });
                 objects.push(object);
                 let placed = PlacedCritter {
@@ -1912,7 +2146,41 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             elevation_critters.push(here);
             per_objects.push(objects);
         }
-        let total: usize = per_objects.iter().map(Vec::len).sum();
+        // The hexes of what closes a way, last: every other object keeps its
+        // id. The reports below take the ways as open, as the plan did.
+        let mut closed_objects: Vec<Vec<MapObject>> = Vec::new();
+        for (e, elevation) in plan.elevations.iter().enumerate() {
+            let mut objects = Vec::new();
+            for (way, hex, n, closes) in crate::closers::numbered(&elevation.closed_ways) {
+                let mut object = plain_object(
+                    take_id(),
+                    way_blockers[n].pid,
+                    blocker_fid,
+                    hex,
+                    e as u8,
+                    way_blockers[n].flags,
+                );
+                if way.open {
+                    object.flags = BasicFlags(object.flags.0 | BasicFlags::HIDDEN.0);
+                }
+                object_refs.push(ObjectRef {
+                    reference: way.reference.clone(),
+                    elevation: e as u8,
+                    id: object.id,
+                    hex,
+                    pid: object.pid,
+                    hidden: way.open,
+                    closes: Some(closes),
+                });
+                objects.push(object);
+            }
+            closed_objects.push(objects);
+        }
+        let total: usize = per_objects
+            .iter()
+            .chain(&closed_objects)
+            .map(Vec::len)
+            .sum();
         if total > MAX_OBJECTS {
             return Err(BuildError::Input(format!(
                 "the map needs {total} objects; the format holds {MAX_OBJECTS}"
@@ -2077,6 +2345,7 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                     lost
                 }),
                 moved_off_links: elevation.moved_off_links,
+                places_off_cuts: elevation.places_off_cuts,
             });
         }
         // Furniture: the footprints used, and upright art walkers can stand
@@ -2160,6 +2429,25 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             );
         }
         map.objects.total = total;
+        for (e, closed) in closed_objects.into_iter().enumerate() {
+            for way in &plan.elevations[e].closed_ways {
+                let hexes: Vec<String> = way.hexes.iter().map(|h| h.hex.to_string()).collect();
+                report.notes.push(format!(
+                    "closes a way: {} on elevation {e}, {} at the start: hexes {}",
+                    way.reference,
+                    if way.open { "open" } else { "closed" },
+                    hexes.join(", ")
+                ));
+                if way.played {
+                    report.notes.push(format!(
+                        "a gate only a script plays: {} on elevation {e}: PlayGroup Forward is \
+                         taken to open it, by the word; its mesh must rest shut (contracts 14.82)",
+                        way.reference
+                    ));
+                }
+            }
+            per_objects[e].extend(closed);
+        }
         for (e, objects) in per_objects.into_iter().enumerate() {
             map.objects.elevations[e] = objects;
         }
@@ -2244,11 +2532,16 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         if let Some(h) = &plan.input.options.hub {
             builder.set_lookup(&map_file, &h.label);
         }
+        let mut places_off_cuts = crate::PlaceCutCounts::default();
+        for elevation in &plan.elevations {
+            places_off_cuts.add(elevation.places_off_cuts);
+        }
         built_maps.push(BuiltMap {
             file: format!("maps/{map_file}"),
             number: plan.number,
             entrance_elevation: plan.entrance_elevation as u8,
             walkable: plan.elevations.iter().map(|e| e.walkable.clone()).collect(),
+            world_grids,
             elevations,
             links: Vec::new(),
             critter_elevations,
@@ -2259,6 +2552,8 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
             backdrop,
             routes: plan.routes.clone(),
             hub,
+            cut_off: plan.cut_off.clone(),
+            places_off_cuts,
         });
     }
 
@@ -2357,6 +2652,9 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
                         plans[dm].stem,
                         why_one_way.as_deref().unwrap_or("")
                     ));
+                }
+                if let Some(note) = shut_behind(&plans, elevation, link) {
+                    built_maps[m].report.notes.push(note);
                 }
                 built_maps[m].links.push(LinkReport {
                     kind: link.kind,
@@ -2579,7 +2877,55 @@ pub(crate) fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> 
         verify,
         links,
         loot: loot.map(|l| l.report),
+        moulds,
+        chests,
     })
+}
+
+/// The note of a door that is there while its partner is hidden at the start
+/// (contracts 14.140): he who goes through finds no door behind him. Whether
+/// another way out stands open there says the note too.
+fn shut_behind(
+    plans: &[plan::MapPlan],
+    own: &plan::ElevationPlan,
+    link: &plan::PlannedLink,
+) -> Option<String> {
+    let (dm, de, to, _) = link.to;
+    let there = &plans[dm].elevations[usize::from(de)];
+    let partner = there
+        .links
+        .iter()
+        .find(|back| back.door_hex.is_some() && own.is_partner(&link.from, &back.from))?;
+    if own.starts_hidden(&link.from) || !there.starts_hidden(&partner.from) {
+        return None;
+    }
+    let mut reached = BTreeSet::from([to]);
+    let mut next = vec![to];
+    while let Some(hex) = next.pop() {
+        for beside in crate::walk::neighbours(hex) {
+            if there.walkable[beside as usize] && reached.insert(beside) {
+                next.push(beside);
+            }
+        }
+    }
+    let links = there.links.iter();
+    let open = links
+        .filter(|l| !there.starts_hidden(&l.from))
+        .map(|l| &l.grid)
+        .chain(there.town_exits.iter().map(|t| &t.grid))
+        .chain(there.door_exits.iter().map(|x| &x.grid_hexes))
+        .any(|grid| grid.iter().any(|hex| reached.contains(hex)));
+    Some(format!(
+        "door {} leads to {} elevation {de}, whose door back, {}, is hidden at the start; {}",
+        link.from,
+        plans[dm].stem,
+        partner.from,
+        if open {
+            "another way out is open there"
+        } else {
+            "NO OTHER WAY OUT is open there"
+        }
+    ))
 }
 
 /// Why link `link` of an elevation `e` has no way back (its destination
@@ -2653,6 +2999,9 @@ fn one_way_reason(
     }
     if el.door_exits.iter().any(|x| x.door == partner) {
         return format!("its partner door {partner} on elevation {g} leads to a stub map");
+    }
+    if el.town_exits.iter().any(|x| x.from == partner) {
+        return format!("its partner door {partner} on elevation {g} leads to the world map");
     }
     format!("its partner door {partner} on elevation {g} has no exit grid")
 }

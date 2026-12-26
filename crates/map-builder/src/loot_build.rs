@@ -113,6 +113,52 @@ fn nearest(palette: &[(u8, [u8; 3])], colour: [u8; 3]) -> u8 {
     best.1
 }
 
+/// Ship what `base` holds of a weapon's sounds ([`crate::weapon_sounds`]);
+/// those of a second attack mode only with one.
+fn add_weapon_sounds(
+    builder: &mut LayerBuilder,
+    weapon: &emit::items::WeaponSpec,
+    base: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), BuildError> {
+    if weapon.sound == 0 {
+        return Ok(());
+    }
+    let two_modes = weapon.modes[1] != emit::animation::AttackMode::None;
+    for (path, second) in crate::weapon_sounds(char::from(weapon.sound)) {
+        if (two_modes || !second)
+            && let Some(bytes) = base.get(&path)
+            && !builder.layer.files().contains_key(&path)
+        {
+            builder
+                .layer
+                .insert(&path, bytes.clone())
+                .map_err(|e| BuildError::emit(&path, e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Ship what `base` holds of the sounds of a door (else a container) of
+/// this letter ([`crate::opening_sounds`]).
+pub(crate) fn add_opening_sounds(
+    builder: &mut LayerBuilder,
+    door: bool,
+    letter: u8,
+    base: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), BuildError> {
+    for path in crate::opening_sounds(door, char::from(letter)) {
+        if let Some(bytes) = base.get(&path)
+            && !builder.layer.files().contains_key(&path)
+        {
+            builder
+                .layer
+                .insert(&path, bytes.clone())
+                .map_err(|e| BuildError::emit(&path, e))?;
+        }
+    }
+    Ok(())
+}
+
 impl<'c> Loot<'c> {
     /// Check the catalogue against the layer and resolve what can be
     /// resolved before anything is written: ground art, icons, figures.
@@ -161,9 +207,13 @@ impl<'c> Loot<'c> {
         let mut skipped = Vec::new();
 
         // Placed references.
+        let chests = &layer.options.chests;
         for (reference, loot) in &catalogue.placed {
             let owner = format!("reference {reference}");
-            let Some(list) = by_reference.get(reference.as_str()) else {
+            // One only a script makes stands nowhere (`LayerOptions::chests`).
+            let made = || chests.iter().any(|c| c.reference == *reference);
+            let list = by_reference.get(reference.as_str()).map(Vec::as_slice);
+            let Some(list) = list.or_else(|| made().then_some(&[][..])) else {
                 skipped.push(LootSkip {
                     entry: owner,
                     reason: "no placement of the layer names it".into(),
@@ -231,8 +281,11 @@ impl<'c> Loot<'c> {
         for map in &layer.maps {
             for critter in map.critters {
                 critter_refs.insert(&critter.reference);
+                critter_refs.extend(critter.presence_of.as_deref());
             }
         }
+        let moulds = &layer.options.moulds;
+        critter_refs.extend(moulds.iter().map(|m| m.critter.reference.as_str()));
         for (reference, loot) in &catalogue.critters {
             let owner = format!("critter {reference}");
             if !critter_refs.contains(reference.as_str()) {
@@ -547,6 +600,7 @@ impl<'c> Loot<'c> {
         &mut self,
         builder: &mut LayerBuilder,
         figures: &BTreeMap<usize, Fid>,
+        base: &BTreeMap<String, Vec<u8>>,
     ) -> Result<(), BuildError> {
         let catalogue: &'c Catalogue = self.catalogue;
         let items = &catalogue.items;
@@ -568,6 +622,9 @@ impl<'c> Loot<'c> {
         }
         let flags = crate::assemble::object_flags(Role::Item, false);
         for (key, def) in items {
+            if let ItemKind::Weapon(spec) = &def.kind {
+                add_weapon_sounds(builder, spec, base)?;
+            }
             let owner = format!("item {key}");
             let pid = self.pids[key.as_str()];
             let fid = self.ground_fid[key.as_str()];
@@ -703,6 +760,29 @@ impl<'c> Loot<'c> {
         })
     }
 
+    /// The sound letter of a door or container; 0 for none and for
+    /// everything else.
+    pub(crate) fn opening(&self, reference: &str, role: Role) -> u8 {
+        let sounds = matches!(role, Role::Door | Role::Container);
+        let letter = self.catalogue.openings.get(reference);
+        letter.copied().filter(|_| sounds).unwrap_or(0)
+    }
+
+    /// The contents of a container a script makes ([`crate::Chest`]): what
+    /// a placed one would hold.
+    pub(crate) fn contents(&self, reference: &str) -> Vec<(u32, u32, crate::KitPlace)> {
+        let Some(PlacedLoot::Container { contents, .. }) = self.catalogue.placed.get(reference)
+        else {
+            return Vec::new();
+        };
+        let held = contents.iter();
+        held.map(|h| {
+            let pid = self.pids[h.item.as_str()];
+            (pid, h.quantity, crate::KitPlace::Carried)
+        })
+        .collect()
+    }
+
     /// Whether `reference` is an item of the catalogue lying on the map.
     pub(crate) fn is_item(&self, reference: &str) -> bool {
         matches!(
@@ -833,7 +913,7 @@ impl<'c> Loot<'c> {
         layer: (i32, i32),
         ai_txt: Option<&[u8]>,
     ) -> Result<Option<(String, CritterProto)>, BuildError> {
-        let Some(loot) = self.catalogue.critters.get(&critter.reference) else {
+        let Some(loot) = kit_of(self.catalogue, critter) else {
             return Ok(None);
         };
         let owner = format!("critter {}", critter.reference);
@@ -894,44 +974,75 @@ impl<'c> Loot<'c> {
         Ok(Some((label, spec)))
     }
 
+    /// The files a sprite set lacks to hold the item `pid` in the hand.
+    fn missing_for(&self, pid: u32, files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+        let code = match self.set.get(pid).map(|p| &p.data) {
+            Some(PrototypeData::Item(item)) => match &item.data {
+                ItemData::Weapon(weapon) => u8::try_from(weapon.animation)
+                    .ok()
+                    .and_then(WeaponCode::from_code),
+                _ => Some(WeaponCode::Unarmed),
+            },
+            _ => Some(WeaponCode::Unarmed),
+        };
+        match code {
+            Some(WeaponCode::Unarmed) => Vec::new(),
+            Some(code) => [Anim::Stand, Anim::Walk]
+                .iter()
+                .filter_map(|anim| anim.suffix_str(code).ok())
+                .filter(|suffix| !files.contains_key(suffix))
+                .collect(),
+            None => vec!["a weapon code of 0 to 10".to_owned()],
+        }
+    }
+
+    /// The goods of somebody a script makes ([`crate::Mould`]): what
+    /// [`Self::critter_object`] would put on a placed one.
+    pub(crate) fn kit(
+        &self,
+        critter: &CritterPlacement,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Vec<(u32, u32, crate::KitPlace)> {
+        use crate::KitPlace::{Carried, Hand, Worn};
+        let Some(loot) = kit_of(self.catalogue, critter) else {
+            return Vec::new();
+        };
+        let mut kit = Vec::new();
+        if let Some(held) = &loot.right_hand {
+            let pid = self.pids[held.item.as_str()];
+            let fits = self.missing_for(pid, files).is_empty();
+            kit.push((pid, 1, if fits { Hand } else { Carried }));
+        }
+        if let Some(held) = &loot.worn {
+            kit.push((self.pids[held.item.as_str()], 1, Worn));
+        }
+        for held in loot.left_hand.iter().chain(&loot.carried) {
+            kit.push((self.pids[held.item.as_str()], held.quantity, Carried));
+        }
+        kit
+    }
+
     /// A placed critter with its kit; `None` for one the catalogue does
     /// not name. `files` is its sprite set's files by suffix.
     pub(crate) fn critter_object(
         &mut self,
         record: &CritterRecord,
-        reference: &str,
+        critter: &CritterPlacement,
         files: &BTreeMap<String, Vec<u8>>,
         take_id: &mut dyn FnMut() -> u32,
         counts: &mut MapLoot,
     ) -> Result<Option<MapObject>, BuildError> {
         let catalogue: &'c Catalogue = self.catalogue;
-        let Some(loot): Option<&CritterLoot> = catalogue.critters.get(reference) else {
+        let Some(loot) = kit_of(catalogue, critter) else {
             return Ok(None);
         };
-        let owner = format!("critter {reference}");
+        let owner = format!("critter {}", critter.reference);
         let level = record.elevation;
         let mut carried = Vec::new();
         let mut right = None;
         if let Some(held) = &loot.right_hand {
             let object = self.held_object(&owner, held, level, take_id)?;
-            let code = match self.set.get(object.pid).map(|p| &p.data) {
-                Some(PrototypeData::Item(item)) => match &item.data {
-                    ItemData::Weapon(weapon) => u8::try_from(weapon.animation)
-                        .ok()
-                        .and_then(WeaponCode::from_code),
-                    _ => Some(WeaponCode::Unarmed),
-                },
-                _ => Some(WeaponCode::Unarmed),
-            };
-            let missing: Vec<String> = match code {
-                Some(WeaponCode::Unarmed) => Vec::new(),
-                Some(code) => [Anim::Stand, Anim::Walk]
-                    .iter()
-                    .filter_map(|anim| anim.suffix_str(code).ok())
-                    .filter(|suffix| !files.contains_key(suffix))
-                    .collect(),
-                None => vec!["a weapon code of 0 to 10".to_owned()],
-            };
+            let missing = self.missing_for(object.pid, files);
             if missing.is_empty() {
                 right = Some(object);
             } else {
@@ -981,6 +1092,13 @@ impl<'c> Loot<'c> {
         counts.critter_stacks += object.inventory.len();
         Ok(Some(object))
     }
+}
+
+/// A critter's catalogue entry: by its own reference, else (a presence copy,
+/// the same person on another map) by its original's.
+fn kit_of<'c>(catalogue: &'c Catalogue, critter: &CritterPlacement) -> Option<&'c CritterLoot> {
+    let by = |reference: &String| catalogue.critters.get(reference);
+    by(&critter.reference).or_else(|| critter.presence_of.as_ref().and_then(by))
 }
 
 /// Inventory records under `objects`, at every depth.

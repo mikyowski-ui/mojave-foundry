@@ -51,6 +51,17 @@ pub(crate) fn frm(
     pixels: Vec<u8>,
     shift: [i16; 2],
 ) -> Result<Vec<u8>, BuildError> {
+    frm_of(width, height, pixels, shift, 1)
+}
+
+/// A one-direction FRM of `count` equal frames.
+fn frm_of(
+    width: usize,
+    height: usize,
+    pixels: Vec<u8>,
+    shift: [i16; 2],
+    count: usize,
+) -> Result<Vec<u8>, BuildError> {
     let dimension = |v: usize| {
         u16::try_from(v)
             .ok()
@@ -64,12 +75,15 @@ pub(crate) fn frm(
         action_frame: 0,
         directions: vec![FrmDirection {
             shift,
-            frames: vec![FrmFrameSpec {
-                width: dimension(width)?,
-                height: dimension(height)?,
-                displacement: [0, 0],
-                pixels,
-            }],
+            frames: vec![
+                FrmFrameSpec {
+                    width: dimension(width)?,
+                    height: dimension(height)?,
+                    displacement: [0, 0],
+                    pixels,
+                };
+                count
+            ],
         }],
     };
     LocalWriters
@@ -415,6 +429,9 @@ struct Registered {
     number: u32,
     elevation: u8,
     entry: i32,
+    /// It places a body (contracts 14.88): the engine must not turn it into
+    /// remains when the player comes back after days.
+    keeps_bodies: bool,
 }
 
 /// What every map of a layer shares (`DESIGN-levels.md` (a)).
@@ -425,6 +442,8 @@ pub(crate) struct LayerBuilder {
     names: BTreeMap<u8, ArtNames>,
     /// Layer-wide FRM dedupe of sprites.
     sprites: BTreeMap<ArtKey, Fid>,
+    /// The same for the doors of two equal frames.
+    state_doors: BTreeMap<ArtKey, Fid>,
     /// Tiles earlier elevation groups wrote, by pixels.
     tiles: BTreeMap<Vec<u8>, u16>,
     /// FRM files written once per content ([`LayerBuilder::add_frm_once`]).
@@ -474,6 +493,7 @@ impl LayerBuilder {
             ]
             .into(),
             sprites: BTreeMap::new(),
+            state_doors: BTreeMap::new(),
             tiles: BTreeMap::new(),
             frms: BTreeMap::new(),
             maps: Vec::new(),
@@ -586,6 +606,24 @@ impl LayerBuilder {
         if let Some(fid) = self.sprites.get(&key) {
             return Ok(*fid);
         }
+        let fid = self.write_sprite(image, 1)?;
+        self.sprites.insert(key, fid);
+        Ok(fid)
+    }
+
+    /// The image as a door whose open state a script reads
+    /// ([`crate::BuildOptions::state_doors`]): two equal frames.
+    pub(crate) fn add_state_door(&mut self, image: &ArtImage) -> Result<Fid, BuildError> {
+        let key = art_key(image);
+        if let Some(fid) = self.state_doors.get(&key) {
+            return Ok(*fid);
+        }
+        let fid = self.write_sprite(image, 2)?;
+        self.state_doors.insert(key, fid);
+        Ok(fid)
+    }
+
+    fn write_sprite(&mut self, image: &ArtImage, frames: usize) -> Result<Fid, BuildError> {
         let (width, height, pixels) = if image.pixels.is_empty() {
             (1, 1, vec![0])
         } else {
@@ -595,17 +633,13 @@ impl LayerBuilder {
                 image.pixels.clone(),
             )
         };
-        let bytes = frm(width, height, pixels, image.shift)?;
-        let category = key.0;
+        let bytes = frm_of(width, height, pixels, image.shift, frames)?;
+        let category = art_category(image.category);
         let namer = self
             .names
             .get_mut(&category)
             .expect("a namer per sprite list");
-        let fid = self
-            .lists
-            .add_art(&mut self.layer, category, namer, bytes)?;
-        self.sprites.insert(key, fid);
-        Ok(fid)
+        self.lists.add_art(&mut self.layer, category, namer, bytes)
     }
 
     /// A one-pixel transparent FRM in `category` (the blocker's scenery
@@ -651,6 +685,10 @@ impl LayerBuilder {
             number,
             elevation,
             entry,
+            keeps_bodies: map.objects.elevations.iter().flatten().any(|o| {
+                matches!(&o.state, vault_formats::map::ObjectState::Critter(c)
+                    if c.results.0 & crate::DEAD != 0)
+            }),
         });
         Ok(())
     }
@@ -696,9 +734,14 @@ impl LayerBuilder {
                     .lookups
                     .get(&map.file)
                     .map_or(String::new(), |name| format!("lookup_name={name}\n"));
+                let bodies = if map.keeps_bodies {
+                    "dead_bodies_age=No\n"
+                } else {
+                    ""
+                };
                 text.extend_from_slice(
                     format!(
-                        "\n[Map {:03}]\nmap_name={stem}\n{lookup}random_start_point_0=elev:{}, tile_num:{}\n",
+                        "\n[Map {:03}]\nmap_name={stem}\n{lookup}{bodies}random_start_point_0=elev:{}, tile_num:{}\n",
                         map.number, map.elevation, map.entry
                     )
                     .as_bytes(),

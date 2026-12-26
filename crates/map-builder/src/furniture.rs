@@ -162,6 +162,11 @@ fn distance(poly: &[[f64; 2]], p: [f64; 2]) -> f64 {
     best
 }
 
+/// Whether `p` lies inside `poly` or within `reach` of it.
+pub(crate) fn within(poly: &[[f64; 2]], p: [f64; 2], reach: f64) -> bool {
+    inside(poly, p) || distance(poly, p) <= reach
+}
+
 /// The hexes a footprint (source-space corners) covers: every hex whose
 /// centre lies inside the polygon or within [`FOOTPRINT_REACH`] floor
 /// squares of it. Sorted. A polygon of fewer than three finite corners
@@ -205,7 +210,7 @@ pub fn footprint_hexes(frame: &Frame, corners: &[[f32; 2]]) -> Vec<i32> {
         .filter(|hex| {
             frame
                 .hex_centre_tile(*hex)
-                .is_some_and(|c| inside(&poly, c) || distance(&poly, c) <= FOOTPRINT_REACH)
+                .is_some_and(|c| within(&poly, c, FOOTPRINT_REACH))
         })
         .collect()
 }

@@ -101,6 +101,7 @@ pub mod partition;
 pub mod project;
 pub mod report;
 pub mod slides;
+pub mod spacing;
 pub mod voice;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -146,6 +147,9 @@ pub struct EntranceRow {
     pub label: String,
     /// The map number; -1 before the build.
     pub number: i32,
+    /// The map on which the player finds it: the town map shows it only then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found_on: Option<String>,
 }
 
 /// One area of `world-areas.json`.
@@ -245,6 +249,7 @@ pub fn areas_file(
                                 .unwrap_or("")
                                 .to_owned(),
                             number,
+                            found_on: None,
                         }
                     })
                     .collect(),
@@ -877,7 +882,8 @@ pub fn plan(run: &WorldRun<'_>) -> Result<Planned, ConvertError> {
     for m in &mut p.maps {
         m.flat = run.retries.flattened.contains_key(&m.stem);
     }
-    let projection = project::project(&mut p, &facts, world_px);
+    let mut projection = project::project(&mut p, &facts, world_px);
+    spacing::space(&mut p, &mut projection, world_px, config.city_spacing);
     lap(&mut timings, "partition and world map");
     std::fs::create_dir_all(run.out).map_err(io(run.out))?;
     let layer_text = layer_text(&p, &config, &layers)?;
@@ -1168,6 +1174,32 @@ pub struct Finished {
     pub lines: Vec<String>,
 }
 
+/// Adds the further maps of interiors with more than three storeys
+/// (contracts 14.56; the first map's stem and its own) to the plan: behind
+/// the first map in its area, with its name. No entrance: a further map is
+/// entered by its stairs and doors.
+pub fn add_further(p: &mut Partition, further: &[(String, String)]) {
+    let mut after: BTreeMap<&str, usize> = BTreeMap::new();
+    for (first, stem) in further {
+        let n = after.entry(first).or_insert(0);
+        *n += 1;
+        let Some(at) = p.maps.iter().position(|m| &m.stem == first) else {
+            continue;
+        };
+        let map = partition::PlannedMap {
+            stem: stem.clone(),
+            ..p.maps[at].clone()
+        };
+        p.maps.push(map);
+        for area in &mut p.areas {
+            if let Some(k) = area.maps.iter().position(|s| s == first) {
+                area.maps
+                    .insert((k + *n).min(area.maps.len()), stem.clone());
+            }
+        }
+    }
+}
+
 /// The world layer's city table, lookup names and town picture, after the
 /// maps are built and before the layer is written (`crate::layer`), and
 /// `<out>/world-areas.json` with the built entrances.
@@ -1182,9 +1214,11 @@ pub fn finish(
     built: &mut map_builder::BuiltLayer,
     marker_hex: &MarkerHex<'_>,
     hubs: &[WorldHubFinish],
+    further: &[(String, String)],
 ) -> Result<Finished, ConvertError> {
     let mut p: Partition =
         serde_json::from_str(plan_text).map_err(|e| fail(format!("{PLAN_FILE}: {e}")))?;
+    add_further(&mut p, further);
     let mut lines = Vec::new();
     // Each built map by stem.
     let mut by_stem: BTreeMap<String, (u32, i32, i32)> = BTreeMap::new();
@@ -1279,6 +1313,14 @@ pub fn finish(
         }
     }
     let hub_by_area = hub_by_area_after;
+    // Ground a window cuts off: an entrance of its own, behind the area's
+    // others (contracts 14.138).
+    let CutOffEntrances {
+        rows: cut_off,
+        finds,
+        lines: notes,
+    } = cut_off_entrances(&p, built, &hub_by_area);
+    lines.extend(notes);
     // Lookup names: the area's name for its exterior entrances, the
     // cell's label for an interior's (or the hub's planned labels).
     let maps_path = "data/maps.txt";
@@ -1325,7 +1367,8 @@ pub fn finish(
             }
             continue;
         }
-        for stem in &area.entrances {
+        let further = cut_off.get(&a).into_iter().flatten().map(|e| &e.map);
+        for stem in area.entrances.iter().chain(further) {
             let (number, _, _) = by_stem[stem];
             let label = label_of.get(stem.as_str()).copied().unwrap_or(stem);
             let name = if emit::city::lookup_name_ok(&clean(label)) {
@@ -1366,25 +1409,46 @@ pub fn finish(
     } else {
         None
     };
-    // A marker's own area (a satellite) enters its window's map at the
-    // marker: the walkable hex nearest it inside the view border.
+    // An area is entered where its marker's arrival point is, and a marker's
+    // own area (a satellite) without one at the marker
+    // (`arrival_points`); else at the map's own entrance.
     let mut at: BTreeMap<usize, (i32, i32)> = BTreeMap::new();
     let mut unplaced_entrances = 0usize;
     for (k, area) in p.areas.iter().enumerate() {
-        if let (Some(marker), Some(stem)) = (&area.entrance_marker, area.entrances.first()) {
+        let marker = area.entrance_marker.as_ref().or(area.markers.first());
+        if let (Some(marker), Some(stem)) = (marker, area.entrances.first()) {
             match marker_hex(stem, marker) {
                 Some(place) => {
                     at.insert(k, place);
                 }
-                None => unplaced_entrances += 1,
+                None if area.entrance_marker.is_some() => unplaced_entrances += 1,
+                None => {}
             }
         }
     }
     let satellites = p.areas.iter().filter(|a| a.satellite_of.is_some()).count();
+    let placed_satellites = at
+        .keys()
+        .filter(|k| p.areas[**k].entrance_marker.is_some())
+        .count();
     lines.push(format!(
-        "marker areas entered on another area's map at their marker: {satellites} ({} at the \
-         marker's nearest walkable hex, {unplaced_entrances} at the map's own entrance)",
-        at.len()
+        "marker areas entered on another area's map at their marker: {satellites} \
+         ({placed_satellites} at a walkable hex by the marker or its arrival point, \
+         {unplaced_entrances} at the map's own entrance)"
+    ));
+    let moved: Vec<String> = at
+        .iter()
+        .filter(|(k, _)| p.areas[**k].entrance_marker.is_none())
+        .map(|(k, (elevation, hex))| {
+            let area = &p.areas[*k];
+            format!("{} ({} {elevation}:{hex})", area.name, area.entrances[0])
+        })
+        .collect();
+    lines.push(format!(
+        "areas entered at their marker's arrival point, not the middle of their map: {}{}{}",
+        moved.len(),
+        if moved.is_empty() { "" } else { ": " },
+        moved.join(", ")
     ));
     // The cities, each circle as large as its neighbours allow
     // (`project::area_sizes`).
@@ -1399,34 +1463,47 @@ pub fn finish(
             let entrances = hub
                 .entrances
                 .iter()
-                .map(|e| emit::city::HubEntrance {
-                    known: true,
-                    x: e.x,
-                    y: e.y,
-                    lookup_name: names
-                        .get(&e.map_number)
-                        .cloned()
-                        .unwrap_or_else(|| e.label.clone()),
-                    elevation: e.elevation,
-                    hex: e.hex,
-                    orientation: e.orientation,
+                .map(|e| {
+                    // The hub's map is entered at the arrival point too.
+                    let arrival = at
+                        .get(&a)
+                        .copied()
+                        .filter(|_| area.entrances.first() == Some(&e.stem));
+                    let (elevation, hex) = arrival.unwrap_or((e.elevation, e.hex));
+                    emit::city::HubEntrance {
+                        known: true,
+                        x: e.x,
+                        y: e.y,
+                        lookup_name: names
+                            .get(&e.map_number)
+                            .cloned()
+                            .unwrap_or_else(|| e.label.clone()),
+                        elevation,
+                        hex,
+                        orientation: arrival.map_or(e.orientation, |_| -1),
+                    }
                 })
                 .collect();
             (Some(hub.picture_row), entrances)
         } else {
+            let further = cut_off.get(&a).into_iter().flatten();
             let entrances: Vec<emit::city::HubEntrance> = area
                 .entrances
                 .iter()
+                .map(|stem| (stem, None))
+                .chain(further.map(|e| (&e.map, Some((e.elevation, e.hex)))))
                 .enumerate()
-                .map(|(k, stem)| {
+                .map(|(k, (stem, own))| {
                     let (number, _, _) = by_stem[stem];
                     // Markers in rows of four on the shared picture.
                     let col = (k % 4) as i32;
                     let row = (k / 4) as i32;
-                    let (elevation, hex) =
-                        at.get(&a).copied().filter(|_| k == 0).unwrap_or((-1, -1));
+                    let (elevation, hex) = own
+                        .or_else(|| at.get(&a).copied().filter(|_| k == 0))
+                        .unwrap_or((-1, -1));
                     emit::city::HubEntrance {
-                        known: true,
+                        // One a window cuts off shows once its map was seen.
+                        known: own.is_none(),
                         x: 40 + col * 100,
                         y: 30 + row * 50,
                         lookup_name: names.get(&number).cloned().unwrap_or_else(|| stem.clone()),
@@ -1508,7 +1585,7 @@ pub fn finish(
     let marks = discovery(&p, &by_stem, &written.areas);
     if !marks.is_empty() {
         let program = emit::int::assemble(
-            &discovery_source(&marks),
+            &discovery_source(&marks, &finds),
             &emit::int::Words::FALLOUT2.with_mods(true),
         )
         .map_err(|e| fail(format!("{DISCOVERY_SCRIPT}: {e}")))?;
@@ -1530,10 +1607,106 @@ pub fn finish(
             p.discovery_radius
         ));
     }
-    let file = areas_file(&p, Some(&by_stem), &at);
+    let mut file = areas_file(&p, Some(&by_stem), &at);
+    for (a, further) in cut_off {
+        file.areas[a].entrances.extend(further);
+    }
     let path = inputs.out.join(AREAS_FILE);
     std::fs::write(&path, json(&file)?).map_err(io(&path))?;
     Ok(Finished { lines })
+}
+
+/// What [`cut_off_entrances`] finds.
+struct CutOffEntrances {
+    /// The further entrances, by area.
+    rows: BTreeMap<usize, Vec<EntranceRow>>,
+    /// Per exterior map (its number) the maps whose entrances somebody finds
+    /// who comes to it.
+    finds: BTreeMap<u32, BTreeSet<u32>>,
+    /// For the report.
+    lines: Vec<String>,
+}
+
+/// The entrances of ground a map's window cuts off
+/// ([`map_builder::cut_off`]), by area, each behind the area's others, and a
+/// line for every such ground; and per exterior map the maps behind the doors
+/// of its ground, whose entrances show once somebody was there. An area with a town picture of its own gets
+/// none: its picture has no place for it.
+fn cut_off_entrances(
+    p: &Partition,
+    built: &map_builder::BuiltLayer,
+    hubs: &BTreeMap<usize, &WorldHubFinish>,
+) -> CutOffEntrances {
+    let mut out: BTreeMap<usize, Vec<EntranceRow>> = BTreeMap::new();
+    let mut finds: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut lines = Vec::new();
+    for m in &built.maps {
+        let stem = m.file.trim_start_matches("maps/").trim_end_matches(".map");
+        let map = p.maps.iter().find(|q| q.stem == stem);
+        for cut in &m.cut_off {
+            let area = map.and_then(|q| q.area).filter(|a| *a < p.areas.len());
+            // The entrance lies behind the ground's door.
+            let (number, elevation, hex) = cut.inside;
+            let behind = built.maps.iter().find(|m| m.number == number);
+            let behind = behind.map_or("", |m| {
+                m.file.trim_start_matches("maps/").trim_end_matches(".map")
+            });
+            let taken = |a: usize| p.areas[a].entrances.len() + out.get(&a).map_or(0, Vec::len);
+            let result = match (&cut.refused, area) {
+                (Some(why), _) => Err(why.clone()),
+                (None, None) => Err("its map is in no area".to_owned()),
+                (None, Some(a)) if hubs.contains_key(&a) => {
+                    Err("its area has a town picture of its own".to_owned())
+                }
+                (None, Some(a)) if taken(a) >= partition::MAX_ENTRANCES => Err(format!(
+                    "its area has {} entrances already",
+                    partition::MAX_ENTRANCES
+                )),
+                (None, Some(a)) => Ok((a, taken(a))),
+            };
+            let what = match result {
+                Err(why) => format!("no entrance: {why}"),
+                Ok((a, index)) => {
+                    finds.entry(m.number).or_default().insert(number);
+                    out.entry(a).or_default().push(EntranceRow {
+                        index,
+                        map: behind.to_owned(),
+                        elevation: i32::from(elevation),
+                        hex,
+                        label: p
+                            .maps
+                            .iter()
+                            .find(|q| q.stem == behind)
+                            .map(|q| q.label.clone())
+                            .unwrap_or_default(),
+                        number: number as i32,
+                        found_on: Some(stem.to_owned()),
+                    });
+                    format!(
+                        "entrance {index} of area {} behind the door, `{behind}` hex {hex}",
+                        p.areas[a].name
+                    )
+                }
+            };
+            lines.push(format!(
+                "ground the window of `{stem}` cuts off: {} hexes by door {} on elevation {}: {what}",
+                cut.size, cut.door, cut.elevation
+            ));
+        }
+    }
+    let count: usize = out.values().map(Vec::len).sum();
+    lines.insert(
+        0,
+        format!(
+            "entrances for ground a window cuts off: {count} ({} such grounds)",
+            lines.len()
+        ),
+    );
+    CutOffEntrances {
+        rows: out,
+        finds,
+        lines,
+    }
 }
 
 /// The discovery program of a world layer (`[[global_scripts]]`).
@@ -1621,7 +1794,13 @@ pub fn discovery(
 /// `mark_area_known(0, area, 1)` for each of its areas (the first map of a
 /// new game is loaded before the global scripts, so arriving there is seen
 /// by the repeat).
-pub fn discovery_source(marks: &BTreeMap<u32, Vec<u32>>) -> String {
+///
+/// `finds`: the maps whose entrances somebody finds who comes to an exterior
+/// map (contracts 14.138), shown by `metarule3` 104.
+pub fn discovery_source(
+    marks: &BTreeMap<u32, Vec<u32>>,
+    finds: &BTreeMap<u32, BTreeSet<u32>>,
+) -> String {
     use std::fmt::Write as _;
     let mut s = String::new();
     let _ = writeln!(s, "; whole-world discovery (mojave-convert world)");
@@ -1666,6 +1845,14 @@ pub fn discovery_source(marks: &BTreeMap<u32, Vec<u32>>) -> String {
             let _ = writeln!(s, "    push.i 1");
             let _ = writeln!(s, "    mark_area_known");
             let _ = writeln!(s, "known_{map}_{area}:");
+        }
+        for behind in finds.get(map).into_iter().flatten() {
+            let _ = writeln!(s, "    push.i 104");
+            let _ = writeln!(s, "    push.i {behind}");
+            let _ = writeln!(s, "    push.i 1");
+            let _ = writeln!(s, "    push.i -1");
+            let _ = writeln!(s, "    metarule3");
+            let _ = writeln!(s, "    pop");
         }
         let _ = writeln!(s, "not_{map}:");
     }
@@ -1729,16 +1916,61 @@ pub fn drop_unbuilt(p: &mut Partition, built: &BTreeSet<String>) -> Vec<String> 
     lines
 }
 
-/// The (entrance map stem, marker form key) of every area of a plan whose
-/// entrance is sought at its marker (a satellite area): what
+/// Where the world map puts the player down in an area (contracts 14.57).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrivalPoint {
+    /// The area's first entrance map (file stem).
+    pub stem: String,
+    /// The area's map marker (form key): the source arrives at the reference
+    /// it links to.
+    pub marker: String,
+    /// Without such a place: at the marker itself (a satellite area), else
+    /// at the map's own entrance.
+    pub at_marker: bool,
+}
+
+/// The map the game begins on (file stem).
+pub fn start_map(plan_text: &str) -> Option<String> {
+    let p: Partition = serde_json::from_str(plan_text).ok()?;
+    Some(p.start)
+}
+
+/// The arrival point of every area of a plan that has a marker: what
 /// `crate::layer` places before [`finish`].
-pub fn entrance_markers(plan_text: &str) -> Vec<(String, String)> {
+pub fn arrival_points(plan_text: &str) -> Vec<ArrivalPoint> {
     let Ok(p) = serde_json::from_str::<Partition>(plan_text) else {
         return Vec::new();
     };
     p.areas
         .iter()
-        .filter_map(|a| Some((a.entrances.first()?.clone(), a.entrance_marker.clone()?)))
+        .filter_map(|a| {
+            let marker = a.entrance_marker.as_ref().or_else(|| a.markers.first())?;
+            Some(ArrivalPoint {
+                stem: a.entrances.first()?.clone(),
+                marker: marker.clone(),
+                at_marker: a.entrance_marker.is_some(),
+            })
+        })
+        .collect()
+}
+
+/// The interior cells a plan builds no map of, by editor id: rooms the source
+/// has, its holding cells among them.
+pub fn rooms_not_built(plan_text: &str) -> Vec<String> {
+    serde_json::from_str::<Partition>(plan_text)
+        .map(|p| p.left_out.interiors.into_iter().map(|(c, _)| c).collect())
+        .unwrap_or_default()
+}
+
+/// The name of the area each map of a plan belongs to, by the map's stem;
+/// an isolated interior has none.
+pub fn map_areas(plan_text: &str) -> BTreeMap<String, String> {
+    let Ok(p) = serde_json::from_str::<Partition>(plan_text) else {
+        return BTreeMap::new();
+    };
+    p.maps
+        .iter()
+        .filter_map(|m| Some((m.stem.clone(), p.areas.get(m.area?)?.name.clone())))
         .collect()
 }
 

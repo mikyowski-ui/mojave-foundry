@@ -190,6 +190,7 @@ fn a_painted_layer_shares_one_blocker_prototype_across_maps() {
         under_floor: None,
     });
     let input = |maps| LayerInput {
+        landing: None,
         layer_id: "synthetic-layer",
         layer_name: "Synthetic layer",
         base_files: &scene.base,
@@ -290,7 +291,7 @@ fn clean_descriptions_name_no_model_path() {
 /// flag on a person.
 #[test]
 fn interactive_objects_keep_their_hex_an_approach_and_their_flags() {
-    use vault_formats::pro::ExtendedFlags;
+    use vault_formats::pro::{CritterFlags, ExtendedFlags, PrototypeData};
     use vault_formats::{HexGrid, Prototype};
     let mut s = town();
     let frame = s.frame();
@@ -336,6 +337,7 @@ fn interactive_objects_keep_their_hex_an_approach_and_their_flags() {
     s.options.interaction = Some(map_builder::Interaction {
         usable: [rock.clone()].into(),
         talk: [person.to_owned()].into(),
+        barter: [person.to_owned()].into(),
     });
     let b = build_map(&s.input()).unwrap();
     let report = b.backdrop.clone().expect("a backdrop report");
@@ -376,6 +378,17 @@ fn interactive_objects_keep_their_hex_an_approach_and_their_flags() {
     };
     assert!(ext_of(&rock).contains(ExtendedFlags::USE));
     assert!(ext_of(person).contains(ExtendedFlags::TALK));
+    let person_pid = b
+        .objects
+        .iter()
+        .find(|o| o.reference == person)
+        .unwrap()
+        .pid;
+    let PrototypeData::Critter(trader) = &protos.iter().find(|p| p.pid == person_pid).unwrap().data
+    else {
+        panic!("a person is a critter");
+    };
+    assert!(trader.flags.contains(CritterFlags::BARTER));
 
     // Without the interaction options (`None`) nothing of it is set.
     let plain = town();
@@ -435,6 +448,7 @@ fn under_floor_tiles_fill_a_painted_floor_and_share_one_library() {
         })
     };
     let input = |maps| LayerInput {
+        landing: None,
         layer_id: "synthetic-layer",
         layer_name: "Synthetic layer",
         base_files: &scene.base,
@@ -627,6 +641,7 @@ fn the_under_floor_cap_is_layer_wide_and_merges_the_least_used_tiles() {
         })
     };
     let input = |maps, cap| LayerInput {
+        landing: None,
         layer_id: "synthetic-layer",
         layer_name: "Synthetic layer",
         base_files: &scene.base,
@@ -794,6 +809,7 @@ fn seamless_borders_stamp_spec025_cardinal_strips_blank_skirts_and_pass_verify_l
         to_elevation: 0,
     }];
     let input = LayerInput {
+        landing: None,
         layer_id: "seamless-test",
         layer_name: "Seamless test",
         base_files: &scene.base,

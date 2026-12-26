@@ -154,6 +154,7 @@ fn add_quest(
             editor_id: format!("Q{}", form.as_str()),
             name: None,
             start_enabled: true,
+            repeat_stages: false,
             priority: 0,
             delay_seconds: None,
             script,
@@ -580,6 +581,117 @@ fn a_quest_bodys_seconds_passed_is_the_game_time_since_its_last_poll() {
         250,
         "the 2.5 s since the last poll, not the 0.01 s delay"
     );
+}
+
+// ---- nothing is polled while no map is loaded (contracts 14.131)
+
+#[test]
+fn no_quest_is_polled_with_the_world_map_open_and_every_one_on_the_next_map() {
+    let mut m = Module::default();
+    let g = flag_globals(&mut m, 1);
+    let quest = key(0x100);
+    let body = vec![Stmt::Set(
+        VarRef::Global(g[0].clone()),
+        Expr::Binary(
+            transpile::ir::BinOp::Add,
+            Box::new(Expr::Var(VarRef::Global(g[0].clone()))),
+            Box::new(Expr::Int(1)),
+        ),
+    )];
+    add_quest(&mut m, quest, 1, 0, Some(body), |_| Vec::new());
+    let bytes = dispatcher_bytes(&m, &LowerFacts::default());
+    assert_program_ok("mfquest.int", &bytes);
+    let order: Vec<SimId> = m
+        .globals_in_allocation_order()
+        .iter()
+        .map(|g| g.id.clone())
+        .collect();
+    let polls = order.iter().position(|id| *id == g[0]).unwrap();
+    let mut world = World::new(order.len(), 0);
+    for (i, g) in m.globals_in_allocation_order().iter().enumerate() {
+        world.globals[i] = g.initial;
+    }
+    let mut dispatcher = Instance::load("mfquest.int", &bytes, &mut world);
+    dispatcher.call(&mut world, "start");
+    assert_eq!(world.globals[polls], 1, "on the first map");
+
+    // He leaves for the world map; the poll falls due there.
+    world.map_index = -1;
+    world.game_time += 1000;
+    dispatcher.call(&mut world, "start");
+    assert_eq!(world.globals[polls], 1, "with no map loaded");
+    world.map_index = 2;
+    dispatcher.call(&mut world, "start");
+    assert_eq!(world.globals[polls], 2, "at once on the next map");
+
+    // A game saved on the world map: the program starts afresh there, the
+    // globals are the save's.
+    world.map_index = -1;
+    world.game_time += 1000;
+    let mut loaded = Instance::load("mfquest.int", &bytes, &mut world);
+    loaded.call(&mut world, "start");
+    assert_eq!(world.globals[polls], 2, "loaded with no map");
+    world.map_index = 1;
+    loaded.call(&mut world, "start");
+    assert_eq!(world.globals[polls], 3, "after the load, on a map");
+}
+
+// ---- a stage that is done is not run again (contracts 14.91)
+
+/// Stage 10's script sets stage 20, named by `literal` or by a global that
+/// holds 20; returns (stage global, stage 20's script ran).
+fn set_stage_20(repeat: bool, literal: bool, done_before: bool) -> (i32, i32) {
+    let mut m = Module::default();
+    let g = flag_globals(&mut m, 2);
+    let (ran, held) = (g[0].clone(), g[1].clone());
+    let form = key(0x100);
+    let named = if literal {
+        Expr::Int(20)
+    } else {
+        Expr::Var(VarRef::Global(held.clone()))
+    };
+    add_quest(&mut m, form.clone(), 2, 0, None, |stage| {
+        if stage == 10 {
+            vec![call(
+                "SetStage",
+                None,
+                vec![Expr::Form(key(0x100)), named.clone()],
+            )]
+        } else {
+            vec![set_global(&ran, 1)]
+        }
+    });
+    m.quests
+        .get_mut(&SimId::of(SimKind::Quest, &form))
+        .unwrap()
+        .repeat_stages = repeat;
+    // Stage 10 is done and pending (`run_pending`); stage 20 is bit 1.
+    let done = SimId::quest_state(&form, quest_sub::DONE);
+    let mut before = vec![(held, 20)];
+    if done_before {
+        before.push((done, 0b11));
+    }
+    let value = run_pending(&m, &form, &before);
+    (
+        value(&SimId::quest_state(&form, quest_sub::STAGE)),
+        value(&ran),
+    )
+}
+
+#[test]
+fn a_stage_that_is_done_is_not_run_again() {
+    for literal in [true, false] {
+        assert_eq!(set_stage_20(false, literal, false), (20, 1), "{literal}");
+        assert_eq!(set_stage_20(false, literal, true), (10, 0), "{literal}");
+    }
+}
+
+#[test]
+fn a_quest_that_allows_repeated_stages_runs_a_done_stage_again() {
+    for literal in [true, false] {
+        assert_eq!(set_stage_20(true, literal, false), (20, 1), "{literal}");
+        assert_eq!(set_stage_20(true, literal, true), (20, 1), "{literal}");
+    }
 }
 
 /// The new-game hand-off (contracts 11.19): an intro quest that only its

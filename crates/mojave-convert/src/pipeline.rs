@@ -29,6 +29,11 @@ pub fn extract(inputs: &Inputs) -> Result<mir::ExtractSummary, ConvertError> {
                 }),
             }
         }
+        world.people = layer
+            .world
+            .as_deref()
+            .map(crate::world::rooms_not_built)
+            .unwrap_or_default();
         let mut options = options;
         if let Some(first) = world.windows.first() {
             options.slice = mir::Slice {

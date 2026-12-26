@@ -319,6 +319,7 @@ fn speaker() -> Facts {
             factions: vec![key(0x54)],
             dynamic_factions: vec![key(0x55)],
             only_reference: Some(key(0x56)),
+            activator: None,
         }),
         interior: Some(true),
     }
@@ -524,4 +525,32 @@ fn the_player_reference_is_the_player() {
     };
     assert_eq!(call.args, [Expr::Ref(RefExpr::Player)]);
     assert!(uses.diags.is_empty(), "{:?}", uses.diags);
+}
+
+/// Contracts 14.85: a region and the record's values are read at run time,
+/// no longer answered with a fixed value.
+#[test]
+fn a_region_and_the_record_values_are_runtime_reads() {
+    let mut region = SourceCondition::literal(612, "==", 1.0);
+    region.param1_form = Some(key(0x77));
+    let (cond, _) = lower_one(region);
+    let Cond::Cmp { lhs, .. } = &cond else {
+        panic!("{cond:?}")
+    };
+    assert_eq!(call_name(lhs), Some("PlayerInRegion"));
+    // Radiation is read of the player (run on 1), as a doctor asks it.
+    let mut rads = SourceCondition::literal(14, ">", 0.0).with_params(54, 0);
+    rads.run_on = 1;
+    let (cond, _) = lower_one(rads);
+    let Cond::Cmp { lhs, .. } = &cond else {
+        panic!("{cond:?}")
+    };
+    assert_eq!(call_name(lhs), Some("GetActorValue"), "radiation");
+    for av in [1, 22, 57] {
+        let (cond, _) = lower_one(SourceCondition::literal(14, ">=", 1.0).with_params(av, 0));
+        let Cond::Cmp { lhs, .. } = &cond else {
+            panic!("{av}: {cond:?}")
+        };
+        assert_eq!(call_name(lhs), Some("GetActorValue"), "{av}");
+    }
 }

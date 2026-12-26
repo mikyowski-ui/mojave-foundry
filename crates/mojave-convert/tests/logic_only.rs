@@ -10,6 +10,7 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use common::mini_mart::{self, key};
 use mojave_convert::{Inputs, Install, logic_only, pipeline, placements};
@@ -212,4 +213,194 @@ fn a_rendered_build_is_unchanged_by_a_logic_only_build_of_its_directory() {
         first_index
     );
     assert!(!logic_only::is_logic_only(&rendered.out));
+}
+
+/// A creature's prototype has the figures of the record that supplies its
+/// statistics (contracts 14.58): with the catalogue's packet, team and
+/// goods, and without a catalogue as the record has them.
+#[test]
+fn a_creature_has_its_own_figures_in_a_logic_only_build() {
+    use emit::items::Skill;
+    use vault_formats::pro::PrototypeData;
+
+    let fixture = common::fixture();
+    let sim = fixture.root.path().join("sim");
+    let mart = mini_mart::write_sim(&sim);
+    // (catalogue, health 60 at level 4, experience, blow 15): by the table, or
+    // as `creature_fighter` has them.
+    for (loot, hit_points, experience, blow) in [(true, 34, 65, 9), (false, 60, 40, 15)] {
+        if !loot {
+            for slice in ["lot.toml", "store.toml"] {
+                let text = std::fs::read_to_string(sim.join(slice)).expect(slice);
+                assert!(text.contains("loot = true"), "{slice}");
+                std::fs::write(sim.join(slice), text.replace("loot = true", "loot = false"))
+                    .expect(slice);
+            }
+        }
+        let out = format!("out-figures-{loot}");
+        let logic = inputs(&fixture, &mart.layer_file, &out, 2, true);
+        pipeline::all(&logic).expect("the logic-only build");
+        let index = placements::read(&logic.out)
+            .expect("reads")
+            .expect("the index");
+        let figures = |id: u32| {
+            let pid = index
+                .placed
+                .iter()
+                .find(|p| p.reference.as_deref() == Some(&key(id)))
+                .and_then(|p| p.pid)
+                .expect("placed");
+            let dir = logic.mod_dir().join("proto/critters");
+            let list = std::fs::read_to_string(dir.join("critters.lst")).expect("the list");
+            let file = list
+                .lines()
+                .nth((pid & 0xff_ffff) as usize - 1)
+                .expect("listed");
+            let bytes = std::fs::read(dir.join(file.trim())).expect("the prototype");
+            let prototype =
+                vault_formats::Prototype::parse_for(&bytes, vault_formats::GameProfile::Fallout2)
+                    .expect("parses");
+            let PrototypeData::Critter(critter) = prototype.data else {
+                panic!("a critter prototype")
+            };
+            critter
+        };
+        let hound = figures(mini_mart::R_HOUND);
+        assert_eq!(hound.base_stats[..7], [7, 6, 4, 2, 2, 9, 3], "loot {loot}");
+        let stat = |index: usize| hound.base_stats[index] + hound.bonus_stats[index];
+        assert_eq!(stat(emit::proto::stat::MAX_HIT_POINTS), hit_points);
+        assert_eq!(stat(emit::proto::stat::MELEE_DAMAGE), blow);
+        // Combat skill 80 over the untrained 65 + (9 + 7) / 2.
+        assert_eq!(hound.skills[Skill::Unarmed.index()], 80 - 73);
+        assert_eq!(hound.body, emit::critter::BODY_QUADRUPED);
+        assert_eq!((hound.kill_category, hound.experience), (11, experience));
+        // A person is none of this.
+        let raider = figures(mini_mart::R_RAIDERS[0]);
+        assert_eq!(raider.body, emit::proto::BODY_BIPED);
+        // Side by side with the shop's people, not with the raiders.
+        assert_ne!(hound.team, 0);
+    }
+}
+
+/// A level rule (contracts 14.59) picks the list entry whose statistics the
+/// people and creatures of its area have; their goods follow only with
+/// `goods`, and an encounter zone's least level counts only up to
+/// `zone_up_to`.
+#[test]
+fn a_level_rule_picks_the_entry_and_its_switch_the_goods() {
+    use emit::proto::stat;
+    use vault_formats::map::MapFile;
+    use vault_formats::pro::PrototypeData;
+    use vault_formats::{
+        ByteSource, GameProfile, LayeredVfs, LocalPrototypeCatalog, MemoryDir, Prototype, Vfs,
+    };
+
+    let fixture = common::fixture();
+    let sim = fixture.root.path().join("sim");
+    let mart = mini_mart::write_sim(&sim);
+    /// Hit points and strength, by reference, and the pieces a raider has.
+    type Met = (BTreeMap<u32, (i32, i32)>, Vec<usize>);
+    let people = [
+        mini_mart::R_RAIDERS[0],
+        mini_mart::R_HOUND,
+        mini_mart::R_GUNNER,
+    ];
+    let build = |name: &str, rules: &str| -> (Met, BTreeMap<String, Vec<u8>>) {
+        let mut logic = inputs(&fixture, &mart.layer_file, name, 2, true);
+        let table = sim.join(format!("{name}.toml"));
+        std::fs::write(&table, rules).expect("the table");
+        logic.rebalance = Some(table);
+        pipeline::all(&logic).expect("the logic-only build");
+        let index = placements::read(&logic.out)
+            .expect("reads")
+            .expect("the index");
+        let placed = |id: u32| {
+            index
+                .placed
+                .iter()
+                .find(|p| p.reference.as_deref() == Some(&key(id)))
+                .expect("placed")
+        };
+        let dir = logic.mod_dir();
+        let list =
+            std::fs::read_to_string(dir.join("proto/critters/critters.lst")).expect("the list");
+        let figures = people
+            .iter()
+            .map(|id| {
+                let pid = placed(*id).pid.expect("a prototype");
+                let file = list.lines().nth((pid & 0xff_ffff) as usize - 1);
+                let path = dir
+                    .join("proto/critters")
+                    .join(file.expect("listed").trim());
+                let bytes = std::fs::read(path).expect("the prototype");
+                let parsed = Prototype::parse_for(&bytes, GameProfile::Fallout2).expect("parses");
+                let PrototypeData::Critter(critter) = parsed.data else {
+                    panic!("a critter prototype")
+                };
+                let of = |i: usize| critter.base_stats[i] + critter.bonus_stats[i];
+                (*id, (of(stat::MAX_HIT_POINTS), critter.base_stats[0]))
+            })
+            .collect();
+        // The raider's inventory, whatever it holds or wears included.
+        let files = tree_of(&dir);
+        let layer = MemoryDir::new(
+            files
+                .iter()
+                .map(|(path, bytes)| (path.clone(), ByteSource::new(bytes.clone()).unwrap())),
+        )
+        .expect("the layer");
+        let vfs = LayeredVfs::new(
+            Arc::new(MemoryDir::new(Vec::<(String, ByteSource)>::new()).expect("empty")),
+            vec![vault_formats::ModLayer::from_tree("test", layer)],
+        );
+        let catalog = LocalPrototypeCatalog::for_game(&vfs, GameProfile::Fallout2);
+        let raider = placed(people[0]);
+        let bytes = vfs
+            .read(&format!("maps/{}.map", raider.map))
+            .expect("the map");
+        let map = MapFile::parse_for(&bytes, &catalog, GameProfile::Fallout2).expect("parses");
+        let goods = map
+            .objects
+            .elevations
+            .iter()
+            .flatten()
+            .find(|o| Some(o.id) == raider.object_id.map(|id| id as _))
+            .expect("the raider")
+            .inventory
+            .iter()
+            .map(|e| e.quantity as usize)
+            .collect();
+        ((figures, goods), files)
+    };
+    let (today, tree) = build("none", "");
+    let everywhere = |rule: &str| format!("[[convert.levels]]\narea = \"mmstore*\"\n{rule}\n");
+    // Level 1, a zone that is not asked for, and another map's rule change
+    // nothing, not a byte.
+    for (name, rules) in [
+        ("one", everywhere("level = 1\ngoods = true")),
+        (
+            "other",
+            everywhere("level = 10").replace("mmstore*", "mmlot"),
+        ),
+    ] {
+        assert!(build(name, &rules).1 == tree, "{name}: another build");
+    }
+    // Level 10: both lists' second entries, the raider's goods as they were;
+    // the gunner comes from no list.
+    let (ten, _) = build("ten", &everywhere("level = 10"));
+    for id in &people[..2] {
+        assert!(ten.0[id].0 > today.0[id].0, "{id:x}: {ten:?} {today:?}");
+    }
+    assert_eq!((today.0[&people[1]].1, ten.0[&people[1]].1), (7, 9));
+    assert_eq!(ten.0[&people[2]], today.0[&people[2]]);
+    assert_eq!(ten.1, today.1);
+    // Below the second entry's level: the first.
+    assert_eq!(build("nine", &everywhere("level = 9")).0, today);
+    // The switch: the same statistics, other goods.
+    let (goods, _) = build("goods", &everywhere("level = 10\ngoods = true"));
+    assert_eq!(goods.0, ten.0);
+    assert_eq!((today.1.len(), goods.1.len()), (1, 3));
+    // The store's zone begins at 12: up to 9 it does not reach the entry.
+    assert_eq!(build("zone9", &everywhere("zone_up_to = 9")).0, today);
+    assert_eq!(build("zone20", &everywhere("zone_up_to = 20")).0, ten);
 }

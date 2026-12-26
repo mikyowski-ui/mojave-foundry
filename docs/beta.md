@@ -31,8 +31,10 @@ therefore measured on **played runs**: scenarios with no shortcuts.
   and `set_area_known`.
 - Every `test-story` table now ends with `shortcuts: <n> of <m> steps
   (...)`, or `shortcuts: none (a played run)`.
-- `exit` is allowed, but it sets the player beside the exit grid by a
-  short debug teleport. A played run walks there first.
+- `exit` is allowed and sends no debug teleport in a played run: it walks
+  onto the exit grid (contracts §13.3), and fails when the map did not
+  change. A scenario that is not a played run has each `exit` and
+  `travel_area` teleport of more than 3 hexes counted as `exit teleport`.
 - `test-story` starts every run from a new game and cannot load a save,
   so a played run is **one continuous scenario**. It grows a part at a
   time, and each part's first failing check is the next work item.

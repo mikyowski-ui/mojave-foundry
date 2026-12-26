@@ -19,11 +19,11 @@ use fnv_bsa::fixture::BsaBuilder;
 use fnv_esm::fixture::{CellSpec, FALLOUT3_PLUGIN_VERSION, PluginBuilder, WorldSpec, flat_heights};
 use fnv_esm::{
     ActorBase, Armor, ArmorData, BipedData, Cell, Comparison, Condition, Container, ContainerItem,
-    Door, Eyes, FactionRank, FormId, Hair, Info, Land, LeveledEntry, LeveledKind, LeveledList,
-    Lock, MiscItem, NavTriangle, Navmesh, Npc, NpcStats, PackageData, PlacedKind, PlacedRef, Quest,
-    QuestLogEntry, QuestObjective, QuestStage, Race, RaceData, RacePart, RaceParts, RawRecord,
-    RawSubrecord, Response, Rgb, ScriptBody, ScriptReference, Static, Terminal, TerminalData,
-    TerminalMenuItem, Topic, TopicData, World,
+    Creature, CreatureData, Door, Eyes, FactionRank, FormId, Hair, Info, Land, LeveledEntry,
+    LeveledKind, LeveledList, Lock, MiscItem, NavTriangle, Navmesh, Npc, NpcStats, PackageData,
+    PlacedKind, PlacedRef, Quest, QuestLogEntry, QuestObjective, QuestStage, Race, RaceData,
+    RacePart, RaceParts, RawRecord, RawSubrecord, Response, Rgb, ScriptBody, ScriptReference,
+    Static, Terminal, TerminalData, TerminalMenuItem, Topic, TopicData, World,
 };
 use nif::fixture::{box_mesh, walk_kf};
 
@@ -50,6 +50,8 @@ const REGISTER: u32 = 0x825;
 const LOCKER: u32 = 0x826;
 pub const PISTOL: u32 = 0x830;
 pub const RIFLE: u32 = 0x831;
+/// The strength the rifle's record asks; its class asks 5.
+pub const RIFLE_STRENGTH: u32 = 9;
 pub const AMMO_10MM: u32 = 0x832;
 pub const AMMO_308: u32 = 0x833;
 pub const LEATHER: u32 = 0x834;
@@ -112,8 +114,9 @@ const CLERK_PACKAGE: u32 = 0x860;
 
 /// What [`write_sim`] adds on top of [`write_groups`]: a quest whose stage
 /// the clerk's greeting sets, the clerk's dialogue (a greeting and a
-/// top-level topic), a placed terminal, and a sandbox package that keeps
-/// the gunner near a marker the slicer skips.
+/// top-level topic), a placed terminal, a sandbox package that keeps
+/// the gunner near a marker the slicer skips, and a hound whose statistics
+/// come from the creature its template's list names.
 pub const QUEST: u32 = 0x870;
 pub const GREETING: u32 = 0x871;
 pub const GREETING_INFO: u32 = 0x872;
@@ -124,6 +127,18 @@ pub const MARKER: u32 = 0x828;
 pub const GUNNER_SANDBOX: u32 = 0x861;
 pub const R_TERMINAL: u32 = 0x947;
 pub const R_MARKER: u32 = 0x948;
+const HOUND: u32 = 0x853;
+const HOUND_LIST: u32 = 0x854;
+const HOUND_STATS: u32 = 0x855;
+pub const R_HOUND: u32 = 0x949;
+/// The hound of level 10 its list also names, the raiders' list with an
+/// entry of level 1 and one of level 10, and the store's encounter zone, of
+/// least level 12: what the level rules (contracts 14.59) choose from.
+const HOUND_OLD: u32 = 0x856;
+const RAIDER_LIST: u32 = 0x857;
+const RAIDER_LOW: u32 = 0x858;
+const RAIDER_HIGH: u32 = 0x859;
+const ZONE: u32 = 0x85a;
 
 /// The upper storey's height (a mezzanine east of the shop floor, up a
 /// ramp of slope 1).
@@ -131,6 +146,15 @@ pub const UPPER_Z: f32 = 200.0;
 /// The shelf and the raider standing up there.
 pub const R_UPPER_SHELF: u32 = 0x930;
 pub const R_UPPER_RAIDER: u32 = 0x931;
+
+/// [`write_bodies`]: someone without health, armed, whom the source lays
+/// down with a saved pose, and who has the clerk's package.
+pub const KNIGHT: u32 = 0x853;
+pub const R_KNIGHT: u32 = 0x932;
+/// Someone whose figures the source works out itself, with no pose: no
+/// health in the data says nothing about them.
+pub const STRANGER: u32 = 0x854;
+pub const R_STRANGER: u32 = 0x933;
 
 /// A form key of the plugin, as text.
 pub fn key(id: u32) -> String {
@@ -236,14 +260,27 @@ fn bc1(rgb: [u8; 3]) -> Vec<u8> {
 
 /// Writes the install under `dir` (`dir/Data/...`).
 pub fn write(dir: &Path) -> MiniMart {
-    write_install(dir, false, false, false)
+    write_install(dir, false, false, false, false)
 }
 
 /// The linked mart (as [`write_linked`]) with the references of
 /// [`R_GROUP_PARENT`] and the rest, and `groups.layer.toml`: the same two
 /// maps with `enable_groups = true` and `presence_copies = true`.
 pub fn write_groups(dir: &Path) -> LinkedMart {
-    let mart = write_linked_with(dir, true);
+    groups_layer(dir, write_linked_with(dir, true))
+}
+
+/// The groups mart with the people without health of [`KNIGHT`].
+pub fn write_bodies(dir: &Path) -> LinkedMart {
+    groups_layer(dir, write_linked_flags(dir, true, false, true))
+}
+
+/// The same people in the linked mart, whose layer has no enable groups.
+pub fn write_plain_bodies(dir: &Path) -> LinkedMart {
+    write_linked_flags(dir, true, false, true)
+}
+
+fn groups_layer(dir: &Path, mart: LinkedMart) -> LinkedMart {
     let layer = "name = \"minimart-groups\"\nstart = \"mmlot\"\npresence_copies = true\n\n\
                  [all_maps]\nwire = true\nenable_groups = true\n\n\
                  [[maps]]\nslice = \"lot.toml\"\nmap = \"mmlot\"\n\n\
@@ -261,7 +298,7 @@ pub fn write_groups(dir: &Path) -> LinkedMart {
 /// `groups.layer.toml` with `sim = true`, and a `[sim_options]` table
 /// listing the shop's faction and an unknown one as team factions.
 pub fn write_sim(dir: &Path) -> LinkedMart {
-    let mart = write_linked_flags(dir, true, true);
+    let mart = write_linked_flags(dir, true, true, false);
     let layer = "name = \"minimart-sim\"\nstart = \"mmlot\"\npresence_copies = true\nsim = true\n\n\
                  [all_maps]\nwire = true\nenable_groups = true\n\n\
                  [[maps]]\nslice = \"lot.toml\"\nmap = \"mmlot\"\n\n\
@@ -284,11 +321,11 @@ pub fn write_linked(dir: &Path) -> LinkedMart {
 }
 
 fn write_linked_with(dir: &Path, groups: bool) -> LinkedMart {
-    write_linked_flags(dir, groups, false)
+    write_linked_flags(dir, groups, false, false)
 }
 
-fn write_linked_flags(dir: &Path, groups: bool, sim: bool) -> LinkedMart {
-    let mart = write_install(dir, true, groups, sim);
+fn write_linked_flags(dir: &Path, groups: bool, sim: bool, bodies: bool) -> LinkedMart {
+    let mart = write_install(dir, true, groups, sim, bodies);
     let lot = format!(
         "name = \"minimart-lot\"\ngame = \"fo3\"\nworldspace = \"{WORLDSPACE}\"\n\
          plugins = [\"{PLUGIN}\"]\nx = [0, 0]\ny = [0, 0]\ninterior_depth = 1\n\
@@ -326,7 +363,11 @@ fn script_body(source: &str, references: &[u32]) -> ScriptBody {
 fn sim_records(plugin: &mut PluginBuilder) {
     let mut quest = Quest::new(QUEST, "MMQuest", "Clean Up the Mart");
     let met = QuestLogEntry {
-        script: script_body("SetObjectiveDisplayed MMQuest 10 1", &[QUEST]),
+        script: script_body(
+            // 36 rounds of a cartridge that comes 12 a pack.
+            "SetObjectiveDisplayed MMQuest 10 1\nplayer.AddItem MMAmmo10mm 36",
+            &[QUEST, 0x14, AMMO_10MM],
+        ),
         ..QuestLogEntry::new("The clerk wants the raiders gone.")
     };
     quest.stages = vec![
@@ -392,7 +433,7 @@ fn sim_records(plugin: &mut PluginBuilder) {
     plugin.add(sandbox);
 }
 
-fn write_install(dir: &Path, upper: bool, groups: bool, sim: bool) -> MiniMart {
+fn write_install(dir: &Path, upper: bool, groups: bool, sim: bool, bodies: bool) -> MiniMart {
     let data = dir.join("Data");
     std::fs::create_dir_all(&data).expect("data dir");
     let mut plugin = PluginBuilder::new();
@@ -502,7 +543,8 @@ fn write_install(dir: &Path, upper: bool, groups: bool, sim: bool) -> MiniMart {
 
     // Items. Weapons: DATA (value, health, weight, damage, clip), DNAM
     // (animation type at 0, flags at 12, action points at 68, skill at
-    // 104), NAM0 (ammunition).
+    // 104, in New Vegas's longer block the strength at 168: here the
+    // rifle's), NAM0 (ammunition).
     let weapon = |id: u32,
                   editor_id: &str,
                   name: &str,
@@ -524,6 +566,10 @@ fn write_install(dir: &Path, upper: bool, groups: bool, sim: bool) -> MiniMart {
         dnam[64..68].copy_from_slice(&1.0f32.to_le_bytes());
         dnam[68..72].copy_from_slice(&20.0f32.to_le_bytes());
         dnam[104..108].copy_from_slice(&41u32.to_le_bytes());
+        if id == RIFLE {
+            dnam.resize(204, 0);
+            dnam[168..172].copy_from_slice(&RIFLE_STRENGTH.to_le_bytes());
+        }
         RawRecord::new(b"WEAP", id)
             .with(b"EDID", zstr(editor_id))
             .with(b"FULL", zstr(name))
@@ -722,7 +768,7 @@ fn write_install(dir: &Path, upper: bool, groups: bool, sim: bool) -> MiniMart {
         gunner.packages = vec![FormId(GUNNER_SANDBOX)];
     }
     plugin.add(gunner);
-    plugin.add(person(
+    let mut raider = person(
         RAIDER,
         "MMRaider",
         "Raider",
@@ -731,7 +777,46 @@ fn write_install(dir: &Path, upper: bool, groups: bool, sim: bool) -> MiniMart {
         2,
         RAIDER_FACTION,
         vec![ContainerItem::new(CAPS, 12)],
-    ));
+    );
+    if sim {
+        raider.template = Some(FormId(RAIDER_LIST));
+        raider.base = Some(ActorBase {
+            template_flags: 0x0002 | 0x0100, // statistics, inventory
+            ..raider.base.expect("set")
+        });
+        let entry = |id, name, health, level, goods| {
+            person(id, name, "Raider", health, level, 0, SHOP_FACTION, goods)
+        };
+        let caps = ContainerItem::new(CAPS, 12);
+        plugin.add(entry(RAIDER_LOW, "MMRaider1", 40, 2, vec![caps]));
+        plugin.add(entry(
+            RAIDER_HIGH,
+            "MMRaider10",
+            120,
+            10,
+            vec![
+                caps,
+                ContainerItem::new(LEATHER, 1),
+                ContainerItem::new(PISTOL, 1),
+            ],
+        ));
+        plugin.add(LeveledList::new(
+            LeveledKind::Npc,
+            RAIDER_LIST,
+            "MMRaiders",
+            vec![
+                LeveledEntry::new(1, RAIDER_LOW, 1),
+                LeveledEntry::new(10, RAIDER_HIGH, 1),
+            ],
+        ));
+        // The owner, a rank, the least level, flags.
+        plugin.add_raw(
+            RawRecord::new(b"ECZN", ZONE)
+                .with(b"EDID", zstr("MMStoreZone"))
+                .with(b"DATA", vec![0, 0, 0, 0, 0, 12, 0, 0]),
+        );
+    }
+    plugin.add(raider);
     let mut clerk = person(
         CLERK,
         "MMClerk",
@@ -746,6 +831,81 @@ fn write_install(dir: &Path, upper: bool, groups: bool, sim: bool) -> MiniMart {
         clerk.packages = vec![FormId(CLERK_PACKAGE)];
     }
     plugin.add(clerk);
+    if bodies {
+        for (id, editor_id, name) in [
+            (KNIGHT, "MMKnight", "Fallen Knight"),
+            (STRANGER, "MMStranger", "Stranger"),
+        ] {
+            let goods = vec![
+                ContainerItem::new(PISTOL, 1),
+                ContainerItem::new(AMMO_10MM, 24),
+                ContainerItem::new(STIMPAK, 2),
+            ];
+            let mut dead = person(id, editor_id, name, 0, 3, 0, SHOP_FACTION, goods);
+            dead.packages = vec![FormId(CLERK_PACKAGE)];
+            let mut base = dead.base.expect("set");
+            base.flags = 0x10; // figures worked out by the source
+            dead.base = Some(base);
+            plugin.add(dead);
+        }
+    }
+    if sim {
+        let hound = |id: u32, name: &str, data: CreatureData| Creature {
+            data: Some(data),
+            ..Creature::new(id, name, "Hound", "MiniMart\\Creatures\\Dog\\Skeleton.NIF")
+        };
+        // Its own body, so its own type; the template's statistics.
+        let mut placed = hound(HOUND, "MMHound", CreatureData::default());
+        placed.template = Some(FormId(HOUND_LIST));
+        placed.base = Some(ActorBase {
+            template_flags: 0x0002, // statistics
+            ..ActorBase::default()
+        });
+        plugin.add(placed);
+        plugin.add(LeveledList::new(
+            LeveledKind::Creature,
+            HOUND_LIST,
+            "MMHounds",
+            vec![
+                LeveledEntry::new(1, HOUND_STATS, 1),
+                LeveledEntry::new(10, HOUND_OLD, 1),
+            ],
+        ));
+        let mut stats = hound(
+            HOUND_STATS,
+            "MMHoundStats",
+            CreatureData {
+                creature_type: 6,
+                combat_skill: 80,
+                health: 60,
+                damage: 15,
+                attributes: [7, 6, 4, 2, 2, 9, 3],
+                ..CreatureData::default()
+            },
+        );
+        stats.base = Some(ActorBase {
+            level: 4,
+            ..ActorBase::default()
+        });
+        plugin.add(stats);
+        let mut old = hound(
+            HOUND_OLD,
+            "MMHoundOld",
+            CreatureData {
+                creature_type: 6,
+                combat_skill: 95,
+                health: 200,
+                damage: 30,
+                attributes: [9, 6, 6, 2, 2, 9, 3],
+                ..CreatureData::default()
+            },
+        );
+        old.base = Some(ActorBase {
+            level: 12,
+            ..ActorBase::default()
+        });
+        plugin.add(old);
+    }
 
     // The exterior: one flat cell with the store's door.
     let door_out_at = [2048.0, 2048.0, 0.0];
@@ -793,6 +953,9 @@ fn write_install(dir: &Path, upper: bool, groups: bool, sim: bool) -> MiniMart {
     rounds.count = Some(30);
     let mut interior = Cell::interior(INTERIOR_CELL, INTERIOR);
     interior.common.full_name = Some("Mini Mart".to_owned());
+    if sim {
+        interior.encounter_zone = Some(FormId(ZONE));
+    }
     let mut inside = CellSpec::new(interior)
         .with_navmesh(navmesh(upper))
         .with_persistent(
@@ -821,11 +984,17 @@ fn write_install(dir: &Path, upper: bool, groups: bool, sim: bool) -> MiniMart {
     let npc = |id: u32, base: u32, p: [f32; 3]| {
         PlacedRef::new(PlacedKind::Npc, id, base, p, [0.0, 0.0, 1.0])
     };
+    // The clerk is a merchant: the register is its merchant container.
+    let mut clerk = npc(R_CLERK, CLERK, [120.0, -200.0, 0.0]);
+    clerk.unknown.push(RawSubrecord::new(
+        b"XMRC",
+        R_REGISTER.to_le_bytes().to_vec(),
+    ));
     inside = inside
         .with_temporary(npc(R_GUNNER, GUNNER, [-300.0, -60.0, 0.0]))
         .with_temporary(npc(R_RAIDERS[0], RAIDER, [-200.0, 20.0, 0.0]))
         .with_temporary(npc(R_RAIDERS[1], RAIDER, [100.0, 260.0, 0.0]))
-        .with_temporary(npc(R_CLERK, CLERK, [120.0, -200.0, 0.0]));
+        .with_temporary(clerk);
     if groups {
         // The group: a parent that starts disabled (a shelf), a child that
         // follows it, an opposite child that starts enabled, a rifle and a
@@ -865,7 +1034,23 @@ fn write_install(dir: &Path, upper: bool, groups: bool, sim: bool) -> MiniMart {
     if sim {
         inside = inside
             .with_temporary(at(R_TERMINAL, TERMINAL, [-450.0, -300.0, 0.0]))
-            .with_temporary(at(R_MARKER, MARKER, [-100.0, -250.0, 0.0]));
+            .with_temporary(at(R_MARKER, MARKER, [-100.0, -250.0, 0.0]))
+            .with_temporary(PlacedRef::new(
+                PlacedKind::Creature,
+                R_HOUND,
+                HOUND,
+                [20.0, 180.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ));
+    }
+    if bodies {
+        let mut knight = npc(R_KNIGHT, KNIGHT, [-300.0, -60.0, 0.0]);
+        knight.unknown.push(RawSubrecord::new(b"XRGD", vec![0; 28]));
+        inside = inside.with_temporary(knight).with_temporary(npc(
+            R_STRANGER,
+            STRANGER,
+            [60.0, 60.0, 0.0],
+        ));
     }
     if upper {
         inside = inside

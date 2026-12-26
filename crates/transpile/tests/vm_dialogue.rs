@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 
 use support::{Instance, World, load_messages};
 use transpile::ir::{
-    Actor, ActorKind, Cond, Dialogue, DialogueCounts, FormKey, Global, GlobalPurpose, Info,
-    InfoFlags, Module, Node, Pick, Response, SimId, SimKind, SpeakerSet, SpeakerTopic, Text,
-    TextId, TextRole, Topic, TopicKind, VarTy, once_sub,
+    Actor, ActorKind, Block, Call, Cond, Dialogue, DialogueCounts, Event, Expr, FormKey, Func,
+    FuncId, Global, GlobalPurpose, Info, InfoFlags, Module, Node, Pick, Response, SimId, SimKind,
+    SpeakerSet, SpeakerTopic, Stmt, Text, TextId, TextRole, Topic, TopicKind, VarTy, once_sub,
 };
 use transpile::{ir::BaseFiles, ir::SimConfig, lower};
 
@@ -151,7 +151,7 @@ fn the_random_group_draws_among_passing_members_and_say_once_a_day_holds() {
     let module = module();
     let out = lower(&module, &BaseFiles::default(), &SimConfig::default()).unwrap();
     let bytes = &out.files["scripts/md000001.int"];
-    let mut world = World::new(1, 13);
+    let mut world = World::new(1, 17);
     world.globals[0] = -1;
     world.self_obj = 50;
     load_messages(
@@ -307,7 +307,7 @@ fn later_talk_module(generic: bool) -> Module {
 fn talk_twice(module: &Module) -> Vec<(String, Vec<String>)> {
     let out = lower(module, &BaseFiles::default(), &SimConfig::default()).unwrap();
     let bytes = &out.files["scripts/md000001.int"];
-    let mut world = World::new(module.globals.len(), 13);
+    let mut world = World::new(module.globals.len(), 17);
     world.self_obj = 50;
     load_messages(
         &mut world,
@@ -448,7 +448,7 @@ fn a_follow_up_is_said_on_continue_the_first_that_passes() {
     let module = follow_up_module();
     let out = lower(&module, &BaseFiles::default(), &SimConfig::default()).unwrap();
     let bytes = &out.files["scripts/md000001.int"];
-    let mut world = World::new(module.globals.len(), 13);
+    let mut world = World::new(module.globals.len(), 17);
     world.self_obj = 50;
     load_messages(
         &mut world,
@@ -474,4 +474,84 @@ fn a_follow_up_is_said_on_continue_the_first_that_passes() {
         ["Ask", "Goodbye."],
         "then its own options"
     );
+}
+
+/// [`later_talk_module`] whose greeting's end block opens the barter
+/// screen and gives experience, the greeting saying `line`.
+fn barter_module(line: &str) -> Module {
+    let mut m = later_talk_module(false);
+    let greeting = SimId::of(SimKind::Info, &key(0x21));
+    let said = m.infos[&greeting].responses[0].text;
+    m.texts[said.0 as usize].source = line.into();
+    let call = |name: &str, args: Vec<Expr>| {
+        Stmt::Call(Call {
+            func: Func::Known(FuncId::named(name).unwrap()),
+            on: None,
+            args,
+        })
+    };
+    m.infos.get_mut(&greeting).unwrap().end = Some(Block {
+        event: Event::GameMode,
+        body: vec![
+            call("ShowBarterMenu", Vec::new()),
+            call("RewardXP", vec![Expr::Int(40)]),
+        ],
+    });
+    m
+}
+
+/// The events of a talk with [`barter_module`]: when the greeting offers
+/// its options, and after `then` options were chosen.
+fn barter_talk(line: &str, then: &[&str]) -> Vec<Vec<support::Event>> {
+    let module = barter_module(line);
+    let out = lower(&module, &BaseFiles::default(), &SimConfig::default()).unwrap();
+    let mut world = World::new(module.globals.len(), 17);
+    world.self_obj = 50;
+    load_messages(
+        &mut world,
+        1,
+        &out.files["text/english/dialog/md000001.msg"],
+    );
+    let bytes = &out.files["scripts/md000001.int"];
+    let mut speaker = Instance::load("md000001.int", bytes, &mut world);
+    speaker.call(&mut world, "talk_p_proc");
+    let mut seen = vec![std::mem::take(&mut world.transcript)];
+    for option in then {
+        speaker.choose_text(&mut world, option);
+        seen.push(std::mem::take(&mut world.transcript));
+    }
+    seen
+}
+
+fn barters(events: &[support::Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, support::Event::Barter))
+        .count()
+}
+
+fn rewards(events: &[support::Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, support::Event::Xp(40)))
+        .count()
+}
+
+#[test]
+fn the_barter_screen_opens_with_the_line_and_not_again_on_leaving() {
+    let talk = barter_talk("Have a look.", &["Goodbye."]);
+    assert_eq!(barters(&talk[0]), 1, "with the line: {:?}", talk[0]);
+    assert_eq!(rewards(&talk[0]), 1, "its block runs whole");
+    assert_eq!((barters(&talk[1]), rewards(&talk[1])), (0, 0), "once");
+    let talk = barter_talk("Have a look.", &["Ask", "Goodbye."]);
+    assert_eq!(barters(&talk[1]) + barters(&talk[2]), 0);
+}
+
+#[test]
+fn a_long_line_opens_the_barter_screen_with_its_last_part() {
+    let line = "Goods of every kind. ".repeat(60);
+    let talk = barter_talk(&line, &["[Continue]", "Goodbye."]);
+    assert_eq!(barters(&talk[0]), 0, "more of the line follows");
+    assert_eq!((barters(&talk[1]), rewards(&talk[1])), (1, 1));
+    assert_eq!(barters(&talk[2]), 0);
 }

@@ -63,8 +63,9 @@
 //! [`Words`] says which instruction words the program may use, as the
 //! loader's `WordSet` does: the Fallout 1 set, the Fallout 2 set, with the
 //! manifest scripting words (SPEC-024a) and the enhanced range when asked.
-//! A word outside it is an error at the line that uses it. The sfall word
-//! set is not supported.
+//! A word outside it is an error at the line that uses it. The sfall words
+//! have no mnemonics: `op` writes them when [`Words::sfall`] (or, from
+//! `0x8200` up, [`Words::enhanced`]) is set.
 
 mod words;
 
@@ -196,6 +197,9 @@ pub struct Words {
     pub mods: bool,
     /// The enhanced range `0x8200..=0x82FF`.
     pub enhanced: bool,
+    /// sfall's words below the enhanced range (`0x8184..=0x81FF`), written
+    /// with `op`: accepted by the loader only in the engine's sfall mode.
+    pub sfall: bool,
 }
 
 impl Words {
@@ -203,11 +207,13 @@ impl Words {
         game: Game::Fallout1,
         mods: false,
         enhanced: false,
+        sfall: false,
     };
     pub const FALLOUT2: Self = Self {
         game: Game::Fallout2,
         mods: false,
         enhanced: false,
+        sfall: false,
     };
 
     pub const fn with_mods(self, mods: bool) -> Self {
@@ -216,6 +222,10 @@ impl Words {
 
     pub const fn with_enhanced(self, enhanced: bool) -> Self {
         Self { enhanced, ..self }
+    }
+
+    pub const fn with_sfall(self, sfall: bool) -> Self {
+        Self { sfall, ..self }
     }
 
     /// Whether the loader accepts `word` as an instruction: a push word
@@ -231,6 +241,7 @@ impl Words {
         (0x8000..=last).contains(&word)
             || (self.mods && words::MOD_RUNS.iter().any(|run| run.contains(&word)))
             || (self.enhanced && (0x8200..=0x82ff).contains(&word))
+            || (self.sfall && (0x8184..=0x81ff).contains(&word))
     }
 
     /// The word a mnemonic names in this set: core words, then the host

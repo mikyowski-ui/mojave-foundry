@@ -273,6 +273,7 @@ fn town_with_a_generic_quest() -> Module {
                 quest: Some(generic.clone()),
                 order: (0, order),
                 info_type: 0,
+                next_speaker: 0,
                 flags,
                 speaker: None,
                 prompt: None,

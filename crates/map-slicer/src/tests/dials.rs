@@ -152,3 +152,40 @@ fn items_keep_their_size_on_a_spread_out_map() {
     assert!(b1 <= b0 && b0 - b1 <= 8, "bottom {b0} -> {b1}");
     assert!(t1 >= t0 && t1 - t0 <= 8, "top {t0} -> {t1}");
 }
+
+/// A mine the world laid is seen before it is stepped on (contracts 14.112).
+#[test]
+fn a_laid_mine_is_drawn_larger() {
+    let assets = TestAssets::standard();
+    let ground = flat();
+    let mut mine = reference(
+        3,
+        "WEAP",
+        "meshes\\test\\crate.nif",
+        "crate",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    let drawn = |r: &mir::Reference| {
+        let refs = std::slice::from_ref(r);
+        let config = SlicerConfig::default();
+        let out = run(&assets, refs, &ground, &big_budget(), &config).unwrap();
+        assert_eq!(out.placements[0].role, Role::Item);
+        let [left, top, right, bottom] = extent(&out);
+        [right - left + 1, bottom - top + 1]
+    };
+    let plain = drawn(&mine);
+    mine.armed = Some(mir::ArmedDoc {
+        proximity: 100.0,
+        timer: 3.0,
+        shortest: 0.2,
+        experience: 5,
+        radius: 192.0,
+    });
+    let laid = drawn(&mine);
+    for (plain, laid) in plain.into_iter().zip(laid) {
+        assert!((laid - plain * 4).abs() <= 8, "{plain} -> {laid}");
+    }
+}

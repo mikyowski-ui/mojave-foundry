@@ -289,6 +289,81 @@ fn a_beast_without_human_bones_becomes_a_full_combat_set() {
     assert_eq!((again.rendered, again.reused), (0, 1));
 }
 
+/// Two creatures that differ only in scale share the cache of rendered
+/// animations: each must still be drawn at its own size, whichever was
+/// rendered first.
+#[test]
+fn a_clip_cached_at_one_scale_is_not_taken_for_another() {
+    let fixture = common::fixture();
+    let data = &fixture.fnv;
+    write(data, &format!("{FOLDER}/skeleton.nif"), &skeleton());
+    write(data, &format!("{FOLDER}/dogbody.nif"), &body());
+    write(data, &format!("{FOLDER}/dogtail.nif"), &neck());
+    write(
+        data,
+        &format!("{FOLDER}/mtidle.kf"),
+        &locomotion("Idle", 1.0, 0.0),
+    );
+    write(
+        data,
+        &format!("{FOLDER}/locomotion/mtforward.kf"),
+        &locomotion("Forward", 1.0, 60.0),
+    );
+    write(data, &format!("{FOLDER}/death.kf"), &death());
+    let options = CritterOptions {
+        level: AnimationLevel::Combat,
+        only: vec!["MTDog".to_owned()],
+        sampler: Arc::new(NoFalls),
+        ..CritterOptions::default()
+    };
+    // The stage with the dog's document at `scale`.
+    let drawn = |inputs: &mojave_convert::Inputs, scale: f32| {
+        let store = mir::Mir::open(&inputs.mir_dir()).unwrap();
+        let mut doc = store
+            .actors()
+            .filter_map(|e| store.actor(&e.form).unwrap())
+            .find(|d| d.editor_id.as_deref() == Some("MTDog"))
+            .expect("the dog has a document");
+        doc.creature.as_mut().expect("a creature").scale = scale;
+        let path = actor_file(&inputs.mir_dir().join("actors"), "MTDog");
+        std::fs::write(path, serde_json::to_string(&doc).unwrap()).unwrap();
+        critters::critters_with(inputs, &options).expect("the stage runs");
+        let entry = critters::read_index(inputs)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.editor_id.as_deref() == Some("MTDog"))
+            .unwrap();
+        let key = entry.set.unwrap_or_else(|| panic!("{:?}", entry.error));
+        critters::read_set(inputs, &key).unwrap()
+    };
+
+    let shared = fixture.inputs("shared", 1);
+    pipeline::extract(&shared).expect("the extract runs");
+    let alone = fixture.inputs("alone", 1);
+    pipeline::extract(&alone).expect("the extract runs");
+
+    let small = drawn(&shared, 1.0);
+    let after_the_small = drawn(&shared, 1.5);
+    let by_itself = drawn(&alone, 1.5);
+    assert_ne!(small[critters::WALK], by_itself[critters::WALK]);
+    for (suffix, bytes) in &by_itself {
+        assert!(
+            after_the_small[suffix] == *bytes,
+            "{suffix} depends on what was rendered before"
+        );
+    }
+}
+
+/// The MIR file of the actor with this editor id.
+fn actor_file(dir: &Path, editor_id: &str) -> std::path::PathBuf {
+    let named = format!("\"{editor_id}\"");
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains(&named)))
+        .expect("the actor's file")
+}
+
 #[test]
 fn rig_files_parse_by_skeleton_path() {
     let rigs = critters::parse_rigs(

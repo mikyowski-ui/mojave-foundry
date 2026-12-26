@@ -23,8 +23,23 @@ pub use load::{load, load_corpus};
 pub use resolve_form::FormResolver;
 pub use startup::{StartupCall, StartupKind, apply_startup_calls, startup_calls};
 
-use crate::ir::{AiData, FormKey};
+use crate::ir::{AiData, FormKey, RecordStats, Region};
 use crate::obscript::{self, DeclaredVar, NameTable};
+
+/// The effects of an `ALCH` record that hold for the player at hand
+/// ([`crate::effects`]), as far as crippled limbs go.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimbAid {
+    /// One is a stimpak's (type 34): it mends one limb.
+    pub one: bool,
+    /// One restores limbs (type 35): it mends all.
+    pub all: bool,
+    /// The scripts of the others (type 1), each with how many seconds its
+    /// effect lasts.
+    pub scripts: BTreeMap<FormKey, u32>,
+    /// One is of any other type.
+    pub other: bool,
+}
 
 /// The comparison value of a condition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158,6 +173,10 @@ pub struct SourceInfo {
     pub order: (u32, u64),
     /// The dialogue type.
     pub info_type: u8,
+    /// Who says the next line of a conversation, as stored: 0 the other
+    /// party, 1 the same one.
+    #[serde(default)]
+    pub next_speaker: u8,
     /// The two flag bytes, little-endian.
     pub flags: u16,
     /// The speaker (`ANAM`).
@@ -397,6 +416,50 @@ pub struct SourcePackage {
     pub patrol_repeats: Option<bool>,
 }
 
+/// How a package uses its weapon (`PKW3`) and at whom (`PTD2`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceShooting {
+    /// At whom or what.
+    pub target: Option<SourceTarget>,
+    /// Flags: `1` always hit, `0x100` do no damage, `0x100_0000` hold fire
+    /// when blocked.
+    pub flags: u32,
+    /// How many bursts; `None`: it repeats.
+    pub bursts: Option<u16>,
+    /// Shots in a burst, least and most.
+    pub shots: (u16, u16),
+    /// Seconds between bursts, least and most.
+    pub pause: (f32, f32),
+}
+
+impl SourceShooting {
+    /// Reads a `PKW3` (24 bytes).
+    pub fn read(data: &[u8], target: Option<SourceTarget>) -> Option<Self> {
+        let short = |at: usize| Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?));
+        let float = |at: usize| Some(f32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+        let repeats = *data.get(5)? != 0;
+        Some(Self {
+            target,
+            flags: u32::from_le_bytes(data.get(..4)?.try_into().ok()?),
+            bursts: (!repeats).then_some(short(6)?),
+            shots: (short(8)?, short(10)?),
+            pause: (float(12)?, float(16)?),
+        })
+    }
+}
+
+/// A weapon (`WEAP`), as far as a scripted shot needs it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SourceWeapon {
+    /// Damage of a shot or blow.
+    pub damage: i32,
+    /// Its animation family (`mir::weapon_family`); empty for none.
+    pub family: String,
+    /// Its animation type (the first word of its `DNAM`).
+    #[serde(default)]
+    pub animation_type: u32,
+}
+
 /// What a patrolling actor does at a placed reference (`XPRD` and what
 /// follows it).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -409,6 +472,19 @@ pub struct SourcePatrolPoint {
     /// The script it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<SourceBody>,
+    /// Where it is, for one with a stay in a town
+    /// ([`crate::patrol_rounds::LEAST_STOP`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<SourcePosition>,
+}
+
+/// A place in a worldspace of the source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourcePosition {
+    /// The worldspace; `None` indoors.
+    pub world: Option<FormKey>,
+    /// East and north, in the source's units.
+    pub at: [f64; 2],
 }
 
 /// An actor base (`NPC_`, `CREA`, `LVLN`, `LVLC`).
@@ -492,6 +568,21 @@ impl SourceRef {
     pub fn standing_cell(&self) -> Option<&FormKey> {
         self.grid_cell.as_ref().or(self.cell.as_ref())
     }
+}
+
+/// A door with a lock on one of its sides ([`SimSource::cell_doors`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceDoor {
+    /// The cell it stands in.
+    pub cell: FormKey,
+    /// Whose it is: a person's base or a faction.
+    pub owner: Option<FormKey>,
+    /// Its own lock's level.
+    pub lock: Option<u8>,
+    /// The side in another cell, when it leads to one.
+    pub other: Option<FormKey>,
+    /// Whose that side is.
+    pub other_owner: Option<FormKey>,
 }
 
 /// A leveled item list (`LVLI`).
@@ -578,6 +669,30 @@ pub struct SourceName {
     pub editor_id: String,
 }
 
+/// Which way a placed thing points, and where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceFacing {
+    /// About the vertical (`rz`) and up or down (`rx`), in thousandths of a
+    /// radian.
+    pub turn: [i32; 2],
+    /// Its place in its cell or world, in game units.
+    pub at: [i32; 3],
+}
+
+/// How a placed thing lies and how large its model is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SourceTrodden {
+    /// Its turn about the vertical, in thousandths of a radian.
+    pub turn: i32,
+    /// Its scale, in thousandths.
+    pub scale: i32,
+    /// The model's bounds along its own X and Y, least and most, in game
+    /// units (`OBND`).
+    pub bounds: [[i32; 2]; 2],
+    /// How far the model reaches above where the thing is placed.
+    pub top: i32,
+}
+
 /// Everything the build reads.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SimSource {
@@ -590,7 +705,8 @@ pub struct SimSource {
     /// The base of every placed reference with an editor id, and of every
     /// reference the slice places.
     pub ref_bases: BTreeMap<FormKey, FormKey>,
-    /// The script of every record that has one.
+    /// The script of every record that has one; an actor's by its template
+    /// (`docs/contracts.md` 14.93).
     pub base_scripts: BTreeMap<FormKey, FormKey>,
     /// The only placed reference of each actor base placed exactly once.
     pub unique_refs: BTreeMap<FormKey, FormKey>,
@@ -603,12 +719,39 @@ pub struct SimSource {
     pub bases: BTreeMap<FormKey, SourceBase>,
     /// The actor bases among them.
     pub actors: BTreeMap<FormKey, SourceActor>,
+    /// The race of the player's own base record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_race: Option<FormKey>,
+    /// The `ACBS` figures of [`Self::actors`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub record_stats: BTreeMap<FormKey, RecordStats>,
+    /// Those of [`Self::actors`] whose creature record, after its model
+    /// template, says they cannot move ([`crate::immobile::FLAG_IMMOBILE`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub immobile: BTreeSet<FormKey>,
+    /// Those of them the records call a robot: turrets ([`crate::aim`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub turrets: BTreeSet<FormKey>,
+    /// The races whose own flag says "child" ([`crate::helpers::RACE_CHILD`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub child_races: BTreeSet<FormKey>,
+    /// Every region with an area.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub regions: BTreeMap<FormKey, Region>,
+    /// The grid place of each exterior cell of [`Self::cells`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cell_grids: BTreeMap<FormKey, [i32; 2]>,
     /// Every script record.
     pub scripts: BTreeMap<FormKey, SourceScript>,
     /// The topics the slice's INFOs belong to or name.
     pub topics: BTreeMap<FormKey, SourceTopic>,
     /// The INFOs the slice's actors can say.
     pub infos: BTreeMap<FormKey, SourceInfo>,
+    /// Of each topic that borrows lines of other topics (New Vegas): all
+    /// its lines, its own and the borrowed, in the order they are asked.
+    pub shared_lines: BTreeMap<FormKey, Vec<FormKey>>,
+    /// The lines topics borrow that no plugin has: topic and line.
+    pub lost_lines: Vec<(FormKey, FormKey)>,
     /// Every quest.
     pub quests: BTreeMap<FormKey, SourceQuest>,
     /// Every global.
@@ -622,6 +765,52 @@ pub struct SimSource {
     /// The numeric game settings, by name (`fSpeechChallengeMultiplier`).
     #[serde(default)]
     pub settings: BTreeMap<String, f64>,
+    /// The books that teach a skill when read (`BOOK` `DATA`, its second
+    /// byte): the skill as an actor value (contracts 14.102).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_books: BTreeMap<FormKey, u8>,
+    /// What may mend crippled limbs or give something when used: the `ALCH`
+    /// records with an effect of such a type or with a script (contracts
+    /// 14.158, 14.171, 14.172).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub limb_aids: BTreeMap<FormKey, LimbAid>,
+    /// The perks that multiply the damage of every weapon, with the factor
+    /// in percent (contracts 14.175).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub damage_perks: BTreeMap<FormKey, i32>,
+    /// The placed beds whose owner is the player (contracts 14.160): `FURN`
+    /// whose `MNAM` says one sleeps in it, `XOWN` the player's base record.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub own_beds: BTreeSet<FormKey>,
+    /// Unscripted water activators (`ACTI` with `WNAM` -> `WATR` `XNAM` ->
+    /// `SPEL`): their drinking health/radiation effect (contracts 14.170).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub water_sources: BTreeMap<FormKey, crate::effects::WaterEffect>,
+    /// The perks that add points to a skill book (a `PERK` entry of point 11
+    /// that adds a value), with the value.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_perks: BTreeMap<FormKey, i32>,
+    /// The destruction data of the slice's bases that have some.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub destruction: BTreeMap<FormKey, crate::destruction::Destruction>,
+    /// The explosions their stages name. The hexes and the damage to people
+    /// are for who converts to fill in (contracts 14.193).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blasts: BTreeMap<FormKey, crate::destruction::Blast>,
+    /// The placed things whose script has a trigger block, by reference, with
+    /// what says where a step is on one (contracts 14.187).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trodden: BTreeMap<FormKey, SourceTrodden>,
+    /// How the packages that use a weapon shoot (`PKW3`), by package.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shooting: BTreeMap<FormKey, SourceShooting>,
+    /// Which way the slice's activators and markers point, and where they
+    /// are. Only when a script fires a weapon (contracts 14.184).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub facings: BTreeMap<FormKey, SourceFacing>,
+    /// Every weapon.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub weapons: BTreeMap<FormKey, SourceWeapon>,
     /// Every message.
     #[serde(default)]
     pub messages: BTreeMap<FormKey, SourceMessage>,
@@ -644,6 +833,21 @@ pub struct SimSource {
     /// [`SourceRef::grid_cell`]), for `GetInCell` and `GetInWorldspace`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cells: BTreeMap<FormKey, SourceCell>,
+    /// The doors to another cell with a lock whose other side has none, with
+    /// that other side ([`crate::ir::Module::lock_pairs`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lock_pairs: BTreeMap<FormKey, FormKey>,
+    /// Every door to another cell with its other side
+    /// ([`crate::comes_in`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub door_pairs: BTreeMap<FormKey, FormKey>,
+    /// The doors of the interior cells with a lock on either side.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cell_doors: BTreeMap<FormKey, SourceDoor>,
+    /// The packages that lock or unlock doors and name a place: its interior
+    /// cell, if it has one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub package_cells: BTreeMap<FormKey, Option<FormKey>>,
     /// Every reputation (`REPU`, New Vegas): its scale, for the reputation
     /// globals and thresholds ([`crate::runtime_state`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -666,11 +870,49 @@ pub struct SimSource {
     /// `AddItemToLeveledList` vendor restocking ([`crate::list_injection`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub container_inventories: BTreeMap<FormKey, Vec<FormKey>>,
+    /// The topics that are a voice note's own and have a line with a result
+    /// script ([`crate::recordings`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub recording_topics: BTreeSet<FormKey>,
+    /// The voice notes on such a topic that a placed container or person of
+    /// the slice carries: the player can gain them though no code names them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub carried_recordings: BTreeSet<FormKey>,
     /// Every quest record defined or overridden by a non-base plugin
     /// (`owner > 0` in load order), including master-0-injected add-on quests
     /// whose [`FormKey`] carries the base master's plugin prefix.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub addon_quests: BTreeSet<FormKey>,
+    /// The activation parents (`XAPR`) of the slice's references, and of
+    /// every reference joined to one of them by such links
+    /// ([`crate::activation_parents`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activate_parents: Vec<SourceActivateParent>,
+    /// The slice's inner doors whose base has no display name: the player's
+    /// hand finds nothing to use there, only scripts and activation parents
+    /// open them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub nameless_doors: BTreeSet<FormKey>,
+    /// The slice's inner doors that stand open at first (`ONAM`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub open_doors: BTreeSet<FormKey>,
+}
+
+/// One activation parent link of a placed reference (`XAPR`, `XAPD`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceActivateParent {
+    /// The reference activated.
+    pub child: FormKey,
+    /// Its base (also of a child the slice does not place).
+    pub child_base: Option<FormKey>,
+    /// The reference whose activation activates it.
+    pub parent: FormKey,
+    /// The parent's base.
+    pub parent_base: Option<FormKey>,
+    /// Seconds between the two.
+    pub delay: f64,
+    /// Only its parents activate the child, not the player's hand.
+    pub parent_only: bool,
 }
 
 /// A reputation (`REPU`).

@@ -42,7 +42,16 @@ macro_rules! overlay_leaf {
 }
 pub(crate) use overlay_leaf;
 
-overlay_leaf!(i32, f32, bool, String, Option<f32>, [i32; 2], [f32; 2]);
+overlay_leaf!(
+    i32,
+    f32,
+    bool,
+    char,
+    String,
+    Option<f32>,
+    [i32; 2],
+    [f32; 2]
+);
 
 /// Structs: each named field is overlaid; others are refused.
 macro_rules! overlay_struct {

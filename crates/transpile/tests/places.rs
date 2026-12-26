@@ -602,6 +602,7 @@ fn in_the_dispatcher_the_player_s_cell_is_the_current_map_s() {
             editor_id: "PLQuest".into(),
             name: None,
             start_enabled: true,
+            repeat_stages: false,
             priority: 0,
             delay_seconds: None,
             script: None,
@@ -753,6 +754,7 @@ fn on_a_map_of_several_cells_the_player_s_hex_picks_the_cell() {
             editor_id: "PLQuest".into(),
             name: None,
             start_enabled: true,
+            repeat_stages: false,
             priority: 0,
             delay_seconds: None,
             script: None,
@@ -818,8 +820,12 @@ fn on_a_map_of_several_cells_the_player_s_hex_picks_the_cell() {
     facts.cell_hexes.insert(
         "plyard".into(),
         vec![
-            (key(YARD), vec![[100, 199]]),
-            (key(0x906), vec![[200, 299]]),
+            // Columns 10 to 20 of rows 2 to 11.
+            (
+                key(YARD),
+                (2..12).map(|r| [r * 200 + 10, r * 200 + 20]).collect(),
+            ),
+            (key(0x906), vec![[300, 399]]),
         ],
     );
     facts.cells.insert(
@@ -853,12 +859,32 @@ fn on_a_map_of_several_cells_the_player_s_hex_picks_the_cell() {
         dispatcher.call(&mut world, "start");
         results.iter().map(|r| world.globals[index(r)]).collect()
     };
-    // The yard map is made of the yard cell (hexes 100 to 199) and a
-    // field (200 to 299): in the yard by its hexes only. The shed is one
+    // The yard map is made of the yard cell (hexes 410 to 420 and on) and
+    // a field (300 to 399): in the yard by its hexes only. The shed is one
     // cell as before.
-    assert_eq!(run(1, 150), vec![0, 1, 1]);
-    assert_eq!(run(1, 250), vec![0, 1, 0]);
+    assert_eq!(run(1, 415), vec![0, 1, 1]);
+    assert_eq!(run(1, 350), vec![0, 1, 0]);
     assert_eq!(run(2, 250), vec![1, 0, 1]);
+    // Its rows and columns, both ends of each and one past them.
+    for (hex, inside) in [
+        (410, 1),
+        (409, 0),
+        (420, 1),
+        (421, 0),
+        (1010, 1),
+        (1020, 1),
+        (1021, 0),
+        (615, 1),
+        (1215, 1),
+        (2220, 1),
+        (2221, 0),
+        (2415, 0),
+        (215, 0),
+        (199, 0),
+        (-1, 0),
+    ] {
+        assert_eq!(run(1, hex), vec![0, 1, inside], "{hex}");
+    }
     assert!(
         out.plan.sources["mfquest"].contains("tile_num"),
         "the dispatcher reads the player's hex"
@@ -926,6 +952,7 @@ fn the_source_clock_globals_read_the_engine_clock() {
             editor_id: "PLClock".into(),
             name: None,
             start_enabled: true,
+            repeat_stages: false,
             priority: 0,
             delay_seconds: None,
             script: None,
@@ -1027,6 +1054,7 @@ fn get_distance_to_a_marker_measures_to_its_hex_on_its_map() {
             editor_id: "PLMarkerDistance".into(),
             name: None,
             start_enabled: true,
+            repeat_stages: false,
             priority: 0,
             delay_seconds: None,
             script: None,
@@ -1086,7 +1114,11 @@ fn get_distance_to_a_marker_measures_to_its_hex_on_its_map() {
     let units = transpile::packages::UNITS_PER_HEX;
     // Three hexes along the row on the marker's map and elevation.
     assert_eq!(run(2, 10103, 1), 3 * units);
-    // Another elevation, another map: far away.
-    assert_eq!(run(2, 10103, 0), 1_000_000);
+    // One floor down: a storey more, near and far. On no hex, or on another
+    // map: far away.
+    let storey = transpile::packages::UNITS_PER_STOREY;
+    assert_eq!(run(2, 10103, 0), 3 * units + storey);
+    assert_eq!(run(2, 10180, 0), 80 * units + storey);
+    assert_eq!(run(2, -1, 0), 1_000_000);
     assert_eq!(run(1, 10103, 1), 1_000_000);
 }

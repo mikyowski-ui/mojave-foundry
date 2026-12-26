@@ -444,7 +444,14 @@ impl Resolver<'_> {
     /// A call. `statement` says whether its value is unused.
     pub fn call(&mut self, call: &CallAst, statement: bool) -> Lowered {
         let span = call.name.span;
+        // A faction answers `GetFactionRelation` itself (contracts 14.208).
+        let faction = call.on.as_ref().and_then(|name| {
+            let asks = call.name.text.eq_ignore_ascii_case("GetFactionRelation");
+            let found = asks.then(|| self.pick(name)).flatten()?;
+            (found.sig == "FACT").then_some(RefExpr::Placed(found.form))
+        });
         let on = match &call.on {
+            Some(_) if faction.is_some() => faction,
             Some(name) => match self.reference(name) {
                 Some(r) => Some(r),
                 None => {
@@ -521,6 +528,20 @@ impl Resolver<'_> {
                 span,
                 sig.name,
             );
+        }
+        // The gate a script opens by its animation (contracts 14.82).
+        if statement
+            && sig.name == "PlayGroup"
+            && let Some(RefExpr::Placed(r)) = &on
+            && self.names.is_played(r)
+            && let Some(open) = call.args.first().and_then(played_open)
+            && let Some(set) = FuncId::named("SetOpenState")
+        {
+            return Lowered::Call(Call {
+                func: Func::Known(set),
+                on,
+                args: vec![Expr::Int(i32::from(open))],
+            });
         }
         if sig.status == Status::Folded {
             let value = self.fold(sig, on, call);
@@ -630,6 +651,18 @@ fn looks_like_function(key: &str) -> bool {
     ["get", "is", "has"]
         .iter()
         .any(|prefix| key.len() > prefix.len() + 2 && key.starts_with(prefix))
+}
+
+/// Whether the animation group a gate is played with opens or shuts it.
+fn played_open(group: &ExprAst) -> Option<bool> {
+    let ExprAst::Path(Path::Simple(name)) = group else {
+        return None;
+    };
+    match name.text.to_ascii_lowercase().as_str() {
+        "forward" | "open" => Some(true),
+        "backward" | "close" => Some(false),
+        _ => None,
+    }
 }
 
 /// The value of a bare word argument ([`Arg::Keyword`]): a sex or an axis

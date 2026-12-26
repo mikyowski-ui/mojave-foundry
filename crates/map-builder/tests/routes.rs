@@ -144,6 +144,7 @@ impl Town {
             ..BuildOptions::default()
         };
         LayerInput {
+            landing: None,
             layer_id: "routes",
             layer_name: "Routes",
             base_files: &self.base,

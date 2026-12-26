@@ -244,6 +244,9 @@ pub struct Catalogue {
     pub placed: BTreeMap<String, PlacedLoot>,
     /// By critter reference.
     pub critters: BTreeMap<String, CritterLoot>,
+    /// The sound letter of placed doors and containers, by reference; one
+    /// that is not here makes no sound (contracts 14.218).
+    pub openings: BTreeMap<String, u8>,
     /// The colours [`ItemIcon::Rgba`] maps to: palette index and RGB, index
     /// 0 never (it is transparent). Needed only by RGBA icons.
     pub icon_palette: Vec<(u8, [u8; 3])>,

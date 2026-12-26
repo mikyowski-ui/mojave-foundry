@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
+use crate::islands::on_border;
 use foundry_render::Projection;
 use mir::{CellDoc, GroundSampler, MapWindow};
 use vault_formats::HexGrid;
@@ -755,6 +756,16 @@ fn interior_triangles<'a>(
         })
 }
 
+/// The corners of every navmesh triangle an interior's floor level walks.
+pub(crate) fn on_level(cells: &[CellDoc], interior: &InteriorBuild) -> Vec<[[f32; 3]; 3]> {
+    interior_triangles(cells, interior)
+        .filter_map(|level| match level {
+            Level::On(corners) => Some(corners),
+            Level::Unreadable | Level::Off => None,
+        })
+        .collect()
+}
+
 /// Walkability of an interior demo (crate notes, "Interior demo"): a hex
 /// is [`Verdict::Walkable`] when a navmesh triangle of an interior cell
 /// whose every corner lies in [`InteriorBuild::band`] covers it (by
@@ -856,7 +867,7 @@ pub fn dominant_floor_z(cells: &[CellDoc]) -> Option<f32> {
         .iter()
         .filter(|(z, _)| *z >= low && *z < high)
         .fold((0.0, 0.0), |(s, w), (z, a)| (s + z * a, w + a));
-    (weight > 0.0).then(|| (sum / weight) as f32)
+    (weight > 0.0).then_some((sum / weight) as f32)
 }
 
 /// The area-weighted centre `(x, y)` of the interior cells' navmesh
@@ -1027,6 +1038,63 @@ pub fn bridge_coverage(
         }
     }
     added.into_iter().collect()
+}
+
+/// A walkable mask without the map's rim ([`on_border`]): a critter may step
+/// onto the rim, but the engine's walks take no step off it, so nothing that
+/// moves or is walked to stands there (contracts 14.98).
+pub fn without_rim(walkable: &[bool]) -> Vec<bool> {
+    walkable
+        .iter()
+        .enumerate()
+        .map(|(hex, walks)| *walks && !on_border(hex as i32))
+        .collect()
+}
+
+/// The ground (off the map's rim) of the part a walker is on who comes in at
+/// one of `from`: the largest of those parts. All of it when nobody comes in.
+pub fn reached_ground(walkable: &[bool], from: &[i32]) -> Vec<bool> {
+    let ground = without_rim(walkable);
+    let parts = crate::islands::components(|hex| walkable[hex as usize]);
+    let reached = from
+        .iter()
+        .filter_map(|hex| parts.around(*hex))
+        .max_by_key(|part| (parts.sizes()[*part], std::cmp::Reverse(*part)));
+    let Some(reached) = reached else {
+        return ground;
+    };
+    (0_i32..)
+        .zip(ground)
+        .map(|(hex, walks)| walks && parts.of(hex) == Some(reached))
+        .collect()
+}
+
+/// The ground (off the map's rim) of the part of `walkable` that `hex`, on
+/// the rim, hangs on; `None` when it hangs on none.
+pub fn own_ground(walkable: &[bool], hex: i32) -> Option<Vec<bool>> {
+    let parts = crate::islands::components(|h| walkable[h as usize]);
+    let own = parts.of(hex)?;
+    let ground: Vec<bool> = (0_i32..)
+        .zip(without_rim(walkable))
+        .map(|(h, walks)| walks && parts.of(h) == Some(own))
+        .collect();
+    ground.contains(&true).then_some(ground)
+}
+
+/// Where a place on the map's rim goes: to the nearest hex of
+/// `ground`, a mask without the rim (ties to the lowest hex). Any other
+/// place, and one with no such hex, stays.
+pub fn inward(hex: i32, ground: &[bool]) -> i32 {
+    if !on_border(hex) {
+        return hex;
+    }
+    let steps = |to: i32| HexGrid::lattice_distance(hex, to).ok().map(|d| (d, to));
+    (0_i32..)
+        .zip(ground)
+        .filter(|(_, walks)| **walks)
+        .filter_map(|(to, _)| steps(to))
+        .min()
+        .map_or(hex, |(_, to)| to)
 }
 
 /// The six neighbours of `hex` that are on the grid.

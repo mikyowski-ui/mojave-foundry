@@ -52,7 +52,7 @@ use crate::config::{ConvertError, Inputs};
 pub const MARKER_FILE: &str = "logic-only.txt";
 
 /// The first word of a logic-only map stage key.
-pub const KEY_TAG: &str = "logic-only-3";
+pub const KEY_TAG: &str = "logic-only-4";
 
 /// The directory, under `--out`, of a logic-only build's critter index
 /// and placeholder set (a rendered build's is `critters/`).
@@ -367,7 +367,9 @@ pub fn critter_stage(inputs: &Inputs) -> Result<crate::critters::CrittersSummary
         }
     }
     docs.sort_by(|a, b| a.form.cmp(&b.form));
-    let index = crate::critters::placeholder_index(&docs, &options, PLACEHOLDER_SET);
+    let mut index = crate::critters::placeholder_index(&docs, &options, PLACEHOLDER_SET);
+    let records = mir.records().map_err(|e| stage(&e))?;
+    crate::catalogue::work_out_health(&records, &inputs.slice.plugins, &docs, &mut index)?;
     let drawn = index.iter().filter(|e| e.set.is_some()).count();
     let index_path = dir.join("index.json");
     let text = serde_json::to_string_pretty(&index).map_err(|e| stage(&e))?;

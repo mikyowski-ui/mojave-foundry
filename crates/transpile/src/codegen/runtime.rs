@@ -9,8 +9,10 @@
 //! no script changes, barter inside a dialogue, the state actor values
 //! and Health) goes on to the lowering it had before.
 
+use super::activation::OwnKey;
 use super::asm::Proc;
 use super::generator::{Gen, Section, Ty};
+use super::made::Unit;
 use super::places::PlaceKind;
 use super::words::{self as hw, HostWord};
 use crate::ir::{
@@ -18,12 +20,21 @@ use crate::ir::{
 };
 use crate::lowered::Outcome;
 use crate::numbering::ProgramKey;
+use crate::numbering::RefSlot;
+use crate::numbering::made_key;
 use crate::runtime_state::{self as rt, BUMPS, THRESHOLDS, hostility};
 
 /// The Fallout 2 words this lowering adds (checked against the engine's
 /// table by `tests/runtime_words.rs`).
 pub mod words {
     use super::HostWord;
+
+    /// `critter_set_flee_state(who, flees)`.
+    pub const CRITTER_SET_FLEE_STATE: HostWord = HostWord {
+        name: "critter_set_flee_state",
+        args: 2,
+        push: false,
+    };
 
     /// `set_critter_stat(who, stat, amount)`: adds `amount` to the player's
     /// base stat; -1 and no change for any other critter.
@@ -84,6 +95,13 @@ pub mod words {
         args: 1,
         push: false,
     };
+    /// `party_member_obj(pid)`: the party's member of that prototype, 0 for
+    /// none.
+    pub const PARTY_MEMBER_OBJ: HostWord = HostWord {
+        name: "party_member_obj",
+        args: 1,
+        push: true,
+    };
     /// `obj_item_subtype(item)`: 0 armour, 1 container, 2 drug, 3 weapon,
     /// 4 ammo, 5 misc, 6 key; -1 for no item.
     pub const OBJ_ITEM_SUBTYPE: HostWord = HostWord {
@@ -94,6 +112,20 @@ pub mod words {
     /// `critter_injure(who, flags)`: sets crippled-limb and blind flags.
     pub const CRITTER_INJURE: HostWord = HostWord {
         name: "critter_injure",
+        args: 2,
+        push: false,
+    };
+    /// `radiation_inc(who, amount)`: the player's radiation up (resistance
+    /// reduces it); nothing for anyone else.
+    pub const RADIATION_INC: HostWord = HostWord {
+        name: "radiation_inc",
+        args: 2,
+        push: false,
+    };
+    /// `radiation_dec(who, amount)`: the player's radiation down, to 0 at
+    /// the least; nothing for anyone else.
+    pub const RADIATION_DEC: HostWord = HostWord {
+        name: "radiation_dec",
         args: 2,
         push: false,
     };
@@ -132,10 +164,14 @@ pub mod words {
         CRITTER_STOP_ATTACKING,
         WIELD_OBJ_CRITTER,
         PARTY_ADD,
+        CRITTER_SET_FLEE_STATE,
         PARTY_REMOVE,
+        PARTY_MEMBER_OBJ,
         OBJ_ITEM_SUBTYPE,
         CRITTER_INJURE,
         CRITTER_DAMAGE,
+        RADIATION_INC,
+        RADIATION_DEC,
         INVEN_UNWIELD,
         RM_OBJ_FROM_INVEN,
         ADD_OBJ_TO_INVEN,
@@ -149,10 +185,18 @@ pub const TYPED_CARRIER: &str = "rti_from";
 pub const TYPED_TARGET: &str = "rti_to";
 
 /// The name of a program's one procedure that moves or destroys the items
-/// of form type `code` (`RemoveAllTypedItems`, [`Gen::typed_items_body`]).
-pub fn typed_items_proc(code: i32) -> String {
-    format!("rti_{code}")
+/// of form type `code`, less those of the `spared` list (`RemoveAllTypedItems`, [`Gen::typed_items_body`]).
+pub fn typed_items_proc(code: i32, spared: Option<usize>) -> String {
+    match spared {
+        Some(list) => format!("rti_{code}_{list}"),
+        None => format!("rti_{code}"),
+    }
 }
+
+/// The PID of the first confiscation store ([`Gen::holder`]); the next
+/// stores take the following ones. Scenery prototypes of Fallout 2: no
+/// party member has such a PID.
+pub const STORE_PID: i32 = 0x0200_0001;
 
 /// `RemoveAllTypedItems`' form type codes (the source's record type
 /// numbers) to Fallout 2 item subtypes: armour 24 and clothing 26 to
@@ -186,14 +230,14 @@ pub fn crippled_bit(av: u32) -> Option<i32> {
 /// The most objects one spawn call creates (its count argument).
 pub const MAX_SPAWN: i32 = 16;
 
-fn form_at(call: &Call, index: usize) -> Option<&FormKey> {
+pub(crate) fn form_at(call: &Call, index: usize) -> Option<&FormKey> {
     match call.args.get(index) {
         Some(Expr::Form(form)) | Some(Expr::Ref(RefExpr::Placed(form))) => Some(form),
         _ => None,
     }
 }
 
-fn int_at(call: &Call, index: usize) -> Option<i32> {
+pub(super) fn int_at(call: &Call, index: usize) -> Option<i32> {
     match call.args.get(index) {
         Some(Expr::Int(v)) => Some(*v),
         Some(Expr::Float(v)) => Some(*v as i32),
@@ -202,14 +246,14 @@ fn int_at(call: &Call, index: usize) -> Option<i32> {
 }
 
 /// Whose membership or perk a call reads or writes.
-enum Whom {
+pub(super) enum Whom {
     Player,
     Base(FormKey),
     Unknown,
 }
 
 impl Gen<'_, '_> {
-    fn on_player(&self, on: &Option<RefExpr>) -> bool {
+    pub(crate) fn on_player(&self, on: &Option<RefExpr>) -> bool {
         matches!(on, Some(RefExpr::Player))
     }
 
@@ -237,7 +281,16 @@ impl Gen<'_, '_> {
             .and_then(|o| o.base.clone())
     }
 
-    fn whom(&self, on: &Option<RefExpr>) -> Whom {
+    /// Whether a call is made on a creature that cannot move
+    /// ([`crate::immobile`]), as far as the script says on whom.
+    fn stands_fast(&self, on: &Option<RefExpr>) -> bool {
+        match self.whom(on) {
+            Whom::Base(base) => self.ctx.module.immobile.contains(&base),
+            _ => false,
+        }
+    }
+
+    pub(super) fn whom(&self, on: &Option<RefExpr>) -> Whom {
         if self.on_player(on) {
             return Whom::Player;
         }
@@ -257,7 +310,7 @@ impl Gen<'_, '_> {
                 let target = match &**inner {
                     RefExpr::Placed(r) => self.linked_target(r),
                     RefExpr::SelfRef if self.scope.has_self => match self.own_linked() {
-                        Ok(targets) if targets.len() == 1 && targets[0].0.is_none() => {
+                        Ok(targets) if targets.len() == 1 && targets[0].0 == OwnKey::Any => {
                             Some(targets[0].1.clone())
                         }
                         _ => None,
@@ -274,7 +327,7 @@ impl Gen<'_, '_> {
     }
 
     /// The aggression global of the running actor, when a script sets it.
-    fn own_aggression(&self) -> Option<u32> {
+    pub(super) fn own_aggression(&self) -> Option<u32> {
         let base = self.actor.as_ref()?;
         self.ctx.numbers.global(&rt::aggression_global(base))
     }
@@ -557,18 +610,38 @@ impl Gen<'_, '_> {
             "GetOpenState" => {
                 // 1 open, 3 closed (the source's 2 and 4 are the moving
                 // states, which a Fallout 2 door does not report); 0 for
-                // no object.
+                // no object. A door's is kept in a global
+                // (`actor_state::DOOR_AV`), true from any map.
                 let t = p.temp();
-                self.subject(p, &call.on);
-                p.store_local(t);
-                self.nonzero_or(p, t, |_, p| {
-                    p.push_i(3);
+                let by_object = |g: &mut Self, p: &mut Proc| {
+                    g.subject(p, &call.on);
+                    p.store_local(t);
+                    g.nonzero_or(p, t, |_, p| {
+                        p.push_i(3);
+                        p.fetch_local(t);
+                        p.host(words::OBJ_IS_OPEN);
+                        p.push_i(2);
+                        p.binary("mul");
+                        p.binary("sub");
+                    });
+                };
+                if self.door_known(&call.on) {
+                    self.with_door(
+                        p,
+                        &call.on,
+                        |g, p, index| {
+                            g.get_global(p, index);
+                            p.store_local(t);
+                        },
+                        |g, p| {
+                            by_object(g, p);
+                            p.store_local(t);
+                        },
+                    );
                     p.fetch_local(t);
-                    p.host(words::OBJ_IS_OPEN);
-                    p.push_i(2);
-                    p.binary("mul");
-                    p.binary("sub");
-                });
+                } else {
+                    by_object(self, p);
+                }
                 compiled(self);
             }
             "GetInCellParam" => {
@@ -633,13 +706,14 @@ impl Gen<'_, '_> {
                     }
                 };
                 // Both on the map that runs (a reference elsewhere reads
-                // as no object) and on one elevation.
+                // as no object, somebody whose hidden copy is here too) and
+                // on one elevation.
                 let a = p.temp();
                 let b = p.temp();
                 let out = p.temp();
-                self.subject(p, &call.on);
+                self.subject_there(p, &call.on);
                 p.store_local(a);
-                self.object(p, &other);
+                self.object_there(p, &other);
                 p.store_local(b);
                 let end = p.label();
                 p.branch_false(&end, |p| p.fetch_local(a));
@@ -703,10 +777,33 @@ impl Gen<'_, '_> {
                     p.push_i(0);
                     p.binary("ne");
                     compiled(self);
+                } else if self.state_known(&call.on, crate::actor_state::UNCONSCIOUS_AV) {
+                    // What was asked and not yet taken up, else what he is.
+                    let value = p.temp();
+                    p.push_i(0);
+                    p.store_local(value);
+                    self.with_state(
+                        p,
+                        &call.on,
+                        crate::actor_state::UNCONSCIOUS_AV,
+                        |_, p, index| {
+                            p.push_i(index as i32);
+                            p.host(hw::GLOBAL_VAR);
+                            p.store_local(value);
+                        },
+                        |_, _| {},
+                    );
+                    p.fetch_local(value);
+                    p.push_i(crate::actor_state::SLEEP);
+                    p.binary("eq");
+                    p.fetch_local(value);
+                    p.push_i(crate::actor_state::IS_OFF);
+                    p.binary("eq");
+                    p.binary("bor");
+                    compiled(self);
                 } else {
                     self.fallback(
-                        "GetUnconscious of another actor: the inactive state is per program; \
-                         read as 0",
+                        "GetUnconscious of an actor nobody switches from outside: read as 0",
                     );
                     p.push_i(0);
                 }
@@ -715,18 +812,22 @@ impl Gen<'_, '_> {
                 p.push_i(0);
                 self.count(Outcome::Folded, "GetIsCreature of the player: 0");
             }
-            "GetActorValue" | "GetBaseActorValue" | "GetPermanentActorValue"
-                if matches!(call.args.first(), Some(Expr::Int(0))) =>
+            "GetActorValue" | "GetBaseActorValue" | "GetPermanentActorValue" if matches!(call.args.first(), Some(Expr::Int(av)) if *av == 0 || *av == rt::AV_ASSISTANCE) =>
             {
                 let Whom::Base(base) = self.whom(&call.on) else {
                     return None;
                 };
-                let g = self.ctx.numbers.global(&rt::aggression_global(&base))?;
+                let id = if matches!(call.args.first(), Some(Expr::Int(0))) {
+                    rt::aggression_global(&base)
+                } else {
+                    rt::assistance_global(&base)
+                };
+                let g = self.ctx.numbers.global(&id)?;
                 self.get_global(p, g);
                 compiled(self);
             }
             "PlaceAtMe" | "PlaceLeveledActorAtMe" => {
-                self.spawn(p, call, name);
+                self.spawn(p, call, None);
                 self.fallback(&format!(
                     "{name} as a value: spawned, but the new reference is not kept (a ref \
                      variable holds placed references only); read as 0"
@@ -825,11 +926,16 @@ impl Gen<'_, '_> {
                     _ => (None, 2),
                 };
                 let neutral = int_at(call, flag).is_some_and(|v| v != 0);
+                if self.set_between(p, call, name) {
+                    compiled(self);
+                    return true;
+                }
                 match other.and_then(|f| self.ctx.numbers.global(&rt::hostility_global(&f))) {
                     Some(g) => {
                         let value = match name {
                             "SetEnemy" if neutral => hostility::NEUTRAL,
                             "SetEnemy" => hostility::ENEMY,
+                            _ if neutral => hostility::FRIEND,
                             _ => hostility::ALLY,
                         };
                         self.set_global(p, g, value);
@@ -896,7 +1002,10 @@ impl Gen<'_, '_> {
                     None => self.fallback("ShowMap of a reference that is no map marker; dropped"),
                 }
             }
-            "PlaceAtMe" | "PlaceLeveledActorAtMe" => self.spawn(p, call, name),
+            "PlaceAtMe" | "PlaceLeveledActorAtMe" => {
+                self.spawn(p, call, None);
+            }
+            "FireWeapon" => self.fire_weapon(p, call),
             "Say" | "SayTo" if self.ending_chain(p, call, name) => return true,
             "Say" | "SayTo" => return self.say_request(p, call, name),
             "StopCombat" => {
@@ -904,8 +1013,55 @@ impl Gen<'_, '_> {
                     p.fetch_local(t);
                     p.host(words::CRITTER_STOP_ATTACKING);
                 });
+                if self.scope.ends_fight {
+                    p.host(super::words::TERMINATE_COMBAT);
+                }
+                self.no_fight_after_talk(p, call);
                 self.count_in(Section::Packages, Outcome::Compiled, "");
                 compiled(self);
+            }
+            // Contracts 14.208: no alarm is kept here, so what it ends is
+            // the fight that runs.
+            "StopCombatAlarmOnActor" => {
+                p.host(super::words::TERMINATE_COMBAT);
+                compiled(self);
+            }
+            // Contracts 14.115: the maps' programs move their world-map
+            // exits at the update asked here.
+            "EnableFastTravel" => {
+                let Some(g) = self.ctx.numbers.global(&crate::fast_travel::off_global()) else {
+                    return false;
+                };
+                let on = call.args.first().cloned().unwrap_or(Expr::Int(1));
+                let off = p.label();
+                let end = p.label();
+                self.expr_false(p, &on, &off);
+                p.push_i(g as i32);
+                p.push_i(0);
+                p.jump(&end);
+                p.place(&off);
+                p.push_i(g as i32);
+                p.push_i(1);
+                p.place(&end);
+                p.host(hw::SET_GLOBAL_VAR);
+                p.host_stmt(hw::MOD_REQUEST_MAP_UPDATE);
+                compiled(self);
+            }
+            // Contracts 14.207: the engine's flight of a fight.
+            "ForceFlee" => {
+                self.with_object(p, &call.on, |_, p, t| {
+                    p.fetch_local(t);
+                    p.push_i(1);
+                    p.host(words::CRITTER_SET_FLEE_STATE);
+                });
+                compiled(self);
+            }
+            // Who is bolted down travels with nobody.
+            "SetPlayerTeammate" if self.stands_fast(&call.on) => {
+                self.count(
+                    Outcome::Dropped,
+                    "SetPlayerTeammate of a creature that cannot move",
+                );
             }
             "SetPlayerTeammate" => {
                 let flag = call.args.first().cloned().unwrap_or(Expr::Int(1));
@@ -940,6 +1096,7 @@ impl Gen<'_, '_> {
             }
             "DamageActorValue" => self.damage_av(p, call),
             "RemoveAllTypedItems" => self.remove_typed(p, call),
+            "ResetHealth" => self.reset_health(p, call),
             "SetActorValue" | "ModActorValue" | "RestoreActorValue" => {
                 return self.stat_write(p, call, name);
             }
@@ -1284,25 +1441,41 @@ impl Gen<'_, '_> {
     /// `PlaceAtMe` / `PlaceLeveledActorAtMe`: `create_object_sid` of each
     /// resolved prototype at the caller's tile and elevation, with the
     /// actor's program attached where the layer has one.
-    fn spawn(&mut self, p: &mut Proc, call: &Call, name: &str) {
+    ///
+    /// The last one made goes into the temporary `kept`, if any; true when
+    /// its program can be told whose it is ([`super::made`]).
+    pub(super) fn spawn(&mut self, p: &mut Proc, call: &Call, kept: Option<u32>) -> bool {
+        let name = match &call.func {
+            crate::ir::Func::Known(id) => id.name(),
+            crate::ir::Func::Unsupported { .. } => "PlaceAtMe",
+        };
         let Some(form) = form_at(call, 0).cloned() else {
             self.fallback(&format!("{name} of no form; dropped"));
-            return;
+            return false;
         };
-        let bases: Vec<(FormKey, i32)> = if let Some(r) = self.ctx.module.runtime.spawns.get(&form)
-        {
-            r.clone()
-        } else if let Some(r) = self.ctx.module.leveled.get(&form) {
-            r.clone()
-        } else {
-            vec![(form.clone(), 1)]
-        };
+        let times = int_at(call, 1).unwrap_or(1).clamp(1, MAX_SPAWN);
+        if self.explode_at(p, &form, &call.on, times) {
+            return false;
+        }
+        let mut held = self.ctx.held_back.iter();
+        if held.any(|h| h.calls.contains(call)) {
+            self.fallback(&format!(
+                "{name}: some people of this script have no prototype, so it makes none"
+            ));
+            return false;
+        }
+        let bases = super::made::bases_of(self.ctx.module, &form);
         let count = match name {
             "PlaceAtMe" => int_at(call, 1).unwrap_or(1),
             _ => 1,
         }
         .clamp(1, MAX_SPAWN);
-        let mut units: Vec<(u32, i32, i32)> = Vec::new();
+        // A count no literal gives is read when the call runs.
+        let asked = match (name, call.args.get(1)) {
+            ("PlaceAtMe", Some(count)) if int_at(call, 1).is_none() => Some(count),
+            _ => None,
+        };
+        let mut units: Vec<Unit> = Vec::new();
         for (base, times) in &bases {
             // The list form itself, when the layer placed it with a PID.
             let pid = self
@@ -1319,8 +1492,21 @@ impl Gen<'_, '_> {
                 .ctx
                 .numbers
                 .program(&ProgramKey::Critter(base.clone()))
-                .map_or(-1, |n| n.row as i32);
-            units.push((pid, sid, (times * count).clamp(1, MAX_SPAWN)));
+                .or_else(|| {
+                    let key = made_key(self.ctx.module, self.ctx.facts, base)?;
+                    self.ctx.numbers.program(&key)
+                })
+                .map_or(-1, |n| n.row as i32 + 1);
+            let n = self.objects_of(pid, times * count).clamp(1, MAX_SPAWN);
+            let times = *times;
+            let kit = self.ctx.facts.made.get(base).cloned().unwrap_or_default();
+            units.push(Unit {
+                pid,
+                sid,
+                n,
+                times,
+                kit,
+            });
         }
         if units.is_empty() {
             if bases.is_empty() {
@@ -1333,7 +1519,14 @@ impl Gen<'_, '_> {
                     "{name} of a form with no PID in the layer; dropped"
                 ));
             }
-            return;
+            return false;
+        }
+        let comes_with = units.iter().any(|u| u.pid >> 24 == 1 || !u.kit.is_empty());
+        if kept.is_some() || comes_with || asked.is_some() || self.made_at_a_place(&call.on) {
+            let kept = kept.unwrap_or_else(|| p.temp());
+            self.make_there(p, &call.on, &units, asked, kept);
+            self.count(Outcome::Compiled, "");
+            return units.last().is_some_and(|u| u.sid > 0);
         }
         // Depth-neutral, so that it serves a statement and a value alike
         // (`with_object` checks for statement depth: a spawn read as a value
@@ -1343,7 +1536,7 @@ impl Gen<'_, '_> {
         p.store_local(t);
         let skip = p.label();
         p.branch_false(&skip, |p| p.fetch_local(t));
-        for &(pid, sid, n) in &units {
+        for &Unit { pid, sid, n, .. } in &units {
             for _ in 0..n {
                 p.push_i(pid as i32);
                 p.fetch_local(t);
@@ -1356,6 +1549,7 @@ impl Gen<'_, '_> {
         }
         p.place(&skip);
         self.count(Outcome::Compiled, "");
+        false
     }
 
     /// `SetActorValue`, `ModActorValue`, `RestoreActorValue` of the
@@ -1414,6 +1608,9 @@ impl Gen<'_, '_> {
         if let Some(bit) = crippled_bit(av.0) {
             return self.limb_write(p, call, name, bit);
         }
+        if av.0 == 54 {
+            return self.radiation_write(p, call, name);
+        }
         if name == "RestoreActorValue" && (25..=31).contains(&av.0) {
             self.count(
                 Outcome::Folded,
@@ -1422,8 +1619,11 @@ impl Gen<'_, '_> {
             );
             return true;
         }
+        if av.0 == rt::AV_ASSISTANCE as u32 {
+            return self.ai_value_write(p, call, name, rt::assistance_global);
+        }
         if av.0 == 0 {
-            return self.aggression_write(p, call, name);
+            return self.ai_value_write(p, call, name, rt::aggression_global);
         }
         if av.0 == 23 && self.on_player(&call.on) {
             return self.karma_write(p, call, name);
@@ -1460,40 +1660,84 @@ impl Gen<'_, '_> {
                 p.fetch_local(delta);
                 p.host_stmt(words::SET_CRITTER_STAT);
             }
-            Stat::Skill(skill) => {
-                // Skill points can only be given (a negative grant would
-                // take unspent points without lowering the skill).
-                let skip = p.label();
-                p.branch_false(&skip, |p| {
-                    p.fetch_local(delta);
-                    p.push_i(0);
-                    p.binary("gt");
-                });
-                p.host(hw::DUDE_OBJ);
-                p.push_i(skill as i32);
-                p.fetch_local(delta);
-                p.host_stmt(words::CRITTER_MOD_SKILL);
-                p.place(&skip);
-            }
+            Stat::Skill(skill) => self.raise_skill(p, skill as i32, delta),
         }
         self.count(Outcome::Compiled, "");
         true
     }
 
-    /// `SetActorValue` / `ModActorValue Aggression` of an actor whose
-    /// aggression a script sets: its aggression global, which the critter
-    /// program's hostility reads ([`Gen::faction_hostile_tick`]).
-    fn aggression_write(&mut self, p: &mut Proc, call: &Call, name: &str) -> bool {
+    /// Raises the player's skill by the points in the temporary `owed`,
+    /// no higher than 100 (the source's limit), and leaves in it what was
+    /// not given: 0, or negative by the point a tagged skill overshot.
+    /// `critter_mod_skill` invests points and a tagged skill gains two for
+    /// one, so they go in one at a time and each gain is read back
+    /// (contracts 14.102). Skill points can only be given: a negative
+    /// amount does nothing.
+    pub(crate) fn raise_skill(&mut self, p: &mut Proc, skill: i32, owed: u32) {
+        let read = |p: &mut Proc| {
+            p.host(hw::DUDE_OBJ);
+            p.push_i(skill);
+            p.host(hw::HAS_SKILL);
+        };
+        let before = p.temp();
+        let top = p.label();
+        let end = p.label();
+        p.place(&top);
+        p.branch_false(&end, |p| {
+            p.fetch_local(owed);
+            p.push_i(0);
+            p.binary("gt");
+        });
+        read(p);
+        p.store_local(before);
+        p.branch_false(&end, |p| {
+            p.fetch_local(before);
+            p.push_i(100);
+            p.binary("lt");
+        });
+        p.host(hw::DUDE_OBJ);
+        p.push_i(skill);
+        p.push_i(1);
+        p.host_stmt(words::CRITTER_MOD_SKILL);
+        read(p);
+        p.fetch_local(before);
+        p.binary("sub");
+        p.store_local(before);
+        // No gain (no room in the pool of unspent points): stop.
+        p.branch_false(&end, |p| {
+            p.fetch_local(before);
+            p.push_i(0);
+            p.binary("gt");
+        });
+        p.fetch_local(owed);
+        p.fetch_local(before);
+        p.binary("sub");
+        p.store_local(owed);
+        p.jump(&top);
+        p.place(&end);
+    }
+
+    /// `SetActorValue` / `ModActorValue` of the aggression or the assistance
+    /// of an actor whose value a script sets: the global `of` its base,
+    /// which the critter program reads ([`Gen::faction_hostile_tick`],
+    /// [`crate::helpers`]).
+    fn ai_value_write(
+        &mut self,
+        p: &mut Proc,
+        call: &Call,
+        name: &str,
+        of: fn(&FormKey) -> SimId,
+    ) -> bool {
         let Whom::Base(base) = self.whom(&call.on) else {
             return false;
         };
-        let Some(g) = self.ctx.numbers.global(&rt::aggression_global(&base)) else {
+        let Some(g) = self.ctx.numbers.global(&of(&base)) else {
             return false;
         };
         if name == "RestoreActorValue" {
             self.count(
                 Outcome::Folded,
-                "RestoreActorValue Aggression: no damage to restore",
+                "RestoreActorValue of an AI value: no damage to restore",
             );
             return true;
         }
@@ -1515,17 +1759,22 @@ impl Gen<'_, '_> {
 
     /// A body-part condition (eyes, arms, legs) written: `SetActorValue` of
     /// 0 or less and `ModActorValue` of -100 or less cripple it
-    /// (`critter_injure`); Fallout 2 has no word that heals a crippled
-    /// limb, so a restore or a raise is a reported fallback.
+    /// (`critter_injure`); a restore heals it (`mod_critter_heal_injury`),
+    /// a raise is a reported fallback.
     fn limb_write(&mut self, p: &mut Proc, call: &Call, name: &str, bit: i32) -> bool {
         let amount = call.args.get(1).cloned().unwrap_or(Expr::Int(0));
         let limit = match name {
             "SetActorValue" => 0,
             "ModActorValue" | "DamageActorValue" => -100,
+            "RestoreActorValue" => {
+                self.with_object(p, &call.on, |g, p, t| g.cure_limbs(p, t, bit));
+                self.count(Outcome::Compiled, "");
+                return true;
+            }
             _ => {
                 self.fallback(&format!(
-                    "{name} of a body-part condition: Fallout 2 has no word that heals a \
-                     crippled limb; dropped"
+                    "{name} of a body-part condition that does not heal it: only a restore \
+                     heals a crippled limb (contracts 14.79); dropped"
                 ));
                 return true;
             }
@@ -1558,7 +1807,7 @@ impl Gen<'_, '_> {
         true
     }
 
-    /// `DamageActorValue`: Health through `critter_damage`, a body-part
+    /// `DamageActorValue`: Health through [`Self::take_health`], a body-part
     /// condition through `critter_injure`; any other value a reported
     /// fallback.
     fn damage_av(&mut self, p: &mut Proc, call: &Call) {
@@ -1581,10 +1830,10 @@ impl Gen<'_, '_> {
         }
         let amount = call.args.get(1).cloned().unwrap_or(Expr::Int(0));
         self.with_object(p, &call.on, |g, p, t| {
-            p.fetch_local(t);
-            g.expr_int(p, &amount);
-            p.push_i(0);
-            p.host(words::CRITTER_DAMAGE);
+            let hurt = p.temp();
+            g.scaled_hp(p, t, &amount, false);
+            p.store_local(hurt);
+            g.take_hp(p, &call.on, t, hurt);
         });
         self.count(Outcome::Compiled, "");
     }
@@ -1696,26 +1945,231 @@ impl Gen<'_, '_> {
         self.count(Outcome::Compiled, "");
     }
 
-    /// `X.RemoveAllTypedItems target retain unequip type`: every item of
-    /// the form type X carries moves, stacks whole, to the target, or is
-    /// destroyed without one. An inventory walk by index would need
-    /// `inven_cmds` (`0x8156`, in the overlap `0x8156..=0x8183` the
-    /// engine's sfall mode gives to SPEC-024b's words, so never emitted:
+    /// The hidden party object that stands for the container `on` names,
+    /// if it has one: its PID, and whether it is a store
+    /// (`RuntimeState::stores`, else a parcel, `RuntimeState::parcels`).
+    fn party_holder(&self, on: &Option<RefExpr>) -> Option<(FormKey, i32, bool)> {
+        let Some(RefExpr::Placed(r)) = on else {
+            return None;
+        };
+        let runtime = &self.ctx.module.runtime;
+        let stores = runtime.stores.len();
+        runtime
+            .stores
+            .iter()
+            .position(|s| s == r)
+            .map(|k| (r.clone(), STORE_PID + k as i32, true))
+            .or_else(|| {
+                let k = runtime.parcels.iter().position(|s| s == r)?;
+                Some((r.clone(), STORE_PID + (stores + k) as i32, false))
+            })
+    }
+
+    /// The object whose inventory `on` names (0 when there is none here).
+    ///
+    /// A store keeps its contents in a hidden object in the party, one per
+    /// container, its PID a scenery prototype no party member has: the
+    /// engine carries a hidden party entry from map to map and saves it
+    /// (SPEC-019 section 3.14, the car's trunk). What lies in the container
+    /// itself joins it whenever the container is at hand. A parcel is the
+    /// container itself where the player is on its map, and such a hidden
+    /// object elsewhere, until the map's script empties it into the
+    /// container. `put`: things are about to go in, so the hidden object is
+    /// made if need be; a read makes none.
+    pub(crate) fn holder(&mut self, p: &mut Proc, on: &Option<RefExpr>, put: bool) {
+        let Some((reference, pid, store)) = self.party_holder(on) else {
+            self.subject(p, on);
+            return;
+        };
+        let placed = self
+            .ctx
+            .numbers
+            .slots
+            .get(&reference)
+            .is_some_and(|s| s.placed.is_some());
+        let t = p.temp();
+        let real = p.temp();
+        if placed {
+            self.slot_object(p, &reference);
+        } else {
+            p.push_i(0);
+        }
+        p.store_local(real);
+        p.push_i(pid);
+        p.host(words::PARTY_MEMBER_OBJ);
+        p.store_local(t);
+        let done = p.label();
+        if !store {
+            // At hand: the container itself.
+            let away = p.label();
+            p.branch_false(&away, |p| p.fetch_local(real));
+            p.fetch_local(real);
+            p.store_local(t);
+            p.jump(&done);
+            p.place(&away);
+        }
+        if put {
+            let made = p.label();
+            p.branch_false(&made, |p| {
+                p.fetch_local(t);
+                p.push_i(0);
+                p.binary("eq");
+            });
+            p.push_i(pid);
+            p.push_i(0);
+            p.push_i(0);
+            p.push_i(-1);
+            p.host(hw::CREATE_OBJECT_SID);
+            p.store_local(t);
+            p.fetch_local(t);
+            p.push_i(1);
+            p.host(hw::SET_OBJ_VISIBILITY);
+            p.fetch_local(t);
+            p.host(words::PARTY_ADD);
+            p.place(&made);
+        }
+        if store {
+            p.branch_false(&done, |p| p.fetch_local(real));
+            let both = p.label();
+            p.branch_false(&both, |p| p.fetch_local(t));
+            p.fetch_local(real);
+            p.fetch_local(t);
+            p.host(hw::MOVE_OBJ_INVEN_TO_OBJ);
+            p.jump(&done);
+            p.place(&both);
+            p.fetch_local(real);
+            p.store_local(t);
+        }
+        p.place(&done);
+        p.fetch_local(t);
+    }
+
+    /// A map script's share of the parcels: what waits for a container of
+    /// this map goes into it.
+    pub(crate) fn deliver_parcels(&mut self, p: &mut Proc, slots: &[RefSlot]) {
+        for slot in slots {
+            let Some(reference) = slot.placed.as_ref().and_then(|o| o.reference.clone()) else {
+                continue;
+            };
+            let Some((_, pid, false)) = self.party_holder(&Some(RefExpr::Placed(reference))) else {
+                continue;
+            };
+            let waiting = p.temp();
+            let obj = p.temp();
+            p.push_i(pid);
+            p.host(words::PARTY_MEMBER_OBJ);
+            p.store_local(waiting);
+            p.push_n(&slot.name());
+            p.core("fetch_external", 1, 1);
+            p.store_local(obj);
+            let end = p.label();
+            p.branch_false(&end, |p| p.fetch_local(waiting));
+            p.branch_false(&end, |p| p.fetch_local(obj));
+            p.fetch_local(waiting);
+            p.fetch_local(obj);
+            p.host(hw::MOVE_OBJ_INVEN_TO_OBJ);
+            p.place(&end);
+            self.count_in(Section::State, Outcome::Compiled, "");
+        }
+    }
+
+    /// [`Gen::with_object`] on [`Gen::holder`].
+    pub(crate) fn with_holder(
+        &mut self,
+        p: &mut Proc,
+        on: &Option<RefExpr>,
+        put: bool,
+        body: impl FnOnce(&mut Self, &mut Proc, u32),
+    ) {
+        let t = p.temp();
+        self.holder(p, on, put);
+        p.store_local(t);
+        let skip = p.label();
+        p.branch_false(&skip, |p| p.fetch_local(t));
+        body(self, p, t);
+        p.at_statement();
+        p.place(&skip);
+    }
+
+    /// Everything `from` carries moves to `to`; the engine takes off what
+    /// the player wears and holds. A destination that is not found leaves
+    /// the things where they are.
+    pub(crate) fn move_all(&mut self, p: &mut Proc, from: &Option<RefExpr>, to: &RefExpr) {
+        self.with_holder(p, from, false, |g, p, t| {
+            g.with_holder(p, &Some(to.clone()), true, |_, p, d| {
+                p.fetch_local(t);
+                p.fetch_local(d);
+                p.host(hw::MOVE_OBJ_INVEN_TO_OBJ);
+            });
+        });
+    }
+
+    /// The PIDs a `RemoveAllTypedItems` of form type `code` moves: every
+    /// item base of that record type the layer has a prototype for, less
+    /// those of the list of items to spare.
+    fn typed_pids(&self, code: i32, spared: Option<usize>) -> std::collections::BTreeSet<u32> {
+        let runtime = &self.ctx.module.runtime;
+        let pid = |form: &FormKey| self.ctx.numbers.pids.get(form).copied();
+        let spare: std::collections::BTreeSet<u32> = spared
+            .and_then(|k| runtime.spared.values().nth(k))
+            .into_iter()
+            .flatten()
+            .filter_map(pid)
+            .collect();
+        runtime
+            .typed_items
+            .get(&code)
+            .into_iter()
+            .flatten()
+            .filter_map(pid)
+            .filter(|p| !spare.contains(p))
+            .collect()
+    }
+
+    /// `X.RemoveAllTypedItems target retain unequip type spared`: every
+    /// item of the form type X carries, but those of the list `spared`,
+    /// moves to the target; without a type, every item. Only a call with no
+    /// target destroys: a target that is not found leaves the things where
+    /// they are. An inventory walk by index would need `inven_cmds`
+    /// (`0x8156`, in the overlap `0x8156..=0x8183` the engine's sfall mode
+    /// gives to SPEC-024b's words, so never emitted:
     /// `tests/codegen_words.rs`). Instead the call checks, by prototype,
     /// every item base of that record type the layer has a prototype for
     /// (`RuntimeState::typed_items`, filtered by the PID table): a base the
-    /// layer has no prototype for cannot be in any inventory. Retain and
-    /// unequip are not kept. A type code no Fallout 2 subtype holds
-    /// ([`ITEM_TYPES`]), or one given at run time, is a counted fallback.
+    /// layer has no prototype for cannot be in any inventory. Retain is not
+    /// kept. A type code no Fallout 2 subtype holds ([`ITEM_TYPES`]), or
+    /// one given at run time, is a counted fallback.
     ///
     /// That check grows with the layer's item table (a converted world has
     /// about a thousand weapon bases), so it is not repeated at each call:
     /// the call stores the carrier and the target (0: destroy) in two
     /// program variables and calls the program's one procedure for the
-    /// type, [`typed_items_proc`] (emitted with the program, as the group
-    /// appliers are). A program with many calls stays small enough for
-    /// the engine's load-time step budget (SPEC-017 section 8.2).
+    /// type and list, [`typed_items_proc`] (emitted with the program, as
+    /// the group appliers are). A program with many calls stays small
+    /// enough for the engine's load-time step budget (SPEC-017 section
+    /// 8.2).
     fn remove_typed(&mut self, p: &mut Proc, call: &Call) {
+        let target = match call.args.first() {
+            Some(Expr::Ref(r)) => Some(r.clone()),
+            Some(Expr::Int(0)) | None => None,
+            Some(_) => {
+                self.fallback("RemoveAllTypedItems to a target that is no reference; dropped");
+                return;
+            }
+        };
+        if call.args.get(3).is_none() {
+            match target {
+                Some(to) => {
+                    self.move_all(p, &call.on, &to);
+                    self.count(Outcome::Compiled, "");
+                }
+                None => self.fallback(
+                    "RemoveAllTypedItems of every type without a destination: items are not \
+                     destroyed; dropped",
+                ),
+            }
+            return;
+        }
         let Some(code) = int_at(call, 3) else {
             self.fallback("RemoveAllTypedItems of a type that is not a literal; dropped");
             return;
@@ -1727,17 +2181,24 @@ impl Gen<'_, '_> {
             ));
             return;
         }
-        let pids: std::collections::BTreeSet<u32> = self
-            .ctx
-            .module
-            .runtime
-            .typed_items
-            .get(&code)
-            .into_iter()
-            .flatten()
-            .filter_map(|form| self.ctx.numbers.pids.get(form).copied())
-            .collect();
-        if pids.is_empty() {
+        let spared = match call.args.get(4) {
+            Some(Expr::Form(list) | Expr::Ref(RefExpr::Placed(list))) => self
+                .ctx
+                .module
+                .runtime
+                .spared
+                .keys()
+                .position(|l| l == list),
+            _ => None,
+        };
+        if call.args.len() > 4 && spared.is_none() {
+            self.fallback(
+                "RemoveAllTypedItems sparing a list that is not named; dropped, so that \
+                 nothing spared is taken",
+            );
+            return;
+        }
+        if self.typed_pids(code, spared).is_empty() {
             self.count(
                 Outcome::Folded,
                 "RemoveAllTypedItems of a type the layer has no item prototype of: nothing \
@@ -1745,54 +2206,110 @@ impl Gen<'_, '_> {
             );
             return;
         }
-        let target = match call.args.first() {
-            Some(Expr::Ref(r)) => Some(r.clone()),
-            _ => None,
-        };
-        let name = typed_items_proc(code);
+        let name = typed_items_proc(code, spared);
         let carrier = self.asm.pvar(TYPED_CARRIER, 0);
         let to = self.asm.pvar(TYPED_TARGET, 0);
-        match &target {
-            Some(r) => self.object(p, r),
-            None => p.push_i(0),
-        }
-        p.store_global(to);
-        self.with_object(p, &call.on, |_, p, t| {
+        let destroys = target.is_none();
+        self.with_holder(p, &call.on, false, |g, p, t| {
+            let d = p.temp();
+            match &target {
+                Some(r) => g.holder(p, &Some(r.clone()), true),
+                None => p.push_i(0),
+            }
+            p.store_local(d);
+            let lost = p.label();
+            if !destroys {
+                p.branch_false(&lost, |p| p.fetch_local(d));
+            }
+            p.fetch_local(d);
+            p.store_global(to);
             p.fetch_local(t);
             p.store_global(carrier);
             p.call_stmt(&name);
+            p.at_statement();
+            p.place(&lost);
         });
         self.pending_procs.insert(name);
         self.count(Outcome::Compiled, "");
     }
 
     /// The procedure [`typed_items_proc`] names: every item base of form
-    /// type `code` the layer has a prototype for, checked by PID on the
-    /// carrier in [`TYPED_CARRIER`]; each carried stack moves whole to the
-    /// object in [`TYPED_TARGET`], or is destroyed when that is 0.
-    pub(crate) fn typed_items_body(&mut self, p: &mut Proc, code: i32) {
-        let pids: std::collections::BTreeSet<u32> = self
-            .ctx
-            .module
-            .runtime
-            .typed_items
-            .get(&code)
-            .into_iter()
-            .flatten()
-            .filter_map(|form| self.ctx.numbers.pids.get(form).copied())
-            .collect();
+    /// type `code` the layer has a prototype for and the list does not
+    /// spare, checked by PID on the carrier in [`TYPED_CARRIER`]; each
+    /// carried stack moves to the object in [`TYPED_TARGET`], or is
+    /// destroyed when that is 0 (a call without a target). Armour the
+    /// player wears is taken off first.
+    pub(crate) fn typed_items_body(&mut self, p: &mut Proc, code: i32, spared: Option<usize>) {
+        let pids = self.typed_pids(code, spared);
+        let armour = ITEM_TYPES.iter().any(|(c, s)| *c == code && *s == 0);
         let carrier = self.asm.pvar(TYPED_CARRIER, 0);
         let to = self.asm.pvar(TYPED_TARGET, 0);
         let t = p.temp();
         let d = p.temp();
         let n = p.temp();
         let item = p.temp();
+        let worn = p.temp();
+        let worn_pid = p.temp();
         p.fetch_global(carrier);
         p.store_local(t);
         p.fetch_global(to);
         p.store_local(d);
+        if armour {
+            p.push_i(0);
+            p.store_local(worn_pid);
+            let bare = p.label();
+            p.branch_false(&bare, |p| {
+                p.fetch_local(t);
+                p.host(hw::DUDE_OBJ);
+                p.binary("eq");
+            });
+            p.host(hw::DUDE_OBJ);
+            p.push_i(0);
+            p.host(words::CRITTER_INVEN_OBJ);
+            p.store_local(worn);
+            p.branch_false(&bare, |p| p.fetch_local(worn));
+            p.fetch_local(worn);
+            p.host(hw::OBJ_PID);
+            p.store_local(worn_pid);
+            p.place(&bare);
+        }
+        // What becomes of `what`, `count` of it, taken off the carrier.
+        let pass_on = |p: &mut Proc, what: u32, count: Option<u32>| {
+            let destroy = p.label();
+            let done = p.label();
+            p.branch_false(&destroy, |p| p.fetch_local(d));
+            p.fetch_local(d);
+            p.fetch_local(what);
+            match count {
+                Some(c) => p.fetch_local(c),
+                None => p.push_i(1),
+            }
+            p.host(hw::ADD_MULT_OBJS_TO_INVEN);
+            p.jump(&done);
+            p.place(&destroy);
+            p.fetch_local(what);
+            p.host(hw::DESTROY_OBJECT);
+            p.place(&done);
+        };
         for pid in &pids {
+            if armour {
+                let other = p.label();
+                p.branch_false(&other, |p| {
+                    p.fetch_local(worn_pid);
+                    p.push_i(*pid as i32);
+                    p.binary("eq");
+                });
+                p.fetch_local(t);
+                p.fetch_local(worn);
+                p.host_stmt(words::RM_OBJ_FROM_INVEN);
+                pass_on(p, worn, None);
+                p.place(&other);
+            }
+            // One stack after another: two of a PID may differ (ammunition
+            // loaded, condition).
+            let top = p.label();
             let skip = p.label();
+            p.place(&top);
             p.fetch_local(t);
             p.push_i(*pid as i32);
             p.host(hw::OBJ_IS_CARRYING_OBJ_PID);
@@ -1805,19 +2322,11 @@ impl Gen<'_, '_> {
             p.fetch_local(t);
             p.fetch_local(item);
             p.fetch_local(n);
-            p.host_stmt(hw::RM_MULT_OBJS_FROM_INVEN);
-            let destroy = p.label();
-            let done = p.label();
-            p.branch_false(&destroy, |p| p.fetch_local(d));
-            p.fetch_local(d);
-            p.fetch_local(item);
-            p.fetch_local(n);
-            p.host(hw::ADD_MULT_OBJS_TO_INVEN);
-            p.jump(&done);
-            p.place(&destroy);
-            p.fetch_local(item);
-            p.host(hw::DESTROY_OBJECT);
-            p.place(&done);
+            p.host(hw::RM_MULT_OBJS_FROM_INVEN);
+            p.store_local(n);
+            p.branch_false(&skip, |p| p.fetch_local(n));
+            pass_on(p, item, Some(n));
+            p.jump(&top);
             p.place(&skip);
         }
     }
@@ -1837,13 +2346,19 @@ impl Gen<'_, '_> {
         let Some(base) = self.base_of_ref(r) else {
             return false;
         };
-        let Some(k) = self
-            .ctx
-            .module
-            .runtime
-            .says
-            .get(&base)
-            .and_then(|topics| topics.iter().position(|t| *t == topic))
+        let runtime = &self.ctx.module.runtime;
+        let plain = runtime.says.get(&base).map_or(&[][..], Vec::as_slice);
+        // To somebody whose own terms pick the line: after the plain topics.
+        let heard = rt::addressed(call).and_then(|to| {
+            runtime
+                .heard
+                .get(&base)?
+                .iter()
+                .position(|h| h.asked && h.topic == topic && h.listener == *to)
+        });
+        let Some(k) = heard
+            .map(|h| plain.len() + h)
+            .or_else(|| plain.iter().position(|t| *t == topic))
         else {
             return false;
         };
@@ -1858,33 +2373,42 @@ impl Gen<'_, '_> {
         true
     }
 
-    /// Whether the running actor has a say mailbox other programs fill.
-    pub(crate) fn say_requests_live(&self) -> bool {
-        self.actor.as_ref().is_some_and(|b| {
-            self.ctx.module.runtime.says.contains_key(b)
-                && self.ctx.numbers.global(&rt::say_global(b)).is_some()
-        })
+    /// Whether the program's base, an actor or a talking activator, has a
+    /// say mailbox other programs fill.
+    pub(crate) fn say_requests_live(&self, base: &FormKey) -> bool {
+        let runtime = &self.ctx.module.runtime;
+        (runtime.says.contains_key(base)
+            || runtime
+                .heard
+                .get(base)
+                .is_some_and(|l| l.iter().any(|h| h.asked)))
+            && self.ctx.numbers.global(&rt::say_global(base)).is_some()
     }
 
-    /// The running actor's say mailbox, on its tick: a request is cleared
-    /// and its topic floated (`fl_<t>`, which picks the INFO at run time).
-    pub(crate) fn say_requests_tick(&mut self, p: &mut Proc) {
-        let Some(base) = self.actor.clone() else {
+    /// The say mailbox of the program's base, on its tick: a request is
+    /// cleared and its topic floated (`fl_<t>`, which picks the INFO at run
+    /// time).
+    pub(crate) fn say_requests_tick(&mut self, p: &mut Proc, base: &FormKey) {
+        let Some(g) = self.ctx.numbers.global(&rt::say_global(base)) else {
             return;
         };
-        let Some(g) = self.ctx.numbers.global(&rt::say_global(&base)) else {
-            return;
-        };
-        let topics = self
-            .ctx
-            .module
-            .runtime
-            .says
-            .get(&base)
-            .cloned()
-            .unwrap_or_default();
-        for (k, topic) in topics.iter().enumerate() {
-            let Some(t) = self.float_topic_index(&SimId::of(SimKind::Topic, topic)) else {
+        let runtime = &self.ctx.module.runtime;
+        let plain = runtime.says.get(base).cloned().unwrap_or_default();
+        let heard = runtime.heard.get(base).cloned().unwrap_or_default();
+        let after = plain.len();
+        let requests = plain
+            .into_iter()
+            .enumerate()
+            .map(|(k, topic)| (k, topic, None))
+            .chain(
+                heard
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, h)| h.asked)
+                    .map(|(h, x)| (after + h, x.topic, Some(h))),
+            );
+        for (k, topic, to) in requests {
+            let Some(t) = self.float_topic_index(&SimId::of(SimKind::Topic, &topic)) else {
                 continue;
             };
             let skip = p.label();
@@ -1895,8 +2419,8 @@ impl Gen<'_, '_> {
                 p.binary("eq");
             });
             self.set_global(p, g, 0);
-            self.pending_floats.insert(t);
-            p.call_stmt(&format!("fl_{}", t + 1));
+            self.pending_floats.insert((t, to));
+            p.call_stmt(&Self::said_proc("fl", t, to));
             p.place(&skip);
         }
     }
@@ -1935,15 +2459,28 @@ impl Gen<'_, '_> {
     ///
     /// The aggression a script sets counts the same way: an actor hostile
     /// by its records stops at aggression 0, any other starts at 2 (the
-    /// source's "very aggressive", which attacks anyone it sees).
+    /// source's "very aggressive", which attacks strangers too, but no
+    /// friend: [`Self::if_spares_a_friend`]).
     pub(crate) fn faction_hostile_tick(&mut self, p: &mut Proc) {
+        let skip = p.label();
+        self.unless_hostile(p, &skip);
+        self.hostile_tick(p);
+        p.place(&skip);
+    }
+
+    /// Jumps to `label` unless the running actor, who is hostile by its
+    /// records or may become so, attacks the player on sight now
+    /// ([`Self::faction_hostile_tick`]).
+    pub(crate) fn unless_hostile(&mut self, p: &mut Proc, label: &str) {
         let globals = self.hostility_globals();
         let aggression = self.own_aggression();
         if globals.is_empty() && aggression.is_none() {
-            self.hostile_tick(p);
             return;
         }
         let by_records = self.hostile();
+        if let (false, Some(g)) = (by_records, aggression) {
+            self.if_spares_a_friend(p, g, label);
+        }
         let attacks_neutrals = self
             .actor
             .as_ref()
@@ -1955,8 +2492,7 @@ impl Gen<'_, '_> {
         } else {
             (hostility::ENEMY, true)
         };
-        let skip = p.label();
-        p.branch_false(&skip, |p| {
+        p.branch_false(label, |p| {
             let mut terms = 0;
             for g in &globals {
                 p.push_i(*g as i32);
@@ -1965,6 +2501,14 @@ impl Gen<'_, '_> {
                 // `NEUTRAL` lies above `ALLY`: at peace from `ALLY` on.
                 let peace_from = by_records && !attacks_neutrals;
                 p.binary(if peace_from { "ge" } else { "eq" });
+                if by_records && attacks_neutrals {
+                    // A friend is spared as an ally is.
+                    p.push_i(*g as i32);
+                    p.host(hw::GLOBAL_VAR);
+                    p.push_i(hostility::FRIEND);
+                    p.binary("eq");
+                    p.binary("bor");
+                }
                 if terms > 0 {
                     p.binary("bor");
                 }
@@ -1988,8 +2532,6 @@ impl Gen<'_, '_> {
                 p.unary("not");
             }
         });
-        self.hostile_tick(p);
-        p.place(&skip);
     }
 
     /// A deferred barter: when the running actor's barter flag is set, it

@@ -17,6 +17,10 @@ pub struct Quest {
     pub name: Option<TextId>,
     /// `DATA` flag bit 0.
     pub start_enabled: bool,
+    /// `DATA` flag 0x08, "allow repeated stages": a `SetStage` of a stage
+    /// that is done runs it again. Without it, it does nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeat_stages: bool,
     /// `DATA` priority.
     pub priority: u8,
     /// `DATA` delay; `None` or 0 means the default.

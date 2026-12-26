@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Common, ScriptBody, TypedRecord};
-use crate::bytes::{Rd, Wr, one_f32, one_form, one_i32, set};
+use crate::bytes::{Rd, Wr, one_f32, one_form, one_i32, one_u8, set};
 use crate::formid::FormId;
 use crate::header::{RecordFlags, RecordMeta};
 use crate::sig::{Sig, sigs};
@@ -74,6 +74,22 @@ impl EnableParent {
         self.flags & Self::FLAG_OPPOSITE != 0
     }
 }
+
+/// An activation parent (`XAPR`, 8 bytes: the parent, then the delay as an
+/// `f32`): when the parent does its default action, the reference is
+/// activated after the delay. A reference may name several.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct ActivateParent {
+    /// The parent reference.
+    pub reference: FormId,
+    /// Seconds from the parent's activation to this one's.
+    pub delay: f32,
+}
+
+/// The flag of `XAPD` (one byte): the reference is activated by its
+/// activation parents only, not by hand. Some retail records carry other
+/// bits too (leftovers of an unset byte); only this one is read.
+pub const ACTIVATE_PARENT_ONLY: u8 = 0x01;
 
 /// A lock (`XLOC`).
 ///
@@ -219,6 +235,11 @@ pub struct PlacedRef {
     pub count: Option<i32>,
     /// Linked reference (`XLKR`).
     pub linked_ref: Option<FormId>,
+    /// Activation parents (`XAPR`), in file order.
+    pub activate_parents: Vec<ActivateParent>,
+    /// The activation parents' flags (`XAPD`), as stored; some references
+    /// have flags and no parent. See [`PlacedRef::is_parent_activate_only`].
+    pub activate_flags: Option<u8>,
     /// Owner (`XOWN`).
     pub owner: Option<FormId>,
     /// The owner's required faction rank (`XRNK`).
@@ -252,6 +273,8 @@ impl Default for PlacedRef {
             lock: None,
             count: None,
             linked_ref: None,
+            activate_parents: Vec::new(),
+            activate_flags: None,
             owner: None,
             owner_rank: None,
             encounter_zone: None,
@@ -327,6 +350,30 @@ impl PlacedRef {
         self
     }
 
+    /// Adds an activation parent with its delay in seconds.
+    #[must_use]
+    pub fn with_activate_parent(mut self, reference: impl Into<FormId>, delay: f32) -> Self {
+        self.activate_parents.push(ActivateParent {
+            reference: reference.into(),
+            delay,
+        });
+        self
+    }
+
+    /// Sets the activation parents' flags to "parent activate only".
+    #[must_use]
+    pub fn parent_activate_only(mut self) -> Self {
+        self.activate_flags = Some(ACTIVATE_PARENT_ONLY);
+        self
+    }
+
+    /// Whether only its activation parents activate the reference
+    /// ([`ACTIVATE_PARENT_ONLY`]).
+    pub fn is_parent_activate_only(&self) -> bool {
+        self.activate_flags
+            .is_some_and(|f| f & ACTIVATE_PARENT_ONLY != 0)
+    }
+
     /// Sets the patrol data.
     #[must_use]
     pub fn with_patrol(mut self, patrol: PatrolPoint) -> Self {
@@ -378,6 +425,10 @@ impl PlacedRef {
                 b"XLOC" => set(&mut self.lock, parse_xloc(d)),
                 b"XCNT" => set(&mut self.count, one_i32(d)),
                 b"XLKR" => set(&mut self.linked_ref, one_form(d)),
+                b"XAPD" => set(&mut self.activate_flags, one_u8(d)),
+                b"XAPR" => parse_xapr(d)
+                    .map(|p| self.activate_parents.push(p))
+                    .is_some(),
                 b"XOWN" => set(&mut self.owner, one_form(d)),
                 b"XRNK" => set(&mut self.owner_rank, one_i32(d)),
                 b"XEZN" => set(&mut self.encounter_zone, one_form(d)),
@@ -454,6 +505,18 @@ impl PlacedRef {
         );
         out.i32(b"XCNT", self.count);
         out.form(b"XLKR", self.linked_ref);
+        out.opt(b"XAPD", self.activate_flags.map(|f| vec![f]));
+        for parent in &self.activate_parents {
+            out.opt(
+                b"XAPR",
+                Some(
+                    Wr::default()
+                        .form(parent.reference)
+                        .f32(parent.delay)
+                        .done(),
+                ),
+            );
+        }
         out.opt(
             b"XESP",
             self.enable_parent
@@ -514,6 +577,14 @@ fn parse_data(data: &[u8]) -> Option<Placement> {
     Some(Placement {
         position: rd.f32x3()?,
         rotation: rd.f32x3()?,
+    })
+}
+
+fn parse_xapr(data: &[u8]) -> Option<ActivateParent> {
+    let mut rd = Rd::exact(data, 8)?;
+    Some(ActivateParent {
+        reference: rd.form()?,
+        delay: rd.f32()?,
     })
 }
 

@@ -265,7 +265,7 @@ pub fn masked_share(mesh: &StaticMesh) -> Option<f64> {
             }
         }
     }
-    (area > 0.0).then(|| masked / area)
+    (area > 0.0).then_some(masked / area)
 }
 
 impl SkipReason {

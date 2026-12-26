@@ -39,6 +39,7 @@ mod actors;
 mod appearance;
 mod condition;
 mod dialogue;
+mod explosive;
 mod faction;
 mod land;
 mod leveled;
@@ -62,8 +63,9 @@ pub use condition::{
     Comparison, Condition, ConditionValue, REFERENCE_PARAMETER_FUNCTIONS, reference_parameter_slots,
 };
 pub use dialogue::{
-    Info, InfoData, Response, ResponseData, Topic, TopicData, speech_difficulty_name,
+    Info, InfoData, Response, ResponseData, SharedLine, Topic, TopicData, speech_difficulty_name,
 };
+pub use explosive::{Explosion, ExplosionData, Projectile, ProjectileData};
 pub use faction::{CombatReaction, Faction, FactionData, FactionRelation};
 pub use land::{
     AlphaLayer, AlphaPoint, BaseLayer, LAND_GRID, LAND_VERTICES, Land, LandHavok, LandTexture,
@@ -83,7 +85,8 @@ pub use package::{
     PackageLocation, PackageSchedule, PackageTarget, SANDBOX_FLAG_NAMES,
 };
 pub use placed::{
-    EnableParent, Lock, PatrolPoint, PlacedKind, PlacedRef, Placement, Primitive, Teleport,
+    ACTIVATE_PARENT_ONLY, ActivateParent, EnableParent, Lock, PatrolPoint, PlacedKind, PlacedRef,
+    Placement, Primitive, Teleport,
 };
 pub use quest::{Quest, QuestData, QuestLogEntry, QuestObjective, QuestStage, QuestTarget};
 pub use script::{LocalVariable, Script, ScriptBody, ScriptHeader, ScriptReference};
@@ -362,7 +365,8 @@ macro_rules! record_table {
         ];
 
         /// The second decoder table: terminals, notes, AI packages,
-        /// global variables, game settings, messages and factions, added
+        /// global variables, game settings, messages, factions, projectiles and
+        /// explosions, added
         /// for the logic a converter follows (what scripts, quests and
         /// packages point at, and the numbers they use). Kept apart from
         /// [`DECODERS`], whose rows the earlier decoders' tests
@@ -498,6 +502,10 @@ record_table! {
     Message(Message): MESG;
     /// `FACT`: a faction.
     Faction(Faction): FACT;
+    /// `PROJ`: a projectile.
+    Projectile(Projectile): PROJ;
+    /// `EXPL`: an explosion.
+    Explosion(Explosion): EXPL;
     }
 }
 

@@ -66,6 +66,7 @@ fn placement(index: &Value) -> Placement {
             reference,
             base: key(p.get("base")),
             hidden: p["hidden"].as_bool().unwrap_or(false),
+            body: p["body"].as_bool().unwrap_or(false),
             group: p
                 .get("group")
                 .filter(|g| g.is_object())
@@ -87,6 +88,15 @@ fn placement(index: &Value) -> Placement {
             // `sim` stage adds them with their projected hex.
             marker: false,
             trigger: None,
+            trigger_box: None,
+            trigger_outside: Vec::new(),
+            parts: Vec::new(),
+            opens: false,
+            played: false,
+            trigger_passed: Vec::new(),
+            trigger_storeys: Vec::new(),
+            mine: None,
+            goods: Vec::new(),
         });
     }
     Placement::new(objects)

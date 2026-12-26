@@ -14,8 +14,8 @@
 //!   failure topic and the topics scripts `Say`, then every topic the
 //!   passing INFOs of those lead to (`TCLT`, `NAME`, reverse `TCLF`). INFOs
 //!   of conversation, combat, detection, miscellaneous, service and radio
-//!   topics not so reached are barks and are not lowered (owner decision
-//!   14, spec 4.6); topic-type INFOs not reached are counted as unreached.
+//!   topics not so reached are barks and no part of the dialogue (spec
+//!   4.6); topic-type INFOs not reached are counted as unreached.
 //! - **Nodes and picks** (spec 4.3, 4.4): nodes in INFO id order give the
 //!   ordinals; each topic's picks follow quest priority (higher first),
 //!   then file order, with random groups (a run of one quest's random
@@ -35,8 +35,8 @@
 //!   say-once-a-day INFO (the day said), per challenge (attempted, passed)
 //!   and per given topic ([`once_sub`]).
 //!
-//! Hello barks are off (owner decision 14); `SimConfig::hello_barks` is
-//! recorded, not used.
+//! The barks the target engine has an event for are said as floating text
+//! ([`crate::barks`], `SimConfig::hello_barks`).
 
 pub mod checks;
 
@@ -48,7 +48,7 @@ use crate::diag::{Category, Diag};
 use crate::ir::{
     ActorKind, Cond, Dialogue, DialogueCounts, Expr, FailureRoute, FormKey, Func, Global,
     GlobalPurpose, HubEntry, Info, Node, Pick, RefExpr, ResultOwner, ScriptKind, SimId, SimKind,
-    SkillCheck, SpeakerSet, SpeakerTopic, TopicKind, VarTy, global_name, once_sub, visit,
+    SkillCheck, SpeakerSet, SpeakerTopic, TopicKind, VarTy, Voice, global_name, once_sub, visit,
 };
 use crate::source::FAILURE_TOPIC;
 
@@ -69,6 +69,7 @@ pub fn compile(pass: &mut Pass<'_>) {
         .actors
         .values()
         .filter(|a| !a.placements.is_empty() && a.kind != ActorKind::Leveled)
+        .filter(|a| !pass.module.bodies.bases.contains(&a.base))
         .map(|a| a.base.clone())
         .collect();
     let mut roots: BTreeSet<SimId> = BTreeSet::new();
@@ -107,11 +108,28 @@ pub fn compile(pass: &mut Pass<'_>) {
     let quest_terms = quest_terms(pass);
     let mut said_by_someone: BTreeSet<SimId> = BTreeSet::new();
     for speaker in speakers {
-        let facts = facts(pass, &speaker, &dynamic);
+        let facts_of = facts(pass, &speaker, &dynamic);
+        let voices: Vec<(Voice, Facts)> = pass
+            .module
+            .talkers
+            .get(&speaker)
+            .map(|t| t.voices.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|voice| {
+                let mut facts = facts(pass, &voice.base, &dynamic);
+                if let Some(subject) = &mut facts.subject {
+                    subject.activator = Some(speaker.clone());
+                    subject.only_reference = Some(voice.reference.clone());
+                }
+                (voice, facts)
+            })
+            .collect();
         let Some(dialogue) = speaker_dialogue(
             pass,
             &speaker,
-            &facts,
+            &facts_of,
+            &voices,
             &quest_terms,
             &roots,
             &given,
@@ -456,6 +474,7 @@ pub fn facts(
                 [one] => Some(one.clone()),
                 _ => pass.names.unique_ref(base).cloned(),
             },
+            activator: None,
         }),
         interior: None,
     }
@@ -468,7 +487,9 @@ fn allows(info: &Info, speaker: &FormKey) -> bool {
     }
 }
 
-fn is_bark_kind(kind: TopicKind) -> bool {
+/// Whether a topic of `kind` is no part of a dialogue unless something
+/// leads to it.
+pub(crate) fn is_bark_kind(kind: TopicKind) -> bool {
     !matches!(kind, TopicKind::Topic | TopicKind::Persuasion)
 }
 
@@ -477,6 +498,7 @@ fn speaker_dialogue(
     pass: &mut Pass<'_>,
     speaker: &FormKey,
     facts: &Facts,
+    voices: &[(Voice, Facts)],
     quest_terms: &BTreeMap<SimId, Cond>,
     roots: &BTreeSet<SimId>,
     given: &BTreeSet<SimId>,
@@ -493,7 +515,8 @@ fn speaker_dialogue(
             let Some(info) = module.infos.get(info_id) else {
                 continue;
             };
-            if !allows(info, speaker) {
+            let says = |base: &FormKey| allows(info, base);
+            if !(says(speaker) || voices.iter().any(|(v, _)| says(&v.base))) {
                 continue;
             }
             counts.candidates += 1;
@@ -501,7 +524,11 @@ fn speaker_dialogue(
                 Some(Cond::True) | None => info.condition.clone(),
                 Some(term) => Cond::All(vec![info.condition.clone(), term.clone()]),
             };
-            let folded = cond::fold(&whole, facts);
+            let folded = if voices.is_empty() {
+                cond::fold(&whole, facts)
+            } else {
+                crate::voices::cond_of(&whole, voices, &|base| says(base) || says(speaker))
+            };
             if folded == Cond::False {
                 counts.folded_away += 1;
                 continue;
@@ -774,12 +801,20 @@ fn barks_diag(pass: &Pass<'_>, speaker: &FormKey, count: u32) -> Diag {
         .editor_id
         .clone()
         .unwrap_or_default();
-    Diag::note(
-        Category::DialogueBark,
-        format!("{count} bark INFOs not lowered (owner decision 14)"),
-    )
-    .owned_by(&SimId::of(SimKind::Actor, speaker))
-    .about(name)
+    Diag::note(Category::DialogueBark, barks_message(count))
+        .owned_by(&SimId::of(SimKind::Actor, speaker))
+        .about(name)
+}
+
+/// The note of a speaker's barks no event of the target engine says.
+pub(crate) fn barks_message(count: u32) -> String {
+    format!("{count} bark INFOs not lowered (no event says them)")
+}
+
+/// The count of a [`barks_message`].
+pub(crate) fn barks_message_count(message: &str) -> u32 {
+    let digits = message.split(' ').next().unwrap_or_default();
+    digits.parse().unwrap_or(0)
 }
 
 fn short(form: &FormKey) -> &str {
@@ -803,17 +838,42 @@ fn state_globals(pass: &mut Pass<'_>, given: &BTreeSet<SimId>) {
         .values()
         .flat_map(|d| d.topics.keys().cloned())
         .collect();
-    let add = |pass: &mut Pass<'_>, id: SimId, name: String, initial: i32| {
-        pass.module.globals.entry(id.clone()).or_insert(Global {
-            id,
-            purpose: GlobalPurpose::OnceFlag,
-            name: global_name(&name),
-            ty: VarTy::Int,
-            initial,
-        });
-    };
+    once_globals(pass, &said);
+    for topic in given {
+        if !lowered_topics.contains(topic) {
+            continue;
+        }
+        let name = pass
+            .module
+            .topics
+            .get(topic)
+            .map(|t| t.editor_id.clone())
+            .unwrap_or_default();
+        once_global(
+            pass,
+            topic.with_sub(once_sub::GIVEN),
+            format!("GIVEN_{name}"),
+            0,
+        );
+    }
+}
+
+fn once_global(pass: &mut Pass<'_>, id: SimId, name: String, initial: i32) {
+    pass.module.globals.entry(id.clone()).or_insert(Global {
+        id,
+        purpose: GlobalPurpose::OnceFlag,
+        name: global_name(&name),
+        ty: VarTy::Int,
+        initial,
+    });
+}
+
+/// The say-once, say-once-a-day and challenge globals of every INFO of
+/// `said`.
+pub(crate) fn once_globals(pass: &mut Pass<'_>, said: &BTreeSet<SimId>) {
+    let add = once_global;
     for info_id in said {
-        let info = pass.module.infos[&info_id].clone();
+        let info = pass.module.infos[info_id].clone();
         let topic = pass
             .module
             .topics
@@ -851,22 +911,5 @@ fn state_globals(pass: &mut Pass<'_>, given: &BTreeSet<SimId>) {
                 0,
             );
         }
-    }
-    for topic in given {
-        if !lowered_topics.contains(topic) {
-            continue;
-        }
-        let name = pass
-            .module
-            .topics
-            .get(topic)
-            .map(|t| t.editor_id.clone())
-            .unwrap_or_default();
-        add(
-            pass,
-            topic.with_sub(once_sub::GIVEN),
-            format!("GIVEN_{name}"),
-            0,
-        );
     }
 }

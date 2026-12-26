@@ -45,6 +45,7 @@ pub const LABELS: &[(u32, &str)] = &[
     (34, "Terminal locked."),
     (35, "Terminal locked out."),
     (36, "Full text"),
+    (37, "It is locked."),
 ];
 
 /// A reader menu's "More" entry (more than nine items).
@@ -57,6 +58,8 @@ pub const LOCKED_OUT_LABEL: u32 = 35;
 /// A reader's entry showing a whole text that did not fit (a header, a
 /// button line) as a page.
 pub const FULL_TEXT_LABEL: u32 = 36;
+/// What a locked door says to the player who walks up to it.
+pub const DOOR_LOCKED_LABEL: u32 = 37;
 
 /// The text of converter label `number` (empty when there is none).
 pub fn label_text(number: u32) -> &'static str {

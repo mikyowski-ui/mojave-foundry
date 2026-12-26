@@ -175,7 +175,7 @@ const MESSAGES: &str = "text/english/dialog/md000001.msg";
 /// The greeting said with `A` and `B` set (and `draw` queued for the
 /// random group), or `None` when the talk said no line of the topic.
 fn greeting(files: &BTreeMap<String, Vec<u8>>, a: i32, b: i32, draw: i32) -> Option<String> {
-    let mut world = World::new(2, 13);
+    let mut world = World::new(2, 17);
     world.globals[0] = a;
     world.globals[1] = b;
     world.self_obj = 50;
@@ -255,15 +255,17 @@ fn sha256(bytes: &[u8]) -> String {
 #[test]
 fn a_program_that_fits_compiles_to_the_bytes_it_had_before_the_stack_rule() {
     // Pinned from the generator before compact code and the stack bound
-    // existed: a program that fits is generated once, as plain code.
+    // existed, and again when a person's locals moved up by four (contracts
+    // 14.63; nothing else changed): a program that fits is generated once,
+    // as plain code.
     for (n, want) in [(3, SMALL_3), (60, SMALL_60)] {
         let out = lower(&module(n), &BaseFiles::default(), &SimConfig::default()).unwrap();
         assert_eq!(sha256(&out.files[PROGRAM]), want, "{n} candidates");
     }
 }
 
-const SMALL_3: &str = "15d7c220eab606b313fbcd62eed55a3ecf98e4941bfb2d94cb31b5e9cc689b17";
-const SMALL_60: &str = "4378a7b9c091e5452106d8865379ddbc9aab931b33ea9a6f913b2ff57e25333c";
+const SMALL_3: &str = "678cc8a4dff4af5305b9f40b80dc938fd3df5f29e1321a28513f06ccfa69f06e";
+const SMALL_60: &str = "46ad655ee87b434b8cde948a3128b52d87edfc3c857de809748084dca5c90bb1";
 
 /// One speaker: the greeting ("Line 1."); a top-level topic "Persuade"
 /// whose first INFO is a speech challenge failing into that same topic (so
@@ -382,7 +384,7 @@ fn a_challenge_failing_into_itself_says_its_line_without_a_new_roll() {
         "{:?}",
         out.diagnostics
     );
-    let mut world = World::new(module.globals.len(), 13);
+    let mut world = World::new(module.globals.len(), 17);
     world.self_obj = 50;
     load_messages(&mut world, 1, &out.files[MESSAGES]);
     // Loading runs the engine's loader and stack model.

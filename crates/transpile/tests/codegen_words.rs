@@ -42,9 +42,12 @@ fn the_manifest_words_are_the_engines() {
             .word_named(word.name)
             .unwrap_or_else(|| panic!("{} does not assemble", word.name));
         // The reader words (Revision 7), the editor word (Revision 9) and
-        // the map-update request (Revision 12).
+        // the map-update request and the injury heal (Revision 12).
         assert!(
-            (0x8320..=0x8322).contains(&number) || number == 0x830b || number == 0x8311,
+            (0x8320..=0x8322).contains(&number)
+                || number == 0x830b
+                || number == 0x8311
+                || number == 0x8312,
             "{}",
             word.name
         );

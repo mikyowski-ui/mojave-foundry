@@ -43,7 +43,35 @@
 //!   end) is stored. No line passing ends it. At the end the packages are
 //!   evaluated again, so that the next package can be selected.
 //!
-//! A conversation runs while its speaker's map is loaded, seen or not.
+//! A line said once, or once a day, is not said again: its flags are asked
+//! as in a talk ([`Gen::info_passes_false`], contracts 14.139).
+//!
+//! A conversation runs while its speaker's map is loaded, seen or not, and
+//! never in a fight; the one that ends a fight does (`super::fights`).
+//!
+//! **Who talks stays** (contracts 14.231). From the approach's end to the
+//! last line both keep the package they have: `pk_tick` chooses none
+//! ([`Gen::held_by_talk`]), and chooses at the first tick after the talk. The
+//! speaker reads his own state; the one spoken to a global
+//! ([`crate::package_bus::talk_global`]) that each line sets to the game time
+//! at which the line after the next would be due. Nobody clears it when a
+//! talk breaks off (a death, a fight, the player gone): it runs out by
+//! itself, and a map entry clears it ([`Gen::talk_lets_go`]). A talk whose
+//! lines lead back to one another holds nobody longer than twice the time all
+//! its lines take. A package a script gives is taken at once, and a script's
+//! move is made: the presence rule runs on.
+//!
+//! **The greeting mark.** `dialogue_system_enter` opens the dialogue through
+//! the talk entry, as the player's own click does, and `talk_p_proc` runs
+//! the actor's `OnActivate` blocks first. In the source a greeting
+//! activates nobody: those blocks run for the player's click only (one that
+//! returns keeps the player from talking, not the actor). So in a program
+//! with both, the greeting stores the game time in the program variable
+//! `d_greet` just before its request, and `talk_p_proc` skips the blocks for
+//! a talk opened at that moment. The mark cannot outlive its request: the
+//! talk clears it, the actor's next `critter_p_proc` clears it first of all
+//! (the engine opens or drops the request before that), and it counts only
+//! within [`GREET_MARK_TICKS`].
 
 use super::asm::Proc;
 use super::generator::{Gen, Section, locals};
@@ -57,6 +85,8 @@ pub const UNIT: i32 = 1024;
 pub const LINE_TICKS: i32 = 40;
 /// The hexes within which the speaker starts talking.
 pub const NEAR_HEXES: i32 = 2;
+/// The game ticks after its request within which a talk is the greeting's.
+pub const GREET_MARK_TICKS: i32 = 1;
 
 impl Gen<'_, '_> {
     /// The running actor's conversations.
@@ -71,9 +101,15 @@ impl Gen<'_, '_> {
     /// Allocates the two locals when the actor has conversations.
     pub(crate) fn declare_conversation_locals(&mut self) {
         self.cv_local = None;
-        if !self.conversations().is_empty() {
+        self.cv_limit = None;
+        let list = self.conversations();
+        if !list.is_empty() {
             self.cv_local = Some((self.local_count, self.local_count + 1));
             self.local_count += 2;
+        }
+        if list.iter().any(|c| c.target != RunTarget::Player) {
+            self.cv_limit = Some(self.local_count);
+            self.local_count += 1;
         }
     }
 
@@ -179,9 +215,212 @@ impl Gen<'_, '_> {
         p.place(&not);
     }
 
+    /// The globals that hold this program's people while somebody talks to
+    /// them, each with the slot it is for (none: its one reference).
+    fn talk_holds(&self) -> Vec<(Option<u32>, u32)> {
+        let own = self.own_references();
+        let several = own.len() > 1;
+        own.iter()
+            .filter_map(|r| {
+                let g = self
+                    .ctx
+                    .numbers
+                    .global(&crate::package_bus::talk_global(r))?;
+                let slot = if several {
+                    Some(self.ctx.numbers.slots.get(r)?.k)
+                } else {
+                    None
+                };
+                Some((slot, g))
+            })
+            .collect()
+    }
+
+    /// In `pk_tick`, before the packages are chosen: jumps to `held` when the
+    /// actor takes part in a talk between two people whose lines are under
+    /// way (module notes, "Who talks stays"). Falls through when nothing
+    /// holds him, when he has no package, and when a script gave him another.
+    /// Whether there is any such talk: without one it writes nothing.
+    pub(crate) fn held_by_talk(&mut self, p: &mut Proc, held: &str) -> bool {
+        let holds = self.talk_holds();
+        if holds.is_empty() && self.cv_limit.is_none() {
+            return false;
+        }
+        let free = p.label();
+        p.branch_false(&free, |p| {
+            p.push_i(locals::PKG as i32);
+            p.host(hw::LOCAL_VAR);
+        });
+        let by_script = p.label();
+        p.branch_false(&by_script, |p| {
+            p.push_i(locals::SCRIPTPKG as i32);
+            p.host(hw::LOCAL_VAR);
+        });
+        p.branch_false(&free, |p| {
+            p.push_i(locals::SCRIPTPKG as i32);
+            p.host(hw::LOCAL_VAR);
+            p.push_i(locals::PKG as i32);
+            p.host(hw::LOCAL_VAR);
+            p.binary("eq");
+        });
+        p.place(&by_script);
+        for (slot, g) in holds {
+            let next = p.label();
+            if let Some(k) = slot {
+                p.branch_false(&next, |p| {
+                    p.push_i(locals::SLOT as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(k as i32);
+                    p.binary("eq");
+                });
+            }
+            p.branch_false(&next, |p| {
+                p.host(hw::GAME_TIME);
+                self.get_global(p, g);
+                p.binary("lt");
+            });
+            p.jump(held);
+            p.place(&next);
+        }
+        if let (Some((state, time)), Some(limit)) = (self.cv_local, self.cv_limit) {
+            // His own talk: its lines have begun, the next is not overdue,
+            // and the talk has not lasted longer than all its lines take.
+            p.branch_false(&free, |p| {
+                p.push_i(state as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(0);
+                p.binary("gt");
+            });
+            p.branch_false(&free, |p| {
+                p.push_i(state as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(UNIT);
+                p.binary("mod");
+            });
+            p.branch_false(&free, |p| {
+                p.host(hw::GAME_TIME);
+                p.push_i(time as i32);
+                p.host(hw::LOCAL_VAR);
+                p.push_i(LINE_TICKS);
+                p.binary("add");
+                p.binary("lt");
+            });
+            p.branch_false(&free, |p| {
+                p.host(hw::GAME_TIME);
+                p.push_i(limit as i32);
+                p.host(hw::LOCAL_VAR);
+                p.binary("lt");
+            });
+            p.jump(held);
+        }
+        p.place(&free);
+        true
+    }
+
+    /// In `map_enter_p_proc`: a talk the player walked out of holds nobody.
+    pub(crate) fn talk_lets_go(&mut self, p: &mut Proc) {
+        for (slot, g) in self.talk_holds() {
+            let next = p.label();
+            if let Some(k) = slot {
+                p.branch_false(&next, |p| {
+                    p.push_i(locals::SLOT as i32);
+                    p.host(hw::LOCAL_VAR);
+                    p.push_i(k as i32);
+                    p.binary("eq");
+                });
+            }
+            self.set_global(p, g, 0);
+            p.place(&next);
+        }
+        if let Some(limit) = self.cv_limit {
+            self.set_local(p, limit, 0);
+        }
+    }
+
+    /// Holds the one spoken to until a line after this one is overdue, but
+    /// not past the talk's own limit.
+    fn hold_listener(&mut self, p: &mut Proc, target: &crate::ir::FormKey) {
+        let (Some(limit), Some(g)) = (
+            self.cv_limit,
+            self.ctx
+                .numbers
+                .global(&crate::package_bus::talk_global(target)),
+        ) else {
+            return;
+        };
+        let over = p.label();
+        p.branch_false(&over, |p| {
+            p.host(hw::GAME_TIME);
+            p.push_i(limit as i32);
+            p.host(hw::LOCAL_VAR);
+            p.binary("lt");
+        });
+        self.set_global_with(p, g, |_, p| {
+            p.host(hw::GAME_TIME);
+            p.push_i(2 * LINE_TICKS);
+            p.binary("add");
+        });
+        p.place(&over);
+    }
+
+    /// The talk is over: the one spoken to is free.
+    fn free_listener(&mut self, p: &mut Proc, target: &crate::ir::FormKey) {
+        if let Some(g) = self
+            .ctx
+            .numbers
+            .global(&crate::package_bus::talk_global(target))
+        {
+            self.set_global(p, g, 0);
+        }
+    }
+
     /// Whether the program needs `critter_p_proc` for conversations.
     pub(crate) fn conversations_live(&self) -> bool {
         self.cv_local.is_some()
+    }
+
+    /// Whether the actor has a conversation with the player.
+    pub(crate) fn greets_player(&self) -> bool {
+        self.cv_local.is_some()
+            && self
+                .conversations()
+                .iter()
+                .any(|c| c.target == RunTarget::Player)
+    }
+
+    /// First in `critter_p_proc`: a greeting mark whose dialogue did not
+    /// open is dropped (module notes, "The greeting mark").
+    pub(crate) fn drop_greet_mark(&mut self, p: &mut Proc) {
+        if self.greet_mark {
+            let mark = self.asm.pvar("d_greet", 0);
+            p.push_i(0);
+            p.store_global(mark);
+        }
+    }
+
+    /// In `talk_p_proc`, before the `OnActivate` blocks: jumps to `talk`
+    /// when this talk is the greeting's own, and clears the mark.
+    pub(crate) fn skip_activation_for_greeting(&mut self, p: &mut Proc, talk: &str) {
+        if !self.greet_mark {
+            return;
+        }
+        let mark = self.asm.pvar("d_greet", 0);
+        let at = p.temp();
+        p.fetch_global(mark);
+        p.store_local(at);
+        p.push_i(0);
+        p.store_global(mark);
+        let click = p.label();
+        p.branch_false(&click, |p| p.fetch_local(at));
+        p.branch_false(&click, |p| {
+            p.host(hw::GAME_TIME);
+            p.fetch_local(at);
+            p.binary("sub");
+            p.push_i(GREET_MARK_TICKS);
+            p.binary("le");
+        });
+        p.jump(talk);
+        p.place(&click);
     }
 
     /// In `critter_p_proc`: the mailbox (a script's request) and the tick.
@@ -279,7 +518,7 @@ impl Gen<'_, '_> {
     }
 
     /// Walks toward the hex `hex` pushes when the speaker is not busy.
-    fn walk_toward(p: &mut Proc, hex: impl Fn(&mut Proc)) {
+    fn walk_toward(&mut self, p: &mut Proc, hex: impl Fn(&mut Proc)) {
         let skip = p.label();
         p.branch_false(&skip, |p| {
             p.host(hw::SELF_OBJ);
@@ -290,6 +529,7 @@ impl Gen<'_, '_> {
         hex(p);
         p.push_i(0);
         p.host(hw::ANIMATE_MOVE_OBJ_TO_TILE);
+        self.or_by_points(p, &hex, |p| p.push_i(0));
         p.place(&skip);
     }
 
@@ -309,14 +549,7 @@ impl Gen<'_, '_> {
                 p.unary("not");
             });
         }
-        if self.copied() {
-            p.branch_false(&end, |p| {
-                p.push_i(locals::FLAGS as i32);
-                p.host(hw::LOCAL_VAR);
-                p.push_i(locals::HERE);
-                p.binary("band");
-            });
-        }
+        self.unless_here(&mut p, &end);
         p.branch_false(&end, |p| {
             p.host(hw::COMBAT_IS_INITIALIZED);
             p.unary("not");
@@ -336,7 +569,7 @@ impl Gen<'_, '_> {
             p.push_i(NEAR_HEXES);
             p.binary("gt");
         });
-        Self::walk_toward(&mut p, |p| {
+        self.walk_toward(&mut p, |p| {
             p.host(hw::DUDE_OBJ);
             p.host(hw::TILE_NUM);
         });
@@ -346,6 +579,11 @@ impl Gen<'_, '_> {
             let fg = self.asm.pvar("d_fg", 0);
             p.push_i(t as i32 + 1);
             p.store_global(fg);
+        }
+        if self.greet_mark {
+            let mark = self.asm.pvar("d_greet", 0);
+            p.host(hw::GAME_TIME);
+            p.store_global(mark);
         }
         p.host(hw::DIALOGUE_SYSTEM_ENTER);
         self.conversation_done(&mut p);
@@ -363,12 +601,17 @@ impl Gen<'_, '_> {
     /// later switch away from running it again. Nothing for a conversation
     /// a script asked for.
     fn package_conversation_completed(&mut self, p: &mut Proc, c: &Conversation) {
-        if c.by_script || !self.has_completion_event(&c.id) {
+        let slots = self.run_slots();
+        let let_go = slots.iter().any(|s| s.package == c.id && self.lets_go(s));
+        if c.by_script || !(let_go || self.has_completion_event(&c.id)) {
             return;
         }
+        let not = p.label();
+        self.unless_it_ends(p, &c.id, &not);
         self.flag_bit(p, locals::DONE, true);
         self.package_completed(p, &c.id);
         self.set_local(p, locals::EVP, 1);
+        p.place(&not);
     }
 
     /// In `talk_p_proc`, before anything is said: a talk the player starts
@@ -483,7 +726,7 @@ impl Gen<'_, '_> {
             p.push_i(NEAR_HEXES);
             p.binary("gt");
         });
-        Self::walk_toward(&mut p, |p| {
+        self.walk_toward(&mut p, |p| {
             p.fetch_local(t);
             p.host(hw::TILE_NUM);
         });
@@ -491,6 +734,15 @@ impl Gen<'_, '_> {
         p.place(&arrived);
         self.set_local(&mut p, state, k * UNIT + 1);
         self.set_local_with(&mut p, time, |_, p| p.host(hw::GAME_TIME));
+        if let Some(limit) = self.cv_limit {
+            let lines: usize = c.beats.iter().map(|b| b.lines.len()).sum();
+            self.set_local_with(&mut p, limit, |_, p| {
+                p.host(hw::GAME_TIME);
+                p.push_i(2 * LINE_TICKS * (lines as i32 + 1));
+                p.binary("add");
+            });
+        }
+        self.hold_listener(&mut p, target);
         p.jump(&end);
         p.place(&talking);
         // A beat when due.
@@ -511,6 +763,7 @@ impl Gen<'_, '_> {
             p.jump(&end);
             p.place(&next);
         }
+        self.free_listener(&mut p, target);
         self.conversation_done(&mut p);
         self.package_conversation_completed(&mut p, c);
         p.place(&end);
@@ -524,7 +777,8 @@ impl Gen<'_, '_> {
         self.scope.temps.clear();
         let was_owner = self.scope.owner.clone();
         let end = p.label();
-        for line in &beat.lines {
+        let again = beat.lines.iter().filter(|l| l.again).map(|l| (l, true));
+        for (line, again) in beat.lines.iter().map(|l| (l, false)).chain(again) {
             let Some(info) = self.ctx.module.infos.get(&line.info).cloned() else {
                 continue;
             };
@@ -532,7 +786,11 @@ impl Gen<'_, '_> {
             self.scope.section = Some(Section::Packages);
             let mark = p.mark();
             let next = p.label();
-            self.cond_false(&mut p, &line.cond, &next);
+            if again {
+                self.cond_false(&mut p, &line.cond, &next);
+            } else {
+                self.info_passes_false(&mut p, &info.id, &line.cond, &next);
+            }
             if info.flags.say_once
                 && let Some(g) = self
                     .ctx
@@ -540,6 +798,14 @@ impl Gen<'_, '_> {
                     .global(&crate::numbering::derived::say_once(&info.id))
             {
                 self.set_global(&mut p, g, 1);
+            }
+            if info.flags.say_once_a_day
+                && let Some(g) = self
+                    .ctx
+                    .numbers
+                    .global(&crate::numbering::derived::say_day(&info.id))
+            {
+                self.set_global_with(&mut p, g, |gw, p| gw.game_day(p));
             }
             let text: Vec<String> = info
                 .responses
@@ -559,14 +825,20 @@ impl Gen<'_, '_> {
                 p.host(hw::FLOAT_MSG);
             }
             self.scope.section = Some(Section::Scripts);
+            self.scope.ends_fight = b == 0 && self.stops_a_fight(c);
             for block in info.begin.iter().chain(&info.end) {
                 self.block(&mut p, &block.body);
                 p.at_statement();
             }
+            self.scope.ends_fight = false;
             self.scope.section = Some(Section::Packages);
             match line.next {
-                Some(n) => self.set_local(&mut p, state, k * UNIT + n as i32 + 1),
+                Some(n) => {
+                    self.set_local(&mut p, state, k * UNIT + n as i32 + 1);
+                    self.hold_listener(&mut p, target);
+                }
                 None => {
+                    self.free_listener(&mut p, target);
                     self.conversation_done(&mut p);
                     self.package_conversation_completed(&mut p, c);
                 }
@@ -576,12 +848,15 @@ impl Gen<'_, '_> {
                 p.push_i(LINE_TICKS);
                 p.binary("add");
             });
-            self.count_in(Section::Packages, Outcome::Compiled, "conversation line");
+            if !again {
+                self.count_in(Section::Packages, Outcome::Compiled, "conversation line");
+            }
             p.jump(&end);
             p.place(&next);
             p.release(mark);
         }
         // No line passes: the conversation ends.
+        self.free_listener(&mut p, target);
         self.conversation_done(&mut p);
         self.package_conversation_completed(&mut p, c);
         p.place(&end);
@@ -635,6 +910,7 @@ impl Gen<'_, '_> {
             .iter()
             .filter(|c| c.target == RunTarget::Player)
             .filter_map(|c| c.topic.as_ref())
+            .chain(self.own_talker().into_iter().flat_map(|t| &t.topics))
             .filter_map(|t| self.float_topic_index(t))
             .collect();
         if topics.is_empty() {

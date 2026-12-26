@@ -13,7 +13,7 @@ use map_builder::critters::{CRITTER_RADIUS, DEFAULT_CRITTER_TEAM};
 use map_builder::walk::{Frame, HEXES};
 use map_builder::{BuildError, Built, build_map, read_layer, verify_layer};
 use vault_formats::map::{MapFile, ObjectState};
-use vault_formats::pro::{PrototypeData, PrototypeKind, PrototypeLookup};
+use vault_formats::pro::{BasicFlags, PrototypeData, PrototypeKind, PrototypeLookup};
 use vault_formats::{
     ArtCatalog, ByteSource, Fid, FrmArchive, GameProfile, HexGrid, LayeredVfs,
     LocalPrototypeCatalog, MemoryDir, MsgCatalog, Vfs,
@@ -814,4 +814,75 @@ fn a_robot_creature_is_placed_with_its_own_figures_and_may_start_knocked_out() {
     // is as before.
     let again = build_map(&scene.input()).unwrap();
     assert_eq!(again.layer.files(), own.layer.files());
+}
+
+/// Contracts 14.88: someone dead from the start lies there as a body, and
+/// nobody alive stands elsewhere for it.
+#[test]
+fn a_body_lies_flat_without_health_and_displaces_nobody() {
+    let mut scene = populated();
+    let before = build_map(&scene.input()).unwrap();
+    let count = scene.critters.len();
+    // The body is first in the list and lies where someone alive stands.
+    let mut set = sprite_set("fallen", 5);
+    set.frms
+        .insert("rb".to_owned(), critter_frm_bytes(1, 0.0, 5));
+    scene.critter_art.push(set);
+    let art = scene.critter_art.len() - 1;
+    let at = scene.critters[0].position;
+    let mut body = critter(art, "synthetic.esm:00dead", "Knight", at, 0.5);
+    body.dead = true;
+    scene.critters.insert(0, body);
+    let built = build_map(&scene.input()).unwrap();
+    let hexes = |built: &Built| -> BTreeMap<String, i32> {
+        let rows = &built.report.critters;
+        rows.iter().map(|c| (c.reference.clone(), c.hex)).collect()
+    };
+    let (old, new) = (hexes(&before), hexes(&built));
+    assert_eq!((old.len(), new.len()), (count, count + 1));
+    for (reference, hex) in &old {
+        assert_eq!(new[reference], *hex, "{reference} moved for a body");
+    }
+    // The report still names each by its own index.
+    for placed in &built.report.critters {
+        let critter = &scene.critters[placed.index];
+        assert_eq!(critter.reference, placed.reference);
+    }
+    let vfs = mounted(&built.layer, &scene.base);
+    let map = parse_map(&vfs, &built.report.map_file);
+    let mut lying = 0;
+    for object in &map.objects.elevations[0] {
+        let ObjectState::Critter(state) = &object.state else {
+            continue;
+        };
+        let fid = Fid(object.art_id);
+        let still = BasicFlags::FLAT.0 | BasicFlags::NONBLOCKING.0;
+        if object.hex == Some(new["synthetic.esm:00dead"]) {
+            lying += 1;
+            assert_ne!(state.results.0 & map_builder::DEAD, 0);
+            assert_eq!(state.hp, 0);
+            // Its set has no `ra`: the other lying picture.
+            assert_eq!((fid.animation(), fid.weapon()), (49, 0));
+            assert_eq!(object.flags.0 & still, still);
+        } else {
+            assert_eq!(state.results.0 & map_builder::DEAD, 0);
+            assert!(state.hp > 0);
+            assert_eq!(object.flags.0 & still, 0);
+        }
+    }
+    assert_eq!(lying, 1);
+
+    // The body stays as it is however long the player is away.
+    let maps = |built: &Built| -> String {
+        let files = built.layer.files();
+        let text = files.get("data/maps.txt").cloned().unwrap_or_default();
+        String::from_utf8(text).unwrap()
+    };
+    assert!(maps(&built).contains("\ndead_bodies_age=No\n"));
+    assert!(!maps(&before).contains("dead_bodies_age"));
+
+    // A set without a lying picture is an error, not a standing corpse.
+    scene.critter_art[art].frms.remove("rb");
+    let error = build_map(&scene.input()).unwrap_err().to_string();
+    assert!(error.contains("lying"), "{error}");
 }

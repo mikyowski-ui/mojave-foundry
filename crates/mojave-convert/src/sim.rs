@@ -56,7 +56,7 @@ use std::path::{Path, PathBuf};
 
 use mir::GameVariant;
 use serde::{Deserialize, Serialize};
-use transpile::diag::{Section, SectionSummary};
+use transpile::diag::{Section, SectionSummary, UnknownCall};
 use transpile::ir::{
     BaseFiles, FormKey as IrKey, HexAt, Module, PlacedGroup, PlacedKind as IrKind, PlacedLock,
     PlacedObject, Placement, SimConfig, SimId, SimKind, SimSlice, WalkMask,
@@ -72,7 +72,7 @@ pub const SIM_VERSION: &str = "sim-1";
 
 /// The transpiler revision the key names. `transpile` exposes no version
 /// of its own; this constant moves with every change of its output.
-pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix28 (2026-12-23): a map script does its entry work in `start`, the one procedure the engine runs then (locks set while the player was away, and the map update of a map entered again); a hidden person is not detected, detects no one and starts no fight; GetSecondsPassed runs in OnTrigger blocks; a remainder is one of whole numbers; a variable set to GetActionRef holds who acted, and factions and perks are answered for them; fix26 (2026-12-22): a patrol waits its idle time at each point, runs the point's script and says its topic once per arrival; SetRestrained holds an actor whose patrol runs scripts; such a patrol that does not repeat ends and completes at its last point; a map entered again asks for a map update, so what was switched while the player was away shows; a package that names no place leaves an actor with copies on the map it was last seen on; fix25 (2026-12-22): an object with several placements that Enables or Disables itself, or reads GetDisabled of itself, uses its own placement's group; a harmless weapon with an OnFire block is a usable gadget whose block runs at its use (HOOK_USEOBJ); fix24: begin OnHitWith [weapon] lowers for target activators and critters; cached un-evaluated cross-elevation package moves re-evaluate before moving; disabled enable-group movers do not fire OnTrigger blocks; fix23: the source's &Code; placeholders for controls and the player's name become words; fix22: every quest bucket first polls 5 s after the start plus a stagger within its own period, so a fast quest never waits on the load order; fix21: SetEnemy with the other faction's neutral flag makes peace, not war, except with the very aggressive; spoken lines and topic names leave out the source's {notes} to the voice actors; fix19 (2026-12-21): a critter of an enable group, its parent too, re-applies its groups at map entry and in its map_update_p_proc, an Enable or Disable of a group with another critter child asks for one map update (mod_request_map_update, gap U), and an arrival on another map survives a map update; fix18: add-on start-game quests are compiled when several plugins load; AddItemToLeveledList takes a count and a health; list additions made while the game runs set a flag or restock placed containers; fix16 (2026-12-21): a hidden instance, or one its groups disable, never greets, walks up to the player or runs a package aimed at the player; a sandbox picks its places only among open hexes (all six neighbours walkable, the actor's own anchor kept), so an actor never stands where the talk line to it is blocked; a sandbox whose type flags forbid wandering (0x20) keeps its actor at its own place; form-list and leveled-list additions a start-game quest makes once at game start are applied at build; DLC infos follow their previous info; per-file master lists resolve form ids; fix15 (2026-12-15): dialogue packages and StartConversation, dialogue packages completing (force-greets also when the player talks first, on the package topic; conversations with another actor at their last line, kept to it across a change of package), dialogue packages keeping their actor present, karma in its shadow global, RemoveAllTypedItems by item prototype, floated lines in every program kind, Fallout 3 act 3 and New Vegas NCR and Legion fixes, door grids, cells per hex; no word of the sfall overlap; package bus, cross-map MoveTo, groups of one, presence rows across doors, sandbox holds near the player; runtime state (reputations, factions, perks, markers, spawns, actor values); item events (OnEquip, OnUnequip, OnAdd watcher); the value stack bound (compact code, programs falling back alone); objective targets mark only areas with a source map marker; force-greets go to their package's location first; trigger volumes test the mover's elevation and time their GameMode by game time; a presence instance saved while leaving arrives at its entry on map entry; a force-greet at its location waits there until the player has stood beside it for three seconds; endgame slides: a narrated SayToDone chain picks each slot line into its global, PlayBink flags and ExitGame, endgame.txt, subtitles and the art manifest; the new-game hand-off sets stage 0 of an opening only a skipped intro sets; character creation's menus open the engine's character editor (mod_character_editor, engine 9f44336); IsCurrentFurnitureRef reads the sitting model; a quest only its own code starts from nothing (StartQuest or stage 0), with no opening after it, has its own stage 0 set at a new game on the layer's start map; a travel or guard to a fixed place on another elevation of the map, for an actor whose run uses more than one elevation there, moves the actor there and completes only on that elevation; an actor's OnPackageDone blocks run when its package completes, never at a switch; ShowSPECIALBookMenu (ssbmp) is a character creation menu; a once-per-day package completes and is skipped by the selection until the next game day; a talking activator in a conversation answers as the one actor SetTalkingActivatorActor gives it; a conversation checks each beat's lines by quest priority and only while their quest runs; a completing travel to a fixed place that stands on one hex for five seconds outside its radius (no route: a narrow aisle with a critter in it) is moved there; RemoveAllTypedItems calls one shared procedure per item type in the program, so a quest program with many calls stays within the engine's load-time step budget";
+pub const TRANSPILER_REVISION: &str = "transpile pass-2 fix204 (2026-12-26): what a map's entry gives waits on a return (contracts 14.212); fix221 (2026-12-26): shots of scripts go where the gun points, a thing in a variable is activated, gas burns (contracts 14.229); fix226: fast travel off keeps a town map that is the only way on (fix226); fix224: who belongs to two factions that are enemies is nobody's enemy by them (fix224); fix223 (2026-12-26): who takes part in a talk between two people keeps his package until it ends (contracts 14.231); fix217 (2026-12-26): New Vegas's companions are knocked out, not killed (contracts 14.225); fix214 (2026-12-26): a disabled marker in an enable group has its hex (contracts 14.222); fix197 (2026-12-26): an explosion a script makes goes off (contracts 14.205); fix132 (2026-12-26): people lock and unlock doors by the hour (contracts 14.141); fix203 (2026-12-26): who is put beside somebody gives the room it took back (contracts 14.211); fix213 (2026-12-25): whom a script sent to the next map comes in by the door while the way takes (contracts 14.221); fix212 (2026-12-25): who a script sends somewhere for hours stays there for them (contracts 14.220); fix177 (2026-12-25): a container a script makes has its script and its contents (contracts 14.185); fix203 (2026-12-25): who follows or guards another person takes the stairs of a map with that one (contracts 14.211); fix185 (2026-12-25): a stage of a thing's destruction explodes (contracts 14.193); fix176 (2026-12-25): FireWeapon hits the first who stands in the line of the gun (contracts 14.184); fix179 (2026-12-25): a placed thing with a trigger block notices a step on it (contracts 14.187); fix192 (2026-12-25): no combat alert gives way to a script that makes somebody very aggressive; fix193 (2026-12-25): who goes with another is there before the first turn; fix172 (2026-12-25): nobody is sent to stand on a door; fix207 (2026-12-25): a person's timer of seconds starts anew at a map entry (contracts 14.215); fix200 (2026-12-25): SetPCEnemyOfFaction, GetFactionRelation and StopCombatAlarmOnActor (contracts 14.208); fix199 (2026-12-25): the weapon out is the one in the hand, SendAssaultAlarm and ForceFlee are said (contracts 14.207); fix202 (2026-12-25): a package a person gives himself reaches his copies on other maps (contracts 14.210); fix106 (2026-12-25): fast travel off moves the world-map exits out of reach (contracts 14.115); fix198 (2026-12-25): MoveToFade moves, and GetPlayerTeammate is asked of the party (contracts 14.206); fix184 (2026-12-25): a trigger volume over two storeys is one volume on both (contracts 14.192); fix196 (2026-12-25): the player pays half the penalty for a weapon too heavy (contracts 14.204); fix174 (2026-12-25): merchants go their round from town to town by the clock, with one stock (contracts 14.182); fix161 (2026-12-25): unscripted water activators (`ACTI` with `WNAM`) run a shared drinking `use_p_proc` through the aid scale and condition rules (contracts 14.170); fix144 (2026-12-25): a scripted shot at a person runs their OnHit blocks (contracts 14.153); fix186 (2026-12-25): GetLOS is the engine's line of sight (contracts 14.194); fix178 (2026-12-25): the choice of tag skills opens the character editor once more (contracts 14.186); fix182 (2026-12-25): very aggressive by a script spares a friend; fix164 (2026-12-25): an enemy who guards the player keeps his own team; fix134 b (2026-12-25): the factions a script puts the player in count for who stands by him; fix157 (2026-12-25): people other than the player shoot however low their chance, without the penalty for strength, turrets with half of it (`mzzzzaim`, contracts 14.166); fix173 (2026-12-25): GetInCell and GetInWorldspace of oneself in the program of a hidden presence copy are 0: it is not the actor (contracts 14.181); fix165 (2026-12-25): GetDistance, GetInSameCell and IsCurrentFurnitureRef ask for the one who is there, not for a hidden presence copy (contracts 14.174); fix166 (2026-12-25): items whose effect lends a perk of damage make the player's hits harder for its time (contracts 14.175); fix154 (2026-12-25): people only scripts make have a prototype and come with their goods; fix86 (2026-12-25): people a script fetches from a place without a map (contracts 14.95); fix163 (2026-12-25): the use of an item runs the scripts of its effects that give something, and an item that only gives itself back is kept; fix162 (2026-12-25): items whose effects restore limbs by a script or by type 35 mend them all and are kept when none is crippled, ResetHealth mends the eyes too; fix168 (2026-12-25): a changed sex shows after the animation of the door that asked for it (contracts 14.150); fix140 (2026-12-25): a trigger volume's OnLoad blocks run at map entry, and when a script switches it on; fix150 (2026-12-25): a topic says the lines it borrows from other topics (contracts 14.159); fix152 (2026-12-25): an elseif or else after an endif too many continues its block; fix149 (2026-12-25): the use of an item with the stimpak's effect mends one crippled limb, the player's rest of an hour or more all of them; fix153 (2026-12-25): PlaceAtMe at a marker, with its own program, and the variable that takes it; fix133 (2026-12-25): who activates is told by name, trigger volumes run OnActivate; fix131 (2026-12-25): a teleport door that is hidden, at the start or by a script, keeps its exit grids parked (`Gate::by_presence`) and has them back at once when it is shown; persons do not leave by a door hidden at the start; after fix175 (2026-12-25): who wanders near the current place has hexes to go to (contracts 14.183); fix167 (2026-12-25): another's SetUnconscious reaches the actor, the inactive leave a fight, and a script that switches its actor off runs before he attacks (contracts 14.176); fix160 (2026-12-25): a marker a variable holds, or a script moves, has its place for GetDistance, MoveTo and PlaceAtMe; fix151 (2026-12-25): the player's own beds ask how long to sleep (contracts 14.160); fix169 (2026-12-25): nobody is sent to stand on an exit (contracts 14.177); fix134 (2026-12-25): people whose factions are enemies fight each other where the player is near, and turn to a clearly nearer enemy (contracts 14.143); fix165 (2026-12-25): GetDistance, GetInSameCell and IsCurrentFurnitureRef ask for the one who is there, not for a hidden presence copy (contracts 14.174); fix166 (2026-12-25): items whose effect lends a perk of damage make the player's hits harder for its time (contracts 14.175); fix154 (2026-12-25): people only scripts make have a prototype and come with their goods; fix86 (2026-12-25): people a script fetches from a place without a map (contracts 14.95); fix163 (2026-12-25): the use of an item runs the scripts of its effects that give something, and an item that only gives itself back is kept; fix162 (2026-12-25): items whose effects restore limbs by a script or by type 35 mend them all and are kept when none is crippled, ResetHealth mends the eyes too; fix168 (2026-12-25): a changed sex shows after the animation of the door that asked for it (contracts 14.150); fix140 (2026-12-25): a trigger volume's OnLoad blocks run at map entry, and when a script switches it on; fix150 (2026-12-25): a topic says the lines it borrows from other topics (contracts 14.159); fix152 (2026-12-25): an elseif or else after an endif too many continues its block; fix149 (2026-12-25): the use of an item with the stimpak's effect mends one crippled limb, the player's rest of an hour or more all of them; fix153 (2026-12-25): PlaceAtMe at a marker, with its own program, and the variable that takes it; fix133 (2026-12-25): who activates is told by name, trigger volumes run OnActivate; fix131 (2026-12-25): a teleport door that is hidden, at the start or by a script, keeps its exit grids parked (`Gate::by_presence`) and has them back at once when it is shown; persons do not leave by a door hidden at the start; after fix118 (2026-12-25), layer-92: somebody in the party is the party's own object, whomever a package follows (contracts 14.127); fix147 (2026-12-25): the doors back into character creation open the editor again and take nothing; fix143 (2026-12-25): IsPlayerTagSkill asks the engine (metarule 40); fix142 (2026-12-25): abs is the value without its sign; fix112 (2026-12-25): X.Activate player of a talking activator opens its talk, past its blocks; fix124 (2026-12-24): GetLinkedRef of things of one base that are linked to different ones; fix97 (2026-12-23): X.Activate player goes through a load door whose blocks refuse the player; fix145 (2026-12-25): a reply said once between two people has its own mark, and comes again only when no other is left; fix141 (2026-12-25): the choice of sex renews the figure, unknown commands are named in the report; fix103 (2026-12-25): the mines the world laid go off, and can be taken up; fix117 (2026-12-24), layer-87: who is an ally or a friend of the player's by records or scripts, with the assistance for it, joins his fight against who struck him first (contracts 14.126); before: fix128 (2026-12-25): a talking activator with a borrowed voice (`SetTalkingActivatorActor`) talks with the player in that person's lines, `IsActorTalkingThroughActivator` holds for it alone, a script's `StartConversation player` or `Activate player` of a talking activator opens its talk, and `player.StartConversation X` is X's; after fix125 (2026-12-25): a bystander whom a fighter's OnStartCombat asks to look at his packages ends the fight with his line; fix130 (2026-12-25): a talk between two people asks the once and once-a-day marks of its lines; fix107 (2026-12-23): a guard with no place named stays with whom it guards; fix95 (2026-12-23): a way longer than the route search is walked by points; fix93 + fix122 (2026-12-25): a skill book is used, raises its skills for good by the source's points and is used up; a script's points of a tagged skill are points of skill, and a talk condition on the player's radiation is read (a doctor offers to purge it); fix122: the quest dispatcher and the shared programs of ambient lines do nothing while no map is loaded, and what fell due is polled on the next map; fix115 (2026-12-24): the way through a teleport door with an OnActivate block of its own is its activation: its exit grids stay parked, the player's step onto their hexes runs its blocks once, and their Activate, also after a click, takes him through, unless the lock holds; after fix121 (2026-12-24): StartCombat of a line said in a talk window is carried out by the attacker once no window is open; fix119 (2026-12-24): GetInCell and GetInWorldspace of someone whose hidden copy waits on the map; fix113 (2026-12-23): a creature whose record says it cannot move (turrets, eyes, computers, spore plants) takes no step: no walk in its own program, the hexes around it shut during its own turn of a fight, no push by a hit; fix100 (2026-12-23): a trigger volume on the map's entrance looks for the player only once he stands where he arrives, and one the source leads an arrival through that we set down further in counts it once; fix84 (2026-12-23): an actor whose template supplies the script runs that script, or none when the template has none; fix68 (2026-12-23): a locked door to another map has one lock for both its sides, holds the player on both until it is opened from either, and stays open; a door only scripts open holds him too, also a hatch over a stair, by its open state; fix108 (2026-12-23): an object or terminal program asks for its next GameMode tick again after every screen or talk it waits in, and on a map update; an older tick still queued is ignored; fix82 (2026-12-23): SetStage of a stage that is done does nothing, unless its quest allows repeated stages; fix109 (2026-12-23): a click on a thing with a weapon in hand is the hit with it (OnHitWith, OnHit); fix67 (2026-12-23): SetDestroyed: nobody uses, opens or talks to a thing set destroyed, and a door to another map moves its exit grids out of reach while it is; fix79 (2026-12-23): someone dead from the start is dead to every script at once, and the program of a body keeps his script alone; fix102 (2026-12-23): a recording whose line has a result script opens once by itself when the player gains it and runs the script once, and a carried note he uses opens; fix73 (2026-12-23): things that close a way: a group switches every object of a child on each of its maps; an activator that opens keeps its open state as a door does, and goes with its closed hexes when open; the player is put beside a hex that closes; X.PlayGroup Forward and Backward on a gate only a script moves are its open state; fix110 (2026-12-23): a trigger looks again when somebody it waits for is shown or put onto another hex; fix92 (2026-12-23): what a script takes is kept and given back, also from a container on another map; RemoveAllTypedItems without a type moves everything and spares the listed items; only a call without a target destroys; a volume that names many actors frees its scratch temporaries, and a program above 140 values a frame is made compact; fix72 (2026-12-23): a package a script gives is let go when it completes, and the actor goes back to his own list; fix104 (2026-12-23): a cell's hexes are asked by rows and columns, not range by range; fix70b (2026-12-23): a script reads the player's radiation, in the source's scale; fix62b (2026-12-23): the requests to one of many people of a base take no stack for each; fix89 (2026-12-23): nobody is sent to wander on the rim of a map; fix74 (2026-12-23): a hidden object, a copy or somebody switched off, is in no trigger, and a companion's own object counts beside his hidden copy; fix60 (2026-12-23): a door whose open state a script reads or sets, or that something activates, keeps it in a global, and the hand shuts an open one; an object answers an activation at the next frame, also in a fight; fix76 (2026-12-23): GetPCIsRace is the race of the player's own base record, Fatigue, SpeedMult and the AI values are read from a person's record, IsPlayerInRegion by the region's areas, IsPlayerMovingIntoNewSpace 0; fix75 (2026-12-23): who guards himself and names no place stays where he is, and who stays where he was last seen is not shown at home on the first tick after an entry; fix70 (2026-12-23): doctors heal: ResetHealth, restores of crippled limbs and of RadiationRads work; a small gain is 1 by chance; a set makes the hurt whole first; in a talk the player's unanswered health is lightly hurt; fix66 (2026-12-23): GetDistance reaches across the floors of a map, a storey for each floor between; fix71 (2026-12-23): a child of an enable group with a state of its own appears with its parent, unless its own flag disagrees with the parent at the start; fix57 (2026-12-23): what a dead person's GameMode blocks still do runs in the quest dispatcher, whichever way he died, and his own program stops (F19b); fix61 (2026-12-23): a death by script counts like any other (its OnDeath blocks, its killer, its flag, also on another map), and an OnHit or OnDeath block with a filter runs for that one only; fix59 (2026-12-23): a patrol with a script at a point goes on over its other maps, leg by leg, and on from where a script puts its person; fix64 (2026-12-23): what is left of a merged storey and smaller than a landing is walked with the floor its stair leads to, no elevation of a further map; fix63 (2026-12-23): GetHealthPercentage is the source's 0 to 1, a script's Health is read, set, added and taken in the source's scale by one factor per person, current hit points are one helper; fix62 (2026-12-23): compact code gives back what one map or one named person took, so a program many people share is no longer empty; fix54 (2026-12-23): use-weapon packages shoot at things and markers, and things keep damage and a destruction stage (F21a); fix55 (2026-12-23): a critter program leaves script locals 0 to 3 to the engine, its own begin at 4 (F19a); fix53 (2026-12-23): a presence copy stands at the first of its places that is on the map (F22); fix50 (2026-12-23): an interior of more than three storeys stands on several maps, whose stairs are ways for its people; fix52 (2026-12-23): someone moved into a trigger box is in it (F20); fix51 (2026-12-23): a creature says what another script asks of it (F18); fix48 (2026-12-23): someone the source places beside a trigger box, on a hex the box covers, is not in it until he goes there; fix47 (2026-12-23): who follows the player takes the stairs with him and enters a map at his side; fix45 (2026-12-23): each of several people of one base has its own place, patrol and one to follow; a marker at the end of a chain of links can be switched; fix42 (2026-12-23): a script opens and closes a locked object; fix41 (2026-12-23): an object with dialogue says what another script asks of it and runs its SayToDone blocks; fix40 (2026-12-23): a line whose next speaker is its own keeps the word in a conversation; fix46 (2026-12-23): a presence copy's GameMode runs only where its person is, or in the party; fix36 (2026-12-23): activating an object activates the objects that name it as their activation parent, after their delay (a switch opens its door, a robot its pod), one only its parents activate refuses the hand, and a door activated by another object opens or closes; fix49 (2026-12-23): a sandboxing person away from its place goes back though the player is near; fix39 (2026-12-23): a reference held in a variable has its link and its enable state, so a script goes down a chain of linked references; whoever is in an enable group has a program; fix38 (2026-12-23): an actor with a place on another elevation than its own is moved there, whatever its other places; fix37 (2026-12-23): a trigger box covers its own hexes, not the disc around it; fix33 (2026-12-23): scripts count ammunition in rounds: what they give or take is the packs that hold the rounds, a count reads the packs back in rounds; an end script that opens the barter screen runs when its line has been said, not when the player leaves it; fix35 (2026-12-23): a person moved to another map is taken on by its packages, a follower is where the one it follows is, and a move to a map without a copy is not made; fix34 (2026-12-23): an actor's own greeting of the player does not run his OnActivate blocks; fix32 (2026-12-23): a placed talking activator speaks: the loader keeps the lines that name it; fix31 (2026-12-23): each placed reference of a person with several moves, shows, hides and dies on its own, by the presence copies the map stage gave it; fix30 (2026-12-23): an ending fills only the slides its narrator's script reaches, each after what leads to it; a hidden actor attacks no one on sight; fix29 (2026-12-23): barks: hellos, idle chatter and the lines of a fight are said as floating text (with their voice clip where the layer has the files) from shared programs, on the source's events and timers; fix28 (2026-12-23): a map script does its entry work in `start`, the one procedure the engine runs then (locks set while the player was away, and the map update of a map entered again); a hidden person is not detected, detects no one and starts no fight; GetSecondsPassed runs in OnTrigger blocks; a remainder is one of whole numbers; a variable set to GetActionRef holds who acted, and factions and perks are answered for them; fix26 (2026-12-22): a patrol waits its idle time at each point, runs the point's script and says its topic once per arrival; SetRestrained holds an actor whose patrol runs scripts; such a patrol that does not repeat ends and completes at its last point; a map entered again asks for a map update, so what was switched while the player was away shows; a package that names no place leaves an actor with copies on the map it was last seen on; fix25 (2026-12-22): an object with several placements that Enables or Disables itself, or reads GetDisabled of itself, uses its own placement's group; a harmless weapon with an OnFire block is a usable gadget whose block runs at its use (HOOK_USEOBJ); fix24: begin OnHitWith [weapon] lowers for target activators and critters; cached un-evaluated cross-elevation package moves re-evaluate before moving; disabled enable-group movers do not fire OnTrigger blocks; fix23: the source's &Code; placeholders for controls and the player's name become words; fix22: every quest bucket first polls 5 s after the start plus a stagger within its own period, so a fast quest never waits on the load order; fix21: SetEnemy with the other faction's neutral flag makes peace, not war, except with the very aggressive; spoken lines and topic names leave out the source's {notes} to the voice actors; fix19 (2026-12-21): a critter of an enable group, its parent too, re-applies its groups at map entry and in its map_update_p_proc, an Enable or Disable of a group with another critter child asks for one map update (mod_request_map_update, gap U), and an arrival on another map survives a map update; fix18: add-on start-game quests are compiled when several plugins load; AddItemToLeveledList takes a count and a health; list additions made while the game runs set a flag or restock placed containers; fix16 (2026-12-21): a hidden instance, or one its groups disable, never greets, walks up to the player or runs a package aimed at the player; a sandbox picks its places only among open hexes (all six neighbours walkable, the actor's own anchor kept), so an actor never stands where the talk line to it is blocked; a sandbox whose type flags forbid wandering (0x20) keeps its actor at its own place; form-list and leveled-list additions a start-game quest makes once at game start are applied at build; DLC infos follow their previous info; per-file master lists resolve form ids; fix15 (2026-12-15): dialogue packages and StartConversation, dialogue packages completing (force-greets also when the player talks first, on the package topic; conversations with another actor at their last line, kept to it across a change of package), dialogue packages keeping their actor present, karma in its shadow global, RemoveAllTypedItems by item prototype, floated lines in every program kind, Fallout 3 act 3 and New Vegas NCR and Legion fixes, door grids, cells per hex; no word of the sfall overlap; package bus, cross-map MoveTo, groups of one, presence rows across doors, sandbox holds near the player; runtime state (reputations, factions, perks, markers, spawns, actor values); item events (OnEquip, OnUnequip, OnAdd watcher); the value stack bound (compact code, programs falling back alone); objective targets mark only areas with a source map marker; force-greets go to their package's location first; trigger volumes test the mover's elevation and time their GameMode by game time; a presence instance saved while leaving arrives at its entry on map entry; a force-greet at its location waits there until the player has stood beside it for three seconds; endgame slides: a narrated SayToDone chain picks each slot line into its global, PlayBink flags and ExitGame, endgame.txt, subtitles and the art manifest; the new-game hand-off sets stage 0 of an opening only a skipped intro sets; character creation's menus open the engine's character editor (mod_character_editor, engine 9f44336); IsCurrentFurnitureRef reads the sitting model; a quest only its own code starts from nothing (StartQuest or stage 0), with no opening after it, has its own stage 0 set at a new game on the layer's start map; a travel or guard to a fixed place on another elevation of the map, for an actor whose run uses more than one elevation there, moves the actor there and completes only on that elevation; an actor's OnPackageDone blocks run when its package completes, never at a switch; ShowSPECIALBookMenu (ssbmp) is a character creation menu; a once-per-day package completes and is skipped by the selection until the next game day; a talking activator in a conversation answers as the one actor SetTalkingActivatorActor gives it; a conversation checks each beat's lines by quest priority and only while their quest runs; a completing travel to a fixed place that stands on one hex for five seconds outside its radius (no route: a narrow aisle with a critter in it) is moved there; RemoveAllTypedItems calls one shared procedure per item type in the program, so a quest program with many calls stays within the engine's load-time step budget";
 
 /// The report's name, beside `map-report.md`.
 pub const REPORT_FILE: &str = "sim-report.md";
@@ -348,6 +348,12 @@ pub struct SimInputs {
     pub from_file: bool,
     /// `map-sim.json`, when the map stage wrote it.
     pub facts: Option<StageFacts>,
+    /// Rounds a pack holds, by ammunition PID ([`item_facts`]).
+    packs: BTreeMap<u32, i32>,
+    /// The strength a weapon asks, by its PID ([`item_facts`]).
+    strengths: BTreeMap<u32, i32>,
+    /// What a shot of each weapon does, by PID ([`item_facts`]).
+    shots: BTreeMap<u32, transpile::lowered::Shot>,
     /// The map stage's files.
     pub pristine: Pristine,
     /// The layer holds this stage's earlier output.
@@ -375,6 +381,10 @@ pub struct SimInputs {
     /// A whole-world layer's start map number (its plan's `start`), where
     /// a new game begins ([`world_start_map`]); `None` for other layers.
     pub start_map: Option<u32>,
+    /// The world's voice index (`world-voice.json`), when there is one.
+    voice: Option<crate::world::voice::WorldVoiceIndex>,
+    /// Whether the layer gets the clips' files (not a logic-only build).
+    voice_files: bool,
 }
 
 /// The number of a whole-world layer's start map: `world-plan.json`'s
@@ -413,6 +423,42 @@ pub fn world_map_areas(out: &Path) -> BTreeMap<String, u32> {
         }
     }
     out
+}
+
+/// The maps on each town map of a built whole-world layer, by area; empty
+/// without its `world-areas.json`.
+fn town_maps(out: &Path) -> Vec<BTreeSet<String>> {
+    std::fs::read_to_string(out.join(crate::world::AREAS_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str::<crate::world::AreasFile>(&text).ok())
+        .map(|file| file.areas)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| a.entrances.into_iter().map(|e| e.map).collect())
+        .collect()
+}
+
+/// Whether the town map is the player's only way from `map` to another
+/// place of its area. In the source that is ground he walks over, which
+/// fast travel being off does not close (contracts 14.234).
+fn needs_the_town_map(
+    map: &str,
+    towns: &[BTreeSet<String>],
+    exits: &BTreeMap<String, Vec<(IrKey, HexAt, String)>>,
+) -> bool {
+    let mut on_foot = BTreeSet::from([map]);
+    let mut open = vec![map];
+    while let Some(from) = open.pop() {
+        for (_, _, to) in exits.get(from).into_iter().flatten() {
+            if on_foot.insert(to) {
+                open.push(to);
+            }
+        }
+    }
+    towns
+        .iter()
+        .filter(|town| town.contains(map))
+        .any(|town| town.iter().any(|m| !on_foot.contains(m.as_str())))
 }
 
 fn ir_kind(kind: PlacedKind) -> IrKind {
@@ -454,9 +500,19 @@ pub fn placed_object(p: &PlacedRef) -> PlacedObject {
         }),
         linked_ref: p.linked_ref.clone().map(IrKey),
         hostile: p.hostile,
+        body: p.body,
         presence: p.presence_of.is_some(),
         marker: false,
         trigger: None,
+        trigger_box: None,
+        trigger_outside: Vec::new(),
+        parts: p.parts.clone(),
+        opens: p.opens,
+        played: p.played,
+        trigger_passed: Vec::new(),
+        trigger_storeys: Vec::new(),
+        mine: p.mine.clone(),
+        goods: p.goods.clone(),
     }
 }
 
@@ -501,14 +557,31 @@ pub fn sim_slice(index: &PlacementIndex, facts: Option<&StageFacts>) -> Result<S
             linked_ref: trigger.linked_ref.clone().map(IrKey),
             marker: true,
             trigger: Some(trigger.radius.unwrap_or(0)),
+            trigger_box: trigger.sides,
+            trigger_outside: trigger.outside.iter().cloned().map(IrKey).collect(),
+            trigger_passed: trigger.passed.iter().map(|h| (*h).max(0) as u32).collect(),
+            trigger_storeys: trigger
+                .storeys
+                .iter()
+                .map(|(e, _)| *e)
+                .filter(|e| *e != trigger.elevation)
+                .collect(),
             ..PlacedObject::default()
         });
     }
     let mut placement = Placement::new(objects);
     placement.sort();
+    let hidden: BTreeSet<&str> = index
+        .placed
+        .iter()
+        .filter(|p| p.hidden && p.presence_of.is_none())
+        .filter_map(|p| p.reference.as_deref())
+        .collect();
     let mut walkable: BTreeMap<String, Vec<WalkMask>> = BTreeMap::new();
     let mut exits: BTreeMap<String, Vec<(IrKey, HexAt, String)>> = BTreeMap::new();
     let mut door_grids: BTreeMap<String, Vec<(IrKey, HexAt)>> = BTreeMap::new();
+    let mut door_stairs: BTreeMap<String, Vec<(IrKey, HexAt)>> = BTreeMap::new();
+    let mut world_exits: BTreeMap<String, Vec<HexAt>> = BTreeMap::new();
     for map in facts.map(|f| f.maps.as_slice()).unwrap_or_default() {
         let mut masks = Vec::new();
         for runs in &map.walkable {
@@ -518,9 +591,18 @@ pub fn sim_slice(index: &PlacementIndex, facts: Option<&StageFacts>) -> Result<S
             });
         }
         walkable.insert(map.stem.clone(), masks);
+        if !map.world_grids.is_empty() {
+            let grids = map.world_grids.iter().map(|&(elevation, hex)| HexAt {
+                elevation,
+                hex: hex.max(0) as u32,
+            });
+            world_exits.insert(map.stem.clone(), grids.collect());
+        }
+        // Nobody leaves by a door that is not there at the start.
         let list: Vec<(IrKey, HexAt, String)> = map
             .exits
             .iter()
+            .filter(|e| !hidden.contains(e.door.as_str()))
             .map(|e| {
                 (
                     IrKey(e.door.clone()),
@@ -535,32 +617,155 @@ pub fn sim_slice(index: &PlacementIndex, facts: Option<&StageFacts>) -> Result<S
         if !list.is_empty() {
             exits.insert(map.stem.clone(), list);
         }
-        let grids: Vec<(IrKey, HexAt)> = map
-            .exits
-            .iter()
-            .flat_map(|e| {
-                e.grids.iter().map(|hex| {
-                    (
-                        IrKey(e.door.clone()),
-                        HexAt {
-                            elevation: e.elevation,
-                            hex: (*hex).max(0) as u32,
-                        },
-                    )
+        let grids_of = |exits: &[crate::placements::ExitFact]| -> Vec<(IrKey, HexAt)> {
+            exits
+                .iter()
+                .flat_map(|e| {
+                    e.grids.iter().map(|hex| {
+                        (
+                            IrKey(e.door.clone()),
+                            HexAt {
+                                elevation: e.elevation,
+                                hex: (*hex).max(0) as u32,
+                            },
+                        )
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
+        let grids = grids_of(&map.exits);
         if !grids.is_empty() {
             door_grids.insert(map.stem.clone(), grids);
+        }
+        let grids = grids_of(&map.stair_doors);
+        if !grids.is_empty() {
+            door_stairs.insert(map.stem.clone(), grids);
         }
     }
     Ok(SimSlice {
         name: index.layer.clone(),
         placement,
+        made: facts
+            .map(|f| f.made.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .map(|kind| {
+                let at = kind.at.iter().cloned().map(IrKey);
+                (IrKey(kind.base.clone()), at.collect())
+            })
+            .collect(),
         walkable,
+        world_exits,
         exits,
         door_grids,
+        door_stairs,
+        outdoors: facts
+            .map(|f| f.maps.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .filter(|m| !m.interior)
+            .map(|m| m.stem.clone())
+            .collect(),
+        exit_hexes: BTreeMap::new(),
     })
+}
+
+/// Every exit hex of the layer's maps, by map stem ([`SimSlice::exit_hexes`]),
+/// read from the maps themselves: what the hero steps on.
+fn exit_hexes(layer_dir: &Path) -> Result<BTreeMap<String, Vec<HexAt>>, SimError> {
+    let (_, maps) = placements::read_written_maps(layer_dir)?;
+    let mut out = BTreeMap::new();
+    for map in maps {
+        let mut hexes: Vec<HexAt> = map
+            .objects
+            .iter()
+            .filter(|o| o.exit_grid && o.hex >= 0)
+            .map(|o| HexAt {
+                elevation: o.elevation,
+                hex: o.hex as u32,
+            })
+            .collect();
+        hexes.sort();
+        hexes.dedup();
+        if !hexes.is_empty() {
+            out.insert(map.stem, hexes);
+        }
+    }
+    Ok(out)
+}
+
+/// Of items by PID: [`item_facts`]'s rounds, strengths and shots.
+type ItemFacts = (
+    BTreeMap<u32, i32>,
+    BTreeMap<u32, i32>,
+    BTreeMap<u32, transpile::lowered::Shot>,
+);
+
+/// Rounds a pack holds, by the PID of every ammunition prototype among the
+/// stage's items: the pack size of the prototype the map stage wrote (the
+/// file line PID of the layer's `items.lst` names). What cannot be read is
+/// left out with a warning, so its rounds count one for one. And of every
+/// weapon among them the strength it asks and what one shot of it does.
+fn item_facts(
+    layer_dir: &Path,
+    facts: Option<&StageFacts>,
+    warnings: &mut Vec<String>,
+) -> ItemFacts {
+    use vault_formats::GameProfile;
+    use vault_formats::pro::{ItemData, Prototype, PrototypeData};
+    let (mut packs, mut strengths, mut shots) = ItemFacts::default();
+    let Some(facts) = facts.filter(|f| !f.items.is_empty()) else {
+        return (packs, strengths, shots);
+    };
+    let dir = layer_dir.join("proto").join("items");
+    let list = std::fs::read(dir.join("items.lst")).unwrap_or_default();
+    let list = String::from_utf8_lossy(&list);
+    let files: Vec<&str> = list.lines().map(str::trim).collect();
+    let mut unread = 0;
+    for &pid in facts.items.values() {
+        let prototype = (pid as usize & 0x00ff_ffff)
+            .checked_sub(1)
+            .and_then(|line| files.get(line))
+            .and_then(|file| std::fs::read(dir.join(file)).ok())
+            .and_then(|bytes| Prototype::parse_for(&bytes, GameProfile::Fallout2).ok())
+            .filter(|p| p.pid == pid);
+        match prototype.map(|p| p.data) {
+            Some(PrototypeData::Item(item)) => match item.data {
+                ItemData::Ammunition { quantity, .. } if quantity > 1 => {
+                    packs.insert(pid, quantity);
+                }
+                ItemData::Weapon(weapon) => {
+                    strengths.insert(pid, weapon.strength);
+                    shots.insert(pid, shot(&weapon));
+                }
+                _ => {}
+            },
+            _ => unread += 1,
+        }
+    }
+    if unread > 0 {
+        warnings.push(format!(
+            "{unread} item prototypes of {} could not be read from the layer: if one is \
+             ammunition, scripts count its packs, not its rounds",
+            placements::FACTS_FILE
+        ));
+    }
+    (packs, strengths, shots)
+}
+
+/// One shot of a weapon, for a script that fires it (contracts 14.184).
+fn shot(weapon: &vault_formats::pro::Weapon) -> transpile::lowered::Shot {
+    /// The engine's animation code of rifles, and Fallout 2's own shotguns'
+    /// letter: a converted gun of that kind has none.
+    const RIFLE: (i32, u8) = (7, b'R');
+    let own = Some(weapon.sound).filter(u8::is_ascii_alphanumeric);
+    let plain = weapon.damage_type == 0 && weapon.animation == RIFLE.0;
+    transpile::lowered::Shot {
+        damage: weapon.damage,
+        kind: weapon.damage_type,
+        range: u32::try_from(weapon.ranges[0]).unwrap_or(0),
+        sound: own.or(plain.then_some(RIFLE.1)),
+    }
 }
 
 /// The world map area of a hub layer: the one `[Area NN]` of the layer's
@@ -660,6 +865,52 @@ fn base_files(
     Ok((base, sources, key))
 }
 
+/// The clip of each response a bark says, by voice type
+/// ([`LowerFacts::voices`]), from the world's voice index: its keys are
+/// lowercase, and it names a voice type by the actors that have it.
+fn bark_voices(
+    index: &crate::world::voice::WorldVoiceIndex,
+    module: &Module,
+) -> BTreeMap<(IrKey, u8), BTreeMap<IrKey, String>> {
+    let mut folders: BTreeMap<&str, &IrKey> = BTreeMap::new();
+    for base in module.barks.speakers.keys() {
+        if let Some(voice) = module.actors.get(base).and_then(|a| a.voice.as_ref())
+            && let Some(folder) = index
+                .actors_voice_types
+                .get(&base.as_str().to_ascii_lowercase())
+        {
+            folders.insert(folder, voice);
+        }
+    }
+    let said: BTreeMap<String, &IrKey> = module
+        .barks
+        .profiles
+        .iter()
+        .flat_map(|p| p.groups.iter().flatten())
+        .map(|l| (l.info.form.as_str().to_ascii_lowercase(), &l.info.form))
+        .collect();
+    let mut out: BTreeMap<(IrKey, u8), BTreeMap<IrKey, String>> = BTreeMap::new();
+    for response in &index.responses {
+        let (Some(info), Ok(number)) = (
+            said.get(&response.info),
+            u8::try_from(response.response_index),
+        ) else {
+            continue;
+        };
+        let clips: BTreeMap<IrKey, String> = response
+            .by_voice_type
+            .iter()
+            .filter_map(|(folder, key)| {
+                Some(((*folders.get(folder.as_str())?).clone(), key.clone()))
+            })
+            .collect();
+        if !clips.is_empty() {
+            out.insert(((*info).clone(), number), clips);
+        }
+    }
+    out
+}
+
 impl SimInputs {
     /// Opens an output directory and reads everything the stage uses.
     ///
@@ -747,7 +998,14 @@ impl SimInputs {
                     .to_owned(),
             );
         }
-        let slice = sim_slice(&index, facts.as_ref())?;
+        let (packs, strengths, shots) = item_facts(&layer_dir, facts.as_ref(), &mut warnings);
+        let mut slice = sim_slice(&index, facts.as_ref())?;
+        slice.exit_hexes = exit_hexes(&layer_dir)?;
+        let towns = town_maps(out);
+        let exits = &slice.exits;
+        slice
+            .world_exits
+            .retain(|map, _| !needs_the_town_map(map, &towns, exits));
 
         let (base, base_sources, base_key) =
             base_files(&pristine, options.f2.as_deref(), &mut warnings)?;
@@ -802,6 +1060,9 @@ impl SimInputs {
                 .as_ref()
                 .map_or_else(|| "absent".to_owned(), |f| hash(f.to_text().as_bytes())),
         ));
+        key_parts.push(("ammunition packs".into(), format!("{packs:?}")));
+        key_parts.push(("weapon strengths".into(), format!("{strengths:?}")));
+        key_parts.push(("shots".into(), hash(format!("{shots:?}").as_bytes())));
         let hub_area = hub_area(&layer_dir, options.f2.as_deref());
         key_parts.push((
             "hub area".into(),
@@ -809,6 +1070,10 @@ impl SimInputs {
         ));
         let world_areas = crate::world::marker_areas(out);
         let map_areas = world_map_areas(out);
+        if !towns.is_empty() {
+            let text = serde_json::to_string(&towns).unwrap_or_default();
+            key_parts.push(("town maps".into(), hash(text.as_bytes())));
+        }
         let start_map = world_start_map(out, &index);
         if let Some(n) = start_map {
             key_parts.push(("start map".into(), n.to_string()));
@@ -825,6 +1090,20 @@ impl SimInputs {
             key_parts.push(("world areas".into(), hash(text.join("\n").as_bytes())));
         }
 
+        // The clips barks are said with (`crate::world::voice`); a
+        // logic-only build names them and holds no files.
+        let voice = crate::world::voice::read_world_voice_index(out);
+        let voice_files = voice.is_some() && !crate::logic_only::is_logic_only(out);
+        if voice.is_some() {
+            key_parts.push((
+                "voice index".into(),
+                format!(
+                    "{} files={voice_files}",
+                    read_or(out.join(crate::world::voice::WORLD_VOICE_FILE))
+                ),
+            ));
+        }
+
         Ok(Self {
             out: out.to_owned(),
             game,
@@ -832,6 +1111,9 @@ impl SimInputs {
             index,
             from_file,
             facts,
+            packs,
+            strengths,
+            shots,
             pristine,
             has_output,
             base,
@@ -844,6 +1126,8 @@ impl SimInputs {
             world_areas,
             map_areas,
             start_map,
+            voice,
+            voice_files,
         })
     }
 
@@ -882,6 +1166,123 @@ impl SimInputs {
         out
     }
 
+    /// The placed things that notice a step, and where (contracts 14.187);
+    /// gas notices a shot there too (14.229).
+    fn add_treads(
+        &self,
+        source: &transpile::source::SimSource,
+        module: &Module,
+        facts: &mut LowerFacts,
+    ) {
+        use crate::treads::Kind;
+        use transpile::ir::Event;
+        let Some((stage, treads)) = self.facts.as_ref().zip(crate::treads::Treads::new()) else {
+            return;
+        };
+        let mut grounds: BTreeMap<(&str, u8), BTreeSet<u32>> = BTreeMap::new();
+        for object in &facts.placement.objects {
+            if object.marker || object.presence || object.kind == IrKind::Critter {
+                continue;
+            }
+            let Some(reference) = &object.reference else {
+                continue;
+            };
+            let script = object.base.as_ref().and_then(|b| facts.base_scripts.get(b));
+            let blocks = script
+                .and_then(|s| module.scripts.get(s))
+                .map(|s| &s.blocks);
+            let has = |f: &dyn Fn(&Event) -> bool| {
+                blocks.is_some_and(|blocks| blocks.iter().any(|b| f(&b.event)))
+            };
+            if !has(&transpile::numbering::is_trigger_event) {
+                continue;
+            }
+            let Some((thing, map)) = source
+                .trodden
+                .get(reference)
+                .zip(stage.maps.iter().find(|m| m.stem == object.map))
+            else {
+                continue;
+            };
+            let ground = grounds
+                .entry((map.stem.as_str(), object.elevation))
+                .or_insert_with(|| {
+                    let floors = map.walkable.iter();
+                    floors
+                        .filter(|w| w.elevation == object.elevation)
+                        .flat_map(|w| placements::parse_runs(&w.runs))
+                        .flat_map(|[a, b]| a as u32..=b as u32)
+                        .collect()
+                });
+            let turn = self.index.maps.iter().find(|m| m.stem == object.map);
+            let turn = turn.and_then(|m| m.world_yaw_deg).unwrap_or(0.0);
+            let breaks = |b| source.destruction.contains_key(b);
+            let kind = if has(&|e| matches!(e, Event::OnHitWith { .. })) {
+                Kind::Cloud
+            } else if object.base.as_ref().is_some_and(breaks)
+                && has(&|e| matches!(e, Event::OnActivate))
+            {
+                Kind::Bomb
+            } else {
+                Kind::Plain
+            };
+            if let Some(tread) = treads.of(thing, object.hex, turn, ground, kind) {
+                facts.treads.insert(reference.clone(), tread);
+            }
+        }
+    }
+
+    /// The weapons scripts fire, and where each shot ends (contracts 14.184).
+    fn add_guns(&self, module: &Module, facts: &mut LowerFacts) {
+        let Some((stage, frame)) = self.facts.as_ref().zip(crate::treads::frame()) else {
+            return;
+        };
+        let mut grounds: BTreeMap<(&str, u8), BTreeSet<u32>> = BTreeMap::new();
+        for (weapon, guns) in &module.runtime.guns {
+            let Some(shot) = facts.pids.get(weapon).and_then(|pid| self.shots.get(pid)) else {
+                continue;
+            };
+            facts.shots.insert(weapon.clone(), shot.clone());
+            for (gun, aimed) in guns {
+                let mut stands = facts.placement.of_reference(gun);
+                let Some(o) = stands.find(|o| !o.presence) else {
+                    continue;
+                };
+                let turn = self.index.maps.iter().find(|m| m.stem == o.map);
+                let turn = turn.and_then(|m| m.world_yaw_deg).unwrap_or(0.0);
+                let Some(map) = stage.maps.iter().find(|m| m.stem == o.map) else {
+                    continue;
+                };
+                // From where it is to what sets it off, else from its hex.
+                let by = aimed.set_off_by.as_ref().and_then(|(by, off)| {
+                    let mut stands = facts.placement.of_reference(by);
+                    let by = stands.find(|b| !b.presence && b.map == o.map)?;
+                    let start = crate::guns::start(&frame, by.hex, *off, turn)?;
+                    Some((start, by.elevation))
+                });
+                let own = || crate::guns::start(&frame, o.hex, [0; 3], turn);
+                let Some((start, elevation)) = by.or_else(|| Some((own()?, o.elevation))) else {
+                    continue;
+                };
+                let ground = grounds
+                    .entry((map.stem.as_str(), elevation))
+                    .or_insert_with(|| {
+                        let floors = map.walkable.iter().filter(|w| w.elevation == elevation);
+                        floors
+                            .flat_map(|w| placements::parse_runs(&w.runs))
+                            .flat_map(|[a, b]| a as u32..=b as u32)
+                            .collect()
+                    });
+                let way = crate::guns::way(&frame, start, aimed.turn, turn, shot.range, ground);
+                if let Some(hexes) = way {
+                    let key = (weapon.clone(), gun.clone());
+                    let line = transpile::lowered::GunLine { elevation, hexes };
+                    facts.gun_lines.insert(key, line);
+                }
+            }
+        }
+    }
+
     /// The facts the lowering reads beyond the module.
     fn lower_facts(&self, source: &transpile::source::SimSource, module: &Module) -> LowerFacts {
         let mut facts = LowerFacts::of_slice(&self.slice);
@@ -893,6 +1294,12 @@ impl SimInputs {
             key: Some(self.layer.clone()),
         };
         facts.start_map = self.start_map;
+        facts.health = health_scale(self.game);
+        facts.book_skills = book_skills(self.game);
+        facts.book_points = source
+            .settings
+            .get("fBookPerkBonus")
+            .map_or(1, |v| v.round() as i32);
         // A map marker standing in a cell of the layer's maps is in the
         // hub's area: `ShowMap` of it marks the area known.
         if let Some(area) = self.hub_area {
@@ -931,10 +1338,23 @@ impl SimInputs {
                 }
             }
         }
+        if let Some(voice) = &self.voice {
+            facts.voices = bark_voices(voice, module);
+            facts.voice_files = self.voice_files;
+        }
         if let Some(stage) = &self.facts {
             for (item, pid) in &stage.items {
                 facts.pids.insert(IrKey(item.clone()), *pid);
             }
+            for kind in &stage.made {
+                let base = IrKey(kind.base.clone());
+                facts.pids.entry(base.clone()).or_insert(kind.pid);
+                let kit = kind.kit.iter();
+                let kit = kit.map(|k| (k.pid, k.count as i32, k.put_on)).collect();
+                facts.made.insert(base, kit);
+            }
+            facts.packs = self.packs.clone();
+            facts.strengths = self.strengths.clone();
             facts.interiors = stage
                 .maps
                 .iter()
@@ -967,6 +1387,7 @@ impl SimInputs {
                 facts.pids.insert(IrKey(key.clone()), pid);
             }
         }
+        self.add_guns(module, &mut facts);
         // A trigger volume starts disabled as its source does
         // (`PlacedObject::hidden`, spec 5.7).
         for object in &mut facts.placement.objects {
@@ -989,6 +1410,15 @@ impl SimInputs {
                 facts
                     .base_scripts
                     .insert(base.clone(), SimId::of(SimKind::Script, script));
+            }
+        }
+        self.add_treads(source, module, &mut facts);
+        // And of the containers scripts make (contracts 14.185).
+        for base in self.slice.made.keys() {
+            let thing = source.bases.get(base).filter(|b| b.sig == "CONT");
+            if let Some(script) = thing.and_then(|b| b.script.as_ref()) {
+                let id = SimId::of(SimKind::Script, script);
+                facts.base_scripts.insert(base.clone(), id);
             }
         }
         facts
@@ -1038,7 +1468,10 @@ pub fn build(inputs: &SimInputs) -> Built {
         match catch_unwind(AssertUnwindSafe(|| {
             transpile::source::load(&mir, &inputs.slice)
         })) {
-            Ok(Ok(source)) => source,
+            Ok(Ok(mut source)) => {
+                blast_figures(&mut source, inputs.game);
+                source
+            }
             Ok(Err(e)) => {
                 built.errors.push(format!("transpile::source::load: {e}"));
                 return built;
@@ -1085,6 +1518,9 @@ pub fn build(inputs: &SimInputs) -> Built {
         Ok(out) => built.lowered = Some(out),
         Err(e) => built.errors.push(e),
     }
+    // A copy nothing could ever show (contracts 14.95).
+    let lost = transpile::package_bus::lost_copies(&module, &facts);
+    built.errors.extend(lost);
     built.module = Some(module);
     built
 }
@@ -1227,9 +1663,14 @@ fn write_layer(
                     "the lowering names a map the layer does not hold",
                 ));
             };
-            let new =
-                emit::map::attach_scripts(bytes, &catalog, &plan.attachments, plan.map_script)
-                    .map_err(|e| fail(path.clone(), e))?;
+            let new = emit::map::attach_scripts_and_open(
+                bytes,
+                &catalog,
+                &plan.attachments,
+                plan.map_script,
+                &plan.low,
+            )
+            .map_err(|e| fail(path.clone(), e))?;
             layer
                 .insert(&path, new)
                 .map_err(|e| fail(path.clone(), e))?;
@@ -1276,9 +1717,18 @@ fn write_layer(
     }
     {
         let _t = crate::timings::span("write the layer");
-        layer
-            .write(&layer_dir)
-            .map_err(|e| fail("write the layer", e))?;
+        layer.write(&layer_dir).map_err(|e| {
+            // A hook on a program that fell back: the reason is there.
+            let empty = out
+                .plan
+                .fallbacks
+                .iter()
+                .map(|f| format!("\n{}", empty_program(f)));
+            fail(
+                "write the layer",
+                format!("{e}{}", empty.collect::<String>()),
+            )
+        })?;
     }
     // The state: every file this stage wrote or replaced, as it is now.
     let mut written = BTreeMap::new();
@@ -1325,6 +1775,160 @@ fn proto_tree(files: Vec<(String, Vec<u8>)>) -> Result<impl vault_formats::Vfs, 
 
 // ---- The report ---------------------------------------------------------------
 
+/// The line for a program that could not be compiled and is empty in the
+/// layer. Whoever runs it has no script at all, so it is an error of the
+/// stage unless the options allow it (contracts 14.72).
+fn empty_program(f: &transpile::lowered::ProgramFallback) -> String {
+    format!(
+        "program {} ({} for {}) fell back to an empty program: {}",
+        f.stem, f.kind, f.owner, f.reason
+    )
+}
+
+/// The line for a program one run of which could pass the instructions the
+/// engine lets a run execute: there it ends the program for good, so this
+/// is as bad as an empty one (contracts 14.72).
+fn long_program(p: &transpile::lowered::ProgramPlan) -> Option<String> {
+    let most = transpile::codegen::MAX_INSTRUCTIONS;
+    (p.size.instructions > most).then(|| {
+        format!(
+            "program {} ({} for {}) can execute {} instructions in one run, from {} (the engine \
+             ends it at {most})",
+            p.stem, p.kind, p.owner, p.size.instructions, p.size.run_from
+        )
+    })
+}
+
+/// The lines for the programs the pinned engine would refuse at load, by its
+/// own check with its own step budget, with and without the sfall words: a
+/// refused program never runs (contracts 14.113).
+fn refused_programs(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    use vault_vm::stack_check::{self, Table};
+    use vault_vm::{IntProgram, WordSet};
+    let sets = [WordSet::FALLOUT2, WordSet::FALLOUT2_SFALL].map(|w| w.with_mods(true));
+    let refusal = |name: &str, bytes: &[u8]| -> Option<String> {
+        sets.iter().find_map(|words| {
+            let program = match IntProgram::parse_in(bytes, words, false) {
+                Ok(program) => program,
+                Err(e) => return Some(e.to_string()),
+            };
+            let findings = stack_check::check(
+                name,
+                &program,
+                &Table::new(words.clone()),
+                stack_check::exceptions(words),
+            );
+            (!findings.is_empty()).then(|| stack_check::summary(&findings))
+        })
+    };
+    let programs: Vec<(&String, &Vec<u8>)> =
+        files.iter().filter(|(f, _)| f.ends_with(".int")).collect();
+    let jobs = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let refusal = &refusal;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = programs
+            .chunks(programs.len().div_ceil(jobs).max(1))
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter()
+                        .filter_map(|(file, bytes)| {
+                            let name = file.rsplit('/').next().unwrap_or(file);
+                            let why = refusal(name, bytes)?;
+                            Some(format!(
+                                "program {name}: the engine refuses it at load: {why}"
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().expect("the load check does not panic"))
+            .collect()
+    })
+}
+
+/// The programs nearest to one of the engine's limits.
+#[derive(Debug, Clone, Default)]
+pub struct Headroom {
+    /// What is counted, and the most the engine takes.
+    pub what: &'static str,
+    pub most: usize,
+    /// The [`Headroom::LISTED`] programs with the most of it, the most first.
+    pub nearest: Vec<String>,
+}
+
+impl Headroom {
+    /// How many programs each limit lists.
+    pub const LISTED: usize = 10;
+}
+
+/// [`SimReport::headroom`] of the programs.
+fn headroom(programs: &[transpile::lowered::ProgramPlan]) -> Vec<Headroom> {
+    use transpile::codegen as limit;
+    use transpile::lowered::ProgramSize;
+    type Of = fn(&ProgramSize) -> (usize, &str);
+    let limits: [(&'static str, usize, Of); 6] = [
+        ("values a procedure holds", limit::MAX_FRAME_VALUES, |s| {
+            (s.held, &s.held_in)
+        }),
+        (
+            "values on the stack along a chain of calls",
+            limit::STACK_VALUES,
+            |s| (s.peak, ""),
+        ),
+        ("program variables", limit::MAX_PROGRAM_VARIABLES, |s| {
+            (s.variables, "")
+        }),
+        (
+            "instructions one run executes on its longest path",
+            limit::MAX_INSTRUCTIONS,
+            |s| (s.instructions, &s.run_from),
+        ),
+        ("bytes of a string", emit::int::MAX_STRING_BYTES, |s| {
+            (s.longest_text, "")
+        }),
+        ("bytes of a program", emit::int::MAX_IMAGE_BYTES, |s| {
+            (s.bytes, "")
+        }),
+    ];
+    limits
+        .into_iter()
+        .map(|(what, most, of)| {
+            let mut all: Vec<_> = programs.iter().collect();
+            all.sort_by_key(|p| (std::cmp::Reverse(of(&p.size).0), p.stem.clone()));
+            let nearest = all
+                .into_iter()
+                .take(Headroom::LISTED)
+                .map(|p| {
+                    let (n, procedure) = of(&p.size);
+                    let mut line = format!("{n}: {} ({} for {}", p.stem, p.kind, p.owner);
+                    if !p.editor_id.is_empty() && p.editor_id != p.owner {
+                        let _ = write!(line, ", {}", p.editor_id);
+                    }
+                    line.push(')');
+                    if !procedure.is_empty() {
+                        let _ = write!(line, ", {procedure}");
+                    }
+                    if most == limit::MAX_INSTRUCTIONS && p.size.loops {
+                        line.push_str(", with a loop");
+                    }
+                    if p.size.compact {
+                        line.push_str(", compact code");
+                    }
+                    line
+                })
+                .collect();
+            Headroom {
+                what,
+                most,
+                nearest,
+            }
+        })
+        .collect()
+}
+
 /// The stage's result, for the report and the console.
 #[derive(Debug, Clone)]
 pub struct SimReport {
@@ -1334,10 +1938,15 @@ pub struct SimReport {
     pub layer: String,
     /// The run wrote nothing in the layer (`--report-only`).
     pub report_only: bool,
+    /// Goals of packages on an exit hex and where they went, with the
+    /// person's name (contracts 14.177).
+    pub exit_places: Vec<String>,
     /// Warnings of the load.
     pub warnings: Vec<String>,
     /// Build errors.
     pub errors: Vec<String>,
+    /// The programs nearest to each limit the engine sets a program.
+    pub headroom: Vec<Headroom>,
     /// Programs by kind, and in all.
     pub programs: BTreeMap<String, usize>,
     pub program_count: usize,
@@ -1347,6 +1956,8 @@ pub struct SimReport {
     pub summary: Option<transpile::lowered::Summary>,
     /// The build's per-section summary (`transpile::diag::summarize`).
     pub build_sections: Vec<SectionSummary>,
+    /// What the source calls and no table of the converter knows.
+    pub unknown: Vec<UnknownCall>,
     /// The lowering's per-section counts.
     pub lower_sections: Vec<(&'static str, SectionCounts)>,
     /// What each map got (attachments planned when nothing was written).
@@ -1363,6 +1974,8 @@ pub struct SimReport {
     pub gaps: Vec<(char, usize, String)>,
     /// The scripted conversations (`transpile::conversation::summary`).
     pub conversations: Vec<String>,
+    /// The ambient lines (`transpile::barks::summary`).
+    pub barks: Vec<String>,
     /// Inputs: placed entries, markers, triggers; maps with walk data.
     pub placed: usize,
     pub markers: usize,
@@ -1421,7 +2034,7 @@ fn gaps_of(module: Option<&Module>, lowered: Option<&LowerOutput>) -> Vec<(char,
             add('T', "terminals are no-head dialogues".into());
         }
         for run in m.runs.values() {
-            if !run.presence.is_empty() {
+            if run.presence_maps() > 0 {
                 add(
                     'P',
                     "presence copies stand in for critters crossing maps".into(),
@@ -1459,7 +2072,14 @@ fn lower_sections(out: &LowerOutput) -> Vec<(&'static str, SectionCounts)> {
 }
 
 impl SimReport {
-    fn new(inputs: &SimInputs, built: &Built, maps: Vec<MapAttached>, report_only: bool) -> Self {
+    /// The report of a build. `maps` is what the writing run attached;
+    /// empty, the plan's.
+    pub fn new(
+        inputs: &SimInputs,
+        built: &Built,
+        maps: Vec<MapAttached>,
+        report_only: bool,
+    ) -> Self {
         let mut programs: BTreeMap<String, usize> = BTreeMap::new();
         let mut tables = Vec::new();
         let mut manifest_rows = Vec::new();
@@ -1520,27 +2140,53 @@ impl SimReport {
                     .collect();
             }
         }
+        let mut warnings = inputs.warnings.clone();
+        let of_module = built.module.iter().flat_map(|m| &m.diagnostics);
+        let of_programs = built.lowered.iter().flat_map(|l| &l.lowered.diagnostics);
+        let findings = of_module.chain(of_programs);
+        warnings.extend(
+            findings
+                .filter(|d| d.category.told())
+                .map(|d| d.message.clone()),
+        );
+        let exit_places = built
+            .module
+            .iter()
+            .flat_map(|m| &m.diagnostics)
+            .filter(|d| d.category == transpile::diag::Category::ExitPlace)
+            .map(|d| format!("{}: {}", d.subject, d.message))
+            .collect();
+        let mut errors = built.errors.clone();
+        let empty = built.lowered.iter().flat_map(|l| &l.plan.fallbacks);
+        let long = built.lowered.iter().flat_map(|l| &l.plan.programs);
+        let unfit = empty
+            .map(empty_program)
+            .chain(long.filter_map(long_program))
+            .chain(
+                built
+                    .lowered
+                    .iter()
+                    .flat_map(|l| refused_programs(&l.lowered.files)),
+            );
+        if inputs.config.empty_programs {
+            warnings.extend(unfit);
+        } else {
+            errors.extend(unfit);
+        }
+        let headroom = built
+            .lowered
+            .as_ref()
+            .map(|l| headroom(&l.plan.programs))
+            .unwrap_or_default();
         Self {
             game: inputs.game.display_name().to_owned(),
             game_id: inputs.game.id().to_owned(),
             layer: inputs.layer.clone(),
             report_only,
-            // A program that could not be compiled fell back alone: named
-            // here, counted in the scripts section.
-            warnings: inputs
-                .warnings
-                .iter()
-                .cloned()
-                .chain(built.lowered.iter().flat_map(|l| {
-                    l.plan.fallbacks.iter().map(|f| {
-                        format!(
-                            "program {} ({} for {}) fell back to an empty program: {}",
-                            f.stem, f.kind, f.owner, f.reason
-                        )
-                    })
-                }))
-                .collect(),
-            errors: built.errors.clone(),
+            warnings,
+            exit_places,
+            errors,
+            headroom,
             program_count: programs.values().sum(),
             programs,
             tables,
@@ -1549,6 +2195,11 @@ impl SimReport {
                 .module
                 .as_ref()
                 .map(transpile::diag::summarize)
+                .unwrap_or_default(),
+            unknown: built
+                .module
+                .as_ref()
+                .map(transpile::diag::unknown_calls)
                 .unwrap_or_default(),
             lower_sections: built
                 .lowered
@@ -1570,6 +2221,7 @@ impl SimReport {
                                 "message boxes with buttons"
                             }
                             transpile::lowered::ReaderWhat::Note => "notes",
+                            transpile::lowered::ReaderWhat::Bed => "beds",
                         };
                         *out.entry(what).or_default() += 1;
                     }
@@ -1613,6 +2265,11 @@ impl SimReport {
                 })
                 .unwrap_or_default(),
             gaps: gaps_of(built.module.as_ref(), built.lowered.as_ref()),
+            barks: built
+                .module
+                .as_ref()
+                .map(transpile::barks::summary)
+                .unwrap_or_default(),
             conversations: built
                 .module
                 .as_ref()
@@ -1649,8 +2306,9 @@ impl SimReport {
     }
 
     /// The failure the command exits with: `Some` when the build or the
-    /// lowering failed (the report still lists the errors), `None` for a
-    /// run with no build error. Counted fallbacks are not errors.
+    /// lowering failed or a program came out empty (the report still lists
+    /// the errors), `None` for a run with no build error. Counted fallbacks
+    /// are not errors.
     pub fn failure(&self) -> Option<String> {
         if self.errors.is_empty() {
             return None;
@@ -1705,6 +2363,21 @@ impl SimReport {
         lines
     }
 
+    /// The summary's words on what the source calls and nothing answers.
+    fn unknown_total(&self) -> String {
+        let total = |condition: bool| {
+            let of = self.unknown.iter().filter(|u| u.condition == condition);
+            let (names, calls) = of.fold((0, 0), |(n, c), u| (n + 1, c + u.calls));
+            (names, calls)
+        };
+        let ((commands, calls), (conditions, uses)) = (total(false), total(true));
+        format!(
+            "{commands} commands in {calls} calls, {conditions} conditions in {uses} uses (all \
+             under \"{}\")",
+            UNKNOWN_TITLE.trim_start_matches("## ")
+        )
+    }
+
     /// The text of `sim-report.md`: no time, host or path.
     pub fn to_markdown(&self) -> String {
         let mut t = String::new();
@@ -1751,6 +2424,7 @@ impl SimReport {
             self.placed, self.markers, self.triggers, self.walk_maps, self.exits
         );
         let _ = writeln!(t, "- Build errors: {}", self.errors.len());
+        let _ = writeln!(t, "- Unknown to the converter: {}", self.unknown_total());
         let _ = writeln!(t, "- Stage cache key: `{}`", self.cache_key);
 
         if !self.errors.is_empty() {
@@ -1763,6 +2437,24 @@ impl SimReport {
             let _ = writeln!(t, "\n## Warnings\n");
             for warning in &self.warnings {
                 let _ = writeln!(t, "- {warning}");
+            }
+        }
+        if !self.exit_places.is_empty() {
+            let count = self.exit_places.len();
+            let _ = writeln!(t, "\n## Goals moved off an exit ({count})\n");
+            for one in &self.exit_places {
+                let _ = writeln!(t, "- {one}");
+            }
+        }
+
+        for limit in &self.headroom {
+            let _ = writeln!(
+                t,
+                "\n## Nearest to a limit: {} (at most {})\n",
+                limit.what, limit.most
+            );
+            for line in &limit.nearest {
+                let _ = writeln!(t, "- {line}");
             }
         }
 
@@ -1785,7 +2477,8 @@ impl SimReport {
             let _ = writeln!(t, "\n### {name}: reasons\n");
             let mut reasons: Vec<_> = c.reasons.iter().collect();
             reasons.sort_by(|a, b| b.1.count.cmp(&a.1.count).then(a.0.cmp(b.0)));
-            for (reason, r) in reasons.into_iter().take(12) {
+            let rest = reasons.split_off(reasons.len().min(12));
+            for (reason, r) in reasons {
                 let _ = writeln!(
                     t,
                     "- {} × {} (first: {})",
@@ -1798,6 +2491,11 @@ impl SimReport {
                     r.owners.join(", ")
                 );
             }
+            left_out(
+                &mut t,
+                rest.len(),
+                rest.iter().map(|(_, r)| u64::from(r.count)).sum(),
+            );
         }
 
         let _ = writeln!(
@@ -1832,6 +2530,30 @@ impl SimReport {
             let _ = writeln!(t, "\n### {}: top reasons\n", section_title(section));
             for (reason, count) in top {
                 let _ = writeln!(t, "- {count} × {reason}");
+            }
+            let (reasons, times) = s.left_out(8);
+            left_out(&mut t, reasons, times);
+        }
+
+        let _ = writeln!(t, "\n{UNKNOWN_TITLE}\n");
+        if self.unknown.is_empty() {
+            let _ = writeln!(t, "None.");
+        } else {
+            let _ = writeln!(
+                t,
+                "What the source calls and nothing answers, all of it. The quests are those with \
+                 objectives.\n\n| command or condition | calls | quests |\n|---|---:|---|"
+            );
+            for u in &self.unknown {
+                let kind = if u.condition { "condition " } else { "" };
+                let quests: Vec<&str> = u.quests.iter().map(String::as_str).collect();
+                let _ = writeln!(
+                    t,
+                    "| {kind}{} | {} | {} |",
+                    u.name,
+                    u.calls,
+                    quests.join(", ")
+                );
             }
         }
 
@@ -1921,6 +2643,17 @@ impl SimReport {
             }
         }
 
+        if !self.barks.is_empty() {
+            let _ = writeln!(
+                t,
+                "\n## Ambient lines\n\nThe source engine's own topics as floating text \
+                 (`transpile::barks`):\n"
+            );
+            for line in &self.barks {
+                let _ = writeln!(t, "- {line}");
+            }
+        }
+
         let _ = writeln!(t, "\n## Engine gaps hit\n");
         if self.gaps.is_empty() {
             let _ = writeln!(t, "None.");
@@ -1942,6 +2675,16 @@ impl SimReport {
             let _ = writeln!(t, "\nThe MIR rows the build read hash to `{h}`.");
         }
         t
+    }
+}
+
+/// The heading of the commands and conditions no table knows.
+const UNKNOWN_TITLE: &str = "## Commands and conditions the converter does not know";
+
+/// One line after a list cut short: what it leaves out.
+fn left_out(t: &mut String, reasons: usize, times: u64) {
+    if reasons > 0 {
+        let _ = writeln!(t, "- ({reasons} more reasons, {times} times, left out)");
     }
 }
 
@@ -2068,4 +2811,115 @@ pub fn cli(out: &Path, options: &SimOptions) -> Result<(), String> {
     }
     println!("time: {:.2} s", started.elapsed().as_secs_f64());
     Ok(())
+}
+
+/// The layer's skills each source skill stands for, by the source skill's
+/// actor value (the rebalance table's `[skills]`; 41 is Guns in New Vegas
+/// and Small Guns in Fallout 3, which has no Guns row).
+fn book_skills(game: GameVariant) -> BTreeMap<u8, Vec<u8>> {
+    use emit::rebalance::SourceSkill as S;
+    let table = crate::rebalance::LoadedRebalance::built_in(game).table;
+    let rows: [(u8, &[S]); 14] = [
+        (32, &[S::Barter]),
+        (33, &[S::BigGuns]),
+        (34, &[S::EnergyWeapons]),
+        (35, &[S::Explosives]),
+        (36, &[S::Lockpick]),
+        (37, &[S::Medicine]),
+        (38, &[S::MeleeWeapons]),
+        (39, &[S::Repair]),
+        (40, &[S::Science]),
+        (41, &[S::Guns, S::SmallGuns]),
+        (42, &[S::Sneak]),
+        (43, &[S::Speech]),
+        (44, &[S::Survival]),
+        (45, &[S::Unarmed]),
+    ];
+    rows.iter()
+        .filter_map(|(av, names)| {
+            let skills = names.iter().find_map(|n| table.skills.get(n))?;
+            Some((*av, skills.iter().map(|&s| s as u8).collect()))
+        })
+        .collect()
+}
+
+/// The explosions of things that break (contracts 14.193): how many hexes
+/// they reach, as a laid mine's does, and what they do to people, by the
+/// rebalance table's rule for a weapon's explosion.
+fn blast_figures(source: &mut transpile::source::SimSource, game: GameVariant) {
+    let damage = crate::rebalance::LoadedRebalance::built_in(game)
+        .table
+        .damage;
+    let frame = crate::treads::frame();
+    for blast in source.blasts.values_mut() {
+        let hexes = frame.as_ref().and_then(|frame| {
+            let circle = placements::TriggerBounds {
+                shape: "sphere",
+                half: [blast.units as f32; 3],
+            };
+            placements::project_trigger(frame, [0.0, 0.0], 0.0, 1.0, circle)
+        });
+        blast.radius = hexes.unwrap_or(0);
+        let people = |scale: f32| {
+            let [least, most] = damage.spread.map(|spread| {
+                let points = blast.damage as f32 * scale * spread;
+                (points.round() as i32).max(damage.min).max(0)
+            });
+            [least, most.max(least)]
+        };
+        blast.people = people(damage.blast_scale);
+        blast.others = Some(people(damage.quest_blast_scale)).filter(|o| *o != blast.people);
+    }
+}
+
+/// How the converted hit points stand to the source's (contracts 14.73):
+/// people by the rebalance table's `hp_scale`, the player by the source's
+/// own rule (the player record's base health, plus endurance times
+/// `fAVDHealthEnduranceMult`, plus level times `fAVDHealthLevelMult`).
+fn health_scale(game: GameVariant) -> transpile::lowered::HealthScale {
+    let table = crate::rebalance::LoadedRebalance::built_in(game).table;
+    let level = match game {
+        GameVariant::Fallout3 => 10,
+        _ => 5,
+    };
+    transpile::lowered::HealthScale {
+        people: table.critter.hp_scale,
+        player: [100, 20, level],
+        rads: table.aid.radiation_scale,
+        aid_minutes: table.aid.minutes_per_second,
+        aid_health: table.aid.health_scale,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_town_map_stays_open_where_no_door_leads_to_the_rest_of_the_place() {
+        let at = HexAt {
+            elevation: 0,
+            hex: 1,
+        };
+        let door = |to: &str| (IrKey("a.esm:000001".to_owned()), at, to.to_owned());
+        let towns = [
+            // A camp in two pieces, and a street whose yard lies behind a shop.
+            BTreeSet::from(["camp".to_owned(), "hill".to_owned()]),
+            BTreeSet::from(["street".to_owned(), "yard".to_owned()]),
+            BTreeSet::from(["shack".to_owned()]),
+        ];
+        let exits = BTreeMap::from([
+            ("camp".to_owned(), vec![door("tent")]),
+            ("tent".to_owned(), vec![door("camp")]),
+            ("street".to_owned(), vec![door("shop")]),
+            ("shop".to_owned(), vec![door("street"), door("yard")]),
+        ]);
+        let needs = |map| needs_the_town_map(map, &towns, &exits);
+        assert!(needs("camp") && needs("hill"));
+        assert!(!needs("street"));
+        // From the yard no door leads back.
+        assert!(needs("yard"));
+        // One place alone, and a map of no town.
+        assert!(!needs("shack") && !needs("cave"));
+    }
 }

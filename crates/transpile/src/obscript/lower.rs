@@ -88,6 +88,12 @@ impl Resolver<'_> {
             "menumode" => Event::MenuMode,
             "onactivate" => Event::OnActivate,
             "onload" => Event::OnLoad,
+            "ondestructionstagechange" => Event::OnDestructionStageChange {
+                stage: args.first().and_then(|a| match self.expr(a) {
+                    Expr::Int(v) => Some(v),
+                    _ => None,
+                }),
+            },
             "ondeath" => Event::OnDeath {
                 killer: self.event_ref(args),
             },

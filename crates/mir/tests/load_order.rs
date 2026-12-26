@@ -4,8 +4,12 @@
 //! master list of the plugin that stores it, and records keep their
 //! `file:form` key.
 
-use mir::fixture::{DLC_A_INTERIOR, mini_town, spliced_topic, town_add_ons};
-use mir::{FormKey, Mir, Slice, WorldWindows, extract, extract_world};
+use std::fs;
+
+use fnv_esm::fixture::{CellSpec, PluginBuilder, WorldSpec};
+use fnv_esm::{Cell, FormId, Info, Quest, Response, SharedLine, Topic, World};
+use mir::fixture::{DLC_A_INTERIOR, INTERIOR, mini_town, spliced_topic, town_add_ons};
+use mir::{ExtractOptions, FormKey, Mir, RawStore, Slice, WorldWindows, extract, extract_world};
 
 fn rows(mir: &Mir, sql: &str, key: &FormKey) -> Vec<Vec<Option<String>>> {
     let records = mir.records().unwrap();
@@ -45,6 +49,7 @@ fn the_last_master_wins_and_forms_resolve_through_their_own_masters() {
             ..town.slice.clone()
         }],
         interiors: vec![DLC_A_INTERIOR.to_owned()],
+        people: Vec::new(),
     };
     let summary = extract_world(&options, &world, None).unwrap();
     assert!(summary.records_rebuilt);
@@ -160,7 +165,7 @@ fn the_last_master_wins_and_forms_resolve_through_their_own_masters() {
             )
             .unwrap()
     };
-    assert_eq!(winners("townaddona.esm"), 5);
+    assert_eq!(winners("townaddona.esm"), 6);
     assert_eq!(winners("townaddonb.esm"), 8);
 
     // The report's load order table: B wins 8, 5 its own, 3 overrides.
@@ -171,6 +176,45 @@ fn the_last_master_wins_and_forms_resolve_through_their_own_masters() {
         "{report}"
     );
     assert!(report.contains("| `minitown.esm` | none |"), "{report}");
+}
+
+#[test]
+fn a_room_without_a_map_gives_its_persistent_people_and_nothing_else() {
+    let install = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let town = mini_town(install.path());
+    let dlc = town_add_ons(&town);
+    let out = out_dir.path().join("mir");
+    let mut options = town.options(&out, 1);
+    options.plugins = dlc.plugins.clone();
+    let mut world = WorldWindows {
+        windows: vec![Slice {
+            interior_depth: 0,
+            ..town.slice.clone()
+        }],
+        // The house's people are not persistent; the last room is none.
+        people: [INTERIOR, DLC_A_INTERIOR, "NoSuchRoom"]
+            .map(str::to_owned)
+            .to_vec(),
+        ..WorldWindows::default()
+    };
+    extract_world(&options, &world, None).unwrap();
+    let mir = Mir::open(&out).unwrap();
+    let rooms: Vec<(String, u32)> = mir.interiors().map(|e| (e.id.clone(), e.depth)).collect();
+    assert_eq!(rooms, [(DLC_A_INTERIOR.to_ascii_lowercase(), 0)]);
+    let vault = mir.interior(&rooms[0].0).unwrap().expect("A's vault");
+    let who: Vec<&FormKey> = vault.references.iter().map(|r| &r.form).collect();
+    assert_eq!(who, [&dlc.guard_a_ref]);
+    assert!(vault.navmeshes.is_empty());
+    let deputy = &vault.references[0].base;
+    assert!(mir.actor(deputy).unwrap().is_some(), "the figure too");
+
+    // A room that is a map is whole, whoever else asks for its people.
+    world.interiors = vec![DLC_A_INTERIOR.to_owned()];
+    extract_world(&options, &world, None).unwrap();
+    let mir = Mir::open(&out).unwrap();
+    let vault = mir.interior(&rooms[0].0).unwrap().expect("A's vault");
+    assert_eq!(vault.references.len(), 3);
 }
 
 #[test]
@@ -230,4 +274,116 @@ fn an_add_ons_infos_follow_their_previous_info() {
         .map(|r| r.form)
         .collect();
     assert_eq!(order, fixture.expected_base);
+}
+
+/// Topics that name lines of other topics (contracts 14.159): the line goes
+/// to its place, by rising place where some are missing, and to the end
+/// without one. A topic that lists its own lines changes nothing, and an
+/// add-on's topic can borrow from its master.
+#[test]
+fn a_borrowed_line_stands_at_its_place_in_every_topic_that_names_it() {
+    const QUEST: u32 = 0x800;
+    const SHELF: u32 = 0x810;
+    let install = tempfile::tempdir().unwrap();
+    let data = install.path().join("Data");
+    fs::create_dir_all(&data).unwrap();
+    let lines = |forms: &[u32]| -> Vec<Info> {
+        forms
+            .iter()
+            .map(|&form| Info::new(form, QUEST, vec![Response::new(1, "A line.")]))
+            .collect()
+    };
+    let topic = |form: u32, shared: &[(u32, Option<i32>)]| {
+        let mut topic = Topic::new(form, &format!("Topic{form:x}"), "Ask", QUEST);
+        topic.shared = shared
+            .iter()
+            .map(|&(info, place)| SharedLine {
+                quest: Some(0),
+                info: FormId(info),
+                place,
+            })
+            .collect();
+        topic
+    };
+    let mut base = PluginBuilder::new();
+    base.master_file(true);
+    base.add(Quest::new(QUEST, "LendingQuest", "Lending"));
+    base.topic(topic(SHELF, &[]), lines(&[0x811, 0x812, 0x813]));
+    // Between the own first and second line; behind them all; with gaps.
+    base.topic(
+        topic(0x820, &[(0x811, Some(1))]),
+        lines(&[0x821, 0x822, 0x823]),
+    );
+    base.topic(
+        topic(0x830, &[(0x811, Some(3))]),
+        lines(&[0x831, 0x832, 0x833]),
+    );
+    base.topic(
+        topic(
+            0x840,
+            &[
+                (0x813, Some(9)),
+                (0x812, Some(4)),
+                (0x811, Some(-1)),
+                (0x8FF, Some(0)),
+            ],
+        ),
+        lines(&[0x841]),
+    );
+    // Its own lines, in another order and without places.
+    base.topic(
+        topic(0x850, &[(0x852, None), (0x851, None)]),
+        lines(&[0x851, 0x852]),
+    );
+    base.world(
+        WorldSpec::new(World::new(0x900u32, "LendingWorld"))
+            .with_cell(CellSpec::new(Cell::exterior(0x901u32, 0, 0))),
+    );
+    fs::write(data.join("Base.esm"), base.build()).unwrap();
+    let mut add_on = PluginBuilder::new();
+    add_on.master_file(true).master("Base.esm");
+    add_on.topic(
+        topic(0x0100_0A00, &[(0x812, Some(0))]),
+        lines(&[0x0100_0A01]),
+    );
+    fs::write(data.join("AddOn.esm"), add_on.build()).unwrap();
+    let options = ExtractOptions {
+        data_dir: data,
+        plugins: vec!["Base.esm".to_owned(), "AddOn.esm".to_owned()],
+        out: install.path().join("mir"),
+        slice: Slice {
+            name: "lending".to_owned(),
+            worldspace: "LendingWorld".to_owned(),
+            x: 0..=0,
+            y: 0..=0,
+            interior_depth: 0,
+        },
+        jobs: 1,
+        raw_store: RawStore::All,
+    };
+    extract(&options).unwrap();
+    let mir = Mir::open(&options.out).unwrap();
+    let records = mir.records().unwrap();
+    let order = |plugin: &str, topic: u32| -> Vec<u32> {
+        records
+            .topic_info_rows(&FormKey::new(plugin, topic))
+            .unwrap()
+            .into_iter()
+            .map(|r| r.form.local_id)
+            .collect()
+    };
+    assert_eq!(order("Base.esm", 0x820), [0x821, 0x811, 0x822, 0x823]);
+    assert_eq!(order("Base.esm", 0x830), [0x831, 0x832, 0x833, 0x811]);
+    assert_eq!(order("Base.esm", 0x840), [0x841, 0x812, 0x813, 0x811]);
+    assert_eq!(order("Base.esm", 0x850), [0x851, 0x852]);
+    assert_eq!(order("Base.esm", SHELF), [0x811, 0x812, 0x813]);
+    assert_eq!(order("AddOn.esm", 0xA00), [0x812, 0xA01]);
+    let all = records.borrowed_lines(None).unwrap();
+    assert_eq!(all.len(), 7, "the own lines are not borrowed: {all:?}");
+    let lost: Vec<u32> = all
+        .iter()
+        .filter(|l| !l.stands)
+        .map(|l| l.info.local_id)
+        .collect();
+    assert_eq!(lost, [0x8FF]);
 }

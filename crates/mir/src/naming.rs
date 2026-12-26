@@ -234,7 +234,8 @@ impl NamingFacts {
 /// order (the game's master, the only master of every retail plugin), any
 /// other index the owner's own plugin (a retail add-on names its own
 /// forms with the index after its one master). `None` for 0.
-fn param_form(raw: u32, owner: &FormKey, first_plugin: &str) -> Option<FormKey> {
+#[must_use]
+pub fn param_form(raw: u32, owner: &FormKey, first_plugin: &str) -> Option<FormKey> {
     if raw == 0 {
         return None;
     }
@@ -291,6 +292,13 @@ impl Records {
             ) {
                 facts.kinds.insert(form, sig);
             }
+        }
+        // A templated actor runs its template's script (contracts 14.93).
+        for (actor, script) in self.actor_scripts()? {
+            match script {
+                Some(script) => facts.scripts.insert(actor, script),
+                None => facts.scripts.remove(&actor),
+            };
         }
         let mut statement = conn.prepare("SELECT owner, form FROM script_refs ORDER BY rowid")?;
         let rows =

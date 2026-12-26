@@ -722,7 +722,7 @@ fn typed_decoders_take_any_bytes() {
         b"SCHR", b"SCDA", b"SCTX", b"SLSD", b"SCVR", b"SCRO", b"SCRV", b"NEXT", b"TRDT", b"NAM1",
         b"QSTI", b"TCLT", b"MNAM", b"ONAM", b"NAM0", b"HNAM", b"TX00", b"TNAM", b"GNAM", b"PNAM",
         b"FNAM", b"ICON", b"ENAM", b"DESC", b"MOD3", b"BIPL", b"ICO2", b"LNAM", b"LVLD", b"LVLF",
-        b"LVLG", b"LVLO", b"COED",
+        b"LVLG", b"LVLO", b"COED", b"XAPR", b"XAPD",
     ];
     let mut rng = Lcg(0xD1CE);
     let mut decoded = 0usize;

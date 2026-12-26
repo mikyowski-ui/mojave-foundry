@@ -183,6 +183,7 @@ fn turned_pair(degrees: f64) -> (Scene, Scene, WorldYaw, WorldYaw) {
 
 fn build(town: &Scene, saloon: &Scene, base: &BTreeMap<String, Vec<u8>>) -> BuiltLayer {
     let input = LayerInput {
+        landing: None,
         layer_id: "synthetic-layer",
         layer_name: "Synthetic layer",
         base_files: base,

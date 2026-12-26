@@ -18,10 +18,50 @@ use crate::ir::{FormKey, Placement, SimId};
 /// inclusive): [`LowerFacts::cell_hexes`].
 pub type CellHexes = Vec<(FormKey, Vec<[i32; 2]>)>;
 
+/// How the converted hit points stand to the source's, for the scripts
+/// that read or change Health by a number (contracts 14.73).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HealthScale {
+    /// Our maximum over the source's for a person: the rebalance table's
+    /// `hp_scale`. 1 means unscaled.
+    pub people: f32,
+    /// The source's maximum for the player: the record's base health plus
+    /// endurance times `fAVDHealthEnduranceMult` plus level times
+    /// `fAVDHealthLevelMult` (the three, in that order); zeros mean
+    /// unknown, and the player is then read unscaled.
+    pub player: [i32; 3],
+    /// The rebalance table's radiation scale (`aid.radiation_scale`):
+    /// the source's rads over ours.
+    pub rads: f32,
+    /// The table's game minutes for each second that a drug or a food works
+    /// (`aid.minutes_per_second`).
+    pub aid_minutes: f32,
+    /// The rebalance table's health scale (`aid.health_scale`): used by
+    /// drinking activators so water and aid share one rule (contracts 14.170).
+    pub aid_health: f32,
+}
+
+impl Default for HealthScale {
+    fn default() -> Self {
+        Self {
+            people: 1.0,
+            player: [0; 3],
+            rads: 1.0,
+            aid_minutes: 0.5,
+            aid_health: 1.0,
+        }
+    }
+}
+
 /// What the lowering reads besides the module. Every field may be empty:
 /// the lowering then drops what needs it and counts the loss.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LowerFacts {
+    /// The layer's skills a skill book raises, by the source skill it
+    /// teaches as an actor value (the rebalance table's `[skills]`).
+    pub book_skills: BTreeMap<u8, Vec<u8>>,
+    /// The points a skill book gives (`fBookPerkBonus`).
+    pub book_points: i32,
     /// The placement index (contracts 11.2): maps, hexes, elevations, PIDs
     /// and object ids. Without it no program is attached to a map and no
     /// reference slot resolves.
@@ -30,10 +70,31 @@ pub struct LowerFacts {
     /// stage converted: keys, items `AddItem` gives). A placed base's PID
     /// is also taken from [`Self::placement`].
     pub pids: BTreeMap<FormKey, u32>,
+    /// The people and the containers (14.185) scripts make (contracts
+    /// 14.163), by base: what each comes
+    /// with, item PID, count, and whether it is held or worn. Their PIDs
+    /// are in [`Self::pids`].
+    pub made: BTreeMap<FormKey, Vec<(u32, i32, bool)>>,
+    /// Rounds one object of an ammunition PID holds: the pack size of its
+    /// prototype. The source's scripts count rounds, the layer's objects
+    /// are packs; a PID that is not here is counted one for one.
+    pub packs: BTreeMap<u32, i32>,
+    /// The strength a weapon asks, by its PID, as its prototype has it
+    /// ([`crate::aim`]). Without one the layer has no such program.
+    pub strengths: BTreeMap<u32, i32>,
+    /// The placed things that notice a step, by reference: those with a model
+    /// and a script with a trigger block (contracts 14.187).
+    pub treads: BTreeMap<FormKey, Tread>,
+    /// The way of a scripted shot, by weapon and gun (contracts 14.184).
+    pub gun_lines: BTreeMap<(FormKey, FormKey), GunLine>,
+    /// What the weapons scripts fire do, for those with a prototype.
+    pub shots: BTreeMap<FormKey, Shot>,
     /// Non-actor base form (door, container, activator, item) to its object
     /// script ([`crate::ir::SimKind::Script`]). The IR names the scripts of
     /// actor bases only (`Actor::script`).
     pub base_scripts: BTreeMap<FormKey, SimId>,
+    /// How the layer's hit points stand to the source's (contracts 14.73).
+    pub health: HealthScale,
     /// Map stems that are interiors (`IsInInterior`).
     pub interiors: BTreeSet<String>,
     /// The source cells each map stands for, by map stem (`GetInCell`,
@@ -70,6 +131,48 @@ pub struct LowerFacts {
     /// stage 0 of a quest only its own code starts only on this map
     /// (contracts 11.19). `None`: on whatever map the game starts.
     pub start_map: Option<u32>,
+    /// The voice clip of each voiced response, by INFO, response number and
+    /// voice type: the engine's sound key. A bark names the clip it is said
+    /// with (contracts 14.28). Empty: barks are text only.
+    pub voices: BTreeMap<(FormKey, u8), BTreeMap<FormKey, String>>,
+    /// Whether the layer holds the clips' files. Without them (a logic-only
+    /// build) a bark keeps its clip's name and plays nothing.
+    pub voice_files: bool,
+}
+
+/// Where a step is on a placed thing (contracts 14.187): the hexes under its
+/// model, or those beside it when nobody can stand on it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Tread {
+    /// The farthest of them from its own hex.
+    pub radius: u32,
+    /// Its bounds over the hexes, `None` for all within `radius`.
+    pub sides: Option<crate::ir::TriggerBox>,
+    /// It lies so low that people walk over it, or is a cloud they walk
+    /// through: it blocks nobody's way.
+    pub low: bool,
+}
+
+/// The way of a shot a script fires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GunLine {
+    /// The elevation it is on.
+    pub elevation: u8,
+    /// Its hexes, each beside the one before.
+    pub hexes: Vec<u32>,
+}
+
+/// What one shot of a weapon a script fires does (contracts 14.184).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Shot {
+    /// Least and most, by the converted weapon.
+    pub damage: [i32; 2],
+    /// The engine's damage type.
+    pub kind: i32,
+    /// How far it goes, in hexes.
+    pub range: u32,
+    /// The letter in the weapon's sound names.
+    pub sound: Option<u8>,
 }
 
 /// How a layer gives its programs script rows (the engine's script index,
@@ -109,6 +212,8 @@ pub enum ReaderWhat {
     MessageBox,
     /// A note item, opened from the world or the inventory.
     Note,
+    /// A bed's question how long to sleep.
+    Bed,
 }
 
 /// One reader the layer registers (`[[readers]]`, SPEC-024a Revision 7):
@@ -327,6 +432,36 @@ pub struct ProgramPlan {
     pub procedures: Vec<String>,
     /// Whether it has a dialogue message file.
     pub messages: bool,
+    /// What it takes of the engine's limits.
+    pub size: ProgramSize,
+}
+
+/// What a program takes of the limits the engine sets a program.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProgramSize {
+    /// The most values one of its procedures holds above its frame (limit
+    /// [`crate::codegen::MAX_FRAME_VALUES`]), and which.
+    pub held: usize,
+    pub held_in: String,
+    /// Whether it was generated as compact code: plain code is made
+    /// compact when it does not fit.
+    pub compact: bool,
+    /// The most values its stack holds along any chain of calls (limit
+    /// [`crate::codegen::STACK_VALUES`]).
+    pub peak: usize,
+    /// Its program variables (limit
+    /// [`crate::codegen::MAX_PROGRAM_VARIABLES`]).
+    pub variables: usize,
+    /// The bytes of its image, and of its longest string.
+    pub bytes: usize,
+    pub longest_text: usize,
+    /// The most instructions one run of it can execute, the procedure
+    /// that run enters, and whether a loop is on the way, whose body is
+    /// counted once (the engine ends a program for good at
+    /// [`crate::codegen::MAX_INSTRUCTIONS`]).
+    pub instructions: usize,
+    pub run_from: String,
+    pub loops: bool,
 }
 
 /// The script records of one map.
@@ -340,6 +475,8 @@ pub struct MapPlan {
     pub map_script: Option<u32>,
     /// The object attachments.
     pub attachments: Vec<ScriptAttachment>,
+    /// The ids of the objects people walk over ([`Tread::low`]).
+    pub low: Vec<u32>,
 }
 
 /// A `[[global_scripts]]` row.

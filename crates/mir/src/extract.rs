@@ -12,14 +12,15 @@ use crate::cells;
 use crate::db;
 use crate::error::MirError;
 use crate::index::{Index, load_plugins};
+use crate::made::made_by_scripts;
 use crate::model::{
     ActorEntry, ArchiveEntry, AssetStatus, CellDoc, CellKey, Manifest, PartRole, PluginEntry,
-    RECORDS_REVISION, RawStore, SCHEMA_VERSION, Slice,
+    RECORDS_REVISION, RawStore, Reference, SCHEMA_VERSION, Slice,
 };
 use crate::paths::form_file_stem;
 use crate::reader::{
-    ACTORS, ANIMATIONS, CELLS, INTERIORS, MANIFEST, MESHES, Mir, RECORDS, REPORT, SKELETONS,
-    TEXTURES, actor_path, cell_path, interior_path, read_json,
+    ACTORS, ANIMATIONS, CELLS, INTERIORS, MANIFEST, MESHES, Mir, RECORDS, REPORT, Records,
+    SKELETONS, TEXTURES, actor_path, cell_path, interior_path, read_json,
 };
 use crate::report::{ReportParams, report};
 use crate::source::DataSource;
@@ -198,7 +199,7 @@ pub fn extract_for_game(
     options: &ExtractOptions,
     game: Option<fnv_esm::GameVariant>,
 ) -> Result<ExtractSummary, MirError> {
-    extract_with(options, game, &|index, land| {
+    extract_with(options, game, false, &|index, land| {
         cells::build(index, &options.slice, land)
     })
 }
@@ -216,6 +217,10 @@ pub struct WorldWindows {
     /// or `cell_<plugin>_<local id>` without an editor id) or by its editor
     /// id; case does not matter.
     pub interiors: Vec<String>,
+    /// Interior cells no map is made of, named the same way: of each only
+    /// the persistent people are read, and of a cell without any, nothing.
+    /// Its entry has depth 0. A name the plugins do not have is passed over.
+    pub people: Vec<String>,
 }
 
 /// Extracts several exterior windows, in any worldspaces, and a list of
@@ -244,15 +249,17 @@ pub fn extract_world(
             "a world extract window's cell range is empty".to_owned(),
         ));
     }
-    extract_with(options, game, &|index, land| {
-        cells::build_world(index, &world.windows, &world.interiors, land)
+    extract_with(options, game, true, &|index, land| {
+        cells::build_world(index, world, land)
     })
 }
 
-/// The extract, its cell documents made by `build_cells`.
+/// The extract, its cell documents made by `build_cells`. With `made`, the
+/// people only scripts make have actor documents too ([`made_by_scripts`]).
 fn extract_with(
     options: &ExtractOptions,
     game: Option<fnv_esm::GameVariant>,
+    made: bool,
     build_cells: &dyn Fn(&Index<'_>, &str) -> Result<cells::CellBuild, MirError>,
 ) -> Result<ExtractSummary, MirError> {
     if options.plugins.is_empty() {
@@ -325,13 +332,21 @@ fn extract_with(
     let mut exteriors = built.exteriors;
     let mut interiors = built.interiors;
 
+    let references: Vec<&Reference> = exteriors
+        .iter()
+        .chain(interiors.iter().map(|(_, d)| d))
+        .flat_map(|d| &d.references)
+        .collect();
+    let makers = if made {
+        made_by_scripts(&Records::open(&records_path)?, &references)?
+    } else {
+        BTreeMap::new()
+    };
     let mut built_actors = actors::build(
         &index,
         &source,
-        exteriors
-            .iter()
-            .chain(interiors.iter().map(|(_, d)| d))
-            .flat_map(|d| &d.references),
+        references.into_iter(),
+        makers.into_keys().collect(),
     );
     lap(&mut summary, "actors");
 

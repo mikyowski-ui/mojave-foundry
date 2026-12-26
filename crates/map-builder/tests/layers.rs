@@ -219,6 +219,7 @@ fn layer<'a>(
     art: &'a [map_builder::CritterArt],
 ) -> LayerInput<'a> {
     LayerInput {
+        landing: None,
         layer_id: "synthetic-layer",
         layer_name: "Synthetic layer",
         base_files: base,
@@ -227,6 +228,71 @@ fn layer<'a>(
         stairs: Vec::new(),
         options: LayerOptions::default(),
     }
+}
+
+/// A door hidden at the start has its exit all the same: what shows the door
+/// fetches it (contracts 14.140). The door inside, which is there, says that
+/// its way back is not.
+#[test]
+fn a_door_hidden_at_the_start_is_linked_too() {
+    let (mut town, saloon) = town_and_saloon();
+    let base = full_base();
+    let links = |town: &Scene| {
+        let maps = vec![map_of(town), map_of(&saloon)];
+        let built = build_layer(&layer(maps, &base, &saloon.critter_art)).unwrap();
+        follow_every_grid(&built, &base);
+        let notes: Vec<String> = built.maps[1]
+            .report
+            .notes
+            .iter()
+            .filter(|n| n.contains("is hidden at the start"))
+            .cloned()
+            .collect();
+        let maps = built.maps.iter();
+        (maps.map(|m| m.links.clone()).collect::<Vec<_>>(), notes)
+    };
+    let door = FormKey::new(PLUGIN, TOWN_DOOR).to_string();
+    let (shown, notes) = links(&town);
+    assert!(notes.is_empty(), "{notes:?}");
+    town.options.hidden.insert(door.clone());
+    let (hidden, notes) = links(&town);
+    assert_eq!(hidden[0].len(), 1);
+    assert_eq!(hidden[0][0].from, door);
+    assert_eq!(hidden[0][0].grid_hexes, shown[0][0].grid_hexes);
+    assert!(hidden[0][0].returns && hidden[1][0].returns);
+    assert!(
+        matches!(&notes[..], [n] if n.contains(&door) && n.contains("NO OTHER WAY OUT")),
+        "{notes:?}"
+    );
+}
+
+/// A hidden door on the hex of a like one has a prototype of its own, so
+/// that a script finds each; two that are both there share theirs.
+#[test]
+fn a_hidden_door_in_the_place_of_a_like_one_has_its_own_prototype() {
+    const LIKE: u32 = 0x8720;
+    let (mut town, saloon) = town_and_saloon();
+    let base = full_base();
+    let door = FormKey::new(PLUGIN, TOWN_DOOR).to_string();
+    let like = FormKey::new(PLUGIN, LIKE).to_string();
+    let hex = town.placements.iter().find(|p| p.reference == door);
+    let hex = hex.expect("the town's door").hex;
+    town.placements
+        .push(placement(4, hex, Role::Door, true, &like));
+    let pids = |town: &Scene| {
+        let maps = vec![map_of(town), map_of(&saloon)];
+        let built = build_layer(&layer(maps, &base, &saloon.critter_art)).unwrap();
+        [&door, &like].map(|r| {
+            let mut all = built.maps[0].objects.iter();
+            all.find(|o| o.reference == **r).expect("placed").pid
+        })
+    };
+    let both = pids(&town);
+    assert_eq!(both[0], both[1]);
+    town.options.hidden.insert(like.clone());
+    let turns = pids(&town);
+    assert_ne!(turns[0], turns[1]);
+    assert_eq!(turns[0], both[0], "the other keeps its own");
 }
 
 #[test]
@@ -1242,6 +1308,120 @@ fn the_check_refuses_an_item_left_on_a_grid_hex() {
     );
 }
 
+/// Stairs between two maps of one interior: an item, a container and a person
+/// on and beside the grids of either end stand clear of them, as within one
+/// map; and the check names what is wrong on both maps in one error.
+#[test]
+fn what_stands_on_a_stair_between_two_maps_is_moved_clear_at_both_ends() {
+    let mut t = tower(5, "tower");
+    let item_art = t.art.len();
+    t.art
+        .push(image(ArtCategory::Items, 16, 16, 50, "crate on the floor"));
+    let ends = [(0usize, 2u8, 2usize), (1, 0, 3)];
+    let mut seen: Vec<[i32; 2]> = Vec::new();
+    {
+        let mut input = layer(tower_maps(&t), &t.base, &t.critter_art);
+        input.stairs = t.layout.stair_links(0);
+        let plain = build_layer(&input).unwrap();
+        for (m, e, floor) in ends {
+            let map = &plain.maps[m];
+            let link = map
+                .links
+                .iter()
+                .find(|l| l.elevation == e && l.to_number != map.number)
+                .expect("the stair to the other map");
+            let taken: Vec<i32> = t.placements[floor].iter().map(|p| p.hex).collect();
+            let beside = (0..40_000)
+                .find(|h| {
+                    map.walkable[usize::from(e)][*h as usize]
+                        && !taken.contains(h)
+                        && !link.grid_hexes.contains(h)
+                        && distance_to(&link.grid_hexes, *h) == 1
+                })
+                .expect("a walkable hex beside the grid");
+            seen.push([link.grid_hexes[0], beside]);
+        }
+    }
+    // A source point on each hex, for the people.
+    let frame = frame(&t.window, &t.projection);
+    let point = |hex: i32, floor: usize| -> [f32; 2] {
+        (-60..60)
+            .flat_map(|x| (-60..60).map(move |y| [x, y]))
+            .map(|[x, y]| {
+                [
+                    1100.0 * floor as f64 + f64::from(x) * 15.0,
+                    f64::from(y) * 15.0,
+                ]
+            })
+            .find(|p| frame.hex_of_source(p[0], p[1]) == Some(hex))
+            .map(|p| [p[0] as f32, p[1] as f32])
+            .expect("a point on the hex")
+    };
+    let mut people: [Vec<_>; 2] = [Vec::new(), Vec::new()];
+    let mut things: Vec<String> = Vec::new();
+    for ((m, _, floor), hexes) in ends.into_iter().zip(&seen) {
+        for (n, hex) in hexes.iter().enumerate() {
+            for (k, role) in [Role::Item, Role::Container].into_iter().enumerate() {
+                let name = format!("synthetic.esm:0092{:02x}", 16 * m + 4 * n + k);
+                t.placements[floor].push(placement(item_art, *hex, role, false, &name));
+                things.push(name);
+            }
+            let name = FormKey::new(PLUGIN, 0x9300 + (16 * m + n) as u32).to_string();
+            let mut person = critter(0, &name, "By the stair", point(*hex, floor), 0.0);
+            person.z = Some(300.0 * floor as f32);
+            people[m].push(person);
+            things.push(name);
+        }
+    }
+    let mut maps = tower_maps(&t);
+    for (map, people) in maps.iter_mut().zip(&people) {
+        map.critters = people;
+    }
+    let mut input = layer(maps, &t.base, &t.critter_art);
+    input.stairs = t.layout.stair_links(0);
+    let built = build_layer(&input).unwrap();
+    map_builder::verify_clearance(&built.layer, &t.base, &built.maps).unwrap();
+    for (n, name) in things.iter().enumerate() {
+        let (m, e, _) = ends[n / (things.len() / 2)];
+        let at: Vec<_> = built.maps[m]
+            .objects
+            .iter()
+            .filter(|o| &o.reference == name)
+            .collect();
+        let skipped = &built.maps[m].report.skipped_critters;
+        assert_eq!(at.len(), 1, "{name}: {skipped:?}");
+        assert_eq!(at[0].elevation, e);
+        assert!(!keep_clear_of(&built, m, e).contains(&at[0].hex), "{name}");
+        assert!(built.maps[m].walkable[usize::from(e)][at[0].hex as usize]);
+    }
+    // Put back on the grids by hand: every one of them is named at once.
+    let vfs = mounted(&built.layer, &t.base);
+    let catalog = LocalPrototypeCatalog::for_game(&vfs, GameProfile::Fallout2);
+    let mut tampered = built.layer.clone();
+    for ((m, e, _), hexes) in ends.into_iter().zip(&seen) {
+        let map = &built.maps[m];
+        let bytes = &built.layer.files()[&map.file];
+        let mut file = MapFile::parse_for(bytes, &catalog, GameProfile::Fallout2).unwrap();
+        for object in map.objects.iter().filter(|o| things.contains(&o.reference)) {
+            for written in &mut file.objects.elevations[usize::from(e)] {
+                if written.id == object.id {
+                    written.hex = Some(hexes[0]);
+                }
+            }
+        }
+        tampered.insert(&map.file, file.write().unwrap()).unwrap();
+    }
+    let error = map_builder::verify_clearance(&tampered, &t.base, &built.maps)
+        .unwrap_err()
+        .to_string();
+    for name in &things {
+        assert!(
+            error.contains(&format!("({name}) stands on hex")),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn loot_on_a_door_arrival_is_moved_and_loot_beside_the_door_grid_stays() {
     let (mut town, saloon) = town_and_saloon();
@@ -1339,6 +1519,18 @@ fn the_world_map_exit_stands_off_the_arrival_and_its_ring() {
             !world.is_empty(),
             "a world-map exit (entrance point at ({s}, {t}))"
         );
+        // Where the source lets nobody travel away, no such exit.
+        let mut barred = layer(vec![map_of(&scene)], &base, &scene.critter_art);
+        barred.options.link_doors = true;
+        barred.maps[0].options.world_exit_barred = true;
+        let kept_in = build_layer(&barred).expect("built");
+        let kept_in = &self::parsed(&kept_in, &base)[&map.number];
+        assert!(
+            grids(kept_in, 0)
+                .iter()
+                .all(|(_, (to, ..))| *to != map_builder::hub::TOWN_MAP),
+            "no world-map exit where travel is barred"
+        );
         for hex in &world {
             assert!(
                 !ring.contains(hex),
@@ -1348,4 +1540,152 @@ fn the_world_map_exit_stands_off_the_arrival_and_its_ring() {
             );
         }
     }
+}
+
+/// A landing of the world map with no way out near it on its storey gets one
+/// beside it (contracts 14.129); one with a way out near changes nothing.
+#[test]
+fn a_landing_far_from_the_way_out_gets_one_beside_it() {
+    use map_builder::arrival_exits::{BESIDE, Ground, WorldLanding};
+    use map_builder::cut_off::{Beyond, WorldRules};
+    let base = full_base();
+    let mut scene = town();
+    let trigger = std::cell::RefCell::new(BTreeSet::new());
+    let landing = |m: usize, ground: &Ground| {
+        assert_eq!(m, 0);
+        let (e, hex) = ground.entry;
+        assert!(ground.walkable[e][hex as usize]);
+        // Two areas are entered here: the second finds the first one's exit.
+        let one = WorldLanding {
+            elevation: e as u8,
+            hex,
+            triggers: trigger.borrow().clone(),
+        };
+        vec![one.clone(), one]
+    };
+    let rules = WorldRules {
+        landing: &landing,
+        starts: &|_, _| Vec::new(),
+        beyond: &|_, _| Beyond::Leads,
+    };
+    let out = |built: &map_builder::BuiltLayer| -> Vec<i32> {
+        grids(&parsed(built, &base)[&built.maps[0].number], 0)
+            .into_iter()
+            .filter(|(_, (to, ..))| *to == map_builder::hub::TOWN_MAP)
+            .map(|(hex, _)| hex)
+            .collect()
+    };
+    // No way out at all: one beside the landing, and the notes say so.
+    let mut input = layer(vec![map_of(&scene)], &base, &scene.critter_art);
+    input.options.link_doors = true;
+    assert!(out(&build_layer(&input).expect("built")).is_empty());
+    input.landing = Some(rules);
+    let built = build_layer(&input).expect("built");
+    let entry = built.maps[0].report.entry_hex;
+    let first = out(&built);
+    assert!((1..=3).contains(&first.len()), "{first:?}");
+    for hex in &first {
+        let far = vault_formats::HexGrid::lattice_distance(entry, *hex).unwrap();
+        assert!(BESIDE.contains(&far), "{hex} is {far} from {entry}");
+    }
+    let notes = &built.maps[0].report.notes;
+    assert!(
+        notes.iter().any(|n| n.contains("no way to the town map")),
+        "{notes:?}"
+    );
+    // Never in a trigger volume.
+    trigger.borrow_mut().extend(&first);
+    let second = out(&build_layer(&input).expect("built"));
+    assert!(second.iter().all(|h| !first.contains(h)));
+    // Nor where the source lets nobody travel.
+    input.maps[0].options.world_exit_barred = true;
+    assert!(out(&build_layer(&input).expect("built")).is_empty());
+    // With the way out beside the entrance nothing changes.
+    let p = scene.frame().source_of_tile([50.0, 50.0]);
+    scene.options.world_exit = true;
+    scene.options.entrance_near = Some([p[0] as f32, p[1] as f32]);
+    let mut input = layer(vec![map_of(&scene)], &base, &scene.critter_art);
+    input.options.link_doors = true;
+    let plain = build_layer(&input).expect("built");
+    input.landing = Some(rules);
+    let with = build_layer(&input).expect("built");
+    assert_eq!(out(&with), out(&plain));
+    assert!(plain.layer.files() == with.layer.files());
+}
+
+/// Ground only its own door leads to gets an entrance behind that door, and
+/// the door out leads to the world map (contracts 14.138); not when it holds
+/// anything more, or the source has no way round.
+#[test]
+fn cut_off_ground_is_entered_behind_its_door() {
+    use map_builder::cut_off::{Beyond, CutOff, Reached, WorldRules};
+    use vault_formats::HexGrid;
+    let base = full_base();
+    let (mut town, saloon) = town_and_saloon();
+    let door = hex_at(&town.frame(), 48.0, 48.0);
+    // The open country has a way out of its own.
+    let other = hex_at(&town.frame(), 57.0, 55.0);
+    common::scenes::add_door(&mut town, other, 0xe02, 0xd09, None);
+    // A closed ring round the door and the place before it.
+    let far = |hex: i32| HexGrid::lattice_distance(door, hex).ok();
+    town.blocked
+        .extend((0..40_000).filter(|h| far(*h).is_some_and(|d| (7..=8).contains(&d))));
+    town.options.reconnect = false;
+    town.options.entrance_in_main = true;
+    let p = town.frame().source_of_tile([60.0, 60.0]);
+    town.options.world_exit = true;
+    town.options.entrance_near = Some([p[0] as f32, p[1] as f32]);
+    let of_town = town.placements.iter();
+    let item = of_town.clone().find(|p| p.role == Role::Item).cloned();
+    assert!(item.is_some());
+    town.placements.retain(|p| p.role != Role::Item);
+    town.placements
+        .retain(|p| p.hex == door || far(p.hex).is_none_or(|d| d > 9));
+    let build = |town: &Scene, beyond: Beyond| {
+        let mut input = layer(
+            vec![map_of(town), map_of(&saloon)],
+            &base,
+            &saloon.critter_art,
+        );
+        input.options.link_doors = true;
+        let leads = |cut: &CutOff, reached: &Reached| {
+            assert!(cut.hexes.iter().all(|h| far(*h).is_some_and(|d| d < 7)));
+            assert!(cut.hexes.iter().all(|h| !reached.holds(0, *h)));
+            beyond.clone()
+        };
+        input.landing = Some(WorldRules {
+            landing: &|_, _| Vec::new(),
+            starts: &|m, ground| (m == 0).then_some(ground.entry).into_iter().collect(),
+            beyond: &leads,
+        });
+        build_layer(&input).expect("built")
+    };
+    // Where the grids of the saloon lead.
+    let ways = |built: &BuiltLayer| -> BTreeSet<i32> {
+        let maps = parsed(built, &base);
+        let to = grids(&maps[&built.maps[1].number], 0);
+        to.into_values().map(|(map, ..)| map).collect()
+    };
+    let built = build(&town, Beyond::Leads);
+    let [cut] = built.maps[0].cut_off.as_slice() else {
+        panic!("{:?}", built.maps[0].cut_off);
+    };
+    assert_eq!(cut.refused, None);
+    assert_eq!(cut.door, FormKey::new(PLUGIN, TOWN_DOOR).to_string());
+    assert_eq!((cut.inside.0, cut.inside.1), (built.maps[1].number, 0));
+    assert_eq!(cut.inside.2, built.maps[0].links[0].to_hex);
+    assert_eq!(ways(&built), BTreeSet::from([map_builder::hub::TOWN_MAP]));
+    // The source has no way round: the door leads back as it did.
+    let town_number = built.maps[0].number as i32;
+    let no = build(&town, Beyond::No("why".to_owned()));
+    assert_eq!(no.maps[0].cut_off[0].refused.as_deref(), Some("why"));
+    assert_eq!(ways(&no), BTreeSet::from([town_number]));
+    // Something else to be had there: it would be lost.
+    let beside = HexGrid::step(door, 2, 5).unwrap();
+    town.placements
+        .extend(item.map(|p| Placement { hex: beside, ..p }));
+    let more = build(&town, Beyond::Leads);
+    let why = more.maps[0].cut_off[0].refused.as_deref().unwrap();
+    assert!(why.starts_with("the ground holds more: "), "{why}");
+    assert_eq!(ways(&more), BTreeSet::from([town_number]));
 }

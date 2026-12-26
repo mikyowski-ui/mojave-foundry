@@ -251,6 +251,47 @@ fn get_equipped_reads_armour_and_hands() {
     );
 }
 
+/// "Very aggressive" by a script attacks a stranger, but neither a friend nor
+/// an ally; "frenzied" attacks anybody.
+#[test]
+fn very_aggressive_spares_a_friend() {
+    let enemy = "SetEnemy RtTownFaction PlayerFaction\n";
+    let joins = "player.AddToFaction RtGangFaction 0\n";
+    // (what the record says of the player, and of the gang; the aggression;
+    // what else the script does; attacks)
+    for (his, gang, aggression, also, attacks) in [
+        (None, None, 2, "", true),
+        (Some(3), None, 2, "", false),
+        (Some(2), None, 2, "", false),
+        (Some(3), None, 3, "", true),
+        (Some(1), None, 2, "", true),
+        (Some(3), None, 2, enemy, true),
+        (None, Some(2), 2, "", true),
+        (None, Some(2), 2, joins, false),
+    ] {
+        let script = format!("SetActorValue Aggression {aggression}\n{also}");
+        let built = build_with(&script, |source, _| {
+            let town = source.factions.get_mut(&key(f::TOWN_FACTION)).unwrap();
+            for (other, reaction) in [(f::PLAYER_FACTION, his), (f::GANG_FACTION, gang)] {
+                town.relations.push(SourceRelation {
+                    other: key(other),
+                    modifier: 0,
+                    reaction,
+                });
+            }
+        });
+        let (mut world, mut merchant) = built.run_merchant();
+        built.tick(&mut world, &mut merchant);
+        world.attacks.clear();
+        built.tick(&mut world, &mut merchant);
+        assert_eq!(
+            !world.attacks.is_empty(),
+            attacks,
+            "player {his:?}, gang {gang:?}, aggression {aggression}, {also}"
+        );
+    }
+}
+
 #[test]
 fn aggression_a_script_sets_drives_hostility() {
     let built = build(
@@ -267,11 +308,9 @@ fn aggression_a_script_sets_drives_hostility() {
     assert_eq!(world.globals[built.result(1)], 2);
     built.tick(&mut world, &mut merchant);
     assert!(world.attacks.contains(&(object(f::R_MERCHANT), DUDE)));
-    assert!(
-        built
-            .fallbacks()
-            .iter()
-            .any(|r| r.contains("heals a crippled limb")),
-        "restoring a crippled limb is a reported fallback"
+    assert_eq!(
+        world.calls_of("mod_critter_heal_injury").last(),
+        Some(&vec![object(f::R_MERCHANT) as i32, 0x10]),
+        "restoring a condition heals that limb"
     );
 }

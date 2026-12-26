@@ -320,6 +320,7 @@ calibres, skills) the file has the converter's own:
 | `[convert.weapons]` | `by_animation`: a weapon record's animation type to its class; `energy_skill`; `[[convert.weapons.rules]]` refine by editor-id pattern, animation type and skill (knives, swords and axes are blades, spears, shotguns, SMGs, flamers; plasma, electric, pulse and explosive damage) |
 | `[convert.hostility]` | `player_faction`, `hostile_aggression` (2), `enemy_aggression` (1), `hostile_patterns` (used only when an actor has no AI data), `friendly_patterns`, `hostile_team` (66), `hostile_packet` ("Merc Raider") and `hostile_packet_number` (136), `friendly_team` and `friendly_packet` (empty: the builder's defaults) |
 | `[convert.loot]` | `level` (1: the player level leveled lists are drawn at), `max_carried` (12), `max_contents` (24) |
+| `[[convert.levels]]` | none by default. The level an area's people and creatures are met at (contracts 14.59): `area` (its name in the world plan or a map's stem, `*` allowed; the first row that fits counts), `level` (1), `goods` (false: outfit, items and weapon stay at level 1), `zone_up_to` (0: the encounter zone does not count) |
 
 A person is hostile when its AI data (after its templates) says very
 aggressive or frenzied, unless one of its factions and the player's are
@@ -379,7 +380,8 @@ team_factions = ["MegatonResidentFaction"]   # each listed faction: one team of 
 layer file: `team_factions` (faction editor ids; each forms one team of all
 its members, checked in order before the default rule of the most-related
 faction; default none), `quest_depth` (default 1), `sfall` and
-`hello_barks` (default false). An unknown key or a wrong type is refused
+`hello_barks` (the ambient lines as floating text, contracts 14.28;
+default true). An unknown key or a wrong type is refused
 when the layer file is read. The map stage writes the table to
 `<out>/sim-options.toml` on every run (and removes that file when the
 layer has none), where the `sim` stage reads it; the table is not part of
@@ -886,6 +888,18 @@ to size the tile lattice, and `--logic-only` to leave out the Target B
 ground backdrops. `--update-load-order` appends `mods/<game>-overland` to
 `<world-out>/load_order.toml` after `mods/mojave` and any
 `mods/<game>-hd-worldmap` layer. Contracts 14.8 has the rules.
+
+### The source game's own weapon sounds (`mojave-convert source-sounds`)
+
+```
+mojave-convert source-sounds --game-dir <dir> --out <out>
+```
+
+writes `<out>/mods/mojave-source-sounds` from the installed game's own files
+and lists it, switched off, in `<out>/load_order.toml`; `install` does the
+same. Off, weapons sound like Fallout 2's; on (in the launcher's layer list, or
+`enabled = true`), like the source's. Saves work with either. Contracts 14.198
+has the rules.
 
 ## Building
 

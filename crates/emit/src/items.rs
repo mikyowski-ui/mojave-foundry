@@ -292,7 +292,8 @@ pub struct WeaponSpec {
     /// Hander trait's penalty (SPEC-011 §3.11). Never an equip test.
     pub two_handed: bool,
     /// `Weapon::sound`: the weapon sound byte, the letter in its effect
-    /// names (SPEC-010 §2.5); 0, or an ASCII letter or digit.
+    /// names (SPEC-010 §2.5); 0, or an ASCII letter or digit, or one of the
+    /// signs `!`, `#`, `$`, `@`, which Fallout 2's own files use too.
     pub sound: u8,
 }
 
@@ -384,8 +385,8 @@ impl WeaponSpec {
                     "{mode:?} fire needs a magazine (capacity 1 or more)"
                 ));
             }
-            if *mode == AttackMode::Burst && self.burst < 2 {
-                return bad(format!("a burst of {} rounds; at least 2", self.burst));
+            if *mode == AttackMode::Burst && self.burst < 1 {
+                return bad(format!("a burst of {} rounds; at least 1", self.burst));
             }
         }
         if self.burst < 0 {
@@ -417,9 +418,12 @@ impl WeaponSpec {
         {
             return bad(format!("projectile {pid:#010x} is not a miscellaneous PID"));
         }
-        if self.sound != 0 && !self.sound.is_ascii_alphanumeric() {
+        // A sign no file name may hold on Windows finds no file there.
+        if self.sound != 0
+            && (!self.sound.is_ascii_graphic() || b"<>:\"/\\|?*".contains(&self.sound))
+        {
             return bad(format!(
-                "weapon sound byte {:#04x} is not 0, a letter or a digit",
+                "weapon sound byte {:#04x} is not 0 or a sign a file name may hold",
                 self.sound
             ));
         }

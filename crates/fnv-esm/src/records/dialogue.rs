@@ -17,17 +17,33 @@ pub struct TopicData {
     pub flags: Option<u8>,
 }
 
+/// A line a topic names under one of its quests (`INFC`, `INFX`): mostly a
+/// line of another topic, which this one says too. Measured on the New Vegas
+/// master: 2,625 on 1,893 topics, 175 of them the topic's own lines, all of
+/// those without a place; none in Fallout 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedLine {
+    /// Which of [`Topic::quests`] it stands under; `None` before the first.
+    pub quest: Option<usize>,
+    /// The `INFO`.
+    pub info: FormId,
+    /// Its place among the topic's lines of that quest, from 0 (`INFX`).
+    pub place: Option<i32>,
+}
+
 /// A dialogue topic (`DIAL`). Its `INFO` records follow it in a topic
 /// children group; [`crate::Context::topic`] names the topic for each.
 ///
-/// The `INFC` and `INFX` subrecords that follow a `QSTI` are not decoded
-/// and stay in `unknown`.
+/// A New Vegas topic can also use the lines of other topics
+/// ([`Topic::shared`]).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Topic {
     /// The common fields. `full_name` is the topic text.
     pub common: Common,
     /// The quests the topic belongs to (`QSTI`), in file order.
     pub quests: Vec<FormId>,
+    /// The lines named under the quests (`INFC`), in file order.
+    pub shared: Vec<SharedLine>,
     /// Quests the topic was removed from (`QSTR`), in file order.
     pub removed_quests: Vec<FormId>,
     /// Priority (`PNAM`).
@@ -66,6 +82,21 @@ impl Topic {
             let d = s.data;
             match &s.sig.0 {
                 b"QSTI" => push(&mut self.quests, one_form(d)),
+                b"INFC" => push(
+                    &mut self.shared,
+                    one_form(d).map(|info| SharedLine {
+                        quest: self.quests.len().checked_sub(1),
+                        info,
+                        place: None,
+                    }),
+                ),
+                b"INFX" => match (self.shared.last_mut(), <[u8; 4]>::try_from(d)) {
+                    (Some(line), Ok(bytes)) if line.place.is_none() => {
+                        line.place = Some(i32::from_le_bytes(bytes));
+                        true
+                    }
+                    _ => false,
+                },
                 b"QSTR" => push(&mut self.removed_quests, one_form(d)),
                 b"PNAM" => set(&mut self.priority, one_f32(d)),
                 b"TDUM" => set(&mut self.dumb_response, zstring(d)),
@@ -82,7 +113,17 @@ impl Topic {
     }
 
     fn emit_fields(&self, out: &mut Out) {
-        out.form_each(b"QSTI", &self.quests);
+        let lines = |out: &mut Out, quest: Option<usize>| {
+            for line in self.shared.iter().filter(|l| l.quest == quest) {
+                out.form(b"INFC", Some(line.info));
+                out.i32(b"INFX", line.place);
+            }
+        };
+        lines(out, None);
+        for (i, quest) in self.quests.iter().enumerate() {
+            out.form(b"QSTI", Some(*quest));
+            lines(out, Some(i));
+        }
         out.form_each(b"QSTR", &self.removed_quests);
         out.f32(b"PNAM", self.priority);
         out.zstr(b"TDUM", &self.dumb_response);

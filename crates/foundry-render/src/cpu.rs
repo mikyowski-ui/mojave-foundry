@@ -60,7 +60,14 @@ impl CpuRenderer {
         let ss = self.calibration.supersample;
         let (samples, sample_ids) =
             rasterize_with(&prepared, &Shade::new(&self.calibration), ss, true);
-        let output = finish(&self.calibration, prepared, &samples, Backend::Cpu);
+        let alpha_threshold = scene_alpha_threshold(&self.calibration, scene);
+        let output = finish(
+            &self.calibration,
+            prepared,
+            &samples,
+            alpha_threshold,
+            Backend::Cpu,
+        );
         let (w, h) = (output.width as usize, output.height as usize);
         let ss = ss.max(1) as usize;
         let mut ids = vec![NO_INSTANCE; w * h];
@@ -96,7 +103,14 @@ impl Renderer for CpuRenderer {
             &Shade::new(&self.calibration),
             self.calibration.supersample,
         );
-        Ok(finish(&self.calibration, prepared, &samples, Backend::Cpu))
+        let alpha_threshold = scene_alpha_threshold(&self.calibration, scene);
+        Ok(finish(
+            &self.calibration,
+            prepared,
+            &samples,
+            alpha_threshold,
+            Backend::Cpu,
+        ))
     }
 
     fn backend(&self) -> Backend {
@@ -104,18 +118,32 @@ impl Renderer for CpuRenderer {
     }
 }
 
+/// The resolve coverage threshold for `scene`: the lowest finite override any
+/// instance sets, else the calibration's own.
+pub(crate) fn scene_alpha_threshold(calibration: &Calibration, scene: &Scene) -> f32 {
+    scene
+        .instances
+        .iter()
+        .filter_map(|i| i.alpha_threshold)
+        .filter(|t| t.is_finite())
+        .map(|t| t.clamp(0.0, 1.0))
+        .fold(None::<f32>, |a, b| Some(a.map_or(b, |x| x.min(b))))
+        .unwrap_or(calibration.alpha_threshold)
+}
+
 /// Builds the output from resolved samples; shared with the GPU path.
 pub(crate) fn finish(
     calibration: &Calibration,
     prepared: Prepared,
     samples: &Samples,
+    alpha_threshold: f32,
     backend: Backend,
 ) -> RenderOutput {
     let (rgba, depth) = resolve(
         samples,
         ResolveSettings {
             supersample: calibration.supersample,
-            alpha_threshold: calibration.alpha_threshold,
+            alpha_threshold,
             contrast: calibration.contrast,
         },
     );
@@ -394,5 +422,66 @@ mod id_tests {
         };
         let (_, none) = renderer.render_with_ids(&scene, wide).expect("render");
         assert!(none.iter().all(|&i| i == NO_INSTANCE));
+    }
+
+    #[test]
+    fn alpha_threshold_override_rescues_sub_pixel_thin_strip() {
+        let calibration = Calibration {
+            supersample: 4,
+            alpha_threshold: 0.5,
+            ..Calibration::default()
+        };
+        let projection = Projection::orthographic(
+            &calibration,
+            [1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, -1.0],
+            1.0,
+        )
+        .expect("projection");
+        // A 0.25-pixel-wide horizontal strip across x in [0, 8], y in [0.0, 0.25]:
+        // covers only 1 of 4 sub-sample rows (4 of 16 sub-samples < 8 needed at 0.5).
+        let strip = nif::StaticMesh {
+            primitives: vec![nif::Primitive {
+                positions: vec![
+                    [0.0, 0.0, 0.0],
+                    [8.0, 0.0, 0.0],
+                    [8.0, 0.25, 0.0],
+                    [0.0, 0.25, 0.0],
+                ],
+                normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+                colors: Some(vec![[0.8, 0.4, 0.2, 1.0]; 4]),
+                indices: vec![0, 1, 2, 0, 2, 3],
+                ..nif::Primitive::default()
+            }],
+            ..nif::StaticMesh::default()
+        };
+        let window = Window::Rect {
+            x: -1,
+            y: -2,
+            width: 10,
+            height: 4,
+        };
+        let mut renderer = CpuRenderer::with_projection(&calibration, projection).unwrap();
+        let default_scene = Scene {
+            anchor: [0.0; 3],
+            instances: vec![Instance::new(&strip, Instance::IDENTITY, &NoTextures)],
+        };
+        let empty = renderer.render(&default_scene, window).expect("render");
+        assert_eq!(empty.opaque_pixels(), 0);
+
+        let rescued_scene = Scene {
+            anchor: [0.0; 3],
+            instances: vec![
+                Instance::new(&strip, Instance::IDENTITY, &NoTextures)
+                    .with_alpha_threshold(Some(0.0)),
+            ],
+        };
+        let rescued = renderer.render(&rescued_scene, window).expect("render");
+        assert!(
+            rescued.opaque_pixels() >= 6,
+            "expected rescued strip pixels, got {}",
+            rescued.opaque_pixels()
+        );
     }
 }

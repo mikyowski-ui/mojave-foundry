@@ -705,3 +705,27 @@ fn a_reference_placed_twice_on_one_map_is_an_error() {
     let error = transpile::build_module(&source, &slice, &SimConfig::default()).unwrap_err();
     assert!(error.to_string().contains("placed twice"), "{error}");
 }
+
+/// Somebody only a script makes stands nowhere, and has a script and ways of
+/// their own all the same (contracts 14.163).
+#[test]
+fn a_made_person_is_an_actor_of_the_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let mir = extract(dir.path(), false);
+    let mayor = key(MAYOR);
+    let mut slice = slice(false);
+    let elsewhere = |o: &PlacedObject| o.base.as_ref() != Some(&mayor);
+    slice.placement.objects.retain(elsewhere);
+    let of = |slice: &SimSlice| transpile::build(&mir, slice, &SimConfig::default()).unwrap();
+    let without = of(&slice);
+    assert!(!without.runs.contains_key(&mayor));
+    slice.made.insert(mayor.clone(), [key(R_MARKER)].into());
+    let with = of(&slice);
+    let actor = &with.actors[&mayor];
+    assert!(actor.placements.is_empty());
+    assert!(actor.script.is_some(), "the script");
+    assert_eq!(with.runs[&mayor].made_on, [("tstown".to_owned(), 0)].into());
+    let sandbox = &with.runs[&mayor].slots[0];
+    let maps: Vec<&str> = sandbox.places.iter().map(|p| p.map.as_str()).collect();
+    assert_eq!(maps, ["tstown"], "the ways, on the map where they are made");
+}

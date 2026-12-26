@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use fnv_esm::fixture::{CellSpec, PluginBuilder, WorldSpec};
-use fnv_esm::{Cell, RawRecord, World};
+use fnv_esm::{Cell, GameSetting, GameSettingValue, PlacedKind, PlacedRef, RawRecord, World};
 use mir::fixture::{CHILD_WORLDSPACE, Fallout3Town, fallout3_town, mini_town};
 use mir::{
     ExtractOptions, ExtractSummary, GameVariant, Mir, MirError, PrimitiveDoc, PrimitiveShape,
@@ -112,6 +112,94 @@ fn tiny_install(version: f32, extra: Vec<RawRecord>) -> (tempfile::TempDir, Extr
         raw_store: RawStore::All,
     };
     (install, options)
+}
+
+/// A mine the world laid (`PGRE`, contracts 14.112) is the weapon it is taken
+/// up as, with its own model and what its records say it does; a charge no
+/// weapon lays is left out.
+#[test]
+fn a_laid_mine_is_the_weapon_it_is_taken_up_as() {
+    const MINE: u32 = 0x900;
+    const BLAST: u32 = 0x902;
+    let zstr = |text: &str| [text.as_bytes(), &[0]].concat();
+    let projectile = |form: u32, flags: u32, weapon: u32| {
+        let mut data = vec![0u8; 68];
+        data[0..4].copy_from_slice(&flags.to_le_bytes());
+        data[28..32].copy_from_slice(&100.0f32.to_le_bytes());
+        data[32..36].copy_from_slice(&3.0f32.to_le_bytes());
+        data[36..40].copy_from_slice(&BLAST.to_le_bytes());
+        data[64..68].copy_from_slice(&weapon.to_le_bytes());
+        RawRecord::new(b"PROJ", form)
+            .with(b"EDID", zstr("TinyLaid"))
+            .with(b"MODL", zstr("Weapons\\Laid.NIF"))
+            .with(b"DATA", data)
+    };
+    let mut dnam = vec![0u8; 136];
+    dnam[36..40].copy_from_slice(&0x901u32.to_le_bytes());
+    let mut blast = vec![0u8; 52];
+    blast[4..8].copy_from_slice(&80.0f32.to_le_bytes());
+    blast[8..12].copy_from_slice(&192.0f32.to_le_bytes());
+    let mut plugin = PluginBuilder::new();
+    plugin.version(0.94).master_file(true);
+    for (form, name, value) in [
+        (
+            0x910u32,
+            "fMineExteriorRadiusMult",
+            GameSettingValue::Float(1.5),
+        ),
+        (0x911, "fMinesDelayMin", GameSettingValue::Float(0.2)),
+        (0x912, "iMineDisarmExperience", GameSettingValue::Int(5)),
+    ] {
+        plugin.add(GameSetting::new(form, name, value));
+    }
+    plugin
+        .add_raw(
+            RawRecord::new(b"WEAP", MINE)
+                .with(b"EDID", zstr("TinyMine"))
+                .with(b"MODL", zstr("Weapons\\Held.NIF"))
+                .with(b"DNAM", dnam),
+        )
+        .add_raw(projectile(0x901, 0x66, MINE))
+        // It names the mine, which lays another; it waits for nobody.
+        .add_raw(projectile(0x903, 0x66, MINE))
+        .add_raw(projectile(0x904, 0x62, MINE))
+        .add_raw(RawRecord::new(b"EXPL", BLAST).with(b"DATA", blast));
+    let mut cell = CellSpec::new(Cell::exterior(0x801u32, 0, 0));
+    for (form, base) in [(0xA00u32, 0x901u32), (0xA01, 0x903), (0xA02, 0x904)] {
+        cell.temporary.push(PlacedRef::new(
+            PlacedKind::Object,
+            form,
+            base,
+            [100.0, 100.0, 0.0],
+            [0.0; 3],
+        ));
+    }
+    plugin.world(WorldSpec::new(World::new(0x800u32, "TinyWorld")).with_cell(cell));
+    // The builder knows no placed projectile: the same subrecords under
+    // another signature.
+    let mut bytes = plugin.build();
+    let laid: Vec<usize> = (0..bytes.len() - 24)
+        .filter(|&at| &bytes[at..at + 4] == b"REFR")
+        .collect();
+    assert_eq!(laid.len(), 3);
+    for at in laid {
+        bytes[at..at + 4].copy_from_slice(b"PGRE");
+    }
+    let (_install, options) = tiny_install(0.94, Vec::new());
+    fs::write(options.data_dir.join("Tiny.esm"), bytes).unwrap();
+    extract(&options).unwrap();
+    let mir = Mir::open(&options.out).unwrap();
+    let cell = mir.cell("TinyWorld", 0, 0).unwrap().unwrap();
+    assert_eq!(cell.references.len(), 1, "{:?}", cell.references);
+    let mine = &cell.references[0];
+    assert_eq!(mine.form.to_string(), "tiny.esm:000a00");
+    assert_eq!(mine.base.to_string(), "tiny.esm:000900");
+    assert_eq!(mine.base_kind.as_deref(), Some("WEAP"));
+    assert_eq!(mine.model.as_deref(), Some("meshes\\weapons\\laid.nif"));
+    let armed = mine.armed.unwrap();
+    assert_eq!((armed.proximity, armed.timer), (150.0, 3.0));
+    assert_eq!((armed.shortest, armed.radius), (0.2, 192.0));
+    assert_eq!(armed.experience, 5);
 }
 
 #[test]

@@ -39,7 +39,8 @@ use crate::numbering::derived;
 /// its options are listed, as the source runs an end script when the line
 /// ends, before the topic list (a choice can be gated on what it sets: a
 /// briefing's step counter). A block with calls stays pending until an
-/// option is picked or the dialogue ends.
+/// option is picked or the dialogue ends, but for one that opens the barter
+/// screen ([`opens_barter`]).
 pub(crate) fn plain_assignments(body: &[crate::ir::Stmt]) -> bool {
     use crate::ir::Stmt;
     fn plain(stmts: &[Stmt]) -> bool {
@@ -52,6 +53,16 @@ pub(crate) fn plain_assignments(body: &[crate::ir::Stmt]) -> bool {
     plain(body) && crate::ir::visit::calls_in_stmts(body).is_empty()
 }
 
+/// Whether an INFO's end block opens the barter screen (in any arm). The
+/// source shows the screen as soon as the line has been said, so such a
+/// block runs with the line's last part, whole: not when the player leaves
+/// the line, where the screen would open after the talk was over.
+pub(crate) fn opens_barter(body: &[crate::ir::Stmt]) -> bool {
+    crate::ir::visit::calls_in_stmts(body)
+        .iter()
+        .any(|c| matches!(&c.func, crate::ir::Func::Known(id) if id.name() == "ShowBarterMenu"))
+}
+
 /// The most bytes one reply message holds (SPEC-006 section 3.10).
 pub const REPLY_BYTES: usize = 899;
 /// The most options of one list: 30, less the Goodbye or Done option.
@@ -62,6 +73,18 @@ pub(crate) struct TopicPlan {
     pub id: SimId,
     /// The picks, by INFO index (ordinal - 1).
     pub picks: Vec<Vec<usize>>,
+    /// The option text of the lines it borrows without a prompt of their
+    /// own: the topic's name, by message id. The line's option text says
+    /// the name of the topic it stands under.
+    pub asked: BTreeMap<usize, i32>,
+}
+
+impl TopicPlan {
+    /// The message id of the option that asks for line `index` here.
+    fn option_id(&self, index: usize) -> i32 {
+        let own = || DialoguePlan::option_id(index);
+        self.asked.get(&index).copied().unwrap_or_else(own)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +110,9 @@ pub(crate) struct DialoguePlan {
     /// Hub topics, with the "given" global a non-top-level one needs.
     pub hub: Vec<(usize, Option<u32>)>,
     pub slots: usize,
+    /// The topics said to somebody else than the player with the listener's
+    /// own terms (contracts 14.45).
+    pub heard: Vec<crate::runtime_state::Heard>,
 }
 
 impl DialoguePlan {
@@ -149,7 +175,7 @@ impl Gen<'_, '_> {
             ),
             (
                 Outcome::Dropped,
-                "bark INFO not lowered (owner decision 14)",
+                "bark INFO not lowered: no event says it",
                 c.barks,
             ),
             (
@@ -174,9 +200,19 @@ impl Gen<'_, '_> {
             .enumerate()
             .map(|(i, n)| (&n.info, i))
             .collect();
-        let mut plan = DialoguePlan::default();
+        let mut plan = DialoguePlan {
+            heard: self
+                .ctx
+                .module
+                .runtime
+                .heard
+                .get(base)
+                .cloned()
+                .unwrap_or_default(),
+            ..DialoguePlan::default()
+        };
         for topic in dialogue.topics.values() {
-            let picks = topic
+            let picks: Vec<Vec<usize>> = topic
                 .picks
                 .iter()
                 .map(|pick| match pick {
@@ -184,9 +220,22 @@ impl Gen<'_, '_> {
                     Pick::Random(group) => group.iter().map(|n| *n as usize - 1).collect(),
                 })
                 .collect();
+            let mut asked = BTreeMap::new();
+            let name = module.topics.get(&topic.topic).and_then(|t| t.name);
+            for &n in picks.iter().flatten() {
+                let node = &dialogue.nodes[n];
+                let prompt = module.infos.get(&node.info).and_then(|i| i.prompt);
+                if node.topic != topic.topic
+                    && prompt.is_none()
+                    && let Some(name) = name.map(|name| self.text(name))
+                {
+                    asked.insert(n, self.msg(&name));
+                }
+            }
             plan.topics.push(TopicPlan {
                 id: topic.topic.clone(),
                 picks,
+                asked,
             });
         }
         for node in &dialogue.nodes {
@@ -350,7 +399,7 @@ impl Gen<'_, '_> {
             return;
         };
         loop {
-            let todo: Vec<usize> = self
+            let todo: Vec<(usize, Option<usize>)> = self
                 .pending_floats
                 .iter()
                 .filter(|t| !self.floats_emitted.contains(*t))
@@ -359,22 +408,53 @@ impl Gen<'_, '_> {
             if todo.is_empty() {
                 break;
             }
-            for t in todo {
-                self.floats_emitted.insert(t);
-                self.float_topic(&plan, t);
+            for (t, heard) in todo {
+                self.floats_emitted.insert((t, heard));
+                self.float_topic(&plan, t, heard);
             }
         }
     }
 
-    fn float_topic(&mut self, plan: &DialoguePlan, t: usize) {
-        let mut p = Proc::new(&format!("fl_{}", t + 1));
+    /// The name of topic `t`'s float (`fl`) or pick (`p`) procedure, for
+    /// the player's ears or for those of listener `heard`
+    /// (`RuntimeState::heard`).
+    pub(crate) fn said_proc(kind: &str, t: usize, heard: Option<usize>) -> String {
+        match heard {
+            None => format!("{kind}_{}", t + 1),
+            Some(h) => format!("{kind}_{}_to_{}", t + 1, h + 1),
+        }
+    }
+
+    /// The entry of [`DialoguePlan::heard`] for topic `t` said to
+    /// `listener`.
+    pub(crate) fn heard_index(&self, t: usize, listener: &crate::ir::FormKey) -> Option<usize> {
+        let plan = self.dialogue.as_ref()?;
+        plan.heard
+            .iter()
+            .position(|h| h.listener == *listener && plan.topics[t].id.form == h.topic)
+    }
+
+    fn float_topic(&mut self, plan: &DialoguePlan, t: usize, heard: Option<usize>) {
+        if let Some(h) = heard {
+            // The topic's pick with the listener's own terms (`p_<t>_to_<h>`).
+            let mut said = plan.clone();
+            for (id, cond) in &plan.heard[h].conditions {
+                if let Some(info) = said.infos.iter_mut().find(|i| i.id == *id) {
+                    info.cond = cond.clone();
+                }
+            }
+            let was = self.scope.section.replace(Section::Dialogue);
+            self.pick(&said, t, heard);
+            self.scope.section = was;
+        }
+        let mut p = Proc::new(&Self::said_proc("fl", t, heard));
         self.scope.temps.clear();
         let was_float = std::mem::replace(&mut self.scope.in_float, true);
         let was_section = self.scope.section;
         let was_owner = self.scope.owner.clone();
         let chosen = p.temp();
         p.keep(chosen);
-        p.call(&format!("p_{}", t + 1));
+        p.call(&Self::said_proc("p", t, heard));
         p.store_local(chosen);
         let mut members: Vec<usize> = plan.topics[t].picks.iter().flatten().copied().collect();
         members.sort_unstable();
@@ -390,21 +470,7 @@ impl Gen<'_, '_> {
                 p.push_i(DialoguePlan::ordinal(n));
                 p.binary("eq");
             });
-            if info.flags.say_once
-                && let Some(g) = self.ctx.numbers.global(&derived::say_once(&info.id))
-            {
-                self.set_global(&mut p, g, 1);
-            }
-            if info.flags.say_once_a_day
-                && let Some(g) = self.ctx.numbers.global(&derived::say_day(&info.id))
-            {
-                self.set_global_with(&mut p, g, |gw, p| gw.game_day(p));
-            }
-            for topic in &info.add_topics {
-                if let Some(g) = self.ctx.numbers.global(&derived::topic_given(&topic.form)) {
-                    self.set_global(&mut p, g, 1);
-                }
-            }
+            self.mark_said(&mut p, &info);
             self.self_obj(&mut p);
             self.message_str(&mut p, DialoguePlan::part_id(n, 0));
             p.push_i(0);
@@ -435,13 +501,41 @@ impl Gen<'_, '_> {
         self.scope.owner = was_owner;
     }
 
+    /// A floated line's say-once flags and given topics.
+    pub(crate) fn mark_said(&mut self, p: &mut Proc, info: &crate::ir::Info) {
+        if info.flags.say_once
+            && let Some(g) = self.ctx.numbers.global(&derived::say_once(&info.id))
+        {
+            self.set_global(p, g, 1);
+        }
+        if info.flags.say_once_a_day
+            && let Some(g) = self.ctx.numbers.global(&derived::say_day(&info.id))
+        {
+            self.set_global_with(p, g, |gw, p| gw.game_day(p));
+        }
+        for topic in &info.add_topics {
+            if let Some(g) = self.ctx.numbers.global(&derived::topic_given(&topic.form)) {
+                self.set_global(p, g, 1);
+            }
+        }
+    }
+
     /// Jumps to `label` unless INFO `n` can be said now.
     fn passes_false(&mut self, p: &mut Proc, plan: &DialoguePlan, n: usize, label: &str) {
-        let info = &self.ctx.module.infos[&plan.infos[n].id];
-        let flags = info.flags;
-        let id = info.id.clone();
+        let info = &plan.infos[n];
+        // Only here: the player asks in a conversation (a doctor's offer),
+        // a bark is said over his head (contracts 14.73).
+        let was = std::mem::replace(&mut self.scope.talk_condition, true);
+        self.info_passes_false(p, &info.id, &info.cond, label);
+        self.scope.talk_condition = was;
+    }
+
+    /// Jumps to `label` unless INFO `id` may be said: its once-flags and
+    /// `cond`, what is left of its condition.
+    pub(crate) fn info_passes_false(&mut self, p: &mut Proc, id: &SimId, cond: &Cond, label: &str) {
+        let flags = self.ctx.module.infos[id].flags;
         if flags.say_once
-            && let Some(g) = self.ctx.numbers.global(&derived::say_once(&id))
+            && let Some(g) = self.ctx.numbers.global(&derived::say_once(id))
         {
             p.branch_false(label, |p| {
                 p.push_i(g as i32);
@@ -451,7 +545,7 @@ impl Gen<'_, '_> {
             });
         }
         if flags.say_once_a_day
-            && let Some(g) = self.ctx.numbers.global(&derived::say_day(&id))
+            && let Some(g) = self.ctx.numbers.global(&derived::say_day(id))
         {
             p.branch_false(label, |p| {
                 p.push_i(g as i32);
@@ -462,12 +556,11 @@ impl Gen<'_, '_> {
                 p.binary("ne");
             });
         }
-        let cond = plan.infos[n].cond.clone();
-        self.cond_false(p, &cond, label);
+        self.cond_false(p, cond, label);
     }
 
-    fn pick(&mut self, plan: &DialoguePlan, t: usize) {
-        let mut p = Proc::with_result(&format!("p_{}", t + 1));
+    fn pick(&mut self, plan: &DialoguePlan, t: usize, heard: Option<usize>) {
+        let mut p = Proc::with_result(&Self::said_proc("p", t, heard));
         let result = p.result_slot().unwrap_or(0);
         self.scope.temps.clear();
         for group in plan.topics[t].picks.clone() {
@@ -601,6 +694,7 @@ impl Gen<'_, '_> {
             p.binary("sub");
         };
         let members: Vec<usize> = plan.topics[t].picks.iter().flatten().copied().collect();
+        let lines = members.clone();
         for m in members {
             let check = module
                 .infos
@@ -626,7 +720,7 @@ impl Gen<'_, '_> {
                     let close = self.label(7);
                     self.message_str(p, close);
                     p.binary("add");
-                    self.message_str(p, DialoguePlan::option_id(m));
+                    self.message_str(p, plan.topics[t].option_id(m));
                     p.binary("add");
                     procedure(p);
                     p.push_i(50);
@@ -685,7 +779,7 @@ impl Gen<'_, '_> {
                     let close = self.label(9);
                     self.message_str(p, close);
                     p.binary("add");
-                    self.message_str(p, DialoguePlan::option_id(m));
+                    self.message_str(p, plan.topics[t].option_id(m));
                     p.binary("add");
                     procedure(p);
                     p.push_i(50);
@@ -701,7 +795,7 @@ impl Gen<'_, '_> {
                 } => {
                     p.push_i(value);
                     p.push_i(self.list);
-                    p.push_i(DialoguePlan::option_id(m));
+                    p.push_i(plan.topics[t].option_id(m));
                     procedure(p);
                     p.push_i(50);
                     p.host(hw::GIQ_OPTION);
@@ -717,11 +811,31 @@ impl Gen<'_, '_> {
             p.release(mark);
         }
         p.push_i(self.list);
-        p.fetch_local(k);
-        p.push_i(10);
-        p.binary("mul");
-        p.push_i(10_009);
-        p.binary("add");
+        let mut texts: Vec<i32> = lines.iter().map(|m| plan.topics[t].option_id(*m)).collect();
+        texts.sort_unstable();
+        texts.dedup();
+        let asked = &plan.topics[t].asked;
+        if asked.is_empty() || texts.len() > 1 {
+            p.fetch_local(k);
+            p.push_i(10);
+            p.binary("mul");
+            p.push_i(10_009);
+            p.binary("add");
+        }
+        if let ([text], false) = (texts.as_slice(), asked.is_empty()) {
+            p.push_i(*text);
+        } else {
+            // The text of a borrowed line in place of the one of its own
+            // topic: `id + (k == line) * (text - id)`.
+            for (&m, &text) in asked {
+                p.fetch_local(k);
+                p.push_i(DialoguePlan::ordinal(m));
+                p.binary("eq");
+                p.push_i(text - DialoguePlan::option_id(m));
+                p.binary("mul");
+                p.binary("add");
+            }
+        }
         procedure(p);
         p.push_i(50);
         p.host(hw::GSAY_OPTION);
@@ -809,6 +923,13 @@ impl Gen<'_, '_> {
             .filter(|b| !b.is_empty())
     }
 
+    /// A result script that runs while the talk window is open.
+    fn window_block(&mut self, p: &mut Proc, body: &[crate::ir::Stmt]) {
+        let was = std::mem::replace(&mut self.scope.in_window, true);
+        self.block(p, body);
+        self.scope.in_window = was;
+    }
+
     fn say_info(&mut self, plan: &DialoguePlan, n: usize, pending: u32) {
         let info = self.ctx.module.infos[&plan.infos[n].id].clone();
         self.scope.owner = info.id.form.to_string();
@@ -834,20 +955,25 @@ impl Gen<'_, '_> {
         }
         if let Some(begin) = info.begin.as_ref().map(|b| b.body.clone()) {
             self.scope.section = Some(Section::Scripts);
-            self.block(&mut p, &begin);
+            self.window_block(&mut p, &begin);
             self.scope.section = Some(Section::Dialogue);
         }
+        let mut barter = false;
         if let Some(end) = self.end_block(plan, n) {
             if info.flags.run_immediately || plain_assignments(&end) {
                 self.scope.section = Some(Section::Scripts);
-                self.block(&mut p, &end);
+                self.window_block(&mut p, &end);
                 self.scope.section = Some(Section::Dialogue);
             } else {
                 p.push_i(DialoguePlan::ordinal(n));
                 p.store_global(pending);
+                barter = opens_barter(&end);
             }
         }
         let parts = plan.infos[n].parts.len();
+        if barter && parts <= 1 {
+            p.call_stmt("run_end");
+        }
         p.push_i(self.list);
         p.push_i(DialoguePlan::part_id(n, 0));
         p.host(hw::GSAY_REPLY);
@@ -864,6 +990,9 @@ impl Gen<'_, '_> {
         self.asm.add(p);
         for r in 1..parts {
             let mut p = Proc::new(&format!("cn_{}_{r}", n + 1));
+            if barter && r + 1 == parts {
+                p.call_stmt("run_end");
+            }
             p.push_i(self.list);
             p.push_i(DialoguePlan::part_id(n, r));
             p.host(hw::GSAY_REPLY);
@@ -1056,7 +1185,7 @@ impl Gen<'_, '_> {
         }
         let module = self.ctx.module;
         for t in 0..plan.topics.len() {
-            self.pick(plan, t);
+            self.pick(plan, t, None);
         }
         // Only compact code breaks the cycles: a program with one fails the
         // stack bound in plain code (`super::stack_fits`) and is made again.
@@ -1198,7 +1327,7 @@ impl Gen<'_, '_> {
                 p.push_i(DialoguePlan::ordinal(n));
                 p.binary("eq");
             });
-            self.block(&mut p, &end);
+            self.window_block(&mut p, &end);
             p.ret();
             p.place(&next);
         }
@@ -1246,6 +1375,8 @@ impl Gen<'_, '_> {
     pub fn talk(&mut self, p: &mut Proc, plan: &DialoguePlan) {
         let pending = self.asm.pvar("d_pending", 0);
         let k_sel = self.asm.pvar("d_k", 0);
+        let silent = p.label();
+        let voiced = self.takes_voice(p, &silent);
         p.push_i(self.list);
         p.host(hw::SELF_OBJ);
         p.push_i(4);
@@ -1286,6 +1417,13 @@ impl Gen<'_, '_> {
         p.host(hw::GSAY_END);
         p.call_stmt("run_end");
         p.host(hw::END_DIALOGUE);
+        if voiced {
+            self.leaves_voice(p);
+        }
+        self.arm_tick(p);
+        if voiced {
+            p.place(&silent);
+        }
     }
 }
 

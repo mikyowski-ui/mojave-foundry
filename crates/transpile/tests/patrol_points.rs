@@ -72,8 +72,8 @@ const CLOSED: u32 = 4;
 const TUNES: u32 = 5;
 
 /// Local indices of a critter program (spec 5.4, 7.4).
-const L_PKG: usize = 5;
-const L_EVP: usize = 12;
+const L_PKG: usize = 9;
+const L_EVP: usize = 16;
 
 const GUIDE_AT: u32 = 20_100;
 /// The guide's points, far enough apart that each is an arrival.

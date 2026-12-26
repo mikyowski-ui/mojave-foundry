@@ -444,6 +444,158 @@ fn item_pids_follow_sorted_keys() {
     }
 }
 
+/// A weapon with a second attack mode brings the sounds the caller found
+/// missing for its letter, byte for byte; no other weapon does (contracts
+/// 14.189).
+#[test]
+fn a_second_attack_mode_brings_its_missing_sounds() {
+    use emit::animation::AttackMode;
+    let mut mart = mart();
+    for letter in ['A', 'G'] {
+        for (_, second) in map_builder::second_mode_sounds(letter) {
+            let bytes = second.clone().into_bytes();
+            mart.base.insert(second, bytes);
+        }
+    }
+    let mut catalogue = catalogue();
+    for (key, letter, second) in [
+        (PISTOL, b'A', AttackMode::Burst),
+        (RIFLE, b'G', AttackMode::None),
+    ] {
+        let map_builder::ItemKind::Weapon(spec) = &mut catalogue.items.get_mut(key).unwrap().kind
+        else {
+            panic!("a weapon");
+        };
+        spec.sound = letter;
+        spec.modes[1] = second;
+        if second != AttackMode::None {
+            (spec.ap_cost[1], spec.ranges[1], spec.burst) = (6, 10, 3);
+        }
+    }
+    let built = build(&mart, Some(catalogue)).unwrap();
+    let sounds: Vec<(&str, &[u8])> = built
+        .layer
+        .files()
+        .iter()
+        .filter(|(path, _)| path.starts_with("sound/"))
+        .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+        .collect();
+    let paths: Vec<&str> = sounds.iter().map(|(path, _)| *path).collect();
+    assert_eq!(
+        paths,
+        [
+            "sound/sfx/waa2xxx1.acm",
+            "sound/sfx/wfa2xxx1.acm",
+            "sound/sfx/wha2fxx1.acm",
+            "sound/sfx/wha2mxx1.acm",
+            "sound/sfx/wha2sxx1.acm",
+            "sound/sfx/wha2wxx1.acm",
+            "sound/sfx/wha2xxx1.acm",
+        ]
+    );
+    assert!(sounds.iter().all(|(path, bytes)| path.as_bytes() == *bytes));
+}
+
+/// Under a letter that stands for another one a weapon brings all its
+/// sounds; those of a second mode only with one (contracts 14.198).
+#[test]
+fn a_letter_of_its_own_brings_all_its_sounds() {
+    let mut mart = mart();
+    for letter in ['(', 'T'] {
+        for (path, _) in map_builder::weapon_sounds(letter) {
+            let bytes = path.clone().into_bytes();
+            mart.base.insert(path, bytes);
+        }
+    }
+    let mut catalogue = catalogue();
+    let map_builder::ItemKind::Weapon(spec) = &mut catalogue.items.get_mut(PISTOL).unwrap().kind
+    else {
+        panic!("a weapon");
+    };
+    spec.sound = b'(';
+    spec.modes[1] = emit::animation::AttackMode::None;
+    let built = build(&mart, Some(catalogue)).unwrap();
+    let paths = built.layer.files().keys();
+    let sounds: Vec<&str> = paths
+        .filter_map(|path| path.strip_prefix("sound/sfx/"))
+        .collect();
+    assert_eq!(
+        sounds,
+        [
+            "wa(1xxx1.acm",
+            "wf(1xxx1.acm",
+            "wh(1fxx1.acm",
+            "wh(1mxx1.acm",
+            "wh(1sxx1.acm",
+            "wh(1wxx1.acm",
+            "wh(1xxx1.acm",
+            "wo(1xxx1.acm",
+            "wr(1xxx1.acm",
+        ]
+    );
+}
+
+/// A door and a container carry the sound letter of their reference, and
+/// bring the files the base has for it (contracts 14.218).
+#[test]
+fn doors_and_containers_bring_the_sounds_of_their_letter() {
+    let mut mart = mart();
+    for door in [true, false] {
+        for path in map_builder::opening_sounds(door, '(') {
+            let bytes = path.clone().into_bytes();
+            mart.base.insert(path, bytes);
+        }
+    }
+    let silent = build(&mart, Some(catalogue())).unwrap();
+    let mut with = catalogue();
+    let of = |wanted: fn(&PlacedLoot) -> bool| {
+        let placed = catalogue().placed;
+        let mut found = placed.into_iter().filter(|(_, loot)| wanted(loot));
+        found.next().expect("the mart has one").0
+    };
+    let door = of(|loot| matches!(loot, PlacedLoot::Door { .. }));
+    let container = of(|loot| matches!(loot, PlacedLoot::Container { .. }));
+    with.openings = [(door, b'('), (container, b'(')].into();
+    let built = build(&mart, Some(with)).unwrap();
+    let files = built.layer.files();
+    let sounds: Vec<&str> = files
+        .keys()
+        .filter_map(|path| path.strip_prefix("sound/sfx/"))
+        .collect();
+    assert_eq!(
+        sounds,
+        [
+            "iccntnr(.acm",
+            "ilcntnr(.acm",
+            "incntnr(.acm",
+            "iocntnr(.acm",
+            "scdoors(.acm",
+            "sldoors(.acm",
+            "sndoors(.acm",
+            "sodoors(.acm",
+        ]
+    );
+    // One byte each of one prototype; the rest is as without.
+    let mut changed = Vec::new();
+    for (path, bytes) in silent.layer.files() {
+        let now = &files[path];
+        if now != bytes {
+            assert_eq!(now.len(), bytes.len(), "{path}");
+            let other: Vec<usize> = (0..now.len()).filter(|n| now[*n] != bytes[*n]).collect();
+            let [at] = other[..] else {
+                panic!("{path}: {other:?}")
+            };
+            assert_eq!((bytes[at], now[at]), (0, b'('));
+            changed.push((path.split('/').nth(1).unwrap().to_owned(), at));
+        }
+    }
+    changed.sort();
+    assert_eq!(
+        changed,
+        [("items".to_owned(), 0x38), ("scenery".to_owned(), 0x28)]
+    );
+}
+
 #[test]
 fn an_unknown_item_key_is_an_input_error_naming_the_reference() {
     let mart = mart();
@@ -554,6 +706,128 @@ fn a_weapon_the_sprite_set_cannot_show_is_carried() {
 }
 
 #[test]
+fn somebody_only_scripts_make_has_a_prototype_and_a_kit() {
+    // The raider who stands on the map with his rifle and one more of the
+    // same kind who stands nowhere.
+    use map_builder::KitPlace::{Carried, Hand, Worn};
+    let mart = mart();
+    let made = |raider: usize, frms: &[&str]| {
+        let mut mart = self::mart();
+        for frm in frms {
+            mart.critter_art[0].frms.remove(*frm);
+        }
+        let mut critter = mart
+            .mart
+            .critters
+            .iter()
+            .find(|c| c.reference == form(RAIDERS[raider].0))
+            .unwrap()
+            .clone();
+        critter.reference = "made.synthetic.esm:000001".to_owned();
+        let mut catalogue = catalogue();
+        let kit = catalogue.critters[&form(RAIDERS[raider].0)].clone();
+        catalogue.critters.insert(critter.reference.clone(), kit);
+        let mut input = layer(&mart, Some(Arc::new(catalogue)));
+        input.options.moulds.push(map_builder::Mould {
+            critter,
+            creature: None,
+            talk: true,
+        });
+        build_layer(&input).unwrap()
+    };
+    let plain = build(&mart, Some(catalogue())).unwrap();
+    let built = made(0, &[]);
+    let [mould] = built.moulds.as_slice() else {
+        panic!("{:?}", built.moulds);
+    };
+    let kit = |built: &BuiltLayer, kit: &[(&str, u32, map_builder::KitPlace)]| -> Vec<_> {
+        kit.iter()
+            .map(|(item, n, place)| (pid_of(built, item), *n, *place))
+            .collect()
+    };
+    assert_eq!(
+        mould.kit,
+        kit(
+            &built,
+            &[
+                (PISTOL, 1, Hand),
+                (LEATHER, 1, Worn),
+                (AMMO_10MM, 1, Carried),
+                (STIMPAK, 1, Carried),
+            ]
+        )
+    );
+    // Its own prototype, after everybody's who is placed: their numbers
+    // and both maps stay as they are.
+    let people = plain.maps[0].report.critter_prototypes.len();
+    assert_eq!(
+        built.maps[0].report.critter_prototypes[..people],
+        plain.maps[0].report.critter_prototypes
+    );
+    assert_eq!(built.maps[0].report.critter_prototypes[people..].len(), 1);
+    assert_eq!(
+        built.maps[0].report.critter_prototypes[people].pid,
+        mould.pid
+    );
+    for file in ["maps/mart.map", "maps/lot.map"] {
+        let map = |built: &BuiltLayer| format!("{:?}", parsed(built, &mart.base, file).objects);
+        assert_eq!(map(&built), map(&plain), "{file}");
+    }
+    // What the figure cannot hold it carries, as somebody placed does.
+    let built = made(1, &["ja", "jb"]);
+    let wanted = [(RIFLE, 1, Carried), (CAPS, 12, Carried)];
+    assert_eq!(built.moulds[0].kit, kit(&built, &wanted));
+}
+
+#[test]
+fn a_container_only_scripts_make_has_a_prototype_and_contents() {
+    // One more register, which stands nowhere, and one like nothing placed.
+    let mart = mart();
+    let own = "made.synthetic.esm:000002".to_owned();
+    let made = |like: &str| {
+        let mut catalogue = catalogue();
+        let register = catalogue.placed[&form(REGISTER)].clone();
+        catalogue.placed.insert(own.clone(), register);
+        let mut input = layer(&mart, Some(Arc::new(catalogue)));
+        input.options.chests.push(map_builder::Chest {
+            reference: own.clone(),
+            like: like.to_owned(),
+        });
+        build_layer(&input).unwrap()
+    };
+    let plain = build(&mart, Some(catalogue())).unwrap();
+    let built = made(&form(REGISTER));
+    let [Some(chest)] = built.chests.as_slice() else {
+        panic!("{:?}", built.chests);
+    };
+    let catalogue = catalogue();
+    let PlacedLoot::Container { contents, .. } = &catalogue.placed[&form(REGISTER)] else {
+        panic!("a register is a container");
+    };
+    let held = contents.iter();
+    let wanted: Vec<_> = held
+        .map(|h| {
+            let pid = pid_of(&built, &h.item);
+            (pid, h.quantity, map_builder::KitPlace::Carried)
+        })
+        .collect();
+    assert!(!wanted.is_empty());
+    assert_eq!(chest.kit, wanted);
+    // Its own prototype, and nothing that stands on a map moves.
+    let list = |built: &BuiltLayer| {
+        let list = &built.layer.files()["proto/items/items.lst"];
+        String::from_utf8_lossy(list).lines().count() as u32
+    };
+    assert_eq!(chest.pid & 0x00ff_ffff, list(&built));
+    assert_eq!(list(&built), list(&plain) + 1);
+    for file in ["maps/mart.map", "maps/lot.map"] {
+        let map = |built: &BuiltLayer| format!("{:?}", parsed(built, &mart.base, file).objects);
+        assert_eq!(map(&built), map(&plain), "{file}");
+    }
+    assert_eq!(made("synthetic.esm:ffffff").chests, [None]);
+}
+
+#[test]
 fn a_hidden_person_carries_its_kit() {
     // The second raider starts hidden (a script enables it later): it keeps
     // its catalogue entry, the rifle in hand and the caps it carries, so a
@@ -582,6 +856,44 @@ fn a_hidden_person_carries_its_kit() {
         .collect();
     assert!(carried.contains(&(caps, 12)), "{carried:?}");
     assert!(carried.iter().any(|(pid, _)| *pid == rifle), "{carried:?}");
+}
+
+#[test]
+fn a_presence_copy_has_its_originals_figures_and_kit() {
+    // The second raider stands here as a copy: the catalogue has the
+    // original's reference only. The map is the one the original makes.
+    let raider = form(RAIDERS[1].0);
+    let people = |copy: bool| {
+        let mut mart = mart();
+        let critter = mart
+            .mart
+            .critters
+            .iter_mut()
+            .find(|c| c.reference == raider)
+            .unwrap();
+        critter.hidden = true;
+        if copy {
+            critter.reference = format!("{raider}@mart");
+            critter.presence_of = Some(raider.clone());
+        }
+        let built = build(&mart, Some(catalogue())).unwrap();
+        let map = parsed(&built, &mart.base, "maps/mart.map");
+        let person = objects(&map)
+            .into_iter()
+            .find(|o| o.pid >> 24 == 1 && o.flags.contains(BasicFlags::HIDDEN))
+            .unwrap()
+            .clone();
+        let prototype = prototype(&built, person.pid);
+        let kit: Vec<(u32, u32)> = person
+            .inventory
+            .iter()
+            .map(|e| (e.object.pid, e.quantity))
+            .collect();
+        (prototype.data, kit)
+    };
+    let (original, copy) = (people(false), people(true));
+    assert!(!original.1.is_empty());
+    assert_eq!(copy, original);
 }
 
 #[test]

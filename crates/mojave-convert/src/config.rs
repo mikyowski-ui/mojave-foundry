@@ -1,6 +1,7 @@
 //! Inputs every stage shares: the two installs, the output directory and
 //! the slice being converted.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -1329,6 +1330,33 @@ impl Inputs {
     pub fn f2_file(&self, path: &str) -> Result<Vec<u8>, ConvertError> {
         f2_file_in(&self.f2, self.f2_master.as_deref(), path)
     }
+
+    /// [`f2_files_in`] this run's install.
+    pub fn f2_files<'p>(&self, paths: impl Iterator<Item = &'p str>) -> BTreeMap<String, Vec<u8>> {
+        f2_files_in(&self.f2, self.f2_master.as_deref(), paths)
+    }
+}
+
+/// Those of `paths` the Fallout 2 install at `f2` has, found as
+/// [`f2_file_in`] finds them, with each archive opened once.
+fn f2_files_in<'p>(
+    f2: &Path,
+    master: Option<&Path>,
+    paths: impl Iterator<Item = &'p str>,
+) -> BTreeMap<String, Vec<u8>> {
+    let archives: Vec<Dat2Archive> = f2_archives(f2, master)
+        .iter()
+        .rev()
+        .filter_map(|path| Dat2Archive::open(path).ok())
+        .collect();
+    let read = |path: &str| {
+        std::fs::read(f2.join("data").join(path))
+            .ok()
+            .or_else(|| archives.iter().find_map(|a| a.read(path).ok()))
+    };
+    paths
+        .filter_map(|path| Some((path.to_owned(), read(path)?)))
+        .collect()
 }
 
 /// A calibration file's text: the calibration, and its `[sim]` table (the
@@ -1370,16 +1398,9 @@ pub fn f2_file_in(f2: &Path, master: Option<&Path>, path: &str) -> Result<Vec<u8
                 source,
             });
         }
-        let Some(master) = master else {
+        let archives = f2_archives(f2, master);
+        if archives.is_empty() {
             return Err(f2_error(format!("{path}: not found under data/")));
-        };
-        // Later archives override earlier ones, as the game mounts them.
-        let mut archives = vec![master.to_owned()];
-        for name in ["critter.dat", "patch000.dat"] {
-            let extra = f2.join(name);
-            if extra.is_file() {
-                archives.push(extra);
-            }
         }
         let mut last_error = format!("{path}: not found");
         for archive_path in archives.iter().rev() {
@@ -1392,6 +1413,22 @@ pub fn f2_file_in(f2: &Path, master: Option<&Path>, path: &str) -> Result<Vec<u8
         }
         Err(f2_error(last_error))
     }
+}
+
+/// The archives of the install at `f2`; later ones override earlier ones,
+/// as the game mounts them. None without a main archive.
+fn f2_archives(f2: &Path, master: Option<&Path>) -> Vec<PathBuf> {
+    let Some(master) = master else {
+        return Vec::new();
+    };
+    let mut archives = vec![master.to_owned()];
+    for name in ["critter.dat", "patch000.dat"] {
+        let extra = f2.join(name);
+        if extra.is_file() {
+            archives.push(extra);
+        }
+    }
+    archives
 }
 
 /// The main archive, or `None` when the install is loose files only.
@@ -1573,6 +1610,20 @@ interior = "TestRoomInterior"
         let error = SliceSpec::from_toml(&format!("{base}game = \"fo4\"\nplugins = [\"T.esm\"]\n"))
             .expect_err("no game");
         assert!(error.contains("fo4"), "{error}");
+    }
+
+    /// What the install lacks is left out; a loose file is found.
+    #[test]
+    fn install_files_are_read_in_one_go() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let sounds = dir.path().join("data/sound/sfx");
+        std::fs::create_dir_all(&sounds).expect("made");
+        std::fs::write(sounds.join("waa1xxx1.acm"), b"shot").expect("written");
+        assert!(f2_archives(dir.path(), None).is_empty());
+        let paths = ["sound/sfx/waa1xxx1.acm", "sound/sfx/waa2xxx1.acm"];
+        let found = f2_files_in(dir.path(), None, paths.into_iter());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[paths[0]], b"shot");
     }
 
     #[test]

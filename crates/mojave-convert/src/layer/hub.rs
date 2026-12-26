@@ -54,7 +54,7 @@ use quantize::PaletteMap;
 
 use super::{
     ConvertError, DistrictInput, Inputs, LayerMap, MapRun, Plan, Terrain, focus_fit_from,
-    focus_probe, plan_exterior_with, plan_one, stage,
+    focus_probe, plan_exterior_with, stage,
 };
 
 /// What an upper pocket shows beneath its deck (`[hub_options]
@@ -630,10 +630,8 @@ pub(super) fn plan_maps(
     };
     // The layer's other maps, numbered from 0 for now (moved behind the
     // pockets below).
-    for map in &maps[1..] {
-        let _t = crate::timings::span(format!("plan {}", map.slice.map_stem()));
-        plan_one(inputs, mir, maps, map, plan)?;
-    }
+    let rest: Vec<usize> = (1..maps.len()).collect();
+    super::plan_selected_maps(inputs, mir, maps, &rest, plan)?;
     let all_stems: BTreeSet<String> = plan.maps.iter().map(|m| m.stem.clone()).collect();
     plan_hub_at(
         inputs, mir, maps, first, options, None, &all_stems, 0, 0, false, plan,
@@ -661,13 +659,20 @@ pub(super) fn plan_world_maps(
         .collect();
     let all_stems: BTreeSet<String> = maps.iter().map(|m| m.slice.map_stem()).collect();
     let mut deferred: Vec<(usize, &LayerMap)> = Vec::new();
-    for map in maps {
+    let mut batch: Vec<usize> = Vec::new();
+    for (idx, map) in maps.iter().enumerate() {
         if map.hub && !map.slice.is_interior() {
+            if !batch.is_empty() {
+                super::plan_selected_maps(inputs, mir, maps, &batch, plan)?;
+                batch.clear();
+            }
             deferred.push((plan.maps.len(), map));
         } else {
-            let _t = crate::timings::span(format!("plan {}", map.slice.map_stem()));
-            plan_one(inputs, mir, maps, map, plan)?;
+            batch.push(idx);
         }
+    }
+    if !batch.is_empty() {
+        super::plan_selected_maps(inputs, mir, maps, &batch, plan)?;
     }
     let mut shift = 0usize;
     for (orig_pos, ext_map) in deferred {
@@ -3290,7 +3295,12 @@ pub(super) fn exit_marks(
             });
         }
     };
-    for l in &built.links {
+    // No patch before a door that is hidden at the start.
+    let hidden = |door: &str| {
+        let mut own = built.objects.iter().filter(|o| o.reference == door);
+        own.any(|o| o.hidden)
+    };
+    for l in built.links.iter().filter(|l| !hidden(&l.from)) {
         push(l.elevation, &l.grid_hexes, foundry_render::ExitKind::Map);
     }
     for x in &built.report.exits {

@@ -700,6 +700,17 @@ pub fn with_talk(mut prototype: Prototype) -> Prototype {
     prototype
 }
 
+/// A critter's `prototype` with the barter flag (`0x2`) added: the engine
+/// opens the barter screen, for a script or for the dialogue's own button,
+/// only on a critter with it, and otherwise answers "This person will not
+/// barter with you." Any other prototype is returned as it is.
+pub fn with_barter(mut prototype: Prototype) -> Prototype {
+    if let PrototypeData::Critter(critter) = &mut prototype.data {
+        critter.flags = CritterFlags(critter.flags.0 | CritterFlags::BARTER.0);
+    }
+    prototype
+}
+
 /// Refuse a prototype the parser would read back differently, or would
 /// not read: a PID whose category is not the record's, list position 0
 /// (other than the player PID), a data variant of another category, and

@@ -775,25 +775,11 @@ fn write_json_incremental<T: Serialize>(path: &Path, value: &T) -> Result<(), Co
     Ok(())
 }
 
-/// Indexes every voiced `INFO` response in `<mir_dir>/records.sqlite` against
-/// the install's voice archives (`VoiceSource::open`) and writes deterministic
-/// `<out>/world-voice.json`.
-///
-/// Reads BSA directory headers only (zero `.ogg` decompression or disk copy),
-/// so it runs fast on both full and `--logic-only` world builds before `sim`.
-pub fn index_world_voices(
-    data_dir: &Path,
-    mir_dir: &Path,
-    game: GameVariant,
-    out: &Path,
-) -> Result<WorldVoiceIndex, ConvertError> {
-    let prefix = game_prefix(game);
-    let voice_source = VoiceSource::open(data_dir)?;
-    let mir =
-        Mir::open(mir_dir).map_err(|e| fail(format!("open MIR {}: {e}", mir_dir.display())))?;
-    let records = mir
-        .records()
-        .map_err(|e| fail(format!("open records.sqlite: {e}")))?;
+/// The voice type (lowercase editor id) of each actor base form (lowercase),
+/// through its templates.
+pub(crate) fn actors_voice_types(
+    records: &mir::Records,
+) -> Result<BTreeMap<String, String>, ConvertError> {
     let conn = records.connection();
 
     // 1. VTYP form -> lowercased editor id.
@@ -837,6 +823,32 @@ pub fn index_world_voices(
             }
         }
     }
+    Ok(actors_voice_types)
+}
+
+/// Indexes every voiced `INFO` response in `<mir_dir>/records.sqlite` against
+/// the install's voice archives (`VoiceSource::open`) and writes deterministic
+/// `<out>/world-voice.json`.
+///
+/// Reads BSA directory headers only (zero `.ogg` decompression or disk copy),
+/// so it runs fast on both full and `--logic-only` world builds before `sim`.
+pub fn index_world_voices(
+    data_dir: &Path,
+    mir_dir: &Path,
+    game: GameVariant,
+    out: &Path,
+) -> Result<WorldVoiceIndex, ConvertError> {
+    let prefix = game_prefix(game);
+    let voice_source = VoiceSource::open(data_dir)?;
+    let mir =
+        Mir::open(mir_dir).map_err(|e| fail(format!("open MIR {}: {e}", mir_dir.display())))?;
+    let records = mir
+        .records()
+        .map_err(|e| fail(format!("open records.sqlite: {e}")))?;
+    let conn = records.connection();
+
+    // 1, 2. Actor base form -> lowercased VTYP editor id.
+    let actors_voice_types = actors_voice_types(&records)?;
 
     // 3. INFO explicit speaker (ANAM) -> speaker's VTYP editor id when known.
     let mut info_speaker_vtyp: BTreeMap<String, String> = BTreeMap::new();

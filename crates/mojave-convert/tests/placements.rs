@@ -34,6 +34,8 @@ fn written(elevation: u8, hex: i32, id: u32) -> WrittenObject {
         locked: false,
         team: None,
         ai_packet: None,
+        body: false,
+        goods: Vec::new(),
     }
 }
 
@@ -44,6 +46,7 @@ fn spot(reference: &str, written: &WrittenObject) -> ObjectSpot {
         id: written.id,
         hex: written.hex,
         pid: written.pid,
+        closes: None,
     }
 }
 
@@ -174,6 +177,10 @@ fn the_index_lists_each_reference_with_its_exact_object() {
         hex: 120,
         shape: Some("box".into()),
         radius: Some(3),
+        sides: None,
+        outside: Vec::new(),
+        passed: Vec::new(),
+        storeys: Vec::new(),
     }];
     let copies = [("p:000007@town".to_owned(), "p:000007".to_owned())];
     let skipped = [("p:000001".to_owned(), "slicer: a marker".to_owned())];
@@ -483,7 +490,7 @@ fn a_trigger_volume_has_its_shape_and_a_covering_radius() {
         ),
         trigger_reference(5, [0.0, 0.0, 0.0], 0.0, 1.0, None),
     ];
-    let spots = placements::trigger_spots(&references, &frame, |_| 0);
+    let spots = placements::trigger_spots(&references, &frame, |_| (0, Vec::new()));
     assert_eq!(spots.len(), 5);
     let by = |id: u32| {
         spots
@@ -511,9 +518,161 @@ fn a_trigger_volume_has_its_shape_and_a_covering_radius() {
         1.0,
         primitive([1.0e7, 1.0e7, 50.0], mir::PrimitiveShape::Box),
     )];
-    let spots = placements::trigger_spots(&huge, &frame, |_| 0);
+    let spots = placements::trigger_spots(&huge, &frame, |_| (0, Vec::new()));
     assert!(spots[0].radius.is_some_and(|r| r > double), "{spots:?}");
     for plain in [by(4), by(5)] {
         assert_eq!((plain.shape.as_deref(), plain.radius), (None, None));
     }
+}
+
+/// The people beside a box are listed with it, those in it and the things
+/// beside it are not.
+#[test]
+fn a_box_knows_who_stands_beside_it() {
+    let projection = foundry_render::Projection::new(&foundry_render::Calibration::default())
+        .expect("projection");
+    let window = mir::MapWindow::from_center([0.0, 0.0], projection.tile_units());
+    let frame = map_builder::walk::Frame::new(&window, &projection).expect("frame");
+    let bounds = Some(mir::PrimitiveDoc {
+        bounds: [100.0, 20.0, 50.0],
+        shape: mir::PrimitiveShape::Box,
+    });
+    // Turned a quarter: 20 wide along x, 100 along y.
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let mut references = vec![trigger_reference(1, [0.0; 3], quarter, 1.0, bounds)];
+    for (id, at, person) in [
+        (2, [40.0, 0.0, 0.0], true),
+        (3, [0.0, 90.0, 0.0], true),
+        (4, [40.0, 0.0, 0.0], false),
+        (5, [5_000.0, 0.0, 0.0], true),
+    ] {
+        let mut reference = trigger_reference(id, at, 0.0, 1.0, None);
+        reference.trigger_volume = false;
+        if person {
+            reference.base_kind = Some("NPC_".to_owned());
+        }
+        references.push(reference);
+    }
+    let spots = placements::trigger_spots(&references, &frame, |_| (0, Vec::new()));
+    assert_eq!(spots.len(), 1);
+    assert_eq!(spots[0].outside, ["t.esm:000002"]);
+}
+
+/// Contracts 14.88: whoever is on no map is listed, with the reason.
+#[test]
+fn nobody_is_missing_without_a_line() {
+    let key = |n: u32| mir::FormKey::new("a.esm", n);
+    let (land, room, attic) = (key(1), key(2), key(3));
+    let person = |n: u32, home: (&mir::FormKey, bool), x: f64| mir::PlacedPerson {
+        form: key(n),
+        editor_id: None,
+        base: Some(key(0x50)),
+        base_sig: Some("NPC_".to_owned()),
+        base_editor_id: Some("Someone".to_owned()),
+        cell: Some(if home.1 { key(9) } else { home.0.clone() }),
+        worldspace: home.1.then(|| home.0.clone()),
+        position: Some([x, 0.0]),
+        initially_disabled: n == 0x11,
+        deleted: false,
+    };
+    // 200 hexes of 70 units: 7,000 to either side of the centre.
+    let shows = |x: f32| placements::Shows {
+        window: mir::MapWindow::from_center([x, 0.0], 140.0),
+        yaw: mir::WorldYaw::identity(),
+    };
+    let sources = [
+        ("west", land.to_string(), shows(0.0)),
+        ("east", land.to_string(), shows(20_000.0)),
+        ("room", room.to_string(), shows(0.0)),
+    ];
+    let mut index = placements::PlacementIndex::default();
+    index.placed.push(placements::PlacedRef {
+        reference: Some(key(0x10).to_string()),
+        ..placements::PlacedRef::default()
+    });
+    let mut lost = person(0x15, (&room, false), 0.0);
+    lost.base_sig = None;
+    let mut gone = person(0x16, (&room, false), 0.0);
+    gone.deleted = true;
+    let people = [
+        person(0x10, (&land, true), 0.0),
+        person(0x11, (&land, true), 7_300.0),
+        person(0x12, (&land, true), 12_900.0),
+        person(0x13, (&room, false), -8_400.0),
+        person(0x14, (&attic, false), 0.0),
+        lost,
+        gone,
+    ];
+    placements::missing_people(&mut index, &people, &sources);
+    let line = |n: u32| {
+        let row = index
+            .unplaced
+            .iter()
+            .find(|u| u.reference == key(n).to_string());
+        row.map(|u| (u.reason, u.detail.clone().unwrap_or_default()))
+    };
+    assert_eq!(line(0x10), None, "placed");
+    let outside = |text: &str| {
+        let detail = format!("{text}, the nearest window");
+        Some((UnplacedReason::OutsideWindow, detail))
+    };
+    assert_eq!(line(0x11), outside("5 hexes outside west"));
+    assert_eq!(line(0x12), outside("2 hexes outside east"));
+    assert_eq!(line(0x13), outside("20 hexes outside room"));
+    let no_map = format!("cell {attic} has no map");
+    assert_eq!(line(0x14), Some((UnplacedReason::NoMap, no_map)));
+    let no_base = format!("its base {} is not in the data", key(0x50));
+    assert_eq!(line(0x15), Some((UnplacedReason::Skipped, no_base)));
+    assert_eq!(line(0x16), Some((UnplacedReason::Deleted, String::new())));
+    let off = index.unplaced.iter().filter(|u| u.initially_disabled);
+    assert_eq!(off.count(), 1);
+    // A second pass finds nobody new.
+    let before = index.unplaced.len();
+    placements::missing_people(&mut index, &people, &sources);
+    assert_eq!(index.unplaced.len(), before);
+}
+
+/// Contracts 14.95: who a hidden copy is of, when no built map has the
+/// person's own cell, the records say. Without its base a copy never learns
+/// whom it stands for.
+#[test]
+fn a_copy_of_somebody_no_map_holds_is_named_from_the_records() {
+    let key = |n: u32| mir::FormKey::new("a.esm", n);
+    let person = |n: u32, base: Option<u32>| mir::PlacedPerson {
+        form: key(n),
+        editor_id: Some(format!("Ref{n:x}")),
+        base: base.map(key),
+        base_sig: Some("CREA".to_owned()),
+        base_editor_id: Some("Fighter".to_owned()),
+        cell: Some(key(9)),
+        worldspace: None,
+        position: Some([0.0, 0.0]),
+        initially_disabled: true,
+        deleted: false,
+    };
+    let copy = |n: u32, base: Option<&str>| placements::PlacedRef {
+        reference: Some(format!("{}@pit", key(n))),
+        presence_of: Some(key(n).to_string()),
+        base: base.map(str::to_owned),
+        hidden: true,
+        ..placements::PlacedRef::default()
+    };
+    let mut index = placements::PlacementIndex {
+        placed: vec![copy(0x10, None), copy(0x11, Some("b.esm:000007"))],
+        ..placements::PlacementIndex::default()
+    };
+    index.placed.extend([copy(0x12, None), copy(0x13, None)]);
+    placements::name_the_homeless(&mut index, &[person(0x10, Some(0x50)), person(0x12, None)]);
+    let bases: Vec<_> = index.placed.iter().map(|p| p.base.clone()).collect();
+    let (own, other) = (Some(key(0x50).to_string()), Some("b.esm:000007".to_owned()));
+    assert_eq!(bases, [own, other, None, None]);
+    let first = &index.placed[0];
+    assert_eq!(first.base_kind.as_deref(), Some("CREA"));
+    assert_eq!(first.base_editor_id.as_deref(), Some("Fighter"));
+    assert_eq!(first.editor_id.as_deref(), Some("Ref10"));
+    assert!(!first.initially_disabled, "a copy has no switch of its own");
+    assert_eq!(
+        index.notes,
+        ["2 presence copies of people no record names: they stay hidden"]
+    );
 }

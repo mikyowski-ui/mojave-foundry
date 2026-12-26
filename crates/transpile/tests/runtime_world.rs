@@ -25,7 +25,8 @@ fn place_at_me_spawns_items_actors_and_leveled_lists() {
     let (mut world, mut merchant) = built.run_merchant();
     built.tick(&mut world, &mut merchant);
     let here = (20_100, 0);
-    let merchant_row = built.program("critter", f::MERCHANT).row as i32;
+    // The word counts the scripts from 1.
+    let merchant_row = built.program("critter", f::MERCHANT).row as i32 + 1;
     let created: Vec<(i32, i32)> = world.created.iter().map(|c| (c.0, c.3)).collect();
     assert_eq!(
         created,
@@ -148,16 +149,16 @@ fn a_displayed_objective_marks_its_target_s_area_known() {
     assert!(world.areas.is_empty());
 }
 
-#[test]
-fn a_seat_s_default_action_seats_the_player_and_get_sitting_reads_it() {
+const CHAIR: u32 = 0x880;
+const CHAIR_SCRIPT: u32 = 0x881;
+const R_CHAIR: u32 = 0xC10;
+const CHAIR_OBJECT: u32 = 110;
+
+/// The merchant reads the player's sitting state; a chair, or the player's
+/// own bed, whose `OnActivate` block lets its default action run.
+fn chair_layer(bed: bool) -> rt_support::Built {
     use transpile::ir::{BaseFiles, PlacedKind, PlacedObject, SimConfig};
     use transpile::source::{SourceBase, SourceBody, SourceName, SourceRef, SourceScript};
-    const CHAIR: u32 = 0x880;
-    const CHAIR_SCRIPT: u32 = 0x881;
-    const R_CHAIR: u32 = 0xC10;
-    const CHAIR_OBJECT: u32 = 110;
-    // The merchant reads the player's sitting state; a chair whose
-    // `OnActivate` block lets its default action run.
     let (mut source, mut slice) = rt_support::source("set RtResult to player.GetSitting\n");
     for (form, sig, name) in [
         (CHAIR, "FURN", "RtChair"),
@@ -225,9 +226,11 @@ fn a_seat_s_default_action_seats_the_player_and_get_sitting_reads_it() {
         key(CHAIR),
         transpile::ir::SimId::of(transpile::ir::SimKind::Script, &key(CHAIR_SCRIPT)),
     );
+    if bed {
+        source.own_beds.insert(key(R_CHAIR));
+    }
     let module =
         transpile::build_module(&source, &slice, &SimConfig::default()).expect("the world builds");
-    assert!(module.furniture.contains(&key(R_CHAIR)));
     let out = transpile::lower_layer(
         &module,
         &facts,
@@ -235,7 +238,14 @@ fn a_seat_s_default_action_seats_the_player_and_get_sitting_reads_it() {
         &SimConfig::default(),
     )
     .expect("the world lowers");
-    let built = rt_support::Built { module, out };
+    rt_support::Built { module, out }
+}
+
+#[test]
+fn a_seat_s_default_action_seats_the_player_and_get_sitting_reads_it() {
+    let built = chair_layer(false);
+    assert!(built.module.furniture.contains(&key(R_CHAIR)));
+    assert!(built.module.beds.is_empty());
     let chair = built
         .out
         .plan
@@ -660,6 +670,183 @@ fn a_talking_activator_that_says_a_topic_has_its_float_procedure() {
     }
 }
 
+/// Another script asks a talking activator to speak: its object program
+/// reads the say mailbox on its tick, floats the line, runs the line's
+/// result script and, one tick later, its own `SayToDone` block.
+#[test]
+fn a_talking_activator_says_what_another_script_asks_of_it() {
+    use transpile::ir::{BaseFiles, PlacedKind, PlacedObject, SimConfig};
+    use transpile::source::{
+        SourceBase, SourceBody, SourceCondition, SourceName, SourceRef, SourceScript,
+    };
+    const OBJECT: u32 = 60;
+    let (mut source, mut slice) =
+        rt_support::source("if RtResult == 0\nset RtResult to 1\nRtConsoleRef.Say RtNews\nendif\n");
+    with_topic("RtNews", "set RtResult to 5\n")(
+        &mut source,
+        &mut transpile::lowered::LowerFacts::default(),
+    );
+    let speaker = key(0x8a0);
+    let placed = key(0x8a1);
+    let script = key(0x8a2);
+    for (form, sig, editor_id) in [
+        (&script, "SCPT", "RtConsoleScript"),
+        (&placed, "REFR", "RtConsoleRef"),
+    ] {
+        source.names.push(SourceName {
+            form: form.clone(),
+            sig: sig.to_owned(),
+            editor_id: editor_id.to_owned(),
+        });
+    }
+    source.names.sort();
+    source.scripts.insert(
+        script.clone(),
+        SourceScript {
+            editor_id: Some("RtConsoleScript".to_owned()),
+            script_type: 0,
+            body: SourceBody {
+                source:
+                    "scn RtConsoleScript\nbegin SayToDone RtNews\nset RtResult2 to RtResult2 + 1\nend\n"
+                        .to_owned(),
+                vars: Vec::new(),
+                references: Vec::new(),
+            },
+        },
+    );
+    source.bases.insert(
+        speaker.clone(),
+        SourceBase {
+            sig: "TACT".to_owned(),
+            editor_id: Some("RtConsole".to_owned()),
+            script: Some(script.clone()),
+        },
+    );
+    source.base_scripts.insert(speaker.clone(), script.clone());
+    source.refs.insert(
+        placed.clone(),
+        SourceRef {
+            sig: "REFR".to_owned(),
+            editor_id: Some("RtConsoleRef".to_owned()),
+            base: Some(speaker.clone()),
+            linked_ref: None,
+            enable_parent: None,
+            initially_disabled: false,
+            persistent: true,
+            lock: None,
+            cell: None,
+            grid_cell: None,
+        },
+    );
+    source.ref_bases.insert(placed.clone(), speaker.clone());
+    let info = source.infos.get_mut(&key(0x871)).expect("the line");
+    info.speaker = None;
+    info.conditions = vec![SourceCondition::literal(72, "==", 1.0).with_form(speaker.clone())];
+    slice.placement.objects.push(PlacedObject {
+        map: rt_support::MAP.to_owned(),
+        map_number: 1,
+        elevation: 0,
+        hex: 20_108,
+        kind: PlacedKind::Scenery,
+        object_id: Some(OBJECT),
+        pid: Some(0x0200_0060),
+        reference: Some(placed),
+        base: Some(speaker.clone()),
+        ..PlacedObject::default()
+    });
+    let mut facts = rt_support::facts(&slice);
+    facts.base_scripts.insert(
+        speaker.clone(),
+        transpile::ir::SimId::of(transpile::ir::SimKind::Script, &script),
+    );
+    let module = transpile::build_module(&source, &slice, &SimConfig::default()).expect("builds");
+    let out = transpile::lower_layer(
+        &module,
+        &facts,
+        &BaseFiles::default(),
+        &SimConfig::default(),
+    )
+    .expect("lowers");
+    let built = rt_support::Built { module, out };
+    let mailbox = built.global(&rt::say_global(&speaker));
+    let (mut world, mut merchant) = built.run_merchant();
+    built.tick(&mut world, &mut merchant);
+    assert_eq!(world.globals[mailbox], 1, "requested");
+
+    let plan = built.program("object", 0x8a0);
+    rt_support::assert_program_ok(&plan.stem, built.bytes(plan));
+    world.locals = vec![0; plan.local_vars as usize];
+    world.self_obj = OBJECT;
+    world.fixed_param = 1;
+    let mut console = rt_support::Instance::load(&plan.stem, built.bytes(plan), &mut world);
+    // Its clock starts with the map.
+    let timers = world.calls_of("add_timer_event").len();
+    console.call(&mut world, "map_enter_p_proc");
+    assert_eq!(world.calls_of("add_timer_event").len(), timers + 1);
+    let said = world.calls_of("float_msg").len();
+    let mut tick = |world: &mut rt_support::World| {
+        console.call(world, "timed_event_p_proc");
+        (
+            world.globals[mailbox],
+            world.calls_of("float_msg").len() - said,
+            world.globals[built.result(1)],
+            world.globals[built.result(2)],
+        )
+    };
+    assert_eq!(tick(&mut world), (0, 1, 5, 0), "the line and its script");
+    assert_eq!(tick(&mut world), (0, 1, 5, 1), "said: its own block");
+    assert_eq!(tick(&mut world), (0, 1, 5, 1), "once");
+}
+
+/// Contracts 14.45: a line kept for one listener (`GetIsID` on the target)
+/// is said when a script says it to that person, by the speaker's own
+/// `SayTo` or asked of it by a request, and not to the player.
+#[test]
+fn a_line_for_one_listener_is_said_to_that_listener() {
+    use transpile::source::SourceCondition;
+    for (call, asked, said) in [
+        ("SayTo RtGuardRef RtNews", false, true),
+        ("RtMerchantRef.SayTo RtGuardRef RtNews", true, true),
+        ("SayTo player RtNews", false, false),
+    ] {
+        let script = format!("if RtResult == 0\nset RtResult to 1\n{call}\nendif\n");
+        let built = rt_support::build_with(&script, |source, facts| {
+            with_topic("RtNews", "set RtResult to 5\n")(source, facts);
+            source
+                .infos
+                .get_mut(&key(0x871))
+                .expect("the line")
+                .conditions = vec![
+                SourceCondition::literal(72, "==", 1.0)
+                    .with_form(key(f::GUARD))
+                    .on(1, None),
+            ];
+        });
+        let mailbox = rt::say_global(&key(f::MERCHANT));
+        assert_eq!(built.has_global(&mailbox), asked, "{call}: its mailbox");
+        let (mut world, mut merchant) = built.run_merchant();
+        built.tick(&mut world, &mut merchant);
+        if asked {
+            assert_eq!(
+                world.globals[built.global(&mailbox)],
+                1,
+                "{call}: requested"
+            );
+            assert_eq!(world.calls_of("float_msg").len(), 0, "{call}: not yet");
+            built.tick(&mut world, &mut merchant);
+            assert_eq!(world.globals[built.global(&mailbox)], 0, "{call}: read");
+        }
+        assert_eq!(
+            (
+                world.calls_of("float_msg").len(),
+                world.globals[built.result(1)]
+            ),
+            if said { (1, 5) } else { (0, 1) },
+            "{call}"
+        );
+    }
+}
+
 /// Gives the merchant a greeting INFO whose result script is `script`.
 fn with_dialogue(
     script: &'static str,
@@ -702,6 +889,7 @@ fn with_topic(
                 quest: Some(key(f::QUEST)),
                 order: (0, 0),
                 info_type: 0,
+                next_speaker: 0,
                 flags: 0,
                 speaker: Some(key(f::MERCHANT)),
                 prompt: None,
@@ -876,6 +1064,25 @@ fn open_state_and_level_read_engine_state() {
 }
 
 #[test]
+fn a_script_opens_and_closes_a_locked_object_and_leaves_it_locked() {
+    let built = build(
+        "RtMerchantRef.SetOpenState 1\n\
+         set RtResult to GetOpenState\n\
+         RtMerchantRef.SetOpenState 0\n\
+         set RtResult2 to GetOpenState\n",
+    );
+    for locked in [true, false] {
+        let (mut world, mut merchant) = built.run_merchant();
+        let me = object(f::R_MERCHANT);
+        world.objects.get_mut(&me).unwrap().locked = locked;
+        built.tick(&mut world, &mut merchant);
+        assert_eq!(world.globals[built.result(1)], 1, "open, locked {locked}");
+        assert_eq!(world.globals[built.result(2)], 3, "closed, locked {locked}");
+        assert_eq!(world.objects[&me].locked, locked, "the lock is as before");
+    }
+}
+
+#[test]
 fn open_state_of_a_reference_with_no_object_is_kept_in_a_global() {
     // The marker reference has no object in the build (as a desk painted
     // into the floor): its open state starts closed and `SetOpenState`
@@ -976,7 +1183,36 @@ fn get_distance_to_a_marker_reads_its_hex() {
     let near = run(0);
     assert!(near > 0 && near < 1_000_000, "{near}");
     assert_eq!(near % 10, 0, "ten hexes times the spacing: {near}");
-    assert_eq!(run(1), 1_000_000, "another elevation is far away");
+    let storey = transpile::packages::UNITS_PER_STOREY;
+    assert_eq!(run(1), near + storey, "one floor up");
+    assert_eq!(run(2), near + 2 * storey, "two floors up");
+}
+
+#[test]
+fn get_distance_reaches_across_floors() {
+    let built = rt_support::build("set RtResult to GetDistance player\n");
+    // The merchant stands on hex 20,100, elevation 0.
+    let run = |hex: i32, elevation: i32, hidden: bool| {
+        let (mut world, mut merchant) = built.run_merchant();
+        let dude = world.objects.get_mut(&rt_support::DUDE).unwrap();
+        dude.hex = hex;
+        dude.elevation = elevation;
+        if hidden {
+            world.hidden.insert(rt_support::DUDE);
+        }
+        built.tick(&mut world, &mut merchant);
+        world.globals[built.result(1)]
+    };
+    let storey = transpile::packages::UNITS_PER_STOREY;
+    let near = run(20_102, 0, false);
+    let far = run(20_170, 0, false);
+    assert_eq!(near, 2 * transpile::packages::UNITS_PER_HEX);
+    assert_eq!(run(20_102, 0, true), near, "one floor: as before");
+    assert_eq!(run(20_102, 1, false), near + storey);
+    assert_eq!(run(20_102, 2, false), near + 2 * storey);
+    assert_eq!(run(20_170, 1, false), far + storey, "far stays far");
+    assert_eq!(run(20_102, 1, true), 1_000_000, "hidden there");
+    assert_eq!(run(-1, 1, false), 1_000_000, "carried");
 }
 
 #[test]
@@ -1228,8 +1464,9 @@ fn limbs_damage_unequip_and_aliases_run() {
         "the left leg reads crippled"
     );
     assert_eq!(
-        world.calls_of("critter_damage"),
-        vec![vec![me as i32, 10, 0]]
+        world.calls_of("critter_heal"),
+        vec![vec![me as i32, -10]],
+        "no hit, so no `critter_damage`"
     );
     assert_eq!(world.calls_of("add_mult_objs_to_inven").len(), 1);
     assert_eq!(
@@ -1237,12 +1474,13 @@ fn limbs_damage_unequip_and_aliases_run() {
         [0, 0, 0],
         "armour off, rifle away"
     );
-    // A raise of a condition is a reported fallback: no word heals a limb.
+    // A restore of a condition heals that limb.
     let heal = build("player.RestoreActorValue LeftMobilityCondition 100\n");
-    assert!(
-        heal.fallbacks()
-            .iter()
-            .any(|r| r.contains("heals a crippled limb"))
+    let (mut world, mut merchant) = heal.run_merchant();
+    heal.tick(&mut world, &mut merchant);
+    assert_eq!(
+        world.calls_of("mod_critter_heal_injury").last(),
+        Some(&vec![DUDE as i32, 0x04])
     );
 }
 
@@ -1359,6 +1597,8 @@ fn an_activator_with_two_placements_shows_and_reads_itself() {
     let group = |i: usize| built.global(&SimId::of(SimKind::Group, &key(POSTS[i].0)));
     world.globals[group(0)] = 0;
     world.globals[group(1)] = 0;
+    // The post's own locals, not those of the merchant run before.
+    world.locals = vec![0; post.local_vars as usize];
     world.self_obj = POSTS[1].1;
     world.fixed_param = 1;
     let mut program = rt_support::Instance::load(&post.stem, &bytes, &mut world);
@@ -1372,4 +1612,99 @@ fn an_activator_with_two_placements_shows_and_reads_itself() {
     assert_eq!(world.globals[built.result(1)], 7, "it read itself disabled");
     program.call(&mut world, "timed_event_p_proc");
     assert_eq!(world.globals[built.result(1)], 3, "and then enabled");
+}
+
+#[test]
+fn a_talk_condition_on_the_players_health_counts_the_unanswered_as_lightly_hurt() {
+    use transpile::source::SourceCondition;
+    let plan_asm = |condition: bool| {
+        let built = build_with("set RtResult to 0\n", |s, f| {
+            with_dialogue("")(s, f);
+            if condition {
+                s.infos
+                    .get_mut(&key(0x871))
+                    .unwrap()
+                    .conditions
+                    .push(SourceCondition::literal(431, "<", 1.0).on(1, None));
+            }
+        });
+        built.asm(built.program("critter", f::MERCHANT)).to_string()
+    };
+    assert!(
+        plan_asm(true).contains("0.9"),
+        "lightly hurt, 0.9, in a talk"
+    );
+    assert!(!plan_asm(false).contains("0.9"), "nowhere else");
+}
+
+/// The player's own bed (contracts 14.160): no word opens the engine's rest
+/// page, so the bed asks by a reader of its own. The time passes, a sleep
+/// of an hour or more makes the sleeper whole; a fight or "not now" changes
+/// nothing.
+#[test]
+fn the_players_own_bed_asks_and_lets_the_night_pass() {
+    let built = chair_layer(true);
+    let bed = (built.out.plan.programs.iter())
+        .find(|p| p.owner.contains("RtChair") || p.owner == key(CHAIR).to_string())
+        .expect("the bed's program");
+    let bytes = built.bytes(bed).to_vec();
+    rt_support::assert_program_ok(&bed.stem, &bytes);
+    let sleep = |answer: i32, hurt: i32, rate: i32, hour: i32, combat: bool| {
+        let (mut world, _) = built.run_merchant();
+        world
+            .objects
+            .insert(CHAIR_OBJECT, rt_support::Obj::default());
+        world.objects.get_mut(&DUDE).unwrap().damage = 0x44;
+        world.hp_max.insert(DUDE, 40);
+        world.hp_now.insert(DUDE, 40 - hurt);
+        world.stats.insert(14, rate);
+        world.hour = Some(hour);
+        world.combat = combat;
+        world.self_obj = CHAIR_OBJECT;
+        world.source_obj = DUDE;
+        world.reader_results.push_back(answer);
+        world.calls.clear();
+        let mut program = rt_support::Instance::load(&bed.stem, &bytes, &mut world);
+        program.call(&mut world, "use_p_proc");
+        world
+    };
+    let ticks = |world: &rt_support::World| {
+        let calls = world.calls_of("game_time_advance");
+        calls.iter().map(|c| c[0]).collect::<Vec<_>>()
+    };
+    let hour = 36_000;
+    // Until healed: three hours for each healing rate missing, one at
+    // least, a day at most.
+    for (hurt, rate, hours) in [(10, 2, 15), (0, 2, 1), (39, 1, 24), (4, 0, 12)] {
+        let world = sleep(1, hurt, rate, 1200, false);
+        assert_eq!(ticks(&world), [hours * hour], "{hurt} missing at {rate}");
+        assert_eq!(world.calls_of("critter_heal"), [vec![DUDE as i32, 40]]);
+        assert_eq!(world.objects[&DUDE].damage, 0, "the limbs are whole");
+        assert_eq!(world.calls_of("gfade_out").len(), 1);
+        assert_eq!(world.calls_of("gfade_in").len(), 1);
+    }
+    // Until morning, 06:00; less than an hour is no sleep.
+    for (now, minutes) in [(1200, 18 * 60), (600, 24 * 60), (15, 345), (2359, 361)] {
+        let world = sleep(2, 10, 1, now, false);
+        assert_eq!(ticks(&world), [minutes * 600], "from {now}");
+        assert_eq!(world.objects[&DUDE].damage, 0);
+    }
+    let nap = sleep(2, 10, 1, 530, false);
+    assert_eq!(ticks(&nap), [30 * 600]);
+    assert!(nap.calls_of("critter_heal").is_empty());
+    assert_eq!(nap.objects[&DUDE].damage, 0x44);
+    // Not now, and the reader that cannot open: nothing happens.
+    for answer in [0, -1] {
+        let world = sleep(answer, 10, 1, 1200, false);
+        assert!(ticks(&world).is_empty());
+        assert!(world.calls_of("gfade_out").is_empty());
+        assert_eq!(world.objects[&DUDE].damage, 0x44);
+    }
+    // A fight: the bed does not even ask.
+    let world = sleep(1, 10, 1, 1200, true);
+    assert!(world.readers_opened.is_empty() && ticks(&world).is_empty());
+    assert!(world.displayed.iter().any(|t| t.contains("during a fight")));
+    // A chair that is no bed has no such procedure.
+    let chair = chair_layer(false);
+    assert!((chair.out.plan.readers.iter()).all(|r| r.what != transpile::lowered::ReaderWhat::Bed));
 }

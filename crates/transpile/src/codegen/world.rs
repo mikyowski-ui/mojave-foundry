@@ -1,11 +1,12 @@
 //! Enable groups (spec 8.3), locks (9.3), terminals (9.1) and notes (9.2).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use super::activation::OwnKey;
 use super::asm::Proc;
 use super::generator::{Gen, Section, locals};
 use super::words::{self as hw};
-use crate::ir::{FormKey, PlacedKind, RefExpr, SimId};
+use crate::ir::{FormKey, PlacedKind, PlacedObject, PlacedPart, RefExpr, SimId};
 use crate::lowered::Outcome;
 
 /// One child of a group as the reference table of spec 8.3 holds it.
@@ -17,6 +18,25 @@ struct TableRow {
     elevation: u8,
     pid: u32,
     opposite: bool,
+    /// Its further objects.
+    parts: Vec<PlacedPart>,
+    /// The global of its open state, of a thing that opens a way.
+    state: Option<u32>,
+}
+
+impl TableRow {
+    fn of(object: &PlacedObject, opposite: bool) -> Option<Self> {
+        Some(Self {
+            reference: object.reference.clone()?,
+            map: object.map_number,
+            hex: object.hex,
+            elevation: object.elevation,
+            pid: object.pid?,
+            opposite,
+            parts: object.parts.clone(),
+            state: None,
+        })
+    }
 }
 
 /// A lock's required Lockpick level and its experience index (spec 9.3).
@@ -65,22 +85,15 @@ impl Gen<'_, '_> {
         }
         let mut rows = Vec::new();
         for (child, opposite) in members {
-            let Some(object) = self.ctx.facts.placement.of_reference(&child).next() else {
-                continue;
-            };
-            if object.kind == PlacedKind::Critter {
+            for object in self.ctx.facts.placement.of_reference(&child) {
                 // Critters apply their own state (spec 8.3).
-                continue;
-            }
-            if let Some(pid) = object.pid {
-                rows.push(TableRow {
-                    reference: child.clone(),
-                    map: object.map_number,
-                    hex: object.hex,
-                    elevation: object.elevation,
-                    pid,
-                    opposite,
-                });
+                if object.kind == PlacedKind::Critter || object.presence || object.marker {
+                    continue;
+                }
+                rows.extend(TableRow::of(object, opposite).map(|row| TableRow {
+                    state: self.way_state(object),
+                    ..row
+                }));
             }
         }
         rows
@@ -97,6 +110,8 @@ impl Gen<'_, '_> {
         let Some(g) = self.global(group) else {
             return;
         };
+        let group_state = g;
+        let mut whole = None;
         let mut by_map: BTreeMap<u32, Vec<TableRow>> = BTreeMap::new();
         for row in rows {
             if only.is_none_or(|m| m == row.map) {
@@ -111,24 +126,217 @@ impl Gen<'_, '_> {
                 p.binary("eq");
             });
             for row in rows {
-                p.push_i(row.hex as i32);
-                p.push_i(i32::from(row.elevation));
-                p.push_i(row.pid as i32);
-                p.host(hw::TILE_CONTAINS_PID_OBJ);
-                let list = self.memberships(&row.reference);
-                if list.len() > 1 {
-                    // A child with a state of its own: hidden when any of
-                    // its groups' rules hides it.
-                    self.push_hidden(p, &list);
-                } else {
-                    self.get_global(p, g);
-                    p.push_i(0);
-                    p.binary(if row.opposite { "ne" } else { "eq" });
+                if !row.parts.is_empty() || row.state.is_some() {
+                    let h = *whole.get_or_insert_with(|| p.temp());
+                    self.show_whole(p, &row, h, &mut |g, p| {
+                        let list = g.memberships(&row.reference);
+                        if list.len() <= 1 || !g.push_hidden(p, &list) {
+                            g.get_global(p, group_state);
+                            p.push_i(0);
+                            p.binary(if row.opposite { "ne" } else { "eq" });
+                        }
+                    });
+                    self.grids_come_along(p, &row.reference);
+                    self.count_in(Section::State, Outcome::Compiled, "");
+                    continue;
                 }
-                p.host(hw::SET_OBJ_VISIBILITY);
+                let list = self.memberships(&row.reference);
+                let there = |p: &mut Proc| {
+                    p.push_i(row.hex as i32);
+                    p.push_i(i32::from(row.elevation));
+                    p.push_i(row.pid as i32);
+                    p.host(hw::TILE_CONTAINS_PID_OBJ);
+                };
+                let asks = self.is_waited_for(&row.reference);
+                // One no longer there never becomes visible: it would ask
+                // at every update.
+                let gone = p.label();
+                if asks {
+                    p.branch_false(&gone, there);
+                }
+                self.set_hidden(p, asks, there, |g2, p| {
+                    if list.len() > 1 {
+                        // A child with a state of its own: hidden when
+                        // any of its groups' rules hides it.
+                        g2.push_hidden(p, &list);
+                    } else {
+                        g2.get_global(p, g);
+                        p.push_i(0);
+                        p.binary(if row.opposite { "ne" } else { "eq" });
+                    }
+                });
+                if asks {
+                    p.place(&gone);
+                }
+                self.grids_come_along(p, &row.reference);
                 self.count_in(Section::State, Outcome::Compiled, "");
             }
             p.place(&skip);
+        }
+    }
+
+    /// A door shown or hidden takes its exit grids along (contracts 14.140).
+    fn grids_come_along(&mut self, p: &mut Proc, door: &FormKey) {
+        let gates = &self.ctx.module.gates;
+        if gates.get(door).is_some_and(|g| g.by_presence) {
+            self.gate_at_once(p, &Some(RefExpr::Placed(door.clone())));
+        }
+    }
+
+    /// A reference of several objects, or one that opens a way: all of them
+    /// are hidden when `hidden` pushes 1, or its open state says open, else
+    /// shown; whoever plays and stands on a hex that closes is put beside it.
+    /// `h` is a temporary.
+    fn show_whole(
+        &mut self,
+        p: &mut Proc,
+        row: &TableRow,
+        h: u32,
+        hidden: &mut dyn FnMut(&mut Self, &mut Proc),
+    ) {
+        hidden(self, p);
+        if let Some(state) = row.state {
+            self.get_global(p, state);
+            p.push_i(crate::runtime_state::open_state::OPEN);
+            p.binary("eq");
+            p.binary("bor");
+        }
+        p.store_local(h);
+        let own = PlacedPart {
+            elevation: row.elevation,
+            hex: row.hex,
+            pid: row.pid,
+            out: None,
+        };
+        for part in std::iter::once(&own).chain(&row.parts) {
+            p.push_i(part.hex as i32);
+            p.push_i(i32::from(part.elevation));
+            p.push_i(part.pid as i32);
+            p.host(hw::TILE_CONTAINS_PID_OBJ);
+            p.fetch_local(h);
+            p.host(hw::SET_OBJ_VISIBILITY);
+        }
+        if row.parts.iter().all(|part| part.out.is_none()) {
+            return;
+        }
+        let end = p.label();
+        p.branch_false(&end, |p| {
+            p.fetch_local(h);
+            p.unary("not");
+        });
+        for elevation in 0..3u8 {
+            let mut closed = row
+                .parts
+                .iter()
+                .filter(|part| part.elevation == elevation)
+                .filter_map(|part| Some((part.hex, part.out?)))
+                .peekable();
+            if closed.peek().is_none() {
+                continue;
+            }
+            let other = p.label();
+            p.branch_false(&other, |p| {
+                p.host(hw::DUDE_OBJ);
+                p.host(hw::ELEVATION);
+                p.push_i(i32::from(elevation));
+                p.binary("eq");
+            });
+            for (hex, out) in closed {
+                let next = p.label();
+                p.branch_false(&next, |p| {
+                    p.host(hw::DUDE_OBJ);
+                    p.host(hw::TILE_NUM);
+                    p.push_i(hex as i32);
+                    p.binary("eq");
+                });
+                p.host(hw::DUDE_OBJ);
+                p.push_i(out as i32);
+                p.push_i(i32::from(elevation));
+                p.host_stmt(hw::MOVE_TO);
+                p.jump(&end);
+                p.place(&next);
+            }
+            p.place(&other);
+        }
+        p.place(&end);
+    }
+
+    /// The things that open a way, in the placement's order.
+    fn ways(&self) -> impl Iterator<Item = &PlacedObject> {
+        let objects = &self.ctx.facts.placement.objects;
+        objects.iter().filter(|o| o.opens && !o.presence)
+    }
+
+    /// The global of the open state of a thing that opens a way.
+    fn way_state(&self, object: &PlacedObject) -> Option<u32> {
+        let reference = object.reference.as_ref().filter(|_| object.opens)?;
+        self.ctx.numbers.global(&crate::actor_state::av_global(
+            reference,
+            crate::actor_state::DOOR_AV,
+        ))
+    }
+
+    /// The procedure that shows or hides the thing whose open state is the
+    /// global `state`, generated with the program; `None` for a door.
+    pub(super) fn way_proc(&mut self, state: u32) -> Option<String> {
+        let n = self.ways().position(|o| self.way_state(o) == Some(state))?;
+        let name = format!("way_{n}");
+        self.pending_procs.insert(name.clone());
+        Some(name)
+    }
+
+    /// Whether the open state `state` is of a thing only a script moves
+    /// (`PlacedObject::played`).
+    pub(super) fn only_played(&self, state: u32) -> bool {
+        self.ways()
+            .any(|o| o.played && self.way_state(o) == Some(state))
+    }
+
+    /// Whether `on` is a thing that opens a way, and no door.
+    pub(super) fn only_ways(&self, on: &Option<RefExpr>) -> bool {
+        match on {
+            None | Some(RefExpr::SelfRef) => self.program_objects().all(|o| o.opens),
+            Some(RefExpr::Placed(form)) => {
+                self.ctx.facts.placement.of_reference(form).all(|o| o.opens)
+            }
+            _ => false,
+        }
+    }
+
+    /// The body of `way_<n>`: on its map the thing goes when its state is
+    /// open and comes when it is not, unless a group hides it.
+    pub(super) fn way_body(&mut self, p: &mut Proc, n: usize) {
+        let Some((first, state)) = self
+            .ways()
+            .nth(n)
+            .and_then(|o| Some((o.clone(), self.way_state(o)?)))
+        else {
+            return;
+        };
+        let places: Vec<TableRow> = self
+            .ways()
+            .filter(|o| o.reference == first.reference)
+            .filter_map(|o| TableRow::of(o, false))
+            .collect();
+        let h = p.temp();
+        for row in places {
+            let row = TableRow {
+                state: Some(state),
+                ..row
+            };
+            let away = p.label();
+            p.branch_false(&away, |p| {
+                p.host(hw::CUR_MAP_INDEX);
+                p.push_i(row.map as i32);
+                p.binary("eq");
+            });
+            self.show_whole(p, &row, h, &mut |g, p| {
+                let list = g.memberships(&row.reference);
+                if !g.push_hidden(p, &list) {
+                    p.push_i(0);
+                }
+            });
+            p.place(&away);
         }
     }
 
@@ -216,7 +424,7 @@ impl Gen<'_, '_> {
                     .map(RefExpr::Placed)
                     .or_else(|| on.clone()),
                 RefExpr::SelfRef if self.scope.has_self => match self.own_linked() {
-                    Ok(list) if list.len() == 1 && list[0].0.is_none() => {
+                    Ok(list) if list.len() == 1 && list[0].0 == OwnKey::Any => {
                         Some(RefExpr::Placed(list[0].1.clone()))
                     }
                     _ => on.clone(),
@@ -231,31 +439,12 @@ impl Gen<'_, '_> {
     pub fn enable(&mut self, p: &mut Proc, on: &Option<RefExpr>, enable: bool) {
         let on = &self.state_subject(on);
         if let Some(RefExpr::Placed(form)) = on
-            && let Some(group) = self.group_of(form)
+            && self.enable_placed(p, form, enable)
         {
-            if let Some(g) = self.global(&group) {
-                self.set_global(p, g, i32::from(enable));
-                let proc = self.group_proc(&group);
-                p.call_stmt(&proc);
-                self.request_update_for(p, &group, Some(form));
-                // A critter shows or hides itself at once when it stands
-                // here (its own program applies the state on its other
-                // maps).
-                let critter = self
-                    .ctx
-                    .numbers
-                    .slots
-                    .get(form)
-                    .is_some_and(|s| s.mobile && s.placed.is_some());
-                if critter {
-                    let form = form.clone();
-                    self.with_object(p, on, |g, p, t| {
-                        p.fetch_local(t);
-                        g.push_hidden_after(p, &form, enable);
-                        p.host(hw::SET_OBJ_VISIBILITY);
-                    });
-                }
-            }
+            self.count_in(Section::State, Outcome::Compiled, "");
+            return;
+        }
+        if self.enable_held(p, on, enable) {
             self.count_in(Section::State, Outcome::Compiled, "");
             return;
         }
@@ -282,16 +471,211 @@ impl Gen<'_, '_> {
             );
             return;
         }
-        self.with_object(p, on, |_, p, t| {
-            p.fetch_local(t);
-            p.push_i(i32::from(!enable));
-            p.host(hw::SET_OBJ_VISIBILITY);
+        let asks = enable && self.may_be_waited_for(on);
+        self.with_object(p, on, |g, p, t| {
+            g.set_hidden(
+                p,
+                asks,
+                |p| p.fetch_local(t),
+                |_, p| p.push_i(i32::from(!enable)),
+            );
         });
         self.count_in(
             Section::State,
             Outcome::Fallback,
             "Enable/Disable of a reference in no group: applied on the current map only",
         );
+    }
+
+    /// `Enable` / `Disable` of a placed reference through its own group;
+    /// false, with nothing emitted, for one that parents none.
+    fn enable_placed(&mut self, p: &mut Proc, form: &FormKey, enable: bool) -> bool {
+        let Some(group) = self.group_of(form) else {
+            return false;
+        };
+        if let Some(g) = self.global(&group) {
+            self.set_global(p, g, i32::from(enable));
+            let proc = self.group_proc(&group);
+            p.call_stmt(&proc);
+            self.request_update_for(p, &group, Some(form));
+            // A critter shows or hides itself at once when it stands
+            // here (its own program applies the state on its other
+            // maps).
+            let critter = self
+                .ctx
+                .numbers
+                .slots
+                .get(form)
+                .is_some_and(|s| s.mobile && s.placed.is_some());
+            if critter {
+                let on = Some(RefExpr::Placed(form.clone()));
+                let asks = enable && self.is_waited_for(form);
+                self.with_object(p, &on, |g, p, t| {
+                    g.set_hidden(
+                        p,
+                        asks,
+                        |p| p.fetch_local(t),
+                        |g, p| g.push_hidden_after(p, form, enable),
+                    );
+                });
+            }
+        }
+        true
+    }
+
+    /// The references a state call runs on when its subject is known only
+    /// at run time: what the variable can hold, the linked references of
+    /// what it can hold, or those of the instances; and whether it can be
+    /// the running object. `None` for any other subject.
+    pub(super) fn held_subjects(&self, on: &Option<RefExpr>) -> Option<(Vec<FormKey>, bool)> {
+        let slots = &self.ctx.numbers.slots;
+        let mut own = false;
+        let mut forms: BTreeSet<FormKey> = match on {
+            Some(RefExpr::Var(var)) => {
+                let held = self.held(var);
+                own = !held.own.is_empty() && self.scope.has_self;
+                held.refs
+            }
+            Some(RefExpr::Linked(inner)) => {
+                let (mut forms, instances) = match &**inner {
+                    RefExpr::Var(var) => {
+                        let held = self.held(var);
+                        let linked = held.refs.iter().filter_map(|r| self.linked_target(r));
+                        (linked.collect(), !held.own.is_empty())
+                    }
+                    RefExpr::SelfRef => (BTreeSet::new(), true),
+                    _ => return None,
+                };
+                if instances && self.scope.has_self {
+                    forms.extend(self.own_linked().into_iter().flatten().map(|(_, t)| t));
+                }
+                forms
+            }
+            _ => return None,
+        };
+        forms.retain(|form| slots.contains_key(form));
+        (own || !forms.is_empty()).then(|| (forms.into_iter().collect(), own))
+    }
+
+    /// Runs `body` for the one of `forms` the subject `on` is at run time,
+    /// and `own` when it is the running object; each jumps past the rest.
+    /// What follows runs when it is none of them.
+    pub(super) fn by_held(
+        &mut self,
+        p: &mut Proc,
+        on: &RefExpr,
+        forms: &[FormKey],
+        end: &str,
+        mut body: impl FnMut(&mut Self, &mut Proc, Option<&FormKey>) -> bool,
+        own: bool,
+    ) {
+        let t = p.temp();
+        // A linked reference is told apart by its code, as one stored.
+        let object = match on {
+            RefExpr::Var(var) => self.held_value(p, var),
+            _ => {
+                self.stored_ref(p, on);
+                false
+            }
+        };
+        p.store_local(t);
+        for form in forms.iter().map(Some).chain(own.then_some(None)) {
+            let next = p.label();
+            let mark = p.mark_all();
+            self.unless_held(p, object, t, form, &next);
+            if body(self, p, form) {
+                p.jump(end);
+            }
+            p.place(&next);
+            // Only one of them runs: a battle's soldiers are many.
+            self.free_alternative(p, mark);
+        }
+    }
+
+    /// `Enable` / `Disable` of what a variable holds, or of a linked
+    /// reference known only at run time: the own group of the one it is.
+    /// False, with nothing emitted, when none of them parents a group.
+    fn enable_held(&mut self, p: &mut Proc, on: &Option<RefExpr>, enable: bool) -> bool {
+        let Some((forms, own)) = self.held_subjects(on) else {
+            return false;
+        };
+        let Some(subject) = on else {
+            return false;
+        };
+        let grouped: Vec<FormKey> = forms
+            .iter()
+            .filter(|form| self.group_of(form).is_some())
+            .cloned()
+            .collect();
+        if grouped.is_empty() && !own {
+            return false;
+        }
+        let end = p.label();
+        self.by_held(
+            p,
+            subject,
+            &grouped,
+            &end,
+            |g, p, form| match form {
+                Some(form) => g.enable_placed(p, form, enable),
+                None => g.enable_self(p, enable),
+            },
+            own,
+        );
+        // Any other object: on the current map only.
+        let asks = enable && self.may_be_waited_for(on);
+        self.with_object(p, on, |g, p, t| {
+            g.set_hidden(
+                p,
+                asks,
+                |p| p.fetch_local(t),
+                |_, p| p.push_i(i32::from(!enable)),
+            );
+        });
+        p.place(&end);
+        true
+    }
+
+    /// `GetDisabled` of what a variable holds, or of a linked reference
+    /// known only at run time: the state of the one it is, 0 for any
+    /// other. False, with nothing pushed, when none of them is in a group.
+    pub(super) fn held_disabled(&mut self, p: &mut Proc, on: &Option<RefExpr>) -> bool {
+        let Some((mut forms, own)) = self.held_subjects(on) else {
+            return false;
+        };
+        let Some(subject) = on else {
+            return false;
+        };
+        forms.retain(|form| !self.memberships(form).is_empty());
+        if forms.is_empty() && !own {
+            return false;
+        }
+        let result = p.temp();
+        p.push_i(0);
+        p.store_local(result);
+        let end = p.label();
+        self.by_held(
+            p,
+            subject,
+            &forms,
+            &end,
+            |g, p, form| {
+                match form {
+                    Some(form) => {
+                        if !g.push_disabled(p, form) {
+                            p.push_i(0);
+                        }
+                    }
+                    None => g.get_disabled(p, &None),
+                }
+                p.store_local(result);
+                true
+            },
+            own,
+        );
+        p.place(&end);
+        p.fetch_local(result);
+        true
     }
 
     /// `Enable` / `Disable` run on the running object: the group of its own
@@ -325,9 +709,13 @@ impl Gen<'_, '_> {
                 p.call_stmt(&proc);
                 self.request_update_for(p, &group, Some(&reference));
                 if critter {
-                    p.host(hw::SELF_OBJ);
-                    self.push_hidden_after(p, &reference, enable);
-                    p.host(hw::SET_OBJ_VISIBILITY);
+                    let asks = enable && self.is_waited_for(&reference);
+                    self.set_hidden(
+                        p,
+                        asks,
+                        |p| p.host(hw::SELF_OBJ),
+                        |g, p| g.push_hidden_after(p, &reference, enable),
+                    );
                 }
             }
             _ if !critter => {
@@ -372,9 +760,13 @@ impl Gen<'_, '_> {
                     let proc = self.group_proc(&group);
                     p.call_stmt(&proc);
                     self.request_update_for(p, &group, Some(&reference));
-                    p.host(hw::SELF_OBJ);
-                    self.push_hidden_after(p, &reference, enable);
-                    p.host(hw::SET_OBJ_VISIBILITY);
+                    let asks = enable && self.is_waited_for(&reference);
+                    self.set_hidden(
+                        p,
+                        asks,
+                        |p| p.host(hw::SELF_OBJ),
+                        |g, p| g.push_hidden_after(p, &reference, enable),
+                    );
                     p.jump(&end);
                     p.place(&next);
                 }
@@ -410,12 +802,40 @@ impl Gen<'_, '_> {
         let Some(base) = self.actor.clone() else {
             return;
         };
-        let entries: Vec<(u32, SimId, bool, FormKey)> = self
+        // With several references a copy knows its slot too, but whether it
+        // shows is the presence rule's to say (`Gen::presence_rule`): the
+        // groups alone decide on the reference's own map only.
+        let several = self.several();
+        let home = |form: &FormKey, s: &crate::numbering::RefSlot| -> Option<Option<u32>> {
+            if !several || self.copy_places(form).is_empty() {
+                return Some(None);
+            }
+            let own = s.placed.as_ref().filter(|o| !o.presence)?;
+            Some(Some(own.map_number))
+        };
+        let homes: std::collections::BTreeMap<FormKey, Option<u32>> = self
             .ctx
             .numbers
             .slots
             .iter()
             .filter(|(_, s)| s.placed.as_ref().and_then(|o| o.base.as_ref()) == Some(&base))
+            .filter_map(|(form, s)| Some((form.clone(), home(form, s)?)))
+            .collect();
+        let only_at_home = |p: &mut Proc, form: &FormKey, skip: &str| {
+            if let Some(Some(map)) = homes.get(form) {
+                p.branch_false(skip, |p| {
+                    p.host(hw::CUR_MAP_INDEX);
+                    p.push_i(*map as i32);
+                    p.binary("eq");
+                });
+            }
+        };
+        let entries: Vec<(u32, SimId, bool, FormKey)> = self
+            .ctx
+            .numbers
+            .slots
+            .iter()
+            .filter(|(form, _)| homes.contains_key(*form))
             .flat_map(|(form, s)| {
                 self.memberships(form)
                     .into_iter()
@@ -438,11 +858,19 @@ impl Gen<'_, '_> {
                     p.push_i(k as i32);
                     p.binary("eq");
                 });
-                p.host(hw::SELF_OBJ);
-                if self.push_hidden(p, &list) {
-                    p.host(hw::SET_OBJ_VISIBILITY);
-                } else {
-                    p.pop();
+                only_at_home(p, &form, &skip);
+                if list
+                    .iter()
+                    .any(|(g, _)| self.ctx.numbers.global(g).is_some())
+                {
+                    self.set_hidden(
+                        p,
+                        false,
+                        |p| p.host(hw::SELF_OBJ),
+                        |g, p| {
+                            g.push_hidden(p, &list);
+                        },
+                    );
                 }
                 p.place(&skip);
                 self.count_in(Section::State, Outcome::Compiled, "");
@@ -458,11 +886,17 @@ impl Gen<'_, '_> {
                 p.push_i(k as i32);
                 p.binary("eq");
             });
-            p.host(hw::SELF_OBJ);
-            self.get_global(p, g);
-            p.push_i(0);
-            p.binary(if opposite { "ne" } else { "eq" });
-            p.host(hw::SET_OBJ_VISIBILITY);
+            only_at_home(p, &form, &skip);
+            self.set_hidden(
+                p,
+                false,
+                |p| p.host(hw::SELF_OBJ),
+                |g2, p| {
+                    g2.get_global(p, g);
+                    p.push_i(0);
+                    p.binary(if opposite { "ne" } else { "eq" });
+                },
+            );
             p.place(&skip);
             self.count_in(Section::State, Outcome::Compiled, "");
         }
@@ -539,6 +973,7 @@ impl Gen<'_, '_> {
         });
         p.host(hw::SELF_OBJ);
         p.host(hw::OBJ_UNLOCK);
+        self.opened_by_hand(p);
         let label = self.label(15);
         self.message_str(p, label);
         p.host(hw::DISPLAY_MSG);
@@ -574,6 +1009,7 @@ impl Gen<'_, '_> {
             });
             p.host(hw::SELF_OBJ);
             p.host(hw::OBJ_UNLOCK);
+            self.opened_by_hand(p);
             if xp > 0 {
                 p.push_i(xp);
                 p.host(hw::GIVE_EXP_POINTS);

@@ -136,21 +136,32 @@ impl Builder<'_> {
     /// state of (`Enable`, `Disable`, `MarkForDelete`, `GetDisabled`;
     /// [`crate::package_bus::state_targets`]), whatever its start state; a
     /// child so targeted gets a group of one too, its own state, beside its
-    /// membership of its parent's group.
+    /// membership of its parent's group. That state starts on when the
+    /// parent's rule already explains why the child starts disabled
+    /// (contracts 14.80).
     pub(super) fn groups(&mut self) {
         let source = self.source;
+        let mut by_script: BTreeMap<&FormKey, Vec<FormKey>> = BTreeMap::new();
+        for reference in self.placed.keys() {
+            if let Some(script) = self.names.ref_script(reference) {
+                by_script.entry(script).or_default().push(reference.clone());
+            }
+        }
+        let running = |s: &SimId| by_script.get(&s.form).cloned().unwrap_or_default();
+        self.module.activators = crate::activators::who_activates(
+            &self.module,
+            &|r| source.refs.get(r).and_then(|row| row.linked_ref.clone()),
+            &running,
+            |r| Some(SimId::of(SimKind::Script, self.names.ref_script(r)?)),
+        );
         let mut groups: BTreeMap<FormKey, Vec<(FormKey, bool)>> = BTreeMap::new();
         let mut lonely: Vec<FormKey> = Vec::new();
+        // Children whose parent alone holds them back at the start.
+        let mut held_by_parent: BTreeSet<FormKey> = BTreeSet::new();
         let targets = crate::package_bus::state_targets(
             &self.module,
             |r| source.refs.get(r).and_then(|row| row.linked_ref.clone()),
-            |script| {
-                self.placed
-                    .keys()
-                    .filter(|r| self.names.ref_script(r) == Some(&script.form))
-                    .cloned()
-                    .collect()
-            },
+            running,
         );
         for reference in self.placed.keys() {
             let Some(row) = source.refs.get(reference) else {
@@ -182,6 +193,10 @@ impl Builder<'_> {
                 flipped ^= next_opposite;
                 root = next;
             }
+            let root_enabled = !source.refs.get(&root).is_some_and(|r| r.initially_disabled);
+            if root_enabled == flipped {
+                held_by_parent.insert(reference.clone());
+            }
             groups
                 .entry(root)
                 .or_default()
@@ -197,10 +212,12 @@ impl Builder<'_> {
             children.sort();
             children.dedup();
             let id = SimId::of(SimKind::Group, &parent);
-            let initially_enabled = !source
-                .refs
-                .get(&parent)
-                .is_some_and(|r| r.initially_disabled);
+            // A child in here is keyed by itself: this is its own state.
+            let initially_enabled = held_by_parent.contains(&parent)
+                || !source
+                    .refs
+                    .get(&parent)
+                    .is_some_and(|r| r.initially_disabled);
             let name = source
                 .refs
                 .get(&parent)

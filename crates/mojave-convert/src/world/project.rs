@@ -184,6 +184,10 @@ pub struct Projection {
     pub clamped: Vec<String>,
     /// Areas moved off their projected pixel, and how far.
     pub moved: Vec<(String, f32)>,
+    /// Every area's projected pixel, in area order.
+    pub wanted: Vec<[i32; 2]>,
+    /// What `super::spacing` did, when the world file asks for it.
+    pub spacing: Option<String>,
 }
 
 /// Local source `(x, y)` of an area inside its own worldspace: its first
@@ -410,6 +414,51 @@ fn off_main_insets(
     (wanted_px, reports)
 }
 
+/// The least and the greatest pixel an area is moved to.
+pub(super) fn bounds(world_px: [i32; 2]) -> ([i32; 2], [i32; 2]) {
+    let edge = EDGE_MARGIN_PX / 2;
+    ([edge, edge], [world_px[0] - edge, world_px[1] - edge])
+}
+
+/// The free pixel nearest to `wanted` (itself when free: inside the bounds
+/// and [`AREA_GAP_PX`] from every one of `taken`), added to `taken`; `wanted`
+/// when none is within [`SEARCH_REACH_PX`].
+pub(super) fn place(wanted: [i32; 2], taken: &mut Vec<[i32; 2]>, world_px: [i32; 2]) -> [i32; 2] {
+    let (lo, hi) = bounds(world_px);
+    let free = |at: [i32; 2], taken: &[[i32; 2]]| {
+        at[0] >= lo[0]
+            && at[1] >= lo[1]
+            && at[0] <= hi[0]
+            && at[1] <= hi[1]
+            && taken.iter().all(|t| {
+                let (dx, dy) = (i64::from(t[0] - at[0]), i64::from(t[1] - at[1]));
+                dx * dx + dy * dy >= i64::from(AREA_GAP_PX).pow(2)
+            })
+    };
+    let mut best = wanted;
+    if !free(wanted, taken) {
+        let mut found = None;
+        'search: for r in (SEARCH_STEP_PX..=SEARCH_REACH_PX).step_by(SEARCH_STEP_PX as usize) {
+            // The ring's points in a fixed order: by angle step.
+            let steps = (r * 4).max(8);
+            for k in 0..steps {
+                let angle = std::f64::consts::TAU * f64::from(k) / f64::from(steps);
+                let at = [
+                    wanted[0] + (f64::from(r) * angle.cos()).round() as i32,
+                    wanted[1] + (f64::from(r) * angle.sin()).round() as i32,
+                ];
+                if free(at, taken) {
+                    found = Some(at);
+                    break 'search;
+                }
+            }
+        }
+        best = found.unwrap_or(wanted);
+    }
+    taken.push(best);
+    best
+}
+
 /// Sets every area's `world_xy` and `map_xy` (module notes).
 pub fn project(p: &mut Partition, facts: &WorldFacts, world_px: [i32; 2]) -> Projection {
     let main = facts
@@ -523,46 +572,12 @@ pub fn project(p: &mut Partition, facts: &WorldFacts, world_px: [i32; 2]) -> Pro
     // Place in area order; move off a taken spot to the nearest free one.
     let mut taken: Vec<[i32; 2]> = Vec::new();
     let mut bottom_x = EDGE_MARGIN_PX;
-    let lo = [EDGE_MARGIN_PX / 2, EDGE_MARGIN_PX / 2];
-    let hi = [
-        world_px[0] - EDGE_MARGIN_PX / 2,
-        world_px[1] - EDGE_MARGIN_PX / 2,
-    ];
-    let free = |at: [i32; 2], taken: &[[i32; 2]]| {
-        at[0] >= lo[0]
-            && at[1] >= lo[1]
-            && at[0] <= hi[0]
-            && at[1] <= hi[1]
-            && taken.iter().all(|t| {
-                let (dx, dy) = (i64::from(t[0] - at[0]), i64::from(t[1] - at[1]));
-                dx * dx + dy * dy >= i64::from(AREA_GAP_PX).pow(2)
-            })
-    };
     let place_one = |wanted: [i32; 2], taken: &mut Vec<[i32; 2]>| -> ([i32; 2], f32) {
-        let mut best = wanted;
-        if !free(wanted, taken) {
-            let mut found = None;
-            'search: for r in (SEARCH_STEP_PX..=SEARCH_REACH_PX).step_by(SEARCH_STEP_PX as usize) {
-                // The ring's points in a fixed order: by angle step.
-                let steps = (r * 4).max(8);
-                for k in 0..steps {
-                    let angle = std::f64::consts::TAU * f64::from(k) / f64::from(steps);
-                    let at = [
-                        wanted[0] + (f64::from(r) * angle.cos()).round() as i32,
-                        wanted[1] + (f64::from(r) * angle.sin()).round() as i32,
-                    ];
-                    if free(at, taken) {
-                        found = Some(at);
-                        break 'search;
-                    }
-                }
-            }
-            best = found.unwrap_or(wanted);
-        }
+        let best = place(wanted, taken, world_px);
         let moved = (((best[0] - wanted[0]).pow(2) + (best[1] - wanted[1]).pow(2)) as f32).sqrt();
-        taken.push(best);
         (best, moved)
     };
+    report.wanted = vec![[0, 0]; p.areas.len()];
     // Pass 1: main-plane areas first so their pixels never shift when off-main
     // worldspaces are added.
     let mut deferred: Vec<usize> = Vec::new();
@@ -574,7 +589,8 @@ pub fn project(p: &mut Partition, facts: &WorldFacts, world_px: [i32; 2]) -> Pro
         if q[0] < rect[0] || q[0] > rect[2] || q[1] < rect[1] || q[1] > rect[3] {
             report.clamped.push(area.name.clone());
         }
-        let (best, moved) = place_one(to_px(q), &mut taken);
+        report.wanted[idx] = to_px(q);
+        let (best, moved) = place_one(report.wanted[idx], &mut taken);
         area.map_xy = best;
         area.moved_px = moved;
         if moved > 0.0 {
@@ -593,6 +609,7 @@ pub fn project(p: &mut Partition, facts: &WorldFacts, world_px: [i32; 2]) -> Pro
                 at
             }
         };
+        report.wanted[idx] = wanted;
         let (best, moved) = place_one(wanted, &mut taken);
         area.map_xy = best;
         area.moved_px = moved;

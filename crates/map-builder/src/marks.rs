@@ -497,6 +497,10 @@ pub(crate) fn draw(plans: &mut [MapPlan<'_>], builder: &LayerBuilder) -> Drawn {
             let mut cues = Vec::new();
             let mut keep = BTreeSet::new();
             for link in &elevation.links {
+                // No mark before a door that is not there.
+                if elevation.starts_hidden(&link.from) {
+                    continue;
+                }
                 for &hex in &link.grid {
                     cues.push(Cue {
                         hex,

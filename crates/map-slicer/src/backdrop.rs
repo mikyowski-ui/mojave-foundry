@@ -191,7 +191,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const FLAT_SINK_Z: f32 = 48.0;
 
 use foundry_render::{
-    ExitStamp, FloorReference, FloorplateShade, Instance, Projection, Renderer, Scene, Surface,
+    CellWaterMap, ExitStamp, FloorReference, FloorplateShade, Instance, Projection, Renderer,
+    Scene, Shading, Surface, WaterLook, blend_water, water_view_cos,
 };
 use mir::GroundSampler;
 use nif::StaticMesh;
@@ -207,8 +208,8 @@ use crate::slice::{
 };
 use crate::structure::{self, StructureClass};
 use crate::{
-    BackdropConfig, BackdropStatics, BackdropStats, Class, Role, SkipReason, Skipped, SliceError,
-    Sliced, SlicerConfig, UnderFloor,
+    BackdropConfig, BackdropStatics, BackdropStats, BakedOverlay, Class, Role, SkipReason, Skipped,
+    SliceError, Sliced, SlicerConfig, UnderFloor,
 };
 
 /// Cut caps: the alpha cutoff of a part the cut opened. Half: the holes
@@ -259,6 +260,15 @@ fn interactive(prepared: &Prepared<'_>, i: usize, settings: &BackdropConfig) -> 
             .is_some_and(|k| settings.interactive_kinds.iter().any(|w| w == k))
 }
 
+/// Whether reference `i` is a placed water surface (`PWAT`) with a decoded
+/// `WATR` look in `settings.water_types` (contracts 14.227).
+fn water_look_of(r: &mir::Reference, settings: &BackdropConfig) -> Option<WaterLook> {
+    if settings.water_types.is_empty() {
+        return None;
+    }
+    settings.water_types.get(&r.base.to_string()).copied()
+}
+
 /// The classes the interactive run uses and which references are painted.
 pub(crate) fn classes(
     prepared: &Prepared<'_>,
@@ -274,6 +284,7 @@ pub(crate) fn classes(
                     *class = Class::Sprite(Role::Scenery);
                 }
             }
+            _ if water_look_of(prepared.refs[i], settings).is_some() => painted[i] = true,
             Class::GroundFlat => {}
             _ => painted[i] = true,
         }
@@ -289,6 +300,18 @@ struct Piece {
     look: Look,
     /// Screen bounds `[x0, y0, x1, y1)` with a margin.
     bounds: [i64; 4],
+}
+
+/// One placed water surface (`PWAT`) rendered in Target B (contracts 14.227).
+struct WaterPiece {
+    /// Mesh placed in backdrop coordinates (`BackdropStatics` pass).
+    mesh: MeshAt,
+    transform: [[f32; 4]; 3],
+    bounds: [i64; 4],
+    /// Source-space water surface height `z_water`.
+    water_z: f32,
+    /// Decoded `WATR` appearance.
+    water_look: WaterLook,
 }
 
 #[derive(Clone, Copy)]
@@ -492,6 +515,8 @@ pub(crate) fn paint(
     };
     let mut floor_pieces: Vec<Piece> = Vec::new();
     let mut upright_pieces: Vec<Piece> = Vec::new();
+    let mut water_pieces: Vec<WaterPiece> = Vec::new();
+    let mut exterior_water_pieces: Vec<WaterPiece> = Vec::new();
     let mut wall = vec![false; HEXES];
     let mut floor_hexes: BTreeSet<i32> = BTreeSet::new();
     let anchor = [inputs.window.x_west, inputs.window.y_north, 0.0];
@@ -515,7 +540,7 @@ pub(crate) fn paint(
     let mut grounds: Vec<f32> = Vec::new();
     if settings.structure.is_some() || settings.pocket.is_some() {
         for (i, r) in prepared.refs.iter().enumerate() {
-            if !painted.get(i).copied().unwrap_or(false) {
+            if !painted.get(i).copied().unwrap_or(false) || water_look_of(r, settings).is_some() {
                 continue;
             }
             let (Some(hash), Some(key)) = (r.mesh.as_ref(), RenderKey::of(r, config)) else {
@@ -611,6 +636,82 @@ pub(crate) fn paint(
             demoted.push(skip(r, class, SkipReason::NoMesh));
             continue;
         };
+        if let Some(water_look) = water_look_of(r, settings) {
+            let [x, y, z] = r.transform.position;
+            if let Some(indoors) = interior
+                && (z < indoors.floor_z + indoors.floor_band[0] || z >= indoors.cut_z())
+            {
+                continue;
+            }
+            let orig_mesh = prepared_meshes[mesh_index];
+            let world = r.transform.matrix();
+            let (backdrop_at, backdrop_transform) = match flat_ref {
+                Some(reference) => {
+                    let (baked, _) = flat::bake(orig_mesh, &world, reference);
+                    owned.push(baked);
+                    (MeshAt::Owned(owned.len() - 1), IDENTITY)
+                }
+                None => {
+                    let ground_z = floor_z.unwrap_or_else(|| sampler.height(x, y).unwrap_or(z));
+                    let mut placed = world;
+                    placed[2][3] -= ground_z;
+                    owned.push(orig_mesh.clone());
+                    (MeshAt::Owned(owned.len() - 1), placed)
+                }
+            };
+            if let Some(bounds) = render::screen_bounds(
+                projection,
+                anchor,
+                mesh_at(backdrop_at, &shared, &owned),
+                &backdrop_transform,
+            )
+            .and_then(|b| render::pixel_rect(b, 2))
+            {
+                water_pieces.push(WaterPiece {
+                    mesh: backdrop_at,
+                    transform: backdrop_transform,
+                    bounds,
+                    water_z: z,
+                    water_look,
+                });
+            }
+            if interior.is_none() {
+                let (ext_at, ext_transform) = match flat_ref {
+                    Some(_) => (backdrop_at, backdrop_transform),
+                    None => {
+                        let mut flat_z = world;
+                        flat_z[2][3] = 0.0;
+                        let scale = if config.flatten > 0.0 {
+                            config.flatten
+                        } else {
+                            1.0
+                        };
+                        for v in &mut flat_z[2][..3] {
+                            *v *= scale;
+                        }
+                        (backdrop_at, flat_z)
+                    }
+                };
+                if let Some(bounds) = render::screen_bounds(
+                    projection,
+                    anchor,
+                    mesh_at(ext_at, &shared, &owned),
+                    &ext_transform,
+                )
+                .and_then(|b| render::pixel_rect(b, 2))
+                {
+                    exterior_water_pieces.push(WaterPiece {
+                        mesh: ext_at,
+                        transform: ext_transform,
+                        bounds,
+                        water_z: z,
+                        water_look,
+                    });
+                }
+            }
+            stats.references += 1;
+            continue;
+        }
         let mesh = shared[mesh_index];
         let skirt_count = skirts[mesh_index];
         stats.bare_shapes += usize::from(
@@ -982,6 +1083,7 @@ pub(crate) fn paint(
             render::Look {
                 two_sided: false,
                 alpha_cutoff: Some(CUT_ALPHA),
+                alpha_threshold: None,
             }
         } else {
             render_look
@@ -1221,6 +1323,34 @@ pub(crate) fn paint(
         .filter(|r| !r.is_identity())
         .map(|r| RouteRules::new(r, plane));
     let exit_stamp = Some(ExitStamp::new(&settings.exit_marks)).filter(|e| !e.is_identity());
+    let water_cos = water_view_cos(projection);
+    if !exterior_water_pieces.is_empty() {
+        let overlays = bake_exterior_water_overlays(
+            &mut *renderer,
+            anchor,
+            &exterior_water_pieces,
+            (&shared, &owned),
+            textures,
+            projection,
+            plane,
+            sampler,
+            flat_ref,
+            water_cos,
+            config.render_tile,
+        )?;
+        sliced.overlays.extend(overlays);
+    }
+
+    // Indoors, a cell water plane at or above the storey's ceiling cut belongs
+    // to an upper level or copied world template, never this storey.
+    let active_cell_water = settings.cell_water.as_ref().filter(|cw| {
+        !cw.is_empty()
+            && match (interior, cw) {
+                (Some(indoors), CellWaterMap::Interior(w)) => w.height < indoors.cut_z(),
+                _ => true,
+            }
+    });
+
     let rules = Rules {
         projection,
         grid: &grid,
@@ -1251,6 +1381,10 @@ pub(crate) fn paint(
                 None => settings.ceiling_cut_z,
             })
             .flatten(),
+        water_cos,
+        floor_z,
+        sampler,
+        cell_water: active_cell_water,
     };
     let palette = inputs.map.capped(LAST_STATIC_INDEX)?;
     let dither = Dither::Ordered {
@@ -1267,6 +1401,16 @@ pub(crate) fn paint(
             rect[2].max(p.bounds[2]),
             rect[3].max(p.bounds[3]),
         ];
+    }
+    if interior.is_some() {
+        for p in &water_pieces {
+            rect = [
+                rect[0].min(p.bounds[0]),
+                rect[1].min(p.bounds[1]),
+                rect[2].max(p.bounds[2]),
+                rect[3].max(p.bounds[3]),
+            ];
+        }
     }
     let rect = [
         rect[0].max(map_bounds[0]),
@@ -1308,6 +1452,7 @@ pub(crate) fn paint(
             let ww = (rect[2] - wx).min(side);
             // Rendered with a one pixel margin for the normal estimate.
             let outer = [wx - 1, wy - 1, wx + ww + 1, wy + wh + 1];
+            let inner = [wx, wy, wx + ww, wy + wh];
             let touching = |pieces: &[Piece]| -> Vec<usize> {
                 (0..pieces.len())
                     .filter(|&k| {
@@ -1316,8 +1461,15 @@ pub(crate) fn paint(
                     })
                     .collect()
             };
+            let touching_water: Vec<usize> = (0..water_pieces.len())
+                .filter(|&k| {
+                    let b = water_pieces[k].bounds;
+                    b[0] < inner[2] && b[2] > inner[0] && b[1] < inner[3] && b[3] > inner[1]
+                })
+                .collect();
             let (f, u) = (touching(&floor_pieces), touching(&upright_pieces));
-            if !f.is_empty() || !u.is_empty() {
+            if !f.is_empty() || !u.is_empty() || (interior.is_some() && !touching_water.is_empty())
+            {
                 stats.windows += 1;
                 let floor = render_layer(
                     &mut *renderer,
@@ -1339,7 +1491,27 @@ pub(crate) fn paint(
                     outer,
                     config.render_tile,
                 )?;
-                let window = rules.window([wx, wy, ww, wh], &floor, &upright, &mut stats);
+                let water = if touching_water.is_empty() {
+                    None
+                } else {
+                    Some(render_water_tile(
+                        &mut *renderer,
+                        anchor,
+                        &water_pieces,
+                        &touching_water,
+                        (&shared, &owned),
+                        textures,
+                        inner,
+                        config.render_tile,
+                    )?)
+                };
+                let window = rules.window(
+                    [wx, wy, ww, wh],
+                    &floor,
+                    &upright,
+                    water.as_ref(),
+                    &mut stats,
+                );
                 let indexed = quantize::quantize_at(
                     &window.rgba,
                     ww as u32,
@@ -1536,6 +1708,239 @@ fn render_layer<'m>(
     Ok(layer)
 }
 
+/// Nearest placed water surface per pixel over a window `[x0, y0, x1, y1)`.
+struct WaterTile {
+    /// Camera depth of the nearest water surface (`f32::INFINITY` where none).
+    depth: Vec<f32>,
+    /// Source-space height `z_water` of that surface.
+    water_z: Vec<f32>,
+    /// Decoded `WATR` look of that surface (`None` where uncovered).
+    look: Vec<Option<WaterLook>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_water_tile<'m>(
+    renderer: &mut dyn Renderer,
+    anchor: [f32; 3],
+    pieces: &[WaterPiece],
+    chosen: &[usize],
+    (shared, owned): (&[&'m StaticMesh], &'m [StaticMesh]),
+    textures: &dyn foundry_render::TextureSource,
+    rect: [i64; 4],
+    side: u32,
+) -> Result<WaterTile, SliceError> {
+    let (w, h) = ((rect[2] - rect[0]) as usize, (rect[3] - rect[1]) as usize);
+    let mut tile = WaterTile {
+        depth: vec![f32::INFINITY; w * h],
+        water_z: vec![0.0; w * h],
+        look: vec![None; w * h],
+    };
+    if chosen.is_empty() {
+        return Ok(tile);
+    }
+    // Group by `(water_z.to_bits(), look.cache_bytes())` so distinct water
+    // planes or water types preserve their exact `z_water` and `WaterLook`
+    // while keeping the nearest surface per pixel without double-tinting.
+    let mut groups: BTreeMap<(u32, [u8; 26]), Vec<usize>> = BTreeMap::new();
+    for &k in chosen {
+        let p = &pieces[k];
+        groups
+            .entry((p.water_z.to_bits(), p.water_look.cache_bytes()))
+            .or_default()
+            .push(k);
+    }
+    for indices in groups.values() {
+        let first = &pieces[indices[0]];
+        let water_z = first.water_z;
+        let look = first.water_look;
+        let instances: Vec<Instance<'_>> = indices
+            .iter()
+            .map(|&k| {
+                let p = &pieces[k];
+                Instance::new(mesh_at(p.mesh, shared, owned), p.transform, textures)
+                    .with_shading(Shading::Unlit)
+                    .with_two_sided(true)
+            })
+            .collect();
+        let scene = Scene { anchor, instances };
+        render::render_pieces(renderer, &scene, rect, side, &mut |out| {
+            let ox = (i64::from(out.origin[0]) - rect[0]) as usize;
+            let oy = (i64::from(out.origin[1]) - rect[1]) as usize;
+            let ow = out.width as usize;
+            for row in 0..out.height as usize {
+                let src = row * ow;
+                let dst = (oy + row) * w + ox;
+                for col in 0..ow {
+                    if out.rgba[(src + col) * 4 + 3] == 0 {
+                        continue;
+                    }
+                    let d = out.depth[src + col];
+                    if d < tile.depth[dst + col] {
+                        tile.depth[dst + col] = d;
+                        tile.water_z[dst + col] = water_z;
+                        tile.look[dst + col] = Some(look);
+                    }
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(tile)
+}
+
+/// Maps screen pixel centre `q` to the exterior terrain source point `(x, y)`
+/// shown by `map-terrain`, matching `Flatten::land_point` when `flat_ref` is
+/// active.
+fn terrain_point_at(
+    plane: &Plane,
+    projection: &Projection,
+    sampler: &GroundSampler,
+    flat_ref: Option<&FloorReference>,
+    q: [f64; 2],
+) -> [f64; 2] {
+    let mut p = plane.source_of_tile(plane.tile_of_screen(q));
+    let Some(reference) = flat_ref else {
+        return p;
+    };
+    let up = projection.screen_vectors()[2].map(f64::from);
+    let storey = f64::from(projection.storey_units());
+    for _ in 0..4 {
+        let Some(h) = sampler.height(p[0] as f32, p[1] as f32) else {
+            break;
+        };
+        let e = (f64::from(h) - reference.height_f64(p[0], p[1])) / storey;
+        let next = plane.source_of_tile(plane.tile_of_screen([q[0] - e * up[0], q[1] - e * up[1]]));
+        if !(next[0].is_finite() && next[1].is_finite()) {
+            break;
+        }
+        let moved = ((next[0] - p[0]).powi(2) + (next[1] - p[1]).powi(2)).sqrt();
+        p = next;
+        if moved < 0.25 {
+            break;
+        }
+    }
+    p
+}
+
+/// Bakes exterior `PWAT` water surfaces into translucent [`BakedOverlay`]
+/// tiles for `GroundImage`: painted only where the terrain lies below the
+/// water plane (`z_land < z_water`), feathered at the shoreline.
+#[allow(clippy::too_many_arguments)]
+fn bake_exterior_water_overlays<'m>(
+    renderer: &mut dyn Renderer,
+    anchor: [f32; 3],
+    pieces: &[WaterPiece],
+    (shared, owned): (&[&'m StaticMesh], &'m [StaticMesh]),
+    textures: &dyn foundry_render::TextureSource,
+    projection: &Projection,
+    plane: &Plane,
+    sampler: &GroundSampler,
+    flat_ref: Option<&FloorReference>,
+    water_cos: f32,
+    render_tile: u32,
+) -> Result<Vec<BakedOverlay>, SliceError> {
+    let map_bounds = hex::map_screen_bounds();
+    let mut rect = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+    for p in pieces {
+        rect = [
+            rect[0].min(p.bounds[0]),
+            rect[1].min(p.bounds[1]),
+            rect[2].max(p.bounds[2]),
+            rect[3].max(p.bounds[3]),
+        ];
+    }
+    let rect = [
+        rect[0].max(map_bounds[0]),
+        rect[1].max(map_bounds[1]),
+        rect[2].min(map_bounds[2]),
+        rect[3].min(map_bounds[3]),
+    ];
+    if rect[0] >= rect[2] || rect[1] >= rect[3] {
+        return Ok(Vec::new());
+    }
+    let side = i64::from(render_tile.clamp(1, foundry_render::MAX_WINDOW_SIDE));
+    let mut overlays = Vec::new();
+    let mut wy = rect[1];
+    while wy < rect[3] {
+        let wh = (rect[3] - wy).min(side);
+        let mut wx = rect[0];
+        while wx < rect[2] {
+            let ww = (rect[2] - wx).min(side);
+            let tile_rect = [wx, wy, wx + ww, wy + wh];
+            let chosen: Vec<usize> = (0..pieces.len())
+                .filter(|&k| {
+                    let b = pieces[k].bounds;
+                    b[0] < tile_rect[2]
+                        && b[2] > tile_rect[0]
+                        && b[1] < tile_rect[3]
+                        && b[3] > tile_rect[1]
+                })
+                .collect();
+            if !chosen.is_empty() {
+                let tile = render_water_tile(
+                    renderer,
+                    anchor,
+                    pieces,
+                    &chosen,
+                    (shared, owned),
+                    textures,
+                    tile_rect,
+                    render_tile,
+                )?;
+                let (wu, hu) = (ww as usize, wh as usize);
+                let mut rgba = vec![0u8; wu * hu * 4];
+                let mut bbox = [usize::MAX, usize::MAX, 0, 0];
+                for j in 0..hu {
+                    for i in 0..wu {
+                        let at = j * wu + i;
+                        let Some(look) = tile.look[at] else {
+                            continue;
+                        };
+                        let q = [(wx + i as i64) as f64 + 0.5, (wy + j as i64) as f64 + 0.5];
+                        let src = terrain_point_at(plane, projection, sampler, flat_ref, q);
+                        let water_z = tile.water_z[at];
+                        let depth = match sampler.height(src[0] as f32, src[1] as f32) {
+                            Some(z_land) if z_land < water_z => water_z - z_land,
+                            Some(_) => continue,
+                            None => 0.0,
+                        };
+                        let (rgb, alpha) = look.shade(depth, water_cos, depth > 0.0);
+                        let a8 = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+                        if a8 == 0 {
+                            continue;
+                        }
+                        rgba[at * 4..at * 4 + 3].copy_from_slice(&rgb);
+                        rgba[at * 4 + 3] = a8;
+                        bbox = [
+                            bbox[0].min(i),
+                            bbox[1].min(j),
+                            bbox[2].max(i + 1),
+                            bbox[3].max(j + 1),
+                        ];
+                    }
+                }
+                if bbox[0] < bbox[2] {
+                    let (cw, ch) = (bbox[2] - bbox[0], bbox[3] - bbox[1]);
+                    let mut cropped = Vec::with_capacity(cw * ch * 4);
+                    for j in bbox[1]..bbox[3] {
+                        let start = (j * wu + bbox[0]) * 4;
+                        cropped.extend_from_slice(&rgba[start..start + cw * 4]);
+                    }
+                    overlays.push(BakedOverlay {
+                        origin: [(wx + bbox[0] as i64) as i32, (wy + bbox[1] as i64) as i32],
+                        width: cw as u32,
+                        height: ch as u32,
+                        rgba: cropped,
+                    });
+                }
+            }
+            wx += ww;
+        }
+        wy += wh;
+    }
+    Ok(overlays)
+}
+
 /// Hex centres in tile space, and neighbours.
 struct Grid {
     centres: Vec<Option<[f64; 2]>>,
@@ -1583,6 +1988,14 @@ struct Rules<'a> {
     exits: Option<&'a ExitStamp>,
     /// Cut caps: the cut's height above the floor.
     cap: Option<f32>,
+    /// Cosine of view angle to the horizontal water plane (`water_view_cos`).
+    water_cos: f32,
+    /// Interior storey floor Z (`None` outdoors).
+    floor_z: Option<f32>,
+    /// Ground height sampler (for `AsBuilt` exterior water depth).
+    sampler: &'a GroundSampler,
+    /// Active cell water (`CELL` `HAS_WATER` + `XCLW`/`XCWT`, contracts 14.227).
+    cell_water: Option<&'a CellWaterMap>,
 }
 
 /// The floorplate's tables (module notes, "Floorplate").
@@ -1855,6 +2268,26 @@ impl Rules<'_> {
         }
     }
 
+    /// World source Z of a surface point at tile `(s, t)` and scene `height`.
+    fn world_z(&self, st: [f32; 2], height: f32) -> f32 {
+        if let Some(reference) = self.flat {
+            let src = self
+                .plane
+                .source_of_tile([f64::from(st[0]), f64::from(st[1])]);
+            reference.height(src[0] as f32, src[1] as f32) + height
+        } else if let Some(fz) = self.floor_z {
+            fz + height
+        } else {
+            let src = self
+                .plane
+                .source_of_tile([f64::from(st[0]), f64::from(st[1])]);
+            self.sampler
+                .height(src[0] as f32, src[1] as f32)
+                .unwrap_or(0.0)
+                + height
+        }
+    }
+
     /// Decides every pixel of the window `[x, y, w, h]` from the two layers
     /// rendered over it with a one pixel margin.
     fn window(
@@ -1862,6 +2295,7 @@ impl Rules<'_> {
         [x, y, w, h]: [i64; 4],
         floor: &Layer,
         upright: &Layer,
+        water: Option<&WaterTile>,
         stats: &mut BackdropStats,
     ) -> Window {
         let (bw, bh) = ((w + 2) as usize, (h + 2) as usize);
@@ -1874,6 +2308,33 @@ impl Rules<'_> {
         };
         let mut surfaces = vec![Surface::WALL; n];
         let mut heights = vec![f32::NAN; n];
+        let track_water = water.is_some() || self.cell_water.is_some();
+        let track_cell_xy = self.cell_water.is_some();
+        let mut surf_z = if track_water {
+            vec![f32::NAN; n]
+        } else {
+            Vec::new()
+        };
+        let mut surf_d = if track_water {
+            vec![f32::INFINITY; n]
+        } else {
+            Vec::new()
+        };
+        let mut surf_xy = if track_cell_xy {
+            vec![[0.0f32; 2]; n]
+        } else {
+            Vec::new()
+        };
+        let mut under_z = if track_water && self.under {
+            vec![f32::NAN; n]
+        } else {
+            Vec::new()
+        };
+        let mut under_xy = if track_cell_xy && self.under {
+            vec![[0.0f32; 2]; n]
+        } else {
+            Vec::new()
+        };
         let cover = self.cover_of(self.walk, [x, y, w, h]);
         let corridor_cover = self
             .route
@@ -1908,6 +2369,15 @@ impl Rules<'_> {
                         let rgb = self.floor_rgb(rgb, own, [ste[0], ste[1]], &mut quiet);
                         buffer[at * 4..at * 4 + 3].copy_from_slice(&rgb);
                         buffer[at * 4 + 3] = 255;
+                        if track_water {
+                            under_z[at] = self.world_z([ste[0], ste[1]], ste[2] * storey);
+                            if track_cell_xy {
+                                let src = self
+                                    .plane
+                                    .source_of_tile([f64::from(ste[0]), f64::from(ste[1])]);
+                                under_xy[at] = [src[0] as f32, src[1] as f32];
+                            }
+                        }
                         under_floor = Some(rgb);
                     }
                 }
@@ -1982,6 +2452,16 @@ impl Rules<'_> {
                 };
                 out.rgba[at * 4..at * 4 + 3].copy_from_slice(&rgb);
                 out.rgba[at * 4 + 3] = 255;
+                if track_water {
+                    surf_z[at] = self.world_z([ste[0], ste[1]], height);
+                    surf_d[at] = d;
+                    if track_cell_xy {
+                        let src = self
+                            .plane
+                            .source_of_tile([f64::from(ste[0]), f64::from(ste[1])]);
+                        surf_xy[at] = [src[0] as f32, src[1] as f32];
+                    }
+                }
                 if is_floor {
                     stats.floor_pixels += 1;
                     surfaces[at] = Surface::FLOOR;
@@ -2087,6 +2567,104 @@ impl Rules<'_> {
                 }
             }
         }
+        // Placed water surfaces (`PWAT`, contracts 14.227): tint submerged
+        // painted pixels in their `WATR` colour while leaving dry geometry
+        // above the water plane untouched and keeping open water at depth 0 so
+        // actors standing in it remain visible.
+        let mut pwat_hit = if self.cell_water.is_some() && water.is_some() {
+            vec![false; n]
+        } else {
+            Vec::new()
+        };
+        let mut pwat_under_hit = if self.cell_water.is_some() && water.is_some() && self.under {
+            vec![false; n]
+        } else {
+            Vec::new()
+        };
+        if let Some(tile) = water {
+            let tol = if self.indoors { 0.5 } else { 0.0 };
+            for at in 0..n {
+                let Some(look) = tile.look[at] else {
+                    continue;
+                };
+                let water_z = tile.water_z[at];
+                let dw = tile.depth[at];
+                if out.rgba[at * 4 + 3] != 0 {
+                    let wz = surf_z[at];
+                    if wz.is_finite() && dw <= surf_d[at] + SAME_SURFACE && wz < water_z + tol {
+                        let (w_rgb, alpha) =
+                            look.shade((water_z - wz).max(0.0), self.water_cos, false);
+                        let dst = [out.rgba[at * 4], out.rgba[at * 4 + 1], out.rgba[at * 4 + 2]];
+                        let blended = blend_water(dst, w_rgb, alpha);
+                        out.rgba[at * 4..at * 4 + 3].copy_from_slice(&blended);
+                        if let Some(slot) = pwat_hit.get_mut(at) {
+                            *slot = true;
+                        }
+                    }
+                } else if self.indoors {
+                    let (w_rgb, alpha) = look.shade(look.fog_far, self.water_cos, false);
+                    let blended = blend_water([0, 0, 0], w_rgb, alpha);
+                    out.rgba[at * 4..at * 4 + 3].copy_from_slice(&blended);
+                    out.rgba[at * 4 + 3] = 255;
+                    out.depth[at] = 0;
+                    out.fade[at] = 0;
+                    surfaces[at] = Surface::FLOOR;
+                    if let Some(slot) = pwat_hit.get_mut(at) {
+                        *slot = true;
+                    }
+                }
+                if let Some(buffer) = &mut out.under
+                    && buffer[at * 4 + 3] != 0
+                {
+                    let wz = under_z[at];
+                    if wz.is_finite() && wz < water_z + tol {
+                        let (w_rgb, alpha) =
+                            look.shade((water_z - wz).max(0.0), self.water_cos, false);
+                        let dst = [buffer[at * 4], buffer[at * 4 + 1], buffer[at * 4 + 2]];
+                        let blended = blend_water(dst, w_rgb, alpha);
+                        buffer[at * 4..at * 4 + 3].copy_from_slice(&blended);
+                        if let Some(slot) = pwat_under_hit.get_mut(at) {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+        }
+        // Cell water (`CELL` `HAS_WATER` + `XCLW`/`XCWT`, contracts 14.227):
+        // tint painted static pixels strictly below the cell's water plane;
+        // empty void outside walls and dry surfaces at or above `cw.height`
+        // are never painted.
+        if let Some(cw_map) = self.cell_water {
+            for at in 0..n {
+                if !pwat_hit.get(at).copied().unwrap_or(false) && out.rgba[at * 4 + 3] != 0 {
+                    let wz = surf_z[at];
+                    if wz.is_finite()
+                        && let Some(cw) = cw_map.at(surf_xy[at][0], surf_xy[at][1])
+                        && wz < cw.height
+                    {
+                        let (w_rgb, alpha) = cw.look.shade(cw.height - wz, self.water_cos, false);
+                        let dst = [out.rgba[at * 4], out.rgba[at * 4 + 1], out.rgba[at * 4 + 2]];
+                        let blended = blend_water(dst, w_rgb, alpha);
+                        out.rgba[at * 4..at * 4 + 3].copy_from_slice(&blended);
+                    }
+                }
+                if let Some(buffer) = &mut out.under
+                    && !pwat_under_hit.get(at).copied().unwrap_or(false)
+                    && buffer[at * 4 + 3] != 0
+                {
+                    let wz = under_z[at];
+                    if wz.is_finite()
+                        && let Some(cw) = cw_map.at(under_xy[at][0], under_xy[at][1])
+                        && wz < cw.height
+                    {
+                        let (w_rgb, alpha) = cw.look.shade(cw.height - wz, self.water_cos, false);
+                        let dst = [buffer[at * 4], buffer[at * 4 + 1], buffer[at * 4 + 2]];
+                        let blended = blend_water(dst, w_rgb, alpha);
+                        buffer[at * 4..at * 4 + 3].copy_from_slice(&blended);
+                    }
+                }
+            }
+        }
         // Exit grids, last: no kerb or threshold frame paints over them.
         if let Some(stamp) = self.exits {
             for j in 0..h as usize {
@@ -2131,6 +2709,7 @@ pub(crate) mod rules {
         }
         let walk = vec![false; super::HEXES];
         let grid = super::Grid::new(&plane);
+        let no_land = mir::GroundSampler::default();
         let rules = super::Rules {
             projection: &projection,
             grid: &grid,
@@ -2151,6 +2730,10 @@ pub(crate) mod rules {
             plate: None,
             exits: None,
             cap: None,
+            water_cos: 0.5,
+            floor_z: None,
+            sampler: &no_land,
+            cell_water: None,
         };
         let (own, _) = rules.ground_hex(st)?;
         Some(rules.group(own, st))

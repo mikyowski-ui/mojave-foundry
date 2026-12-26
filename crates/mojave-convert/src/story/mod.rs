@@ -6,6 +6,8 @@
 //! - [`index`]: the build's names (`story-index.json`);
 //! - [`plan`]: the scenario compiled to the engine's input log, the state
 //!   probe's spec and each step's check (pure);
+//! - [`play`]: the steps that play a screen by what it shows, while the
+//!   engine runs;
 //! - [`engine`]: the run directory and the headless replay;
 //! - [`evidence`]: the engine's stderr read back, and the checklist.
 //!
@@ -29,7 +31,8 @@
 //! areas' known state and the current map's area, and the objects an
 //! `assert_visible` looks up by id (their flags, elevation and hex, with
 //! sfall's object words). It also sets the skills a `set_skill` step asks
-//! for, marks known the world map areas a `set_area_known` step names
+//! for, gives the experience of a `give_xp` step (`give_exp_points`),
+//! marks known the world map areas a `set_area_known` step names
 //! (`mark_area_known`, act-boundary state), puts on or takes off the items
 //! an `equip_item` or `unequip_item` step names (`wield_obj_critter`,
 //! sfall's `unwield_slot`: what a script can do, since no agent action
@@ -41,6 +44,7 @@ pub mod engine;
 pub mod evidence;
 pub mod index;
 pub mod plan;
+pub mod play;
 pub mod scenario;
 
 use std::path::{Path, PathBuf};
@@ -138,9 +142,38 @@ pub fn run(options: &StoryOptions) -> Result<StoryOutcome, String> {
     // Every probe also reads the quest stages, objectives and ending
     // slides' globals, for `stages.json` (parity plan P0.2).
     let watch = evidence::StageWatch::read(&index, &build_dir.join("mods").join("mojave"));
-    let mut probe_spec = plan::compile(&scenario, &index, &[])?.probe;
+    let first = plan::compile(&scenario, &index, &[])?;
+    let mut probe_spec = first.probe;
     let left_out = watch.extend_probe(&mut probe_spec);
     let probe = emit::probe::probe_program(&probe_spec).map_err(|e| e.to_string())?;
+    // Steps played live look at the screens through a program of their own.
+    let look_spec = emit::look::LookSpec {
+        steps: first.live.iter().map(|s| s.play.group()).collect(),
+        barter: first
+            .live
+            .iter()
+            .any(|s| matches!(s.play, play::Play::Barter { .. })),
+        vitals: first.live.iter().any(|s| {
+            matches!(
+                s.play,
+                play::Play::UseItem {
+                    only_below: Some(_),
+                    ..
+                } | play::Play::UseItem {
+                    if_injured: true,
+                    ..
+                }
+            )
+        }),
+        fight: first
+            .live
+            .iter()
+            .any(|s| matches!(s.play, play::Play::Fight { .. })),
+    };
+    let look = match first.live.is_empty() {
+        true => None,
+        false => Some(emit::look::look_program(&look_spec).map_err(|e| e.to_string())?),
+    };
     let stack = engine::stage(
         &run_dir,
         &build_dir.join("mods").join("mojave"),
@@ -149,6 +182,8 @@ pub fn run(options: &StoryOptions) -> Result<StoryOutcome, String> {
             .clone()
             .unwrap_or_else(|| index.start_map.clone()),
         &probe,
+        look.as_deref().map(|bytes| (bytes, &look_spec)),
+        scenario.simulated_health,
     )?;
     let mut plan = plan::compile(&scenario, &index, &stack)?;
     watch.extend_probe(&mut plan.probe);
@@ -157,14 +192,40 @@ pub fn run(options: &StoryOptions) -> Result<StoryOutcome, String> {
     let source = emit::probe::probe_source(&plan.probe).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("probe.asm"), source).map_err(io(&dir))?;
     let frame = dir.join("final.ppm");
-    let ran = engine::replay(
-        &options.engine,
-        &options.f2,
-        &run_dir,
-        &log_path,
-        &frame,
-        options.timeout,
-    )?;
+    let launch = engine::Launch {
+        engine: &options.engine,
+        f2: &options.f2,
+        run: &run_dir,
+        frame: &frame,
+        timeout: options.timeout,
+    };
+    let mut played = std::collections::BTreeMap::new();
+    let mut slices = std::collections::BTreeMap::new();
+    // A click may meet a busy player: it is then sent again, live.
+    let ran = if plan.live.is_empty() && !plan.lines.iter().any(|l| play::clicks(l)) {
+        launch.replay(&log_path)?
+    } else {
+        let live = launch.play(&plan)?;
+        std::fs::write(&log_path, live.lines.join("\n") + "\n").map_err(io(&log_path))?;
+        for (id, _, _) in plan.steps.iter_mut().filter_map(|s| s.fight.as_mut()) {
+            *id = live.renumbered.get(id).copied().unwrap_or(*id);
+        }
+        for step in plan.steps.iter_mut() {
+            for id in step
+                .command
+                .iter_mut()
+                .chain(&mut step.bots)
+                .chain(&mut step.alive)
+                .chain(&mut step.open_query)
+            {
+                *id = live.renumbered.get(id).copied().unwrap_or(*id);
+            }
+        }
+        plan.elapsed_ms = live.elapsed_ms;
+        played = live.played;
+        slices = live.slices;
+        live.ran
+    };
     for name in ["engine.err", "engine.out"] {
         let from = run_dir.join(name);
         let _ = std::fs::rename(&from, dir.join(name));
@@ -179,8 +240,27 @@ pub fn run(options: &StoryOptions) -> Result<StoryOutcome, String> {
     }
     let mut found = evidence::read(&ran.stderr, ran.exit_code, ran.timed_out);
     found.fights = evidence::fights(&ran.stdout);
+    found.played = played;
+    for step in plan.steps.iter_mut().filter(|s| s.sliced) {
+        if let (Some(fight), Some(slices)) = (&mut step.fight, slices.get(&step.number)) {
+            fight.0 = evidence::join_slices(&mut found.fights, slices).unwrap_or(0);
+        }
+    }
     let rows = evidence::evaluate(&plan, &index, &found);
-    let table = evidence::table(&scenario.name, &rows);
+    let mut table = evidence::table(&scenario.name, &rows);
+    if scenario.simulated_health {
+        let list = evidence::obstacles(&plan, &index, &found);
+        table = format!(
+            "SIMULATED HEALTH: the hero does not die; this run is not a played run and no \
+             checkpoint\n{table}{}",
+            evidence::obstacle_table(&list, found.died.is_some())
+        );
+        std::fs::write(
+            dir.join("obstacles.json"),
+            serde_json::to_string_pretty(&list).map_err(|e| e.to_string())? + "\n",
+        )
+        .map_err(io(&dir))?;
+    }
     let failed = rows.iter().filter(|r| r.verdict.failed()).count();
     let run_seconds = run_started.elapsed().as_secs_f64();
     let evidence_json = serde_json::json!({

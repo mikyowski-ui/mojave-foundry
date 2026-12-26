@@ -248,7 +248,17 @@ pub fn build(
         let entries: Vec<MsgEntry> = program
             .messages
             .iter()
-            .map(|(id, text)| MsgEntry::new(*id, msg_text(text, &mut changes)))
+            .map(|(id, text)| {
+                let mut entry = MsgEntry::new(*id, msg_text(text, &mut changes));
+                // A bark's clip name is the message's sound as well, which is
+                // where the voice step looks for the clips a layer uses.
+                if matches!(program.key, crate::numbering::ProgramKey::Barks(_))
+                    && *id >= crate::codegen::barks::CLIP
+                {
+                    entry.sound = entry.text.clone();
+                }
+                entry
+            })
             .collect();
         out.messages += entries.len() as u32;
         let file = append_message_entries(&[], &entries).map_err(|e| e.to_string())?;

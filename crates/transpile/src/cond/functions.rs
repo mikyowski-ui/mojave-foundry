@@ -92,6 +92,8 @@ pub static TABLE: &[CondFunction] = &[
     row(56, "GetQuestRunning", Runtime),
     row(289, "IsInCombat", Runtime),
     row(46, "GetDead", Runtime),
+    // Contracts 14.208: in two trade lines of the followers.
+    row(454, "GetPlayerTeammate", Runtime),
     fallback(76, "GetDisposition", 50.0, false),
     // Every condition term of the plugins names no reference: kept at 1.
     fallback(415, "Exists", 1.0, false),
@@ -132,17 +134,20 @@ pub static TABLE: &[CondFunction] = &[
     row(157, "GetOpenState", Runtime),
     row(230, "GetInCellParam", Runtime),
     // Named, with a fixed value: Fallout 2 keeps nothing they read.
-    fallback(612, "PlayerInRegion", 0.0, true),
+    row(612, "PlayerInRegion", Runtime),
     fallback(365, "IsChild", 0.0, false),
-    fallback(471, "GetDestructionStage", 0.0, false),
+    row(471, "GetDestructionStage", Runtime),
+    row(203, "GetDestroyed", Runtime),
     fallback(610, "GetCasinoWinningStage", 0.0, true),
     fallback(288, "GetFriendHit", 0.0, false),
     row(159, "GetSitting", Runtime),
     fallback(438, "GetIsCreatureType", 0.0, true),
-    // Checked by the topics that use them: every term of 144 is in the
-    // guards' trespass topic, of 430 in intercom and radio lines.
+    // Checked by the topics that use it: every term is in the guards'
+    // trespass topic.
     fallback(144, "GetTrespassWarningLevel", 0.0, true),
-    fallback(430, "IsActorTalkingThroughActivator", 0.0, true),
+    // In intercom and radio lines, and in what a person says face to face
+    // when an intercom has other words for it (`crate::voices`).
+    row(430, "IsActorTalkingThroughActivator", Static),
     row(242, "GetUnconscious", Runtime),
     row(5, "GetLocked", Runtime),
 ];

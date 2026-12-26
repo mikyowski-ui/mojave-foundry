@@ -314,6 +314,7 @@ fn build(source: &Source, plan: &SplitPlan, close: bool) -> BuiltLayer {
         })
         .collect();
     build_layer(&LayerInput {
+        landing: None,
         layer_id: "synthetic-districts",
         layer_name: "Synthetic districts",
         base_files: &source.base,
@@ -647,6 +648,7 @@ fn a_seam_into_a_missing_district_is_refused() {
     let plan = plan(&source, &west_polygon()).unwrap();
     let placements = source.placements(&plan.districts[0].window);
     let input = LayerInput {
+        landing: None,
         layer_id: "synthetic-districts",
         layer_name: "Synthetic districts",
         base_files: &source.base,

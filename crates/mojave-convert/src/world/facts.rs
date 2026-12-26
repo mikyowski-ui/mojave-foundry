@@ -47,6 +47,11 @@ pub struct MarkerRow {
     /// Its worldspace's form key.
     pub world: String,
     pub at: [f32; 2],
+    /// The player never sees it (contracts 14.107): it starts switched off,
+    /// has no enable parent, and no script, stage, line or objective names
+    /// it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_shown: bool,
 }
 
 /// An interior cell.
@@ -215,6 +220,35 @@ pub fn interior_id(editor_id: Option<&str>, plugin: &str, local_id: u32) -> Stri
             }
         })
         .collect()
+}
+
+/// Clusters anchored to a marker the player never sees anchor to the shown
+/// one of its worldspace nearest any of their doors instead (contracts
+/// 14.107): the other may have no area, and they would have no way in.
+fn anchor_to_shown_markers(facts: &mut WorldFacts) {
+    let WorldFacts {
+        clusters, markers, ..
+    } = facts;
+    for cluster in clusters {
+        let hidden = markers
+            .iter()
+            .find(|m| Some(&m.form) == cluster.anchor_marker.as_ref())
+            .is_some_and(|m| m.never_shown);
+        if !hidden {
+            continue;
+        }
+        let nearest = markers
+            .iter()
+            .filter(|m| !m.never_shown && Some(&m.world) == cluster.anchor_world.as_ref())
+            .flat_map(|m| {
+                let doors = cluster.exits.iter().filter(|e| e.world == m.world);
+                doors.map(move |e| ((e.at[0] - m.at[0]).hypot(e.at[1] - m.at[1]), m))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.form.cmp(&b.1.form)));
+        if let Some((_, marker)) = nearest {
+            cluster.anchor_marker = Some(marker.form.clone());
+        }
+    }
 }
 
 /// The forms a quest or a script names: every script's references
@@ -458,10 +492,15 @@ pub fn from_loaded(
                 name: p.name.clone(),
                 world: world_key.clone(),
                 at: [p.position[0], p.position[1]],
+                never_shown: p.disabled && p.enable_parent.is_none() && !is_quest,
             });
         }
+        // Nobody goes to a radio station's sender: it asks for no window
+        // (contracts 14.107).
+        let sender = p.base.is_some_and(|b| loaded.radio_stations.contains(&b));
         let mut quests: Vec<String> = anchors
             .get(&p.form)
+            .filter(|_| !sender)
             .map(|q| q.iter().map(|q| quest_editor(*q)).collect())
             .unwrap_or_default();
         quests.sort();
@@ -553,6 +592,7 @@ pub fn from_loaded(
             anchor_marker: anchor.and_then(|a| a.marker).map(key),
         });
     }
+    anchor_to_shown_markers(&mut facts);
     for c in &graph.crossings {
         facts.crossings.push(CrossingRow {
             from_world: key(c.from.0),
@@ -672,4 +712,49 @@ fn navmesh_pass(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An interior anchored to a marker the player never sees anchors to the
+    /// shown one of its worldspace nearest a door of it; any other stays.
+    #[test]
+    fn an_interior_is_not_anchored_to_a_marker_the_player_never_sees() {
+        let marker = |form: &str, world: &str, x: f32, never_shown: bool| MarkerRow {
+            form: form.to_owned(),
+            world: world.to_owned(),
+            at: [x, 0.0],
+            never_shown,
+            ..MarkerRow::default()
+        };
+        let cluster = |anchor: &str| ClusterRow {
+            exits: vec![ExitRow {
+                world: "w".to_owned(),
+                at: [100.0, 0.0],
+                ..ExitRow::default()
+            }],
+            anchor_world: Some("w".to_owned()),
+            anchor_marker: Some(anchor.to_owned()),
+            ..ClusterRow::default()
+        };
+        let mut facts = WorldFacts {
+            markers: vec![
+                marker("hidden", "w", 100.0, true),
+                marker("elsewhere", "v", 101.0, false),
+                marker("near", "w", 300.0, false),
+                marker("far", "w", 900.0, false),
+            ],
+            clusters: vec![cluster("hidden"), cluster("far")],
+            ..WorldFacts::default()
+        };
+        anchor_to_shown_markers(&mut facts);
+        let anchors: Vec<_> = facts
+            .clusters
+            .iter()
+            .map(|c| c.anchor_marker.as_deref())
+            .collect();
+        assert_eq!(anchors, [Some("near"), Some("far")]);
+    }
 }

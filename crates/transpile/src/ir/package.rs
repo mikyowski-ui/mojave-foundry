@@ -1,6 +1,6 @@
 //! AI packages (contracts 11.1, spec 3.7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +26,9 @@ pub struct Package {
     pub location: Option<Location>,
     /// Whom or what.
     pub target: Option<Target>,
+    /// How far from the target, in the source's units (0: not said).
+    #[serde(default, skip_serializing_if = "not_said")]
+    pub target_distance: i32,
     /// When.
     pub schedule: Schedule,
     /// Conditions.
@@ -38,6 +41,9 @@ pub struct Package {
     /// slice has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<SimId>,
+    /// How it uses its weapon ([`PackageKind::UseWeapon`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shooting: Option<Shooting>,
     /// A patrol's points that carry data, by reference: those on the chains
     /// of linked references from its starts (`crate::packages`, "Patrols").
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -46,6 +52,81 @@ pub struct Package {
     /// (`fnv_esm::Package::patrol_repeats` false).
     #[serde(default, skip_serializing_if = "is_false")]
     pub patrol_once: bool,
+}
+
+/// How a package uses its weapon (`PKW3`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shooting {
+    /// At whom or what.
+    pub target: Target,
+    /// It hurts nobody ("do no damage").
+    pub harmless: bool,
+    /// Every shot hits.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub always_hits: bool,
+    /// It waits while something is between ("hold fire when blocked").
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub holds_fire: bool,
+    /// How many bursts; `None`: it repeats.
+    pub bursts: Option<u16>,
+    /// Shots in a burst, least and most.
+    pub shots: (u16, u16),
+    /// Game ticks between bursts, least and most.
+    pub pause: (u32, u32),
+}
+
+/// Where a shooter aims, and what a shot does ([`RunSlot::aim`],
+/// [`ScriptedShot`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Aim {
+    /// Where the target stands, per map; empty for a person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spots: Vec<(String, HexAt)>,
+    /// The person aimed at, who may walk about (a harmless shot, or one
+    /// that [`Aim::strikes`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<RunTarget>,
+    /// The attack animation of the shooter.
+    pub animation: u8,
+    /// Attack animations in a burst, least and most: one for an automatic
+    /// weapon, whose animation is the burst.
+    pub volley: (u16, u16),
+    /// Bursts; `None`: it repeats.
+    pub bursts: Option<u16>,
+    /// Game ticks between bursts, least and most.
+    pub pause: (u32, u32),
+    /// The thing it breaks ([`crate::destruction`]) and the damage of one
+    /// animation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaks: Option<(FormKey, i32)>,
+    /// The person aimed at has an `OnHit` block for this shooter, which a
+    /// shot runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strikes: Option<Strike>,
+}
+
+/// A shot that runs the `OnHit` blocks of the person it is meant for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Strike {
+    /// The shooter's reference: who hits, for the block.
+    pub by: FormKey,
+    /// Not made while the shooter does not see the target.
+    pub holds_fire: bool,
+}
+
+/// A shot a script asks for (`X.UseWeapon weapon from target ...`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptedShot {
+    /// Who shoots.
+    pub shooter: FormKey,
+    /// The weapon.
+    pub weapon: Option<FormKey>,
+    /// At what.
+    pub target: FormKey,
+    /// "Do no damage".
+    pub harmless: bool,
+    /// The aim; its `bursts` are the call's.
+    pub aim: Aim,
 }
 
 /// What an actor walking a patrol does at one of its points (`XPRD` and
@@ -160,7 +241,8 @@ impl PackageKind {
             Self::Follow | Self::Escort | Self::Accompany => Runner::Follow,
             Self::Guard => Runner::Guard,
             Self::Dialogue => Runner::Wait,
-            Self::FleeNotCombat | Self::UseWeapon | Self::Other(_) => Runner::None,
+            Self::UseWeapon => Runner::Shoot,
+            Self::FleeNotCombat | Self::Other(_) => Runner::None,
         }
     }
 }
@@ -246,6 +328,57 @@ impl Schedule {
     };
 }
 
+/// A door a person's packages lock and unlock ([`crate::door_hours`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DoorHours {
+    /// The placed person.
+    pub who: FormKey,
+    /// The side of the door that keeps the lock state.
+    pub door: FormKey,
+    /// The global of the last look: the hour, the shift that held then, and
+    /// what is still to come.
+    pub state: SimId,
+    /// Holds while the person does anything at all.
+    pub awake: Cond,
+    /// The day, in the order the packages are asked.
+    pub shifts: Vec<Shift>,
+}
+
+/// One package of such a person.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Shift {
+    /// When it applies.
+    pub schedule: Schedule,
+    /// Its condition, the person named by reference.
+    pub condition: Cond,
+    /// What it does to the door.
+    pub events: LockEvents,
+    /// Where it leads, per map.
+    pub places: Vec<ShiftPlace>,
+}
+
+/// What a package does to its doors: `true` locks, `false` unlocks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockEvents {
+    /// Where it begins.
+    pub begins: Option<bool>,
+    /// Where it ends.
+    pub ends: Option<bool>,
+    /// When its place is reached.
+    pub there: Option<bool>,
+}
+
+/// Where a package leads on one map.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShiftPlace {
+    /// The map's stem.
+    pub map: String,
+    /// The hex.
+    pub at: HexAt,
+    /// How near counts as there.
+    pub radius: u32,
+}
+
 /// A package event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -272,6 +405,9 @@ pub enum Runner {
     Guard,
     /// Stand where it is.
     Wait,
+    /// Walk to a location, then shoot at a thing ([`RunSlot::aim`],
+    /// `crate::shooting`).
+    Shoot,
     /// Not run.
     None,
     /// A dialogue package with another actor (`crate::conversation`): walk
@@ -305,6 +441,66 @@ pub struct ActorRun {
     /// the actor is not copied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub idle: Vec<SlotPresence>,
+    /// With several placed references (contracts 14.30): the presence of
+    /// each reference that has copies, sorted by reference; `presence`,
+    /// `idle` and the slots' rows above are then empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<ReferencePresence>,
+    /// Somebody only scripts make (contracts 14.163): the maps and the
+    /// elevations it is made on.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub made_on: BTreeSet<(String, u8)>,
+    /// Points for the ways of this actor the engine's route search does not
+    /// manage (contracts 14.104, [`crate::long_ways`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ways: Vec<LongWay>,
+    /// He stands on ground wide enough for such ways: when no route is
+    /// found and no point serves, he goes some way in the goal's direction.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub far: bool,
+}
+
+/// The points of the ways to one goal ([`ActorRun::ways`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LongWay {
+    /// The map's stem.
+    pub map: String,
+    /// The elevation.
+    pub elevation: u8,
+    /// The goal's hex.
+    pub goal: u32,
+    /// It serves walks to hexes this near to the goal too.
+    pub reach: u32,
+    /// The hexes to stop at, the nearest to the goal (on foot) first.
+    pub points: Vec<u32>,
+}
+
+impl ActorRun {
+    /// How many presence rows' maps the actor has: its own, or those of
+    /// its references with copies.
+    pub fn presence_maps(&self) -> usize {
+        self.presence.len()
+            + self
+                .references
+                .iter()
+                .map(|r| r.presence.len())
+                .sum::<usize>()
+    }
+}
+
+/// The presence of one placed reference with copies, of an actor base with
+/// several (contracts 14.30): the other references of the base stand where
+/// they are.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReferencePresence {
+    /// The placed reference.
+    pub reference: FormKey,
+    /// The maps it stands on, its copies' and its own, sorted.
+    pub presence: Vec<String>,
+    /// As [`ActorRun::idle`], for this reference.
+    pub idle: Vec<SlotPresence>,
+    /// Per slot of the run, as [`RunSlot::presence`], for this reference.
+    pub slots: Vec<Vec<SlotPresence>>,
 }
 
 /// One package slot of an actor.
@@ -326,6 +522,13 @@ pub struct RunSlot {
     pub places: Vec<Place>,
     /// Whom it follows or faces.
     pub target: Option<RunTarget>,
+    /// A [`Runner::Follow`] that guards its target (contracts 14.116): how
+    /// far away it may stay, in the source's units (0: not said).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guards: Option<i32>,
+    /// What it shoots at ([`Runner::Shoot`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim: Option<Aim>,
     /// Why the slot is a fallback (the actor stands), when it is one.
     pub fallback: Option<String>,
     /// A script package (`AddScriptPackage`) that is not in the actor's
@@ -333,6 +536,14 @@ pub struct RunSlot {
     /// the schedule walk (`crate::package_bus`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub script_only: bool,
+    /// Some script gives it, and it has an end: when it completes it is let
+    /// go, and the actor goes on with his own list (contracts 14.81).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub let_go: bool,
+    /// The hours he stays at his journey's end before he is let go: the
+    /// package's duration (contracts 14.220).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stays: Option<i32>,
     /// General flag "once per day": once the package completes, the
     /// selection walk skips the slot until the next game day
     /// ([`crate::packages::ONCE_PER_DAY`]).
@@ -343,6 +554,94 @@ pub struct RunSlot {
     /// Empty for an actor with no copies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub presence: Vec<SlotPresence>,
+    /// Of an actor with several placed references, those the slot sends
+    /// elsewhere than `places` or `target` say, grouped by where: one with
+    /// a linked reference of its own, or one that stands elsewhere and
+    /// stays near there (contracts 14.50).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<OwnPlaces>,
+    /// A scripted patrol whose points lie on several maps, leg by leg
+    /// (contracts 14.69). Empty for every other slot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legs: Vec<Leg>,
+    /// The leg that follows the last one; `None`: the patrol ends there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legs_loop: Option<u32>,
+    /// Which references of the actor walk the legs; empty: its only one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leg_walkers: Vec<FormKey>,
+    /// A round from town to town by the clock (contracts 14.182).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<Round>,
+}
+
+/// A ring of posts, each on a map of its own ([`RunSlot::round`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Round {
+    /// When the share of each post is over, in game ticks from the beginning
+    /// of the round; the last one is the length of the round.
+    pub until: Vec<u32>,
+    /// Who goes it.
+    pub walkers: Vec<RoundWalker>,
+}
+
+/// One person of a [`Round`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoundWalker {
+    /// The placed reference.
+    pub reference: FormKey,
+    /// How far into the round they are when time begins.
+    pub from: u32,
+    /// Their place at each post: the map's stem, and where they stand.
+    pub posts: Vec<(String, HexAt)>,
+    /// The PIDs of the goods they trade with, one stock for every post.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goods: Vec<u32>,
+}
+
+/// A stretch of a patrol on one storey of one map ([`RunSlot::legs`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Leg {
+    /// The map's stem.
+    pub map: String,
+    /// The points, in chain order.
+    pub points: Vec<HexAt>,
+    /// What the actor does at each point.
+    pub data: Vec<PatrolPoint>,
+    /// From each point to the end of the leg on foot, waits included, in
+    /// game ticks: how long the leg takes when the player is not there.
+    pub rest: Vec<u32>,
+    /// A script here says something, gives out a package or does what the
+    /// player should see: the leg waits until he is on its map.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub waits: bool,
+    /// A way leads from here to the map the patrol begins on: whoever is
+    /// here when it begins goes there first.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub back: bool,
+}
+
+/// Where a slot sends some references of its actor ([`RunSlot::own`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OwnPlaces {
+    /// The placed references.
+    pub references: Vec<FormKey>,
+    /// As [`RunSlot::places`], on the maps these references stand on. Empty
+    /// when the slot has nowhere to send them: they stand.
+    pub places: Vec<Place>,
+    /// As [`RunSlot::target`], for a follow. `None`: they stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<RunTarget>,
+}
+
+impl RunSlot {
+    /// Every place of the slot, those of its actor's single references
+    /// included.
+    pub fn all_places(&self) -> impl Iterator<Item = &Place> {
+        self.places
+            .iter()
+            .chain(self.own.iter().flat_map(|o| o.places.iter()))
+    }
 }
 
 /// One map's row of a slot's presence (spec 7.6, `crate::packages` notes,
@@ -375,6 +674,45 @@ pub struct SlotPresence {
     /// only until it was seen once.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stays: bool,
+    /// The slot follows someone who is on several maps in turn: the actor
+    /// is here only while that one is. `here` then says whether that one
+    /// can be on this map at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<Company>,
+    /// The slot has a place elsewhere, and a way leads there from this map:
+    /// once it is selected it ends a presence move that put the actor on
+    /// this map (`crate::package_bus::presence_global`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub leaves: bool,
+    /// Not here, for the package a script gives: whoever leaves by `door`
+    /// is expected on the next map (contracts 14.221).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sent: bool,
+    /// Here, for the package a script gives: where they come in from the
+    /// maps next door, while they are still on the way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ways_in: Vec<WayIn>,
+}
+
+/// A way into a map ([`SlotPresence::ways_in`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayIn {
+    /// The map left, by stem.
+    pub from: String,
+    /// The door they come in by.
+    pub at: HexAt,
+    /// The game ticks from it to their place.
+    pub ticks: u32,
+}
+
+/// Whom a presence row follows ([`SlotPresence::with`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Company {
+    /// The one followed.
+    pub target: RunTarget,
+    /// The row is of the follower's home map: it stays there while the one
+    /// followed is switched off or dead.
+    pub home: bool,
 }
 
 /// A package location resolved on one map (spec 7.3, "Locations to
@@ -426,6 +764,10 @@ pub struct Place {
 
 fn is_loop(value: &PatrolEnd) -> bool {
     *value == PatrolEnd::Loop
+}
+
+fn not_said(value: &i32) -> bool {
+    *value == 0
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -538,4 +880,8 @@ pub struct BeatLine {
     /// conversation ends with this line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<u32>,
+    /// Said once, but said again when nothing else is left to answer
+    /// (contracts 14.154).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
 }

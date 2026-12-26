@@ -13,9 +13,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use common::mini_mart::{self, key};
-use mojave_convert::{Inputs, Install, pipeline};
+use mojave_convert::{Inputs, Install, pipeline, placements};
 use vault_formats::map::{MapFile, MapObject, ObjectState};
-use vault_formats::pro::BasicFlags;
+use vault_formats::pro::{BasicFlags, ItemData, PrototypeData};
 use vault_formats::{
     ByteSource, Fid, GameProfile, LayeredVfs, LocalPrototypeCatalog, MemoryDir, MsgCatalog,
     Prototype, Vfs,
@@ -93,6 +93,23 @@ fn the_mini_mart_converts_with_loot_armed_raiders_and_a_readable_room() {
     let loot = map_builder::verify_loot(&layer, &base).expect("verify_loot");
     assert!(loot.item_prototypes >= 8, "{loot:?}");
     assert!(loot.weapons_with_ammo >= 2, "{loot:?}");
+    // A weapon asks the strength its record names; the pistol's names none
+    // and asks its class's.
+    let asked: BTreeMap<String, i32> = layer
+        .files()
+        .iter()
+        .filter(|(path, _)| path.starts_with("proto/items/") && path.ends_with(".pro"))
+        .map(|(_, bytes)| Prototype::parse_for(bytes, GameProfile::Fallout2).unwrap())
+        .filter_map(|p| match &p.data {
+            PrototypeData::Item(item) => match &item.data {
+                ItemData::Weapon(weapon) => Some((name_of(&layer, p.pid), weapon.strength)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked["Hunting Rifle"], mini_mart::RIFLE_STRENGTH as i32);
+    assert_eq!(asked["10mm Pistol"], 3, "{asked:?}");
     let files: Vec<&String> = layer.files().keys().collect();
     for kind in [".map", ".pro", ".frm", ".lst"] {
         assert!(files.iter().any(|p| p.ends_with(kind)), "no {kind} file");
@@ -185,6 +202,25 @@ fn the_mini_mart_converts_with_loot_armed_raiders_and_a_readable_room() {
             .any(|e| e.object.flags.contains(BasicFlags::WORN))
     );
 
+    // The clerk is a merchant: what its merchant container (the register)
+    // holds is in its own inventory, where the barter screen finds it.
+    let clerk = critters
+        .iter()
+        .find(|o| name_of(&layer, o.pid) == "Clerk")
+        .expect("the clerk");
+    let stock: BTreeMap<String, u32> = clerk
+        .inventory
+        .iter()
+        .map(|e| (name_of(&layer, e.object.pid), e.quantity))
+        .collect();
+    for (item, n) in [("Bottle Cap", 50), ("Stimpak", 2), ("10mm Round", 1)] {
+        assert_eq!(stock.get(item), Some(&n), "{item}: {stock:?}");
+    }
+    assert!(
+        report.contains("merchants who carry the stock of their chest: 1"),
+        "{report}"
+    );
+
     // Containers: the register holds its stacks, the locker its drawn loot
     // and is locked; the rifle and the rounds lie on the floor.
     let containers: Vec<&&MapObject> = objects
@@ -235,9 +271,9 @@ fn the_mini_mart_converts_with_loot_armed_raiders_and_a_readable_room() {
     );
     assert!(report.contains("1 keyed"), "{report}");
     // The armour's figures come from its record (rating 24, Fallout 3's
-    // table: AC = DR, DR doubled).
+    // table: the rating is the resistance, half of it the armour class).
     assert!(
-        report.contains("| Leather Armor | armor | person | AC 24, DR 48%"),
+        report.contains("| Leather Armor | armor | person | AC 12, DR 24%, DT 0 |"),
         "{report}"
     );
 
@@ -489,7 +525,7 @@ fn the_linked_two_storey_mini_mart_round_trips() {
 /// prototype neither (its extended flags stay 0, as before).
 #[test]
 fn target_a_gives_the_terminal_the_use_flag_and_people_the_talk_flag() {
-    use vault_formats::pro::{ExtendedFlags, PrototypeData, SceneryData};
+    use vault_formats::pro::{ExtendedFlags, SceneryData};
     let fixture = common::fixture();
     let dir = fixture.root.path().join("flags");
     let mart = mini_mart::write_sim(&dir);
@@ -572,4 +608,117 @@ fn target_a_gives_the_terminal_the_use_flag_and_people_the_talk_flag() {
             assert_eq!(p.extended, ExtendedFlags(0), "{out}: {:#010x}", p.pid);
         }
     }
+}
+
+/// The rule of 14.88 holds in every layer, not only in those with enable
+/// groups.
+#[test]
+fn a_body_lies_in_a_layer_without_enable_groups_too() {
+    let fixture = common::fixture();
+    let dir = fixture.root.path().join("plain-bodies");
+    let mart = mini_mart::write_plain_bodies(&dir);
+    let mut inputs = Inputs::from_args(
+        &Install::any(&dir.join("Data"), None),
+        Some(mart.layer_file.to_str().unwrap()),
+        &fixture.f2,
+        &fixture.root.path().join("out-plain-bodies"),
+        2,
+    )
+    .expect("inputs");
+    inputs.standalone = true;
+    pipeline::all(&inputs).expect("the pipeline runs");
+    let index = placements::read(&inputs.out)
+        .expect("reads")
+        .expect("the stage wrote the index");
+    let bodies: Vec<&str> = index
+        .placed
+        .iter()
+        .filter(|p| p.body)
+        .filter_map(|p| p.reference.as_deref())
+        .collect();
+    assert_eq!(bodies, [key(mini_mart::R_KNIGHT)]);
+}
+
+/// Contracts 14.88: whom the source lays down without health is on the map
+/// as a body with all they carry; who only has no figures is left out, with
+/// the reason.
+#[test]
+fn someone_dead_from_the_start_lies_there_with_their_goods() {
+    let fixture = common::fixture();
+    let dir = fixture.root.path().join("bodies");
+    let mart = mini_mart::write_bodies(&dir);
+    let mut inputs = Inputs::from_args(
+        &Install::any(&dir.join("Data"), None),
+        Some(mart.layer_file.to_str().unwrap()),
+        &fixture.f2,
+        &fixture.root.path().join("out-bodies"),
+        2,
+    )
+    .expect("inputs");
+    inputs.standalone = true;
+    pipeline::all(&inputs).expect("the pipeline runs");
+    let index = placements::read(&inputs.out)
+        .expect("reads")
+        .expect("the stage wrote the index");
+    let knight = key(mini_mart::R_KNIGHT);
+    let entry = index
+        .placed
+        .iter()
+        .find(|p| p.reference.as_deref() == Some(knight.as_str()))
+        .expect("the body is placed");
+    assert!(entry.body && !entry.hidden, "{entry:?}");
+    // The package leads the living clerk to the car park; a body follows
+    // none.
+    let copies = |of: &str| {
+        let rows = index.placed.iter();
+        rows.filter(|p| p.presence_of.as_deref() == Some(of))
+            .count()
+    };
+    assert_eq!(copies(&key(mini_mart::R_CLERK)), 1);
+    assert_eq!(copies(&knight), 0);
+    assert_eq!(index.placed.iter().filter(|p| p.body).count(), 1);
+    // The stranger's figures are the source's to work out: no body.
+    let stranger = key(mini_mart::R_STRANGER);
+    let left = index
+        .unplaced
+        .iter()
+        .find(|u| u.reference == stranger)
+        .expect("listed as left out");
+    assert!(
+        left.detail
+            .as_deref()
+            .is_some_and(|d| d.contains("dead in the data")),
+        "{left:?}"
+    );
+
+    let layer = map_builder::read_layer(&inputs.mod_dir()).expect("the layer reads back");
+    let vfs = mounted(&layer);
+    let catalog = LocalPrototypeCatalog::for_game(&vfs, GameProfile::Fallout2);
+    let bytes = vfs
+        .read(&format!("maps/{}.map", entry.map))
+        .expect("the map");
+    let map = MapFile::parse_for(&bytes, &catalog, GameProfile::Fallout2).expect("parses");
+    let body = map.objects.elevations[usize::from(entry.elevation)]
+        .iter()
+        .find(|o| Some(o.id) == entry.object_id)
+        .expect("the object");
+    let ObjectState::Critter(state) = &body.state else {
+        panic!("a critter")
+    };
+    assert_eq!((state.results.0 & 0x80, state.hp), (0x80, 0));
+    assert!([48, 49].contains(&Fid(body.art_id).animation()));
+    assert_eq!(
+        Fid(body.art_id).weapon(),
+        0,
+        "a lying picture holds nothing"
+    );
+    assert!(body.flags.contains(BasicFlags::FLAT) && body.flags.contains(BasicFlags::NONBLOCKING));
+    let goods: BTreeMap<String, u32> = body
+        .inventory
+        .iter()
+        .map(|e| (name_of(&layer, e.object.pid), e.quantity))
+        .collect();
+    assert_eq!(goods.get("10mm Pistol"), Some(&1), "{goods:?}");
+    assert_eq!(goods.get("Stimpak"), Some(&2), "{goods:?}");
+    assert!(goods.contains_key("10mm Round"), "{goods:?}");
 }

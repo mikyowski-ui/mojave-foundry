@@ -102,7 +102,12 @@ fn with_a_presence_copy_the_package_crosses_and_both_districts_lower() {
         panic!("{:?}", slot.places)
     };
     assert_eq!(place.map, EAST, "the target's district");
-    assert_eq!(place.anchor, Anchor::Ref(key(R_DOOR)));
+    // The target is a door: the place beside it (contracts 14.180).
+    let beside = transpile::ir::HexAt {
+        elevation: 0,
+        hex: 9_806,
+    };
+    assert_eq!(place.anchor, Anchor::Hex(beside));
     assert_eq!(guard.presence, vec![WEST.to_owned(), EAST.to_owned()]);
 
     let out = transpile::lower_layer(
@@ -191,4 +196,28 @@ fn a_reference_listed_on_two_districts_is_reported() {
         "{:?}",
         out.lowered.diagnostics
     );
+}
+
+/// Contracts 14.95: a copy that finds no slot would stay hidden for good, so
+/// the build names it with the reason.
+#[test]
+fn a_copy_that_finds_no_slot_is_named() {
+    let lost = |change: &dyn Fn(&mut PlacedObject)| {
+        let mut slice = split(true);
+        let copies = slice.placement.objects.iter_mut().filter(|o| o.presence);
+        copies.for_each(change);
+        let m = module(&slice);
+        transpile::package_bus::lost_copies(&m, &facts(&slice))
+    };
+    assert_eq!(lost(&|_| ()), [""; 0], "the guard's copy is shown");
+    let nameless = lost(&|o| o.base = None);
+    let [line] = nameless.as_slice() else {
+        panic!("{nameless:?}")
+    };
+    assert!(line.contains(&key(R_GUARD).to_string()), "{line}");
+    assert!(line.contains(EAST) && line.contains("hex 10030"), "{line}");
+    assert!(line.contains("does not say of what base"), "{line}");
+    let bare = lost(&|o| o.base = Some(key(0xfff)));
+    assert_eq!(bare.len(), 1);
+    assert!(bare[0].contains("no program"), "{}", bare[0]);
 }

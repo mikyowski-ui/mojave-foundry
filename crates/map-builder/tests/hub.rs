@@ -642,6 +642,7 @@ fn layer<'a>(t: &'a Town, plan: Option<&HubPlan>) -> LayerInput<'a> {
         ],
     };
     LayerInput {
+        landing: None,
         layer_id: "synthetic-hub",
         layer_name: "Synthetic hub",
         base_files: &t.base,

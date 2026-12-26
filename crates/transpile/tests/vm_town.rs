@@ -610,6 +610,16 @@ fn the_raider_attacks_on_sight_and_the_mayor_walks_her_package() {
     world.randoms.extend([200, 1]);
     mayor.call(&mut world, "critter_p_proc");
     assert!(!world.transcript.iter().any(|e| matches!(e, Event::Move(_))));
+    // Taken far from her place, by a fight say: she goes back, however near
+    // the player waits.
+    let at = world.objects[&world.self_obj].hex;
+    world.objects.get_mut(&world.self_obj).unwrap().hex = 2_000;
+    world.game_time += 300;
+    world.randoms.extend([200, 1]);
+    mayor.call(&mut world, "critter_p_proc");
+    assert!(world.transcript.iter().any(|e| matches!(e, Event::Move(_))));
+    world.objects.get_mut(&world.self_obj).unwrap().hex = at;
+    world.transcript.clear();
     // The player away: she walks to one of her candidates.
     world.objs_distance = Some(20);
     world.game_time += 300;
@@ -623,13 +633,21 @@ fn the_raider_attacks_on_sight_and_the_mayor_walks_her_package() {
 }
 
 #[test]
-fn a_travel_to_another_elevation_moves_the_actor_and_a_one_elevation_run_walks() {
+fn a_travel_to_another_elevation_moves_the_actor_and_one_on_its_own_walks() {
     use transpile::ir::{Anchor, Cond, HexAt};
     const UPSTAIRS: u32 = 10_210;
     const DOWNSTAIRS: u32 = 10_230;
-    // The guard's travel, always selected, to a hex on elevation 1; with
-    // `second`, its run also anchors a place on elevation 0 of the map.
-    let guard_ticks = |second: bool| -> (World, (i32, i32)) {
+    let slot_map = |module: &transpile::ir::Module| {
+        module.runs[&testkit::key(forms::GUARD)].slots[0].places[0]
+            .map
+            .clone()
+    };
+    // The guard, placed on elevation 0 and standing on `from`, with a
+    // travel, always selected, to a hex on elevation `to`; with `second`,
+    // its run also anchors a place on elevation 0 of the map; with `moved`,
+    // a script moves it to elevation 1; with `linked`, the place is the
+    // linked reference's, and a second guard has a link of its own.
+    let guard_ticks = |from: i32, to: u8, second: bool, moved: bool| -> (World, (i32, i32)) {
         let mut module = testkit::town();
         let run = module
             .runs
@@ -639,7 +657,7 @@ fn a_travel_to_another_elevation_moves_the_actor_and_a_one_elevation_run_walks()
         slot.condition = Cond::True;
         slot.places.truncate(1);
         slot.places[0].anchor = Anchor::Hex(HexAt {
-            elevation: 1,
+            elevation: to,
             hex: UPSTAIRS,
         });
         if second {
@@ -650,9 +668,16 @@ fn a_travel_to_another_elevation_moves_the_actor_and_a_one_elevation_run_walks()
             });
             run.slots.push(other);
         }
+        if moved {
+            let map = slot_map(&module);
+            module
+                .moved
+                .insert(testkit::key(forms::R_GUARD), [(map, 1)].into());
+        }
+        let facts = town_facts(false);
         let out = lower_layer(
             &module,
-            &town_facts(false),
+            &facts,
             &BaseFiles::default(),
             &SimConfig::default(),
         )
@@ -679,7 +704,7 @@ fn a_travel_to_another_elevation_moves_the_actor_and_a_one_elevation_run_walks()
         Instance::load(&map.stem, bytes, &mut world).call(&mut world, "map_enter_p_proc");
         let guard = object_of(forms::R_GUARD);
         world.self_obj = guard;
-        world.objects.get_mut(&guard).expect("the guard").elevation = 0;
+        world.objects.get_mut(&guard).expect("the guard").elevation = from;
         let bytes = &out.lowered.files[&format!("scripts/{}.int", plan.stem)];
         let mut program = Instance::load(&plan.stem, bytes, &mut world);
         program.call(&mut world, "critter_p_proc");
@@ -687,23 +712,28 @@ fn a_travel_to_another_elevation_moves_the_actor_and_a_one_elevation_run_walks()
         let at = (o.elevation, o.hex);
         (world, at)
     };
-    // Places on two elevations: on the other one, the guard is moved there.
-    let (world, at) = guard_ticks(true);
-    assert_eq!(at, (1, UPSTAIRS as i32), "{:?}", world.transcript);
-    assert!(
-        !world.transcript.iter().any(|e| matches!(e, Event::Move(_))),
-        "{:?}",
-        world.transcript
-    );
-    // Its places on one elevation: the plain walk, and the guard stays on
-    // its own elevation.
-    let (world, at) = guard_ticks(false);
+    // On another elevation than its place, the guard is moved there,
+    // whether its places lie on two or its own spot is on the other one.
+    for second in [true, false] {
+        let (world, at) = guard_ticks(0, 1, second, false);
+        assert_eq!(at, (1, UPSTAIRS as i32), "{:?}", world.transcript);
+        assert!(
+            !world.transcript.iter().any(|e| matches!(e, Event::Move(_))),
+            "{:?}",
+            world.transcript
+        );
+    }
+    // Its place on its own elevation: the plain walk.
+    let (world, at) = guard_ticks(0, 0, false, false);
     assert_eq!(at.0, 0);
     assert!(
         world.transcript.contains(&Event::Move(UPSTAIRS as i32)),
         "{:?}",
         world.transcript
     );
+    // Moved upstairs by a script, it goes back down to its place.
+    let (world, at) = guard_ticks(1, 0, false, true);
+    assert_eq!(at, (0, UPSTAIRS as i32), "{:?}", world.transcript);
 }
 
 #[test]

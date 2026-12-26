@@ -20,9 +20,9 @@ use transpile::lowered::{LowerFacts, LowerOutput, ProgramPlan};
 use transpile::testkit::robot::{self, VARIABLE01, forms::*, hexes, key};
 
 /// Local indices of a critter program (spec 5.4, 7.4).
-const L_FLAGS: usize = 3;
-const L_PKG: usize = 5;
-const L_EVP: usize = 12;
+const L_FLAGS: usize = 7;
+const L_PKG: usize = 9;
+const L_EVP: usize = 16;
 /// The inactive bit of `L_FLAGS`.
 const INACTIVE: i32 = 8;
 /// The completed-package bit of `L_FLAGS`.
@@ -403,9 +403,9 @@ fn every_program_loads_and_passes_the_stack_model() {
             count += 1;
         }
     }
-    // The map script, the robot, the raider, the terminal, the pod and
-    // the quest dispatcher (the dialogue's quest).
-    assert_eq!(count, 6, "{:?}", out.plan.programs);
+    // The map script, the robot, the raider, the terminal, the pod, the
+    // quest dispatcher (the dialogue's quest) and the helpers' program.
+    assert_eq!(count, 7, "{:?}", out.plan.programs);
     let bot = program("critter", Some(BOT));
     for procedure in ["use_p_proc", "talk_p_proc", "critter_p_proc", "pk_tick"] {
         assert!(
@@ -612,6 +612,12 @@ fn the_raider_is_on_its_team_and_attacks_on_sight() {
     let mut raider = Instance::load(&plan.stem, bytes(plan), &mut world);
     assert_eq!(world.teams.get(&object_of(R_RAIDER)), Some(&100));
     world.can_see = true;
+    // Hidden, it is not here: it attacks no one, seen or not.
+    let raider_object = object_of(R_RAIDER);
+    world.objects.entry(raider_object).or_default().hidden = true;
+    raider.call(&mut world, "critter_p_proc");
+    assert!(world.attacks.is_empty(), "{:?}", world.attacks);
+    world.objects.entry(raider_object).or_default().hidden = false;
     raider.call(&mut world, "critter_p_proc");
     assert_eq!(world.attacks, [(object_of(R_RAIDER), DUDE)]);
 }
@@ -626,7 +632,7 @@ fn the_report_counts_the_pod_as_a_fallback() {
         .chain(counts.packages.reasons.keys())
         .collect();
     assert!(
-        reasons.iter().any(|r| r.contains("activate children")),
+        reasons.iter().any(|r| r.contains("activation children")),
         "{reasons:?}"
     );
 }

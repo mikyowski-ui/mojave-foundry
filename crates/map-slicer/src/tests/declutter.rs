@@ -773,3 +773,38 @@ fn a_shape_sampling_one_texel_is_a_flat_fill() {
     tiny.indices.truncate(6);
     assert!(!crate::fills_flat(&tiny));
 }
+
+#[test]
+fn helper_shapes_are_left_out_beside_a_shape_to_show() {
+    let mut mesh = mesh(&nif::fixture::box_mesh([100.0, 100.0, 300.0], WALL));
+    mesh.primitives.truncate(1);
+    let mut bone = mesh.primitives[0].clone();
+    bone.material = nif::Material::default();
+    assert!(crate::is_helper_shape(&bone));
+    // An alpha property, a shader or a texture: something draws it.
+    let mut shade = bone.clone();
+    shade.material.alpha_flags = Some(0x10ed);
+    let mut painted = bone.clone();
+    painted.material.textures = vec![String::new(), "textures\\test\\wall_n.dds".to_owned()];
+    assert!(!crate::is_helper_shape(&shade) && !crate::is_helper_shape(&painted));
+
+    let config = SlicerConfig {
+        skip_helper_shapes: true,
+        ..SlicerConfig::default()
+    };
+    mesh.primitives = vec![bone.clone(), shade, painted];
+    let whole = mesh.clone();
+    config.mesh_facts(&mut mesh);
+    assert_eq!(mesh.primitives.len(), 2);
+    // Nothing else to show (a water surface): it stays.
+    let mut water = nif::StaticMesh {
+        primitives: vec![bone],
+        ..whole.clone()
+    };
+    config.mesh_facts(&mut water);
+    assert_eq!(water.primitives.len(), 1);
+    // Off, every shape is drawn.
+    let mut mesh = whole;
+    SlicerConfig::default().mesh_facts(&mut mesh);
+    assert_eq!(mesh.primitives.len(), 3);
+}

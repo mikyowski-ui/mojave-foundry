@@ -432,7 +432,8 @@ fn constructors_refuse_what_the_engine_cannot_use() {
     refuse(&|s| s.min_strength = 11);
     refuse(&|s| s.critical_failure = 7);
     refuse(&|s| s.perk = Some(64));
-    refuse(&|s| s.sound = b'}');
+    refuse(&|s| s.sound = b'|');
+    refuse(&|s| s.sound = b' ');
     refuse(&|s| s.ammo = Some(0x0500_0001));
     refuse(&|s| s.projectile = Some(0x0000_0001));
     refuse(&|s| s.code = WeaponCode::Unarmed);
@@ -440,7 +441,7 @@ fn constructors_refuse_what_the_engine_cannot_use() {
         s.modes[1] = AttackMode::Burst;
         s.ap_cost[1] = 6;
         s.ranges[1] = 10;
-        s.burst = 1;
+        s.burst = 0;
     });
     // A weapon without a magazine takes no ammunition.
     let mut spec = knife();

@@ -91,6 +91,12 @@ pub enum Event {
     OnActivate,
     /// `OnLoad`
     OnLoad,
+    /// `OnDestructionStageChange [stage]`: at every stage, or at the named
+    /// one ([`crate::destruction`]).
+    OnDestructionStageChange {
+        /// Runs only at this stage.
+        stage: Option<i32>,
+    },
     /// `OnDeath [killer]`
     OnDeath {
         /// Runs only for this killer.

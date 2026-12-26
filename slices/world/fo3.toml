@@ -57,6 +57,12 @@ skip_interiors = [
 start = "Vault101Marker"
 start_known = ["Vault101Marker"]
 
+# Room for larger circles on the world map (contracts 14.64): "off" leaves
+# every city at its place on the source's map, "small_to_medium" moves only
+# the cities whose circle is Small, as far as a Medium one needs, "large"
+# moves cities until every circle is Large.
+city_spacing = "small_to_medium"
+
 # Arriving on an exterior map makes its own areas and every area within
 # this many source units of it known (four cells), as walking the source's
 # world reveals the markers near it.
@@ -79,3 +85,28 @@ layer = "../fo3/megaton-hub.layer.toml"
 [[override]]
 area = "RivetCityMapMarker"
 layer = "../fo3/rivet-city-hub.layer.toml"
+
+# The Citadel's window also holds the ramp north of it (navmesh 04a2db): the
+# road from its yard to the first gate of the last march runs over it.
+[[override]]
+area = "PentagonMarker"
+hold = [[41441.0, -42927.0]]
+
+# Two windows moved for the last march (MQ11), which runs over three maps:
+# the Citadel, the Irradiated Metro and the memorial. `hold` names a point of
+# ground the window has to take in, on the side it moves to.
+# Irradiated Metro: 3,294 units west, up to the Citadel's window. The second
+# party bus, its triggers, its attack place and four soldiers stood in the
+# gap between the two.
+[[override]]
+area = "Irradiated Metro"
+hold = [[46074.0, -49991.0]]
+
+# Jefferson Memorial: 280 units (4 rows of hexes) north, for the people of the
+# basin (BasinSpawn01 and 02): BasinSpawn01c is on the map, the others at its
+# edge. No further: the ground east of the basin hangs on the rest by a strip
+# along the south edge, which is gone from 8 rows on; it holds the landing
+# place of MQ05 and Enclave soldiers of MQ05 and MQ11.
+[[override]]
+area = "PPMapMarker"
+hold = [[57000.0, -61184.0]]
