@@ -100,6 +100,7 @@ fn module() -> Module {
             editor_id: "RDQuest".into(),
             name: None,
             start_enabled: true,
+            repeat_stages: false,
             priority: 0,
             delay_seconds: None,
             script: None,
@@ -644,4 +645,78 @@ fn a_terminal_runs_its_base_script_and_opens_only_when_it_activates() {
         terminal.call(&mut w, "timed_event_p_proc");
         assert_eq!(w.globals[index(&m, &result_global(2))], -1, "read once");
     }
+}
+
+/// A terminal with a `GameMode` block keeps one tick asked for: the engine
+/// drops a tick that falls due while the program waits in the reader, so
+/// every screen is followed by a new request, and an older one that is
+/// still queued does nothing.
+#[test]
+fn a_tick_is_asked_for_again_after_a_screen_and_only_the_newest_counts() {
+    let mut m = module();
+    let watch = SimId::of(SimKind::Script, &key(0x320));
+    m.scripts.insert(
+        watch.clone(),
+        Script {
+            id: watch.clone(),
+            editor_id: "Watch".into(),
+            kind: ScriptKind::Object,
+            vars: Vec::new(),
+            blocks: vec![Block {
+                event: IrEvent::GameMode,
+                body: vec![Stmt::Call(call(
+                    "SetStage",
+                    None,
+                    vec![Expr::Form(key(QUEST)), Expr::Int(10)],
+                ))],
+            }],
+            diagnostics: Vec::new(),
+        },
+    );
+    let mut facts = facts();
+    facts.base_scripts.insert(key(TERM), watch);
+    let out = transpile::lower_layer(&m, &facts, &BaseFiles::default(), &SimConfig::default())
+        .expect("lowers");
+    let term = program(&out, "terminal");
+    let stage = index(&m, &SimId::quest_state(&key(QUEST), quest_sub::STAGE));
+    // A done stage is not set again: the block is to run anew.
+    let done = index(&m, &SimId::quest_state(&key(QUEST), quest_sub::DONE));
+    let mut w = world(&m, term.local_vars as usize);
+    w.self_obj = 101;
+    let mut terminal = instance(&out, "terminal", &mut w);
+    // The parameter of the newest tick asked for.
+    let newest = |w: &World| w.timers.last().expect("a tick").2;
+
+    terminal.call(&mut w, "map_enter_p_proc");
+    assert_eq!(w.timers.len(), 1);
+    let first = newest(&w);
+    // In its turn the tick runs the block and asks for the next one.
+    w.fixed = first;
+    terminal.call(&mut w, "timed_event_p_proc");
+    assert_eq!((w.timers.len(), w.globals[stage]), (2, 10));
+    let second = newest(&w);
+    assert_ne!(second, first);
+
+    // The player opens the terminal and closes it again: a new request
+    // follows the screen, so a tick lost meanwhile is made good.
+    w.reader_results = [0].into();
+    terminal.call(&mut w, "use_p_proc");
+    assert_eq!(w.readers_opened.len(), 1);
+    let third = newest(&w);
+    assert_ne!(third, second);
+    // The older one, had it stayed queued, neither runs nor asks again.
+    let asked = w.timers.len();
+    w.globals[stage] = 0;
+    w.globals[done] = 0;
+    w.fixed = second;
+    terminal.call(&mut w, "timed_event_p_proc");
+    assert_eq!((w.timers.len(), w.globals[stage]), (asked, 0));
+    w.fixed = third;
+    terminal.call(&mut w, "timed_event_p_proc");
+    assert_eq!((w.timers.len(), w.globals[stage]), (asked + 1, 10));
+
+    // A map update asks too: what was lost otherwise, or by an older save.
+    let fourth = newest(&w);
+    terminal.call(&mut w, "map_update_p_proc");
+    assert_ne!(newest(&w), fourth);
 }

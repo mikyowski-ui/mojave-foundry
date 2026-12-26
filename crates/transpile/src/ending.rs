@@ -10,9 +10,12 @@
 //!   leads to, or in the line's own result script). A topic that starts
 //!   such a chain (a `SayToDone` key no block leads to, whose chain shows a
 //!   picture) gives one [`Chain`]: each topic of the walk is a [`Slot`],
-//!   whose lines are the topic's INFOs. Code generation lowers the `SayTo`
-//!   of the start topic to picking each slot's line by its speaker-folded
-//!   condition into the slot's global, then the slideshow.
+//!   whose lines are the topic's INFOs, with the ways that lead to it and
+//!   what each needs (the `If` arms its `SayTo` stands in). A slot comes
+//!   after every slot that leads to it. Code generation lowers the `SayTo`
+//!   of the start topic to walking the slots in that order: one that is
+//!   reached picks its line by its speaker-folded condition into the slot's
+//!   global; then the slideshow.
 //! - **A video sequence.** Each `PlayBink "<name>"` is a [`Bink`] with a
 //!   flag global, in first-play order; the call sets the flag, and
 //!   `ExitGame` after it requests the slideshow.
@@ -26,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::build::Pass;
 use crate::ir::{
-    Block, Call, Expr, FormKey, Func, Global, GlobalPurpose, SimId, SimKind, Stmt, VarTy,
+    Block, Call, Expr, FormKey, Func, Global, GlobalPurpose, SimId, SimKind, Stmt, VarRef, VarTy,
     global_name,
 };
 
@@ -57,17 +60,32 @@ pub struct Chain {
     pub slots: Vec<Slot>,
 }
 
-/// One topic of a chain: one of its lines is said.
+/// One topic of a chain: one of its lines is said, if the chain reaches it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Slot {
     /// The topic.
     pub topic: SimId,
     /// Its editor id.
     pub editor_id: String,
-    /// The global holding the said line's 1-based index (0: none).
+    /// The global holding the said line's 1-based index (0: not reached,
+    /// -1: reached, but no line holds).
     pub global: SimId,
+    /// What leads to it (empty for the start, which is always said).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ways: Vec<Way>,
     /// The topic's lines, in topic order.
     pub lines: Vec<Line>,
+}
+
+/// One `SayTo` that leads to a slot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Way {
+    /// The slot whose `SayToDone` block says it: an earlier one of the
+    /// chain.
+    pub from: usize,
+    /// What must hold there, in order: each test and whether it is true.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<(Expr, bool)>,
 }
 
 /// One line of a slot.
@@ -210,13 +228,25 @@ fn said_topic(call: &Call) -> Option<FormKey> {
     }
 }
 
-/// The `SayTo`s of a body in order, each with the slide picture named
-/// before it on its path (an arm's own, else the enclosing one).
+/// A `SayTo` of a `SayToDone` block.
+#[derive(Debug, Clone)]
+struct Edge {
+    to: FormKey,
+    /// The slide picture named before it on its path (an arm's own, else
+    /// the enclosing one).
+    picture: Option<String>,
+    /// The tests of the arms it stands in, and those of the arms before
+    /// them, which must fail.
+    when: Vec<(Expr, bool)>,
+}
+
+/// The `SayTo`s of a body in order.
 fn edges(
     body: &[Stmt],
     picture: Option<String>,
+    when: &[(Expr, bool)],
     text: &dyn Fn(&Expr) -> Option<String>,
-    out: &mut Vec<(FormKey, Option<String>)>,
+    out: &mut Vec<Edge>,
 ) {
     let mut picture = picture;
     for stmt in body {
@@ -224,19 +254,60 @@ fn edges(
             Stmt::Call(call) => {
                 if let Some(p) = slide_picture(call, text) {
                     picture = Some(p);
-                } else if let Some(t) = said_topic(call) {
-                    out.push((t, picture.take()));
+                } else if let Some(to) = said_topic(call) {
+                    out.push(Edge {
+                        to,
+                        picture: picture.take(),
+                        when: when.to_vec(),
+                    });
                 }
             }
             Stmt::If { arms, otherwise } => {
-                for (_, arm) in arms {
-                    edges(arm, picture.clone(), text, out);
+                let mut when = when.to_vec();
+                for (cond, arm) in arms {
+                    when.push((cond.clone(), true));
+                    edges(arm, picture.clone(), &when, text, out);
+                    if let Some(last) = when.last_mut() {
+                        last.1 = false;
+                    }
                 }
-                edges(otherwise, picture.clone(), text, out);
+                edges(otherwise, picture.clone(), &when, text, out);
             }
             Stmt::Set(..) | Stmt::Return => {}
         }
     }
+}
+
+/// Whether another program can judge a test of a script: it reads none of
+/// the script's own variables.
+fn judged_elsewhere(test: &Expr) -> bool {
+    let mut own = false;
+    crate::ir::visit::vars_in_expr(test, &mut |v| own |= matches!(v, VarRef::Local { .. }));
+    !own
+}
+
+/// The topics a chain reaches from `start`, each after every topic that
+/// leads to it (a link back into its own walk aside), else in walk order.
+fn walk_order(start: &FormKey, links: &BTreeMap<FormKey, Vec<Edge>>) -> Vec<FormKey> {
+    fn visit(
+        at: &FormKey,
+        links: &BTreeMap<FormKey, Vec<Edge>>,
+        seen: &mut BTreeSet<FormKey>,
+        done: &mut Vec<FormKey>,
+    ) {
+        if !seen.insert(at.clone()) {
+            return;
+        }
+        // Last link first: the list is turned round at the end.
+        for edge in links.get(at).into_iter().flatten().rev() {
+            visit(&edge.to, links, seen, done);
+        }
+        done.push(at.clone());
+    }
+    let mut done = Vec::new();
+    visit(start, links, &mut BTreeSet::new(), &mut done);
+    done.reverse();
+    done
 }
 
 /// Every call of a body, nested ones included, in order.
@@ -271,15 +342,15 @@ pub(crate) fn compile(pass: &mut Pass<'_>) {
     };
     let module = &*pass.module;
     // The links of every `SayToDone` block, and the videos in order.
-    let mut links: BTreeMap<FormKey, Vec<(FormKey, Option<String>)>> = BTreeMap::new();
+    let mut links: BTreeMap<FormKey, Vec<Edge>> = BTreeMap::new();
     let mut targets: BTreeSet<FormKey> = BTreeSet::new();
     let mut binks: Vec<String> = Vec::new();
     for script in module.scripts.values() {
         for block in &script.blocks {
             if let crate::ir::Event::SayToDone(Some(topic)) = &block.event {
                 let mut out = Vec::new();
-                edges(&block.body, None, &text, &mut out);
-                targets.extend(out.iter().map(|(t, _)| t.clone()));
+                edges(&block.body, None, &[], &text, &mut out);
+                targets.extend(out.iter().map(|e| e.to.clone()));
                 links.entry(topic.clone()).or_default().extend(out);
             }
             // Videos count only in a block that also ends the game: a
@@ -309,30 +380,37 @@ pub(crate) fn compile(pass: &mut Pass<'_>) {
     };
     let mut chains = Vec::new();
     for start in links.keys().filter(|k| !targets.contains(*k)) {
-        // Walk the chain in order: each topic once.
-        let mut order = vec![start.clone()];
-        let mut into: BTreeMap<FormKey, Option<String>> = BTreeMap::new();
-        let mut i = 0;
-        while i < order.len() {
-            for (next, picture) in links.get(&order[i]).cloned().unwrap_or_default() {
-                into.entry(next.clone()).or_insert(picture);
-                if !order.contains(&next) {
-                    order.push(next);
-                }
-            }
-            i += 1;
-        }
-        let mut slots = Vec::new();
+        let order = walk_order(start, &links);
+        let mut slots: Vec<Slot> = Vec::new();
+        let mut slot_of: BTreeMap<&FormKey, usize> = BTreeMap::new();
         let mut shows = false;
         for form in &order {
-            let Some(topic) = module.topics.get(&topic_id(form)) else {
-                continue;
-            };
+            // What leads here, from the slots before it.
+            let mut into: Option<String> = None;
+            let mut ways = Vec::new();
+            for (&source, &from) in &slot_of {
+                for edge in links.get(source).into_iter().flatten() {
+                    if edge.to == *form {
+                        let mut when = edge.when.clone();
+                        when.retain(|(test, _)| judged_elsewhere(test));
+                        ways.push((from, when, edge.picture.clone()));
+                    }
+                }
+            }
+            ways.sort_by_key(|(from, ..)| *from);
+            let ways: Vec<Way> = ways
+                .into_iter()
+                .map(|(from, when, picture)| {
+                    into = into.take().or(picture);
+                    Way { from, when }
+                })
+                .collect();
+            let topic = module.topics.get(&topic_id(form));
             let lines: Vec<Line> = topic
-                .infos
                 .iter()
+                .flat_map(|t| &t.infos)
                 .map(|info| {
-                    let picture = line_picture(info).or_else(|| into.get(form).cloned().flatten());
+                    let picture = line_picture(info).or_else(|| into.clone());
                     shows |= picture.is_some();
                     Line {
                         info: info.clone(),
@@ -340,13 +418,16 @@ pub(crate) fn compile(pass: &mut Pass<'_>) {
                     }
                 })
                 .collect();
-            if lines.is_empty() {
+            // One with nothing to say still passes the chain on.
+            if lines.is_empty() && !links.contains_key(form) {
                 continue;
             }
+            slot_of.insert(form, slots.len());
             slots.push(Slot {
-                topic: topic.id.clone(),
-                editor_id: topic.editor_id.clone(),
+                topic: topic_id(form),
+                editor_id: topic.map_or_else(|| form.to_string(), |t| t.editor_id.clone()),
                 global: SimId::new(SimKind::Global, form.clone(), SLOT_SUB),
+                ways,
                 lines,
             });
         }

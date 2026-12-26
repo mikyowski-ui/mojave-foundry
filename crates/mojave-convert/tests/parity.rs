@@ -305,7 +305,7 @@ const SIM_REPORT: &str = "# Simulation layer report\n\n## Summary\n\n\
 | dialogue | 70 | 500 | 25 | 5 |\n| scripts | 90 | 1 | 4 | 6 |\n\n\
 ### dialogue: reasons\n\n\
 - 500 × INFO folded away for this speaker (first: A)\n\
-- 20 × bark INFO not lowered (owner decision 14) (first: B)\n\
+- 20 × bark INFO not lowered: no event says it (first: B)\n\
 - 5 × INFO of a topic nothing leads to (first: C)\n\n\
 ## Sections (the build, `transpile::diag::summarize`)\n\n\
 | section | compiled | folded | dropped | fallback | notes |\n|---|---|---:|---:|---:|---:|\n\

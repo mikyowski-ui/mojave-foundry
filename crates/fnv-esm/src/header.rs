@@ -24,6 +24,8 @@ impl RecordFlags {
     pub const INITIALLY_DISABLED: u32 = 0x0000_0800;
     /// The record is ignored.
     pub const IGNORED: u32 = 0x0000_1000;
+    /// On a talking activator: a radio station's sender.
+    pub const RADIO_STATION: u32 = 0x0002_0000;
     /// Visible when distant.
     pub const VISIBLE_WHEN_DISTANT: u32 = 0x0000_8000;
     /// The record data is a `u32` decompressed size and a zlib stream.

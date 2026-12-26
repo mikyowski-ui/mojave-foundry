@@ -302,9 +302,9 @@
     },
     {
       "do": "assert_inventory_has",
-      "name": "the bark's rifle ammunition",
+      "name": "the bark's rifle ammunition (30 rounds: 2 packs)",
       "item": "falloutnv.esm:004240",
-      "count": 30
+      "count": 2
     },
     {
       "do": "assert_zero_refusals",

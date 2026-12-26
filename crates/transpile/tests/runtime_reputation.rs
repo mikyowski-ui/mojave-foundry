@@ -132,8 +132,12 @@ fn newly_named_condition_indices_lower_by_name() {
         (242, "GetUnconscious", None, 0),
         (5, "GetLocked", None, 0),
         (255, "GetOffersServicesNow", None, 0),
+        (471, "GetDestructionStage", None, 0),
+        (203, "GetDestroyed", None, 0),
         // The player's sitting state (the sitting model).
         (159, "GetSitting", None, 0),
+        // Whether a talking activator speaks with this person's voice.
+        (430, "IsActorTalkingThroughActivator", None, 0),
     ];
     for &(index, expected, form, param2) in cases {
         let mut c = SourceCondition::literal(index, "==", 1.0).with_params(0, param2);
@@ -154,7 +158,7 @@ fn newly_named_condition_indices_lower_by_name() {
     }
     // Named rows with a documented fixed value: a reported fallback by
     // name, never "no table entry".
-    for index in [612u16, 365, 471, 610, 288, 438, 144, 430] {
+    for index in [612u16, 365, 610, 288, 438, 144] {
         let row = functions::by_index(index).expect("a row");
         assert!(!row.name.starts_with('('), "{index}");
         let (cond, uses) = lower(SourceCondition::literal(index, "==", 1.0));

@@ -217,6 +217,20 @@ pub struct InfoResponseRow {
     pub text: Option<String>,
 }
 
+/// A line a topic says that stands under another topic
+/// ([`Records::borrowed_lines`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BorrowedLine {
+    /// The topic that borrows it.
+    pub topic: FormKey,
+    /// The info.
+    pub info: FormKey,
+    /// Its place among the topic's lines of the same quest, from 0.
+    pub place: Option<i64>,
+    /// Whether the plugins have the info at all.
+    pub stands: bool,
+}
+
 /// A dialogue info (`INFO`) with its flags and links.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InfoRow {
@@ -815,6 +829,10 @@ impl Records {
     /// is appended. With one plugin the order is the file order alone, as
     /// stored.
     ///
+    /// The lines the topic borrows from other topics
+    /// ([`Records::borrowed_lines`]) stand among its own at their place
+    /// ([`InfoRow::topic`] is then the topic they stand under).
+    ///
     /// # Errors
     ///
     /// As [`Records::info`].
@@ -830,10 +848,52 @@ impl Records {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(match first {
+        let mut rows = match first {
             Some(first) => splice_added_infos(rows, &first),
             None => rows,
-        })
+        };
+        let mut borrowed = Vec::new();
+        for line in self.borrowed_lines(Some(topic))? {
+            if !borrowed
+                .iter()
+                .any(|(_, i): &(_, InfoRow)| i.form == line.info)
+                && let Some(info) = self.info(&line.info)?
+            {
+                borrowed.push((line.place, info));
+            }
+        }
+        insert_borrowed(&mut rows, borrowed);
+        Ok(rows)
+    }
+
+    /// The lines topics borrow, of one topic or of all: a line named by a
+    /// topic other than the one it stands under. A line can be named that no
+    /// plugin has ([`BorrowedLine::stands`]). None from a file written
+    /// before [`crate::RECORDS_REVISION`] 9.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors.
+    pub fn borrowed_lines(&self, topic: Option<&FormKey>) -> Result<Vec<BorrowedLine>, MirError> {
+        match self.require("topic_lines") {
+            Err(MirError::MissingTable(_)) => return Ok(Vec::new()),
+            other => other?,
+        }
+        let mut statement = self.connection().prepare(
+            "SELECT l.topic, l.info, l.place, i.form IS NOT NULL FROM topic_lines l \
+             LEFT JOIN infos i ON i.form = l.info \
+             WHERE (?1 IS NULL OR l.topic = ?1) AND i.topic IS NOT l.topic \
+             ORDER BY l.topic, l.seq",
+        )?;
+        let rows = statement.query_map([topic.map(ToString::to_string)], |r| {
+            Ok(BorrowedLine {
+                topic: key_or_empty(r.get(0)?),
+                info: key_or_empty(r.get(1)?),
+                place: r.get(2)?,
+                stands: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     fn info_rows(&self, filter: &str, param: String) -> Result<Vec<InfoRow>, MirError> {
@@ -1049,6 +1109,29 @@ impl Records {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+}
+
+/// Puts each borrowed line at its place among the topic's lines of the same
+/// quest. Lines go in by rising place, so where places are missing between
+/// them their order counts; one without a place, or before the first, comes
+/// last.
+fn insert_borrowed(rows: &mut Vec<InfoRow>, mut borrowed: Vec<(Option<i64>, InfoRow)>) {
+    let rank = |place: Option<i64>| {
+        place
+            .and_then(|p| usize::try_from(p).ok())
+            .unwrap_or(usize::MAX)
+    };
+    borrowed.sort_by_key(|(place, _)| rank(*place));
+    for (place, info) in borrowed {
+        let same: Vec<usize> = (0..rows.len())
+            .filter(|&i| rows[i].quest == info.quest)
+            .collect();
+        let at = match same.get(rank(place)) {
+            Some(&at) => at,
+            None => same.last().map_or(rows.len(), |&last| last + 1),
+        };
+        rows.insert(at, info);
     }
 }
 

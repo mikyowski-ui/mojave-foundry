@@ -167,17 +167,26 @@ pub fn module_conditions(module: &Module) -> Vec<&Cond> {
     for run in module.runs.values() {
         out.extend(run.slots.iter().map(|s| &s.condition));
     }
+    for hours in &module.door_hours {
+        out.push(&hours.awake);
+        out.extend(hours.shifts.iter().map(|s| &s.condition));
+    }
     out
 }
 
 /// Every statement list the module holds: each block of each script (an
 /// INFO's begin and end blocks are copies of its result scripts' blocks,
-/// so they are not listed twice).
+/// so they are not listed twice), and what dead persons' scripts still do.
 pub fn module_bodies(module: &Module) -> Vec<(&super::SimId, &[Stmt])> {
     let mut out: Vec<(&super::SimId, &[Stmt])> = Vec::new();
     for script in module.scripts.values() {
         for block in &script.blocks {
             out.push((&script.id, block.body.as_slice()));
+        }
+    }
+    for life in &module.afterlives {
+        for body in &life.bodies {
+            out.push((&life.script, body.as_slice()));
         }
     }
     out

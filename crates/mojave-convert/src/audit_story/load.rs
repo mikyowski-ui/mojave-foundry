@@ -5,7 +5,7 @@
 //! worldspaces and every placed reference). Records are decoded on up to
 //! `jobs` threads and merged in file order, so nothing depends on `jobs`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use fnv_esm::{Event, Plugin, Record, RecordRef, Sig, sigs};
 use transpile::ir::FormKey;
@@ -87,6 +87,8 @@ pub struct Loaded {
     pub editor_ids: HashMap<u32, String>,
     /// The attached script (`SCRI`) of every record that has one.
     pub scripts_of: HashMap<u32, u32>,
+    /// The talking activators that are a radio station's sender.
+    pub radio_stations: BTreeSet<u32>,
     pub quests: BTreeMap<u32, fnv_esm::Quest>,
     pub scripts: BTreeMap<u32, fnv_esm::Script>,
     pub topics: BTreeMap<u32, fnv_esm::Topic>,
@@ -303,6 +305,15 @@ pub fn load(bytes: &[u8], plugin_name: &str, jobs: usize) -> Result<Loaded, Stri
         let id = record.form_id().0;
         *loaded.counts.entry(sig.to_string()).or_default() += 1;
         loaded.sigs.insert(id, sig);
+        if sig.0 == *b"TACT"
+            && record
+                .header
+                .meta
+                .flags
+                .has(fnv_esm::RecordFlags::RADIO_STATION)
+        {
+            loaded.radio_stations.insert(id);
+        }
         match decoded {
             Decoded::Skipped => {}
             Decoded::Bad(error) => loaded.bad.push((sig.to_string(), record.offset, error)),

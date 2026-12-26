@@ -14,14 +14,14 @@ use fnv_esm::fixture::{CellSpec, PluginBuilder, WorldSpec};
 use fnv_esm::{
     ActorBase, AiData, Cell, CombatReaction, Comparison, Condition, Creature, Faction, FactionData,
     FactionRank, FormId, GameSetting, GameSettingValue, Global, GlobalType, Info, InfoData,
-    LocalVariable, Message, Npc, PATROL_CONTEXT, Package, PackageData, PackageEvent, PatrolPoint,
-    PlacedKind, PlacedRef, Quest, QuestLogEntry, QuestStage, RawRecord, RawSubrecord, Response,
-    ScriptBody, ScriptHeader, ScriptReference, Static, Terminal, TerminalMenuItem, Topic,
-    TypedRecord, World,
+    LeveledEntry, LeveledKind, LeveledList, LocalVariable, Message, Npc, PATROL_CONTEXT, Package,
+    PackageData, PackageEvent, PatrolPoint, PlacedKind, PlacedRef, Quest, QuestLogEntry,
+    QuestStage, RawRecord, RawSubrecord, Response, Script, ScriptBody, ScriptHeader,
+    ScriptReference, Static, Terminal, TerminalMenuItem, Topic, TypedRecord, World,
 };
 use mir::{
-    ExtractOptions, FormKey, GameVariant, Mir, MirError, RawStore, Records, RefReason,
-    ScriptRefKind, Slice, extract,
+    ActivateParentRow, ExtractOptions, FormKey, GameVariant, Mir, MirError, RawStore, Records,
+    RefReason, ScriptRefKind, Slice, USE_SCRIPT, extract,
 };
 
 const PLUGIN: &str = "Tiny.esm";
@@ -181,6 +181,47 @@ fn plugin(fo3: bool) -> Vec<u8> {
     beast.ai = Some(ai(2, 1000));
     b.add(beast);
 
+    // Whose script: a guard with one, a list that stands for the guard, and
+    // people who take the script from them or only name them.
+    for (form, name) in [(0xA70u32, "GuardScript"), (0xA71, "OwnScript")] {
+        b.add(Script::new(form, name, &format!("scn {name}\r\n")));
+    }
+    b.add(LeveledList::new(
+        LeveledKind::Npc,
+        0xA75u32,
+        "GuardList",
+        vec![
+            LeveledEntry::new(4, 0x930u32, 1),
+            LeveledEntry::new(2, 0xA74u32, 1),
+            LeveledEntry::new(2, 0x930u32, 1),
+        ],
+    ));
+    for (form, template, flags, script) in [
+        (0xA74u32, None, 0u16, Some(0xA70u32)),
+        // From the guard, through the list, although it has one itself.
+        (0xA76, Some(0xA75u32), USE_SCRIPT, Some(0xA71)),
+        // From someone who takes it in turn.
+        (0xA77, Some(0xA76), USE_SCRIPT, None),
+        // The template has none: neither has this one.
+        (0xA78, Some(0x930), USE_SCRIPT, Some(0xA71)),
+        // Other data from the template, not the script.
+        (0xA79, Some(0xA74), 0x0001, Some(0xA71)),
+        (0xA7A, Some(0xA74), 0x0001, None),
+        // The flag without a template, and with one that is not there.
+        (0xA7B, None, USE_SCRIPT, Some(0xA71)),
+        (0xA7C, Some(0xFFF), USE_SCRIPT, Some(0xA71)),
+    ] {
+        let mut n = Npc::new(form, &format!("Scripted{form:X}"), "Somebody");
+        n.base = Some(ActorBase {
+            template_flags: flags,
+            ..ActorBase::default()
+        });
+        n.template = template.map(FormId);
+        n.common.script = script.map(FormId);
+        n.voice = Some(FormId(0x941));
+        b.add(n);
+    }
+
     // Packages: 12-byte, 8-byte with the fill, and a size no layout fits.
     let general = PackageData::MUST_REACH_LOCATION | PackageData::ALWAYS_RUN;
     let events = PackageEvent::new()
@@ -307,13 +348,24 @@ fn plugin(fo3: bool) -> Vec<u8> {
                         [200.0, 100.0, 0.0],
                         [0.0; 3],
                     )
-                    .with_teleport(0x9A3u32, [0.0; 3], [0.0; 3]),
+                    .with_teleport(0x9A3u32, [0.0; 3], [0.0; 3])
+                    .with_activate_parent(0x9A5u32, 1.5)
+                    .with_activate_parent(0x9A2u32, 0.0)
+                    .parent_activate_only(),
                 )
                 .with_temporary(PlacedRef::new(
                     PlacedKind::Object,
                     0x9A2u32,
                     0x9B0u32,
                     [300.0, 100.0, 0.0],
+                    [0.0; 3],
+                ))
+                // A switch nothing but its activation child points at.
+                .with_temporary(PlacedRef::new(
+                    PlacedKind::Object,
+                    0x9A5u32,
+                    0x9B0u32,
+                    [350.0, 100.0, 0.0],
                     [0.0; 3],
                 ))
                 .with_temporary(PlacedRef::new(
@@ -495,7 +547,7 @@ fn factions_have_flags_and_relations_in_both_forms() {
 fn actor_ai_and_factions_follow_templates() {
     both(|r, _| {
         let records = &r.records;
-        assert_eq!(records.actor_ais().unwrap().len(), 5);
+        assert_eq!(records.actor_ais().unwrap().len(), 13);
         // The child takes AI data, voice and factions from its template.
         let child = records.actor_ai(&key(0x931)).unwrap().unwrap();
         assert_eq!(child.kind, "npc");
@@ -523,6 +575,27 @@ fn actor_ai_and_factions_follow_templates() {
         assert_eq!(beast.kind, "creature");
         assert_eq!(beast.ai.map(|a| a.aggro_radius), Some(1000));
         assert!(records.actor_ai(&key(0xFFF)).unwrap().is_none());
+    });
+}
+
+#[test]
+fn a_script_comes_from_the_template_that_supplies_it() {
+    both(|r, _| {
+        let scripts = r.records.actor_scripts().unwrap();
+        let of = |form: u32| scripts[&key(form)].clone().map(|s| s.local_id);
+        assert_eq!(of(0xA74), Some(0xA70));
+        assert_eq!(of(0xA75), Some(0xA70), "a list: its first lowest entry");
+        assert_eq!(of(0xA76), Some(0xA70), "not its own");
+        assert_eq!(of(0xA77), Some(0xA70), "over two templates");
+        assert_eq!(of(0xA78), None, "the template has none");
+        assert_eq!(of(0xA79), Some(0xA71), "without the flag, its own");
+        assert_eq!(of(0xA7A), None);
+        assert_eq!(of(0xA7B), Some(0xA71));
+        assert_eq!(of(0xA7C), Some(0xA71));
+        // What the scripts of present people name follows it.
+        let facts = r.records.naming_facts().unwrap();
+        assert_eq!(facts.scripts.get(&key(0xA77)), Some(&key(0xA70)));
+        assert_eq!(facts.scripts.get(&key(0xA78)), None);
     });
 }
 
@@ -827,6 +900,31 @@ fn the_tables_are_the_same_for_every_job_count() {
 }
 
 #[test]
+fn activation_parents_are_kept_in_the_childs_order() {
+    both(|r, _| {
+        let records = &r.records;
+        let rows = records.activate_parents().unwrap();
+        let row = |seq, parent, delay| ActivateParentRow {
+            reference: key(0x9A1),
+            seq,
+            parent: key(parent),
+            delay,
+            parent_only: true,
+        };
+        assert_eq!(rows, [row(0, 0x9A5, 1.5), row(1, 0x9A2, 0.0)]);
+        // A parent is a usable object: its child points at it.
+        let reasons = records.referenced_ref_reasons().unwrap();
+        assert_eq!(
+            reasons[&key(0x9A5)],
+            BTreeSet::from([RefReason::ActivateParent])
+        );
+        assert!(!RefReason::ActivateParent.is_legacy());
+        assert!(!records.referenced_refs().unwrap().contains(&key(0x9A5)));
+        assert!(records.referenced_refs_all().unwrap().contains(&key(0x9A5)));
+    });
+}
+
+#[test]
 fn a_file_without_the_tables_says_which_is_missing() {
     let r = run(false);
     // Open the SQLite file by hand and drop a revision 2 table: the typed
@@ -835,7 +933,8 @@ fn a_file_without_the_tables_says_which_is_missing() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
-            "DROP TABLE globals; DROP TABLE decode_skips; DROP TABLE patrol_points;",
+            "DROP TABLE globals; DROP TABLE decode_skips; DROP TABLE patrol_points; \
+             DROP TABLE activate_parents;",
         )
         .unwrap();
     }
@@ -852,6 +951,12 @@ fn a_file_without_the_tables_says_which_is_missing() {
         records.patrol_points(),
         Err(MirError::MissingTable("patrol_points"))
     ));
+    assert!(matches!(
+        records.activate_parents(),
+        Err(MirError::MissingTable("activate_parents"))
+    ));
+    // The referrals leave out what an older file does not hold.
+    assert!(!records.ref_referrals().unwrap().is_empty());
     // The rest still reads.
     assert_eq!(records.game_settings().unwrap().len(), 3);
 }

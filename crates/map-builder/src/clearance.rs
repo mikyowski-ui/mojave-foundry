@@ -102,6 +102,26 @@ pub(crate) fn town_kind(kind: crate::hub::TownExitKind) -> LinkKind {
     }
 }
 
+/// The hexes a stair's exit grid must not step aside to: those within
+/// [`STAIRS_KEEP_CLEAR_RADIUS`] steps of a ground item or of a container that
+/// does not block its hex, shown or hidden (what [`crate::verify_clearance`]
+/// finds beside a stair).
+pub(crate) fn beside_loose(elevation: &ElevationPlan) -> BTreeSet<i32> {
+    let shown = elevation.placements.iter().filter(|p| match p.role {
+        Role::Item => true,
+        Role::Container => !effective_blocking(p.role, p.blocking),
+        _ => false,
+    });
+    let hidden = elevation
+        .hidden_placements
+        .iter()
+        .filter(|p| matches!(p.role, Role::Item | Role::Container));
+    shown
+        .chain(hidden)
+        .flat_map(|p| hexes_around(p.hex, STAIRS_KEEP_CLEAR_RADIUS, false))
+        .collect()
+}
+
 /// Whether a placement is moved off the set: ground items, and containers
 /// that do not block their hex (module notes).
 fn movable(elevation: &ElevationPlan, index: usize) -> bool {

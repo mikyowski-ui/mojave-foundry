@@ -6,7 +6,10 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+#[path = "../support/critical.rs"]
+pub mod critical;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use transpile::ir::{
     BaseFiles, FormKey, Module, PlacedKind, PlacedObject, Placement, SimConfig, SimId, SimKind,
@@ -476,6 +479,7 @@ pub fn assert_program_ok(name: &str, bytes: &[u8]) -> IntProgram {
             stack_check::summary(&findings)
         );
     }
+    assert_eq!(critical::critical_fault(&program), None, "{name}");
     program
 }
 
@@ -486,6 +490,7 @@ pub struct Obj {
     pub hex: i32,
     pub elevation: i32,
     pub open: bool,
+    pub locked: bool,
     /// Worn armour, right hand, left hand: item object ids (0 none).
     pub slots: [u32; 3],
     /// Carried item objects, in order.
@@ -515,11 +520,26 @@ pub struct World {
     pub objects: BTreeMap<u32, Obj>,
     pub self_obj: u32,
     pub game_time: i32,
+    /// What `game_time_hour` gives; noon when not set.
+    pub hour: Option<i32>,
     pub exports: BTreeMap<Vec<u8>, i32>,
     /// The player's level, SPECIAL stats (Fallout 2 numbers) and skills.
     pub level: i32,
     pub stats: BTreeMap<i32, i32>,
+    /// What the engine answers for stat 35 (current hit points) by object:
+    /// a missing one answers 0, as the engine does today (contracts 14.73).
+    pub hp_now: BTreeMap<u32, i32>,
+    /// Stat 7 (maximum hit points) by object; a missing one answers 5 (the
+    /// player's `stats[7]`).
+    pub hp_max: BTreeMap<u32, i32>,
+    /// The state of `random` (a fixed sequence: tests count outcomes).
+    pub rng: Option<u64>,
     pub skills: BTreeMap<i32, i32>,
+    /// The player's tagged skills: two points of skill for one invested.
+    pub tagged: BTreeSet<i32>,
+    /// What each `mod_character_editor` gives, in order; 1 (Done) when it
+    /// runs out.
+    pub editor_results: std::collections::VecDeque<i32>,
     /// Every host call: (word, operands in call order).
     pub calls: Vec<(String, Vec<i32>)>,
     /// `critter_add_trait(obj, 1, 6, team)`: team by object.
@@ -529,7 +549,11 @@ pub struct World {
     /// `mark_area_known(0, area, state)`: (area, state).
     pub areas: Vec<(i32, i32)>,
     pub barters: u32,
+    /// A talk window is open: the engine takes no attack then.
+    pub in_dialogue: bool,
     pub attacks: Vec<(u32, u32)>,
+    /// `critter_set_flee_state`.
+    pub fleeing: Vec<u32>,
     /// `party_add` / `party_remove`: the party.
     pub party: std::collections::BTreeSet<u32>,
     /// `critter_stop_attacking`: the critters told to stop.
@@ -540,6 +564,8 @@ pub struct World {
     pub fixed_param: i32,
     /// What `mod_get_hook_arg` gives, by index (0 past the end).
     pub hook_args: Vec<i32>,
+    /// The strength of people other than the player, else 5.
+    pub strengths: BTreeMap<u32, i32>,
     /// `mod_set_hook_return`: the value of each return set, by index.
     pub hook_returns: BTreeMap<i32, i32>,
     /// What `cur_map_index` gives (1 unless a test moves the player).
@@ -549,13 +575,47 @@ pub struct World {
     /// Objects `animate_move_obj_to_tile` finds no route for: they stay
     /// where they stand (a critter fills the only aisle).
     pub no_route: std::collections::BTreeSet<u32>,
+    /// The ground, for the engine's own search of 2,000 slots: who gets no
+    /// route on it stays, who gets one is busy in that tick (`anim_busy`).
+    pub ground: Option<transpile::long_ways::Ground>,
+    /// With a ground: who set off, and at what game time.
+    pub set_off: BTreeMap<u32, i32>,
     /// `float_msg`: the objects a line floated over, in order.
     pub floats: Vec<u32>,
+    /// What the message window was told (`display_msg`).
+    pub displayed: Vec<String>,
     /// `dialogue_system_enter`: the objects that asked, in order.
     pub dialogue_requests: Vec<u32>,
+    /// The objects whose hidden flag is set.
+    pub hidden: std::collections::BTreeSet<u32>,
+    /// Who does not see whom.
+    pub unseen: std::collections::BTreeSet<(u32, u32)>,
+    /// Who turned which way, in order.
+    pub turned: Vec<(u32, i32)>,
     /// What `combat_is_initialized` gives.
     pub combat: bool,
+    /// What each `mod_reader_open` gives, in order; -1 (cannot open) when
+    /// it runs out.
+    pub reader_results: std::collections::VecDeque<i32>,
+    /// The readers that opened, in order.
+    pub readers_opened: Vec<String>,
+    /// Whom `critter_damage` hurts is thrown so: direction and hexes.
+    pub thrown: Option<(u8, i32)>,
+    /// Who sleeps (`mod_set_sleeping`), and who may not lie down because he
+    /// is on the fight's list.
+    pub sleepers: std::collections::BTreeSet<u32>,
+    pub listed: std::collections::BTreeSet<u32>,
     next_object: u32,
+}
+
+/// The direction (0 to 5) whose first step comes nearest to the hex.
+pub fn direction(from: i32, to: i32) -> i32 {
+    use vault_formats::geometry::HexGrid;
+    let left = |d: &i32| {
+        let next = HexGrid::step(from, *d as u8, 20).unwrap_or(from);
+        HexGrid::lattice_distance(next, to).unwrap_or(9999)
+    };
+    (0..6).min_by_key(left).unwrap_or(0)
 }
 
 impl World {
@@ -649,6 +709,12 @@ impl VmHost for World {
         let ops: Vec<i32> = (0..n).rev().map(|i| call.int(i)).collect();
         self.calls.push((name.to_owned(), ops.clone()));
         let obj = |i: usize| ops[i] as u32;
+        if name == "display_msg"
+            && let Some(text) = vm.host_string(call.args[0].value)?
+        {
+            let text = String::from_utf8_lossy(text).into_owned();
+            self.displayed.push(text);
+        }
         let value: Option<i32> = match name {
             "global_var" => Some(self.globals[ops[0] as usize]),
             "set_global_var" => {
@@ -661,11 +727,18 @@ impl VmHost for World {
                 None
             }
             "self_obj" => Some(self.self_obj as i32),
-            // The player leaves the character editor with Done.
-            "mod_character_editor" => Some(1),
+            // `METARULE_SKILL_CHECK_TAG`.
+            "metarule" if ops[0] == 40 => Some(i32::from(self.tagged.contains(&ops[1]))),
+            // The player leaves the character editor with Done, unless a
+            // test queued another answer.
+            "mod_character_editor" => Some(self.editor_results.pop_front().unwrap_or(1)),
             "source_obj" => Some(self.source_obj as i32),
             "fixed_param" => Some(self.fixed_param),
             "mod_get_hook_arg" => Some(self.hook_args.get(ops[0] as usize).copied().unwrap_or(0)),
+            "mod_set_hook_arg" => {
+                self.hook_args[ops[0] as usize] = ops[1];
+                None
+            }
             "mod_set_hook_return" => {
                 self.hook_returns.insert(ops[0], ops[1]);
                 None
@@ -674,10 +747,29 @@ impl VmHost for World {
             "tile_distance" => Some(
                 vault_formats::geometry::HexGrid::lattice_distance(ops[0], ops[1]).unwrap_or(9999),
             ),
+            "anim_busy" => Some(i32::from(
+                self.set_off.get(&obj(0)) == Some(&self.game_time),
+            )),
+            "rotation_to_tile" => Some(direction(ops[0], ops[1])),
             "game_time" => Some(self.game_time),
-            "game_time_hour" => Some(1200),
+            "game_time_hour" => Some(self.hour.unwrap_or(1200)),
             "cur_map_index" => Some(self.map_index),
             "combat_is_initialized" => Some(i32::from(self.combat)),
+            "mod_reader_open" => {
+                let id = match call.text(1) {
+                    Some(text) => text.to_vec(),
+                    None => vm
+                        .host_string(call.args[1].value)?
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default(),
+                };
+                let result = self.reader_results.pop_front().unwrap_or(-1);
+                if result >= 0 {
+                    self.readers_opened
+                        .push(String::from_utf8_lossy(&id).into_owned());
+                }
+                Some(result)
+            }
             "dialogue_system_enter" => {
                 self.dialogue_requests.push(self.self_obj);
                 None
@@ -688,7 +780,17 @@ impl VmHost for World {
             }
             "animate_move_obj_to_tile" => {
                 self.moves.push((obj(0), ops[1]));
-                if !self.no_route.contains(&obj(0))
+                let from = self.objects.get(&obj(0)).map_or(0, |o| o.hex);
+                let found = self.ground.as_ref().is_none_or(|ground| {
+                    let slots = transpile::long_ways::SLOTS;
+                    let steps = ground.search(from as u32, ops[1] as u32, slots);
+                    steps.is_some_and(|steps| steps > 0)
+                });
+                if found && self.ground.is_some() {
+                    self.set_off.insert(obj(0), self.game_time);
+                }
+                if found
+                    && !self.no_route.contains(&obj(0))
                     && let Some(o) = self.objects.get_mut(&obj(0))
                 {
                     o.hex = ops[1];
@@ -697,6 +799,9 @@ impl VmHost for World {
             }
             "move_to" => {
                 if let Some(o) = self.objects.get_mut(&obj(0)) {
+                    if o.elevation != ops[2] {
+                        self.listed.remove(&obj(0));
+                    }
                     o.hex = ops[1];
                     o.elevation = ops[2];
                 }
@@ -713,8 +818,26 @@ impl VmHost for World {
                 })
             }
             "get_pc_stat" => Some(if ops[0] == 1 { self.level } else { 0 }),
+            "random" if self.rng.is_some() => {
+                let next = self
+                    .rng
+                    .unwrap_or(0)
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                self.rng = Some(next);
+                let span = (ops[1] - ops[0] + 1).max(1) as u64;
+                Some(ops[0] + ((next >> 33) % span) as i32)
+            }
+            "get_critter_stat" if ops[1] == 35 => {
+                Some(self.hp_now.get(&obj(0)).copied().unwrap_or(0))
+            }
+            "get_critter_stat" if ops[1] == 7 && self.hp_max.contains_key(&obj(0)) => {
+                Some(self.hp_max[&obj(0)])
+            }
             "get_critter_stat" => Some(if obj(0) == DUDE {
                 *self.stats.get(&ops[1]).unwrap_or(&5)
+            } else if ops[1] == 0 {
+                self.strengths.get(&obj(0)).copied().unwrap_or(5)
             } else {
                 5
             }),
@@ -733,7 +856,8 @@ impl VmHost for World {
             }
             "critter_mod_skill" => {
                 if obj(0) == DUDE && ops[2] > 0 {
-                    *self.skills.entry(ops[1]).or_insert(10) += ops[2];
+                    let each = if self.tagged.contains(&ops[1]) { 2 } else { 1 };
+                    *self.skills.entry(ops[1]).or_insert(10) += ops[2] * each;
                 }
                 Some(0)
             }
@@ -748,6 +872,41 @@ impl VmHost for World {
             ),
             "obj_pid" => Some(self.objects.get(&obj(0)).map_or(-1, |o| o.pid)),
             "obj_is_open" => Some(i32::from(self.objects.get(&obj(0)).is_some_and(|o| o.open))),
+            "obj_is_locked" => Some(i32::from(
+                self.objects.get(&obj(0)).is_some_and(|o| o.locked),
+            )),
+            "obj_lock" | "obj_unlock" => {
+                if let Some(o) = self.objects.get_mut(&obj(0)) {
+                    o.locked = name == "obj_lock";
+                }
+                None
+            }
+            // A locked one is refused, as the engine refuses it.
+            "obj_open" | "obj_close" => {
+                if let Some(o) = self.objects.get_mut(&obj(0)).filter(|o| !o.locked) {
+                    o.open = name == "obj_open";
+                }
+                None
+            }
+            "tile_num_in_direction" => Some(
+                vault_formats::geometry::HexGrid::step(ops[0], ops[1] as u8, ops[2]).unwrap_or(-1),
+            ),
+            "tile_contains_pid_obj" => Some(
+                self.objects
+                    .iter()
+                    .find(|(_, o)| (o.hex, o.elevation, o.pid) == (ops[0], ops[1], ops[2]))
+                    .map_or(0, |(id, _)| *id as i32),
+            ),
+            // The next critter on a hex, in the objects' order.
+            "metarule3" if ops[0] == 106 => Some(
+                self.objects
+                    .iter()
+                    .filter(|(id, o)| **id == DUDE || o.pid >> 24 == 1)
+                    .filter(|(_, o)| (o.hex, o.elevation) == (ops[1], ops[2]))
+                    .map(|(id, _)| *id as i32)
+                    .find(|id| *id > ops[3])
+                    .unwrap_or(0),
+            ),
             "tile_num" => Some(self.objects.get(&obj(0)).map_or(-1, |o| o.hex)),
             "elevation" => Some(self.objects.get(&obj(0)).map_or(0, |o| o.elevation)),
             "critter_add_trait" => {
@@ -781,15 +940,79 @@ impl VmHost for World {
                 self.barters += 1;
                 None
             }
+            "start_gdialog" | "end_dialogue" => {
+                self.in_dialogue = name == "start_gdialog";
+                None
+            }
+            "attack_setup" if self.in_dialogue => None,
             "attack_setup" => {
                 self.attacks.push((obj(0), obj(1)));
                 None
             }
-            "obj_can_see_obj" => Some(1),
+            "obj_can_see_obj" => Some(i32::from(!self.unseen.contains(&(obj(0), obj(1))))),
+            "anim" if ops[1] == 1000 => {
+                self.turned.push((obj(0), ops[2]));
+                None
+            }
+            // The team: the player's 0, others' as given, else the default.
+            "has_trait" if (ops[0], ops[2]) == (1, 6) => Some(
+                self.teams
+                    .get(&obj(1))
+                    .copied()
+                    .unwrap_or(if obj(1) == DUDE { 0 } else { 99 }),
+            ),
             // No test object here is hidden.
-            "has_trait" if (ops[0], ops[2]) == (1, 666) => Some(1),
+            "has_trait" if (ops[0], ops[2]) == (1, 666) => {
+                Some(i32::from(!self.hidden.contains(&obj(1))))
+            }
             "script_action" => Some(0),
             "critter_state" => Some(self.objects.get(&obj(0)).map_or(1, |o| o.damage)),
+            "mod_is_sleeping" => Some(i32::from(self.sleepers.contains(&obj(0)))),
+            "mod_set_sleeping" => {
+                let lies = ops[1] != 0;
+                if lies && self.combat && self.listed.contains(&obj(0)) {
+                    Some(0)
+                } else if lies {
+                    Some(i32::from(self.sleepers.insert(obj(0))))
+                } else {
+                    Some(i32::from(self.sleepers.remove(&obj(0))))
+                }
+            }
+            // As the engine has it, where a test keeps hit points: off the
+            // armour (threshold 5, resistance 5 here) unless past it.
+            "critter_damage" => {
+                if let Some(hp) = self.hp_now.get_mut(&obj(0)) {
+                    let mut net = ops[1];
+                    if ops[2] & 0x100 == 0 {
+                        net -= 5;
+                        net -= net * 5 / 100;
+                    }
+                    *hp -= net.max(0);
+                }
+                if let (Some((side, far)), Some(o)) = (self.thrown, self.objects.get_mut(&obj(0)))
+                    && let Ok(hex) = vault_formats::geometry::HexGrid::step(o.hex, side, far)
+                {
+                    o.hex = hex;
+                }
+                None
+            }
+            // Its answer is what the engine gives, a status.
+            "critter_heal" if self.hp_now.contains_key(&obj(0)) => {
+                let full = self.hp_max.get(&obj(0)).copied().unwrap_or(i32::MAX);
+                let hp = self.hp_now.entry(obj(0)).or_default();
+                *hp = (*hp).saturating_add(ops[1]).min(full);
+                Some(0)
+            }
+            "mod_critter_heal_injury" => {
+                let mut cleared = 0;
+                if let Some(o) = self.objects.get_mut(&obj(0))
+                    && o.damage & 1 == 0
+                {
+                    cleared = o.damage & ops[1] & 0x7c;
+                    o.damage &= !cleared;
+                }
+                Some(cleared)
+            }
             "critter_injure" => {
                 if let Some(o) = self.objects.get_mut(&obj(0)) {
                     o.damage |= ops[1] & 0x7c;
@@ -829,8 +1052,16 @@ impl VmHost for World {
                 self.party.remove(&obj(0));
                 None
             }
+            "critter_set_flee_state" => {
+                self.fleeing.push(obj(0));
+                None
+            }
             "critter_stop_attacking" => {
                 self.stopped.push(obj(0));
+                None
+            }
+            "terminate_combat" => {
+                self.combat = false;
                 None
             }
             "inven_cmds" => Some(
@@ -839,6 +1070,35 @@ impl VmHost for World {
                     .and_then(|o| o.inventory.get(ops[2] as usize).copied())
                     .unwrap_or(0) as i32,
             ),
+            "party_member_obj" => Some(
+                self.party
+                    .iter()
+                    .find(|m| self.objects.get(m).is_some_and(|o| o.pid == ops[0]))
+                    .map_or(0, |m| *m as i32),
+            ),
+            "move_obj_inven_to_obj" => {
+                if self.objects.contains_key(&obj(1)) && obj(0) != obj(1) {
+                    let moved = self
+                        .objects
+                        .get_mut(&obj(0))
+                        .map(|o| {
+                            o.slots = Default::default();
+                            std::mem::take(&mut o.inventory)
+                        })
+                        .unwrap_or_default();
+                    if let Some(o) = self.objects.get_mut(&obj(1)) {
+                        o.inventory.extend(moved);
+                    }
+                }
+                None
+            }
+            "destroy_object" => {
+                for o in self.objects.values_mut() {
+                    o.inventory.retain(|i| *i != obj(0));
+                }
+                self.objects.remove(&obj(0));
+                None
+            }
             "obj_item_subtype" => Some(self.objects.get(&obj(0)).map_or(-1, |o| subtype(o.pid))),
             "obj_is_carrying_obj_pid" => {
                 let n = self
@@ -955,6 +1215,17 @@ impl Instance {
             .find_procedure(name.as_bytes(), true)
             .unwrap_or_else(|| panic!("no procedure {name}"));
         self.vm.prepare_host_call(index, true).expect("host call");
-        run(&mut self.vm, world)
+        // A test's `fixed_param = 1` stands for the tick now due: the newest
+        // one this object asked for, or the first number.
+        let fixed = world.fixed_param;
+        if name == "timed_event_p_proc" && fixed == 1 {
+            let own = world.self_obj as i32;
+            let asked = world.calls.iter().rev();
+            let mut asked = asked.filter(|(w, a)| w == "add_timer_event" && a[0] == own);
+            world.fixed_param = asked.next().map_or(0x20_0000, |(_, a)| a[2]);
+        }
+        let outcome = run(&mut self.vm, world);
+        world.fixed_param = fixed;
+        outcome
     }
 }

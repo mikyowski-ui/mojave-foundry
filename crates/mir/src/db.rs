@@ -61,6 +61,10 @@ tables! {
         "enable_parent TEXT", "enable_opposite INTEGER", "lock_level INTEGER", "lock_key TEXT",
         "count INTEGER", "linked_ref TEXT", "owner TEXT",
     ];
+    ActivateParents => "activate_parents" [
+        "reference TEXT NOT NULL", "seq INTEGER NOT NULL", "parent TEXT NOT NULL",
+        "delay REAL NOT NULL", "parent_only INTEGER NOT NULL",
+    ];
     PatrolPoints => "patrol_points" [
         "reference TEXT PRIMARY KEY", "idle_time REAL", "idle TEXT", "topic TEXT",
         "script_source TEXT",
@@ -160,6 +164,10 @@ tables! {
     ];
     TopicQuests => "topic_quests" [
         "topic TEXT NOT NULL", "quest TEXT NOT NULL",
+    ];
+    TopicLines => "topic_lines" [
+        "topic TEXT NOT NULL", "seq INTEGER NOT NULL", "quest TEXT", "info TEXT NOT NULL",
+        "place INTEGER",
     ];
     Infos => "infos" [
         "form TEXT PRIMARY KEY", "topic TEXT", "quest TEXT", "info_type INTEGER",
@@ -300,6 +308,7 @@ const INDEXES: &[&str] = &[
     "CREATE INDEX quest_stages_quest ON quest_stages(quest, stage, entry)",
     "CREATE INDEX quest_objectives_quest ON quest_objectives(quest, objective)",
     "CREATE INDEX topic_quests_topic ON topic_quests(topic)",
+    "CREATE INDEX topic_lines_topic ON topic_lines(topic, seq)",
     "CREATE INDEX infos_topic ON infos(topic)",
     "CREATE INDEX info_responses_info ON info_responses(info, seq)",
     "CREATE INDEX conditions_owner ON conditions(owner, seq)",
@@ -975,6 +984,30 @@ fn typed_rows(
                     f.opt(p.owner),
                 ],
             );
+            // A deleted reference activates nothing and is activated by
+            // nothing; a parent outside the plugin list (a null form) is
+            // no parent.
+            for (seq, parent) in p.activate_parents.iter().enumerate() {
+                let target = f.opt(Some(parent.reference).filter(|r| !r.is_null()));
+                if p.is_deleted() || target == Value::Null {
+                    continue;
+                }
+                let delay = f64::from(parent.delay);
+                rows.push(
+                    T::ActivateParents,
+                    vec![
+                        key(),
+                        int(seq as i64),
+                        target,
+                        Value::Real(if delay.is_finite() {
+                            delay.max(0.0)
+                        } else {
+                            0.0
+                        }),
+                        flag(p.is_parent_activate_only()),
+                    ],
+                );
+            }
             if let Some(patrol) = &p.patrol {
                 rows.push(
                     T::PatrolPoints,
@@ -1380,6 +1413,16 @@ fn typed_rows(
                 let row = vec![key(), f.get(*quest)];
                 rows.push(T::TopicQuests, row);
             }
+            for (seq, line) in t.shared.iter().enumerate() {
+                let row = vec![
+                    key(),
+                    len(seq),
+                    f.opt(line.quest.and_then(|i| t.quests.get(i).copied())),
+                    f.get(line.info),
+                    opt_int(line.place),
+                ];
+                rows.push(T::TopicLines, row);
+            }
         }
         Record::Info(i) => {
             let topic = match entry.topic {
@@ -1676,6 +1719,8 @@ fn typed_rows(
         | Record::ArmorAddon(_)
         | Record::FormList(_)
         | Record::Leveled(_)
+        | Record::Projectile(_)
+        | Record::Explosion(_)
         | Record::Unknown(_) => {}
     }
     for (context, body) in record.script_bodies() {

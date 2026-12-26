@@ -592,6 +592,7 @@ pub fn catalogue() -> Catalogue {
         items,
         placed,
         critters,
+        openings: BTreeMap::new(),
         icon_palette: vec![(0, [0, 0, 0]), (90, [200, 180, 20]), (91, [20, 20, 200])],
     }
 }
@@ -633,6 +634,7 @@ pub fn map_of(scene: &Scene) -> MapInput<'_> {
 /// The mart as a linked layer of two maps, with `catalogue`.
 pub fn layer<'a>(mart: &'a Mart, catalogue: Option<Arc<Catalogue>>) -> LayerInput<'a> {
     LayerInput {
+        landing: None,
         layer_id: "mini-mart",
         layer_name: "Mini mart",
         base_files: &mart.base,

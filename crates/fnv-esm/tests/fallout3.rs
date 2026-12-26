@@ -246,6 +246,7 @@ fn dnam(len: usize) -> Vec<u8> {
     put(&mut d, 8, 1.0f32.to_le_bytes());
     put(&mut d, 16, 0.5f32.to_le_bytes());
     put(&mut d, 20, 2.0f32.to_le_bytes());
+    put(&mut d, 36, 0x0001_2345u32.to_le_bytes());
     d[40] = 45;
     d[42] = 1;
     put(&mut d, 44, 256.0f32.to_le_bytes());
@@ -254,12 +255,41 @@ fn dnam(len: usize) -> Vec<u8> {
     put(&mut d, 68, 24.0f32.to_le_bytes());
     put(&mut d, 92, 3.0f32.to_le_bytes());
     put(&mut d, 104, 41u32.to_le_bytes());
+    if len >= 172 {
+        put(&mut d, 168, 7u32.to_le_bytes());
+    }
     d
 }
 
 #[test]
+fn a_projectile_ends_in_its_explosion_only_with_the_flag() {
+    let mut blast = vec![0u8; 52];
+    blast[4..8].copy_from_slice(&125.0f32.to_le_bytes());
+    blast[8..12].copy_from_slice(&900.0f32.to_le_bytes());
+    blast[20..24].copy_from_slice(&0x49u32.to_le_bytes());
+    let Record::Explosion(explosion) = decode(b"EXPL", &[(b"DATA", blast)]) else {
+        panic!("an explosion");
+    };
+    let data = explosion.data().expect("explosion data");
+    assert_eq!((data.damage, data.radius, data.flags), (125.0, 900.0, 0x49));
+    for (flags, explodes) in [(0x0006u16, true), (0x0144, false)] {
+        let mut shot = vec![0u8; 68];
+        shot[0..2].copy_from_slice(&flags.to_le_bytes());
+        shot[36..40].copy_from_slice(&0x42u32.to_le_bytes());
+        let Record::Projectile(projectile) = decode(b"PROJ", &[(b"DATA", shot)]) else {
+            panic!("a projectile");
+        };
+        let data = projectile.data().expect("projectile data");
+        assert_eq!(data.explosion, FormId(0x42));
+        assert_eq!(data.blast(), explodes.then_some(FormId(0x42)));
+    }
+    assert_eq!(ProjectileData::parse(&[0; 39]), None);
+    assert_eq!(ExplosionData::parse(&[0; 23]), None);
+}
+
+#[test]
 fn weapon_combat_fields_read_from_both_dnam_sizes() {
-    for len in [136, 204] {
+    for (len, strength) in [(136, 0), (204, 7)] {
         let Record::Weapon(weapon) = decode(b"WEAP", &[(b"DNAM", dnam(len))]) else {
             panic!("a weapon");
         };
@@ -275,6 +305,7 @@ fn weapon_combat_fields_read_from_both_dnam_sizes() {
                 min_spread: 0.5,
                 spread: 2.0,
                 vats_to_hit: 45,
+                projectile: FormId(0x0001_2345),
                 projectile_count: 1,
                 min_range: 256.0,
                 max_range: 2048.0,
@@ -282,6 +313,7 @@ fn weapon_combat_fields_read_from_both_dnam_sizes() {
                 action_points: 24.0,
                 reload_time: 3.0,
                 skill: 41,
+                strength,
             }
         );
     }
@@ -411,6 +443,8 @@ fn terminals_notes_and_packages_round_trip() {
         (sigs::GMST, "GameSetting"),
         (sigs::MESG, "Message"),
         (sigs::FACT, "Faction"),
+        (sigs::PROJ, "Projectile"),
+        (sigs::EXPL, "Explosion"),
     ] {
         assert_eq!(decoder_for(sig).map(|d| d.type_name), Some(name));
         assert!(LOGIC_DECODERS.iter().any(|d| d.sig == sig));

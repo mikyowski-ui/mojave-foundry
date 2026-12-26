@@ -556,8 +556,6 @@ fn malformed_lines_cost_only_themselves() {
             (17, DroppedFunction),
             (17, UnterminatedString),
             (18, StrayElse),
-            (19, StrayElse),
-            (20, StrayElse),
             (26, StrayElse),
             (29, UnresolvedName),
             (30, UnresolvedQuestVar),
@@ -594,7 +592,9 @@ fn malformed_lines_cost_only_themselves() {
     assert_eq!(script.blocks.len(), 3);
     let game = &script.blocks[0].body;
     assert!(game.contains(&Stmt::Set(local(1, VarTy::Int), Expr::Int(2))));
-    let Some(Stmt::If { otherwise, .. }) = game.iter().find(|s| matches!(s, Stmt::If { .. }))
+    // Line 18's stray `elseif` made an `if` of its own; line 22's is next.
+    let Some(Stmt::If { otherwise, .. }) =
+        game.iter().filter(|s| matches!(s, Stmt::If { .. })).nth(1)
     else {
         panic!()
     };

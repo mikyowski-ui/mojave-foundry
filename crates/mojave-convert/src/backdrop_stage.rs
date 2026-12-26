@@ -16,7 +16,7 @@
 //! - [`preview`]: the map as the engine draws it (floor pixels, then per
 //!   hex the objects of that hex and the upright pixels standing on it).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use vault_formats::geometry::HexGrid;
 
@@ -118,27 +118,28 @@ pub(crate) fn floorplate(
 }
 
 /// The references a quest or a script makes the player activate or names
-/// (`mir::RefReason::QuestTarget` and `Script`): an activator, talking
+/// (`mir::RefReason::QuestTarget` and `Script`), and those whose activation
+/// activates another reference (`ActivateParent`: a switch with no script
+/// of its own): an activator, talking
 /// activator or furniture named only by a package or by ownership is not
 /// among them (contracts 12.4, "Interaction").
-pub(crate) fn activation_named(mir: &mir::Mir) -> BTreeSet<mir::FormKey> {
-    let Ok(records) = mir.records() else {
-        return BTreeSet::new();
-    };
-    records
-        .ref_referrals()
-        .map(|all| {
-            all.into_iter()
-                .filter(|r| {
-                    matches!(
-                        r.reason,
-                        mir::RefReason::QuestTarget | mir::RefReason::Script
-                    )
-                })
-                .map(|r| r.reference)
-                .collect()
-        })
-        .unwrap_or_default()
+pub(crate) fn activation_named(mir: &mir::Mir) -> std::sync::Arc<BTreeSet<mir::FormKey>> {
+    crate::cache::records_memo(mir, "activation_named", |records| {
+        Ok(records
+            .ref_referrals()?
+            .into_iter()
+            .filter(|r| {
+                matches!(
+                    r.reason,
+                    mir::RefReason::QuestTarget
+                        | mir::RefReason::Script
+                        | mir::RefReason::ActivateParent
+                )
+            })
+            .map(|r| r.reference)
+            .collect())
+    })
+    .unwrap_or_default()
 }
 
 /// Cell side (source units) of the local floor field ([`floor_field`]).
@@ -351,23 +352,310 @@ pub(crate) const INTERACTIVE_KINDS: [&str; 21] = [
 /// activators and furniture.
 pub(crate) const SCRIPTED_KINDS: [&str; 3] = ["ACTI", "TACT", "FURN"];
 
+/// Resolves a raw 32-bit form id stored inside a record of `plugin` through
+/// `plugin`'s own master table (`records.plugin_masters`), falling back to the
+/// load order `plugins` when `plugin_masters` is absent.
+fn resolve_raw_form(
+    masters: &BTreeMap<String, Vec<String>>,
+    plugins: &[String],
+    plugin: &str,
+    raw: u32,
+) -> mir::FormKey {
+    let index = (raw >> 24) as usize;
+    let plugin_lower = plugin.to_ascii_lowercase();
+    let owner = if let Some(own_masters) = masters.get(&plugin_lower) {
+        own_masters.get(index).cloned().unwrap_or(plugin_lower)
+    } else {
+        let own = plugins
+            .iter()
+            .position(|p| p == &plugin_lower)
+            .unwrap_or(plugins.len().saturating_sub(1));
+        if index < own {
+            plugins[index].clone()
+        } else {
+            plugins.get(own).cloned().unwrap_or(plugin_lower)
+        }
+    };
+    mir::FormKey::new(&owner, raw & 0x00FF_FFFF)
+}
+
+/// Decodes every `PWAT` base's `WATR` appearance referenced by `references`
+/// (`PWAT` `DNAM[4..8]` -> `WATR` `ANAM` + `DNAM`/`DATA`, contracts 14.227).
+pub(crate) fn water_types(
+    mir: &mir::Mir,
+    references: &[mir::Reference],
+) -> Result<BTreeMap<String, foundry_render::WaterLook>, ConvertError> {
+    let pwat_bases: BTreeSet<mir::FormKey> = references
+        .iter()
+        .filter(|r| r.base_kind.as_deref() == Some("PWAT"))
+        .map(|r| r.base.clone())
+        .collect();
+    if pwat_bases.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let records = mir.records().map_err(stage)?;
+    let plugins: Vec<String> = mir
+        .manifest()
+        .plugins
+        .iter()
+        .map(|p| p.name.to_ascii_lowercase())
+        .collect();
+    let masters: BTreeMap<String, Vec<String>> = records
+        .plugin_masters()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(plugin, list)| {
+            (
+                plugin.to_ascii_lowercase(),
+                list.into_iter().map(|m| m.to_ascii_lowercase()).collect(),
+            )
+        })
+        .collect();
+    let mut watr_cache: BTreeMap<mir::FormKey, Option<foundry_render::WaterLook>> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for base in pwat_bases {
+        let Some(row) = records.record(&base).map_err(stage)? else {
+            continue;
+        };
+        let subs = records.raw_subrecords(&base).map_err(stage)?;
+        let Some((_, dnam)) = subs
+            .iter()
+            .find(|(sig, data)| sig == "DNAM" && data.len() == 8)
+        else {
+            continue;
+        };
+        let raw_watr = u32::from_le_bytes([dnam[4], dnam[5], dnam[6], dnam[7]]);
+        if raw_watr == 0 {
+            continue;
+        }
+        let watr_key = resolve_raw_form(&masters, &plugins, &row.plugin, raw_watr);
+        let look = if let Some(cached) = watr_cache.get(&watr_key) {
+            *cached
+        } else {
+            let watr_subs = records.raw_subrecords(&watr_key).map_err(stage)?;
+            let parsed = foundry_render::WaterLook::from_subrecords(
+                watr_subs.iter().map(|(s, d)| (s.as_str(), d.as_slice())),
+            );
+            watr_cache.insert(watr_key, parsed);
+            parsed
+        };
+        if let Some(look) = look {
+            out.insert(base.to_string(), look);
+        }
+    }
+    Ok(out)
+}
+
+/// Cell flag bit indicating the cell carries water (`CELL.DATA` bit 1).
+const CELL_HAS_WATER: u8 = 0x02;
+/// Worldspace flag bit disabling inherited LOD/default water height.
+const WRLD_NO_LOD_WATER: i64 = 0x10;
+/// Base-master local form id of the engine's default `WATR` record.
+const DEFAULT_WATER_LOCAL_ID: u32 = 0x000018;
+
+/// Rejects Bethesda's "unset / use default" `XCLW` sentinel floats
+/// (`0x7F7FFFFF` = `f32::MAX` and `0xCF000000` = `-2147483648.0`).
+fn is_real_water_height(h: f32) -> bool {
+    h.is_finite() && h.abs() < 1.0e8
+}
+
+/// Decodes cell water (`CELL` `HAS_WATER` + `XCLW`/`XCWT`, and for exteriors
+/// the worldspace's `DNAM` water height and `NAM2` water type, contracts
+/// 14.227) for a Target B map.
+pub(crate) fn cell_water(
+    mir: &mir::Mir,
+    worldspace: Option<&str>,
+    cells: &[mir::CellDoc],
+) -> Result<Option<foundry_render::CellWaterMap>, ConvertError> {
+    if !cells.iter().any(|c| (c.flags & CELL_HAS_WATER) != 0) {
+        return Ok(None);
+    }
+    let records = mir.records().map_err(stage)?;
+    let plugins: Vec<String> = mir
+        .manifest()
+        .plugins
+        .iter()
+        .map(|p| p.name.to_ascii_lowercase())
+        .collect();
+    let Some(base_master) = plugins.first().cloned() else {
+        return Ok(None);
+    };
+    let masters: BTreeMap<String, Vec<String>> = records
+        .plugin_masters()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(plugin, list)| {
+            (
+                plugin.to_ascii_lowercase(),
+                list.into_iter().map(|m| m.to_ascii_lowercase()).collect(),
+            )
+        })
+        .collect();
+    let mut watr_cache: BTreeMap<mir::FormKey, Option<foundry_render::WaterLook>> = BTreeMap::new();
+    let mut lookup_water =
+        |key: &mir::FormKey| -> Result<Option<foundry_render::WaterLook>, ConvertError> {
+            if let Some(cached) = watr_cache.get(key) {
+                return Ok(*cached);
+            }
+            let subs = records.raw_subrecords(key).map_err(stage)?;
+            let parsed = foundry_render::WaterLook::from_subrecords(
+                subs.iter().map(|(s, d)| (s.as_str(), d.as_slice())),
+            );
+            watr_cache.insert(key.clone(), parsed);
+            Ok(parsed)
+        };
+    let sub_form =
+        |key: &mir::FormKey, sig_want: &str| -> Result<Option<mir::FormKey>, ConvertError> {
+            let Some(row) = records.record(key).map_err(stage)? else {
+                return Ok(None);
+            };
+            let subs = records.raw_subrecords(key).map_err(stage)?;
+            let Some((_, data)) = subs
+                .iter()
+                .find(|(sig, data)| sig == sig_want && data.len() == 4)
+            else {
+                return Ok(None);
+            };
+            let raw = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+            if raw == 0 {
+                return Ok(None);
+            }
+            Ok(Some(resolve_raw_form(&masters, &plugins, &row.plugin, raw)))
+        };
+    let default_water_key = mir::FormKey::new(&base_master, DEFAULT_WATER_LOCAL_ID);
+
+    match worldspace {
+        None => {
+            let Some(cell) = cells.first() else {
+                return Ok(None);
+            };
+            if (cell.flags & CELL_HAS_WATER) == 0 {
+                return Ok(None);
+            }
+            let Some(height) = cell.water_height.filter(|h| is_real_water_height(*h)) else {
+                return Ok(None);
+            };
+            let watr_key = sub_form(&cell.form, "XCWT")?.unwrap_or(default_water_key);
+            let Some(look) = lookup_water(&watr_key)? else {
+                return Ok(None);
+            };
+            Ok(Some(foundry_render::CellWaterMap::Interior(
+                foundry_render::CellWater { height, look },
+            )))
+        }
+        Some(ws_name) => {
+            // Resolve worldspace default water height (`DNAM`) and water type
+            // (`NAM2`), walking parent worldspaces when unset (skipping height
+            // inheritance when `WRLD_NO_LOD_WATER` is set).
+            let conn = records.connection();
+            let mut ws_water_height: Option<f32> = None;
+            let mut ws_water_type: Option<mir::FormKey> = None;
+            let mut inherit_height = true;
+            let mut next_form: Option<String> = conn
+                .query_row(
+                    "SELECT form FROM worldspaces WHERE lower(editor_id) = lower(?1) LIMIT 1",
+                    [ws_name],
+                    |row| row.get(0),
+                )
+                .ok();
+            let mut visited = BTreeSet::new();
+            while let Some(form_str) = next_form.take() {
+                if !visited.insert(form_str.clone()) {
+                    break;
+                }
+                let row: Option<(Option<String>, Option<i64>, Option<f64>)> = conn
+                    .query_row(
+                        "SELECT parent, flags, water_height FROM worldspaces WHERE form = ?1",
+                        [form_str.as_str()],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .ok();
+                let Some((parent, flags, wh)) = row else {
+                    break;
+                };
+                if inherit_height && ws_water_height.is_none() {
+                    if let Some(h) = wh.map(|v| v as f32).filter(|h| is_real_water_height(*h)) {
+                        ws_water_height = Some(h);
+                    } else if (flags.unwrap_or(0) & WRLD_NO_LOD_WATER) != 0 {
+                        inherit_height = false;
+                    }
+                }
+                if ws_water_type.is_none()
+                    && let Some((p, hex)) = form_str.split_once(':')
+                    && let Ok(local_id) = u32::from_str_radix(hex, 16)
+                {
+                    let ws_key = mir::FormKey::new(p, local_id);
+                    ws_water_type = sub_form(&ws_key, "NAM2")?;
+                }
+                if (!inherit_height || ws_water_height.is_some()) && ws_water_type.is_some() {
+                    break;
+                }
+                next_form = parent;
+            }
+
+            let mut entries = BTreeMap::new();
+            for cell in cells {
+                if (cell.flags & CELL_HAS_WATER) == 0 {
+                    continue;
+                }
+                let mir::CellLocation::Exterior { x, y, .. } = cell.location else {
+                    continue;
+                };
+                let Some(height) = cell
+                    .water_height
+                    .filter(|h| is_real_water_height(*h))
+                    .or(ws_water_height)
+                else {
+                    continue;
+                };
+                let watr_key = sub_form(&cell.form, "XCWT")?
+                    .or_else(|| ws_water_type.clone())
+                    .unwrap_or_else(|| default_water_key.clone());
+                let Some(look) = lookup_water(&watr_key)? else {
+                    continue;
+                };
+                entries.insert((x, y), foundry_render::CellWater { height, look });
+            }
+            Ok((!entries.is_empty()).then_some(foundry_render::CellWaterMap::Exterior(entries)))
+        }
+    }
+}
+
+/// Whether a reference is an activator carrying a `WNAM` water-type
+/// subrecord (contracts 14.32, 14.170). Shared by `hand_down_usable` and
+/// [`interaction`] so logic-only and painted builds cannot drift apart.
+pub(crate) fn is_water_activator(
+    records: &mir::Records,
+    base_kind: Option<&str>,
+    base: &mir::FormKey,
+) -> bool {
+    base_kind == Some("ACTI")
+        && records
+            .raw_subrecords(base)
+            .is_ok_and(|raw| raw.iter().any(|(sig, _)| sig == "WNAM"))
+}
+
 /// Target B's interactive set of one map and its usable scenery (contracts
 /// 12.4, "Interaction"). `interactive` is the builder's set so far (the
 /// declutter pass's protected references, `BuildOptions::interactive`);
 /// the result adds every reference of `references` whose base kind is in
 /// [`INTERACTIVE_KINDS`], or in [`SCRIPTED_KINDS`] with a base script (one
 /// the sim attaches to the written object) or named by a quest or a script
-/// (`activation`, [`activation_named`]). An activator, talking activator or
-/// furniture without either is painted, even when the declutter pass kept
-/// it for a package or an owner (a bed or chair an AI package names).
-/// `usable` is the references of the result that are placed as scenery and
-/// can be used: terminals, and the kept activators, talking activators and
-/// furniture.
+/// (`activation`, [`activation_named`]), or — when `sim_on` is `true` — an
+/// activator carrying a `WNAM` water-type subrecord ([`is_water_activator`],
+/// contracts 14.170). A build without scripts (`sim_on = false`) does not set
+/// `USE` on unscripted water activators so scriptless references stay
+/// unchanged. An activator, talking activator or furniture without any of
+/// those is painted, even when the declutter pass kept it for a package or
+/// an owner (a bed or chair an AI package names). `usable` is the references
+/// of the result that are placed as scenery and can be used: terminals, and
+/// the kept activators, talking activators and furniture.
 pub(crate) fn interaction(
     mir: &mir::Mir,
     references: &[mir::Reference],
     interactive: &BTreeSet<String>,
     activation: &BTreeSet<mir::FormKey>,
+    sim_on: bool,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>), ConvertError> {
     let records = mir.records().map_err(stage)?;
     let mut all = interactive.clone();
@@ -386,12 +674,13 @@ pub(crate) fn interaction(
                 .flatten()
                 .is_some_and(|b| b.script.is_some())
         };
-        let keep = INTERACTIVE_KINDS.contains(&kind)
-            || (SCRIPTED_KINDS.contains(&kind) && (named || scripted()));
+        let water = || sim_on && is_water_activator(&records, Some(kind), &r.base);
+        let active = named || scripted() || water();
+        let keep = INTERACTIVE_KINDS.contains(&kind) || (SCRIPTED_KINDS.contains(&kind) && active);
         if keep {
             all.insert(key.clone());
         }
-        if kind == "TERM" || (SCRIPTED_KINDS.contains(&kind) && (named || scripted())) {
+        if kind == "TERM" || (SCRIPTED_KINDS.contains(&kind) && active) {
             usable.insert(key);
         }
     }
@@ -400,20 +689,21 @@ pub(crate) fn interaction(
 
 /// The prototype flags of a map on either render target (contracts 12.4,
 /// "Interaction", item 2): the usable scenery exactly as [`interaction`]
-/// decides it (terminals, and the scripted or named activators, talking
-/// activators and furniture), and no talkers yet ([`talkers`] fills them
-/// once the map's critters are known). The tile target takes only this,
-/// not the widened interactive set, so what it places and draws is
-/// unchanged.
+/// decides it (terminals, and the scripted, named, or `sim_on` water
+/// activators, talking activators and furniture), and no talkers yet
+/// ([`talkers`] fills them once the map's critters are known). The tile
+/// target takes only this, not the widened interactive set, so what it
+/// places and draws is unchanged.
 pub(crate) fn prototype_flags(
     mir: &mir::Mir,
     references: &[mir::Reference],
     activation: &BTreeSet<mir::FormKey>,
+    sim_on: bool,
 ) -> Result<map_builder::Interaction, ConvertError> {
-    let (_, usable) = interaction(mir, references, &BTreeSet::new(), activation)?;
+    let (_, usable) = interaction(mir, references, &BTreeSet::new(), activation, sim_on)?;
     Ok(map_builder::Interaction {
         usable,
-        talk: BTreeSet::new(),
+        ..map_builder::Interaction::default()
     })
 }
 
@@ -437,6 +727,53 @@ pub(crate) fn talkers(
             .is_some_and(|row| row.kind == "creature" || row.base_sig.as_deref() == Some("CREA"));
         if !creature {
             out.insert(c.reference.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// The services of an actor's AI data that are no trade in goods: training
+/// (`0x4000`), recharging (`0x10000`) and repairing (`0x20000`). Every other
+/// bit is a kind of goods the actor buys and sells.
+const SERVICES_NO_GOODS: u32 = 0x3_4000;
+
+/// Whether an actor of these AI data services trades in goods.
+fn trades_goods(services: u32) -> bool {
+    services & !SERVICES_NO_GOODS != 0
+}
+
+/// The `people` of a map ([`talkers`]) who trade: their AI data (`AIDT`, the
+/// template's where that supplies it) names goods they buy and sell. The
+/// engine opens the barter screen only on these.
+pub(crate) fn traders(
+    mir: &mir::Mir,
+    people: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, ConvertError> {
+    let records = mir.records().map_err(stage)?;
+    let mut by_base = std::collections::BTreeMap::new();
+    let mut out = BTreeSet::new();
+    for reference in people {
+        let base = reference
+            .split('@')
+            .next()
+            .and_then(|k| k.parse::<mir::FormKey>().ok())
+            .and_then(|k| records.placed_ref(&k).ok().flatten())
+            .and_then(|row| row.base);
+        let Some(base) = base else { continue };
+        let trades = match by_base.get(&base) {
+            Some(trades) => *trades,
+            None => {
+                let trades = records
+                    .actor_ai(&base)
+                    .map_err(stage)?
+                    .and_then(|row| row.ai)
+                    .is_some_and(|ai| trades_goods(ai.services));
+                by_base.insert(base, trades);
+                trades
+            }
+        };
+        if trades {
+            out.insert(reference.clone());
         }
     }
     Ok(out)
@@ -1061,6 +1398,14 @@ mod tests {
     }
 
     #[test]
+    fn a_trader_buys_and_sells_goods_not_only_services() {
+        assert!(!trades_goods(0));
+        assert!(trades_goods(0x1), "weapons");
+        assert!(trades_goods(0x400 | 0x2_0000), "goods and repairs");
+        assert!(!trades_goods(0x4000 | 0x1_0000 | 0x2_0000));
+    }
+
+    #[test]
     fn a_district_keeps_only_its_context_hexes() {
         let grid = HexGrid::default();
         let a = grid.hex_center(20_100).unwrap();
@@ -1133,6 +1478,7 @@ mod tests {
                 hex,
                 pid: 1,
                 hidden: false,
+                closes: None,
             }],
             &[(0, Some(p.clone()))],
         );
@@ -1160,6 +1506,7 @@ mod tests {
             hex,
             pid: 1,
             hidden: false,
+            closes: None,
         }];
         let after = check_picks(std::slice::from_ref(&box_), &refs, &[(0, Some(p.clone()))]);
         assert_eq!((after[0].covered, after[0].faded), (1, 1));
@@ -1379,5 +1726,101 @@ mod tests {
         assert_eq!(px(c[0], c[1] - 2), 9);
         assert_eq!(px(c[0], c[1] - 1), 9);
         assert_eq!(px(c[0], c[1]), 5);
+    }
+
+    #[test]
+    fn water_activators_are_usable_only_when_sim_is_on() {
+        use fnv_esm::fixture::{CellSpec, PluginBuilder, WorldSpec};
+        use fnv_esm::{Cell, PlacedKind, PlacedRef, RawRecord, World};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("Data");
+        let mir_dir = tmp.path().join("mir");
+        std::fs::create_dir_all(&data).unwrap();
+        let mut plugin = PluginBuilder::new();
+        plugin.master_file(true).version(1.34);
+        plugin.add_raw(
+            RawRecord::new(b"ACTI", 0x900)
+                .with(b"EDID", b"TestWaterSink\0".to_vec())
+                .with(b"WNAM", 0x910u32.to_le_bytes().to_vec()),
+        );
+        plugin.add_raw(RawRecord::new(b"ACTI", 0x901).with(b"EDID", b"TestPlainProp\0".to_vec()));
+        let cell = CellSpec::new(Cell::exterior(0x101, 0, 0))
+            .with_temporary(PlacedRef::new(
+                PlacedKind::Object,
+                0x1000,
+                0x900,
+                [0.0; 3],
+                [0.0; 3],
+            ))
+            .with_temporary(PlacedRef::new(
+                PlacedKind::Object,
+                0x1001,
+                0x901,
+                [100.0, 0.0, 0.0],
+                [0.0; 3],
+            ));
+        plugin.world(WorldSpec::new(World::new(0x100, "TestWorld")).with_cell(cell));
+        std::fs::write(data.join("Test.esm"), plugin.build()).unwrap();
+        let plugins = vec!["Test.esm".to_owned()];
+        mir::extract(&mir::ExtractOptions {
+            data_dir: data,
+            plugins,
+            out: mir_dir.clone(),
+            slice: mir::Slice {
+                name: "test".to_owned(),
+                worldspace: "TestWorld".to_owned(),
+                x: 0..=0,
+                y: 0..=0,
+                interior_depth: 0,
+            },
+            jobs: 1,
+            raw_store: mir::RawStore::All,
+        })
+        .unwrap();
+        let mir = mir::Mir::open(&mir_dir).unwrap();
+        let records = mir.records().unwrap();
+        let sink_base = mir::FormKey::new("test.esm", 0x900);
+        let prop_base = mir::FormKey::new("test.esm", 0x901);
+        assert!(is_water_activator(&records, Some("ACTI"), &sink_base));
+        assert!(!is_water_activator(&records, Some("ACTI"), &prop_base));
+        assert!(!is_water_activator(&records, Some("STAT"), &sink_base));
+
+        let sink_ref = mir::FormKey::new("test.esm", 0x1000);
+        let prop_ref = mir::FormKey::new("test.esm", 0x1001);
+        let refs = vec![
+            serde_json::from_value::<mir::Reference>(serde_json::json!({
+                "form": sink_ref.to_string(),
+                "kind": "object",
+                "group": "temporary",
+                "base": sink_base.to_string(),
+                "base_kind": "ACTI",
+                "transform": { "position": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": 1.0 },
+                "flags": { "persistent": false, "initially_disabled": false, "deleted": false }
+            }))
+            .unwrap(),
+            serde_json::from_value::<mir::Reference>(serde_json::json!({
+                "form": prop_ref.to_string(),
+                "kind": "object",
+                "group": "temporary",
+                "base": prop_base.to_string(),
+                "base_kind": "ACTI",
+                "transform": { "position": [100.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": 1.0 },
+                "flags": { "persistent": false, "initially_disabled": false, "deleted": false }
+            }))
+            .unwrap(),
+        ];
+        let empty = BTreeSet::new();
+        let no_forms = BTreeSet::new();
+        // With scripts on: water ACTI is kept and usable; plain ACTI stays a picture.
+        let (all_on, usable_on) = interaction(&mir, &refs, &empty, &no_forms, true).unwrap();
+        assert!(all_on.contains(&sink_ref.to_string()));
+        assert!(usable_on.contains(&sink_ref.to_string()));
+        assert!(!all_on.contains(&prop_ref.to_string()));
+        assert!(!usable_on.contains(&prop_ref.to_string()));
+        // Without scripts (e.g. Saloon reference baseline): water ACTI stays non-usable.
+        let (all_off, usable_off) = interaction(&mir, &refs, &empty, &no_forms, false).unwrap();
+        assert!(!all_off.contains(&sink_ref.to_string()));
+        assert!(!usable_off.contains(&sink_ref.to_string()));
     }
 }

@@ -267,6 +267,20 @@ fn users(pass: &mut Pass<'_>) {
     }
 }
 
+/// The dead flag of a reference (`GetDead` by name).
+pub(crate) fn dead_global(pass: &mut Pass<'_>, reference: &FormKey) {
+    let name = global_name(&format!("{}_DEAD", editor_id(pass, reference)));
+    let id = SimId::new(SimKind::Ref, reference.clone(), actor_sub::DEAD);
+    let initial = pass.module.bodies.initial(reference);
+    pass.module.globals.entry(id.clone()).or_insert(Global {
+        id,
+        purpose: GlobalPurpose::Actor,
+        name,
+        ty: VarTy::Int,
+        initial,
+    });
+}
+
 fn actor_globals(pass: &mut Pass<'_>) {
     let mut dead: BTreeSet<FormKey> = BTreeSet::new();
     let mut kills: BTreeSet<FormKey> = BTreeSet::new();
@@ -297,15 +311,7 @@ fn actor_globals(pass: &mut Pass<'_>) {
         visit::exprs_in_cond(cond, &mut look);
     }
     for reference in dead {
-        let name = global_name(&format!("{}_DEAD", editor_id(pass, &reference)));
-        let id = SimId::new(SimKind::Ref, reference, actor_sub::DEAD);
-        pass.module.globals.entry(id.clone()).or_insert(Global {
-            id,
-            purpose: GlobalPurpose::Actor,
-            name,
-            ty: VarTy::Int,
-            initial: 0,
-        });
+        dead_global(pass, &reference);
     }
     for base in kills {
         let edid = pass

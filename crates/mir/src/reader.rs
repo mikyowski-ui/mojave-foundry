@@ -451,6 +451,27 @@ pub struct PlacedRow {
     pub teleport_door: Option<FormKey>,
 }
 
+/// A placed person or creature ([`Records::placed_people`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedPerson {
+    /// The reference.
+    pub form: FormKey,
+    /// Its editor id.
+    pub editor_id: Option<String>,
+    /// Its base object, the base's signature and editor id.
+    pub base: Option<FormKey>,
+    pub base_sig: Option<String>,
+    pub base_editor_id: Option<String>,
+    /// Enclosing cell, and the worldspace of an exterior one.
+    pub cell: Option<FormKey>,
+    pub worldspace: Option<FormKey>,
+    /// Position, when the record has one.
+    pub position: Option<[f64; 2]>,
+    /// The reference's own flags.
+    pub initially_disabled: bool,
+    pub deleted: bool,
+}
+
 /// Enable-group state of a non-deleted placed reference in `placed_refs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacedEnableState {
@@ -740,6 +761,25 @@ impl Records {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Whether the worldspace of this editor id is marked "can't fast
+    /// travel" (`WRLD` `DATA` bit 1): it is left by its doors only.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors.
+    pub fn worldspace_bars_fast_travel(&self, editor_id: &str) -> Result<bool, MirError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT flags FROM worldspaces WHERE editor_id = ?1 COLLATE NOCASE",
+                [editor_id],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten()
+            .is_some_and(|flags| flags & 2 != 0))
+    }
+
     /// A placed reference.
     ///
     /// # Errors
@@ -772,6 +812,70 @@ impl Records {
                 },
             )
             .optional()?)
+    }
+
+    /// Every placed person and creature, by form key.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors.
+    pub fn placed_people(&self) -> Result<Vec<PlacedPerson>, MirError> {
+        let mut query = self.conn.prepare(
+            "SELECT p.form, p.editor_id, p.base, p.base_sig, r.editor_id, p.cell, p.worldspace, \
+             p.x, p.y, p.initially_disabled, p.deleted FROM placed_refs p \
+             LEFT JOIN records r ON r.form = p.base \
+             WHERE p.kind IN ('npc', 'creature') ORDER BY p.form",
+        )?;
+        let rows = query.query_map([], |r| {
+            let position = match (r.get(7)?, r.get(8)?) {
+                (Some(x), Some(y)) => Some([x, y]),
+                _ => None,
+            };
+            Ok((
+                form(r.get(0)?),
+                PlacedPerson {
+                    form: FormKey::new("", 0),
+                    editor_id: r.get(1)?,
+                    base: form(r.get(2)?),
+                    base_sig: r.get(3)?,
+                    base_editor_id: r.get(4)?,
+                    cell: form(r.get(5)?),
+                    worldspace: form(r.get(6)?),
+                    position,
+                    initially_disabled: r.get::<_, Option<bool>>(9)?.unwrap_or(false),
+                    deleted: r.get::<_, Option<bool>>(10)?.unwrap_or(false),
+                },
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let (Some(form), person) = row? {
+                out.push(PlacedPerson { form, ..person });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The exterior cell of a worldspace at a grid place (not its cell of
+    /// persistent references).
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn exterior_cell(
+        &self,
+        worldspace: &FormKey,
+        x: i32,
+        y: i32,
+    ) -> Result<Option<FormKey>, MirError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT form FROM cells WHERE worldspace = ?1 AND x = ?2 AND y = ?3 \
+             AND interior = 0 AND persistent = 0 ORDER BY form LIMIT 1",
+        )?;
+        let mut rows = statement.query((worldspace.to_string(), x, y))?;
+        Ok(match rows.next()? {
+            Some(row) => form(row.get(0)?),
+            None => None,
+        })
     }
 
     /// Enable-group state of a non-deleted placed reference in `placed_refs`.

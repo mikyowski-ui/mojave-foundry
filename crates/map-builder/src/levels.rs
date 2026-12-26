@@ -1288,7 +1288,7 @@ impl LevelSplit {
 
 /// The triangles of each level elevation of a map, for placing points
 /// (critters, arrival points) on the elevation whose surface they stand on.
-pub(crate) struct LevelGeometry {
+pub struct LevelGeometry {
     /// Per elevation with a level: its triangles.
     per: Vec<(usize, Vec<Tri>)>,
     tolerance: f64,
@@ -1297,7 +1297,7 @@ pub(crate) struct LevelGeometry {
 
 impl LevelGeometry {
     /// `None` when no elevation has a level.
-    pub(crate) fn new(cells: &[CellDoc], levels: &[Option<&ExteriorLevel>]) -> Option<Self> {
+    pub fn new(cells: &[CellDoc], levels: &[Option<&ExteriorLevel>]) -> Option<Self> {
         if levels.iter().all(Option::is_none) {
             return None;
         }
@@ -1326,11 +1326,11 @@ impl LevelGeometry {
 
     /// How far `p` is from elevation `tris`'s surface: tier `0` for a
     /// triangle directly under `p` within `clearance` (scored by height
-    /// difference), else tier `1` for a triangle within
-    /// [`OBJECT_NEAR_RADIUS`] in both plan and height (scored by plan
+    /// difference), else tier `1` for a triangle within `radius`
+    /// in both plan and height (scored by plan
     /// distance plus height difference, breaking ties toward surfaces under
     /// `p`).
-    fn score(&self, tris: &[Tri], p: [f32; 3]) -> Option<(u8, f64, bool)> {
+    fn score_within(&self, tris: &[Tri], p: [f32; 3], radius: f64) -> Option<(u8, f64, bool)> {
         let q = [f64::from(p[0]), f64::from(p[1])];
         let under = tris
             .iter()
@@ -1342,7 +1342,6 @@ impl LevelGeometry {
         if let Some(dz) = under {
             return Some((0, dz, false));
         }
-        let radius = f64::from(OBJECT_NEAR_RADIUS);
         tris.iter()
             .filter_map(|t| {
                 let poly = plan(t);
@@ -1366,12 +1365,25 @@ impl LevelGeometry {
     /// The elevation whose level surface `p` stands on (module notes);
     /// `None` when no level surface is under or near it.
     pub(crate) fn elevation_of(&self, p: [f32; 3]) -> Option<usize> {
+        self.elevation_within(p, f64::from(OBJECT_NEAR_RADIUS))
+    }
+
+    /// [`LevelGeometry::elevation_of`], and for a point with no surface
+    /// under or near it (it lies past the map's ground) the elevation of the
+    /// nearest surface however far, by the same measure: a point off the
+    /// end of a bridge is the bridge's, not the ground's under it.
+    pub fn elevation_toward(&self, p: [f32; 3]) -> Option<usize> {
+        self.elevation_of(p)
+            .or_else(|| self.elevation_within(p, f64::INFINITY))
+    }
+
+    fn elevation_within(&self, p: [f32; 3], radius: f64) -> Option<usize> {
         if !p.iter().all(|v| v.is_finite()) {
             return None;
         }
         self.per
             .iter()
-            .filter_map(|(e, tris)| self.score(tris, p).map(|s| (s, *e)))
+            .filter_map(|(e, tris)| self.score_within(tris, p, radius).map(|s| (s, *e)))
             .min_by(|a, b| {
                 a.0.0
                     .cmp(&b.0.0)
@@ -1380,6 +1392,17 @@ impl LevelGeometry {
                     .then(a.1.cmp(&b.1))
             })
             .map(|(_, e)| e)
+    }
+
+    /// The heights of `elevation`'s surfaces over `(x, y)`.
+    pub fn heights_at(&self, elevation: usize, x: f32, y: f32) -> impl Iterator<Item = f32> {
+        let q = [f64::from(x), f64::from(y)];
+        self.per
+            .iter()
+            .filter(move |(e, _)| *e == elevation)
+            .flat_map(|(_, tris)| tris)
+            .filter(move |t| covers(q, plan(t), self.tolerance))
+            .map(move |t| clamped_z(t, x, y))
     }
 
     /// Lowest and highest triangle corner height of `elevation`, when present.
@@ -1554,6 +1577,15 @@ mod tests {
         let far_alcove = [1800.0, 1300.0, 2020.0];
         assert_eq!(split.level_of_point(far_alcove), None);
         assert_eq!(geom.elevation_of(far_alcove), None);
+
+        // A marker past the map's ground is asked for the nearest surface
+        // however far: the upper floor's at its height, the lower's below.
+        assert_eq!(geom.elevation_toward(far_alcove), Some(1));
+        assert_eq!(geom.elevation_toward([2900.0, 1300.0, 2020.0]), Some(1));
+        assert_eq!(geom.elevation_toward([2900.0, 1300.0, 10.0]), Some(0));
+        // A floor left out (no way leads to it) takes nothing.
+        let ground = LevelGeometry::new(&cells, &[Some(&e0), None]).expect("geometry");
+        assert_eq!(ground.elevation_toward(far_alcove), Some(0));
 
         // Point standing directly on the lower floor still matches level 0.
         let lower = [1480.0, 1300.0, 10.0];

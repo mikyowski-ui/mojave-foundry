@@ -43,9 +43,11 @@
 //! floor each elevation has, smallest first. A one-map, one-elevation layer
 //! gets the whole budget.
 
+use map_builder::arrival_exits::Ground;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use foundry_render::Projection;
 use mir::{CellDoc, CellLocation, GroundSampler, MapWindow, Mir};
@@ -59,6 +61,12 @@ use crate::map::{
     Person, PersonSkip, io, stage,
 };
 
+mod arrivals;
+mod beyond;
+mod boxes;
+mod edge;
+mod further;
+mod hatches;
 mod hub;
 
 /// A layer file's name ends so.
@@ -144,8 +152,81 @@ fn without_sim_options(text: &str) -> String {
     out
 }
 
+/// From how many hexes on a piece of ground cut off from the main one is
+/// named at the head of the report (contracts 14.96).
+const LARGE_PIECE: usize = 500;
+
+/// The large pieces of ground of every map of a built layer that somebody
+/// stands on and that neither the main ground nor a link leads to, largest
+/// first.
+fn layer_pieces(built: &map_builder::BuiltLayer) -> Vec<String> {
+    let mut out = Vec::new();
+    for map in &built.maps {
+        for (e, walkable) in map.elevations.iter().zip(&map.walkable) {
+            let people: Vec<(&str, i32)> = map
+                .objects
+                .iter()
+                .filter(|o| o.elevation == e.elevation && o.pid >> 24 == 1)
+                .map(|o| (o.reference.as_str(), o.hex))
+                .collect();
+            let mut entered: Vec<i32> = e.arrivals.iter().map(|(_, hex, _)| *hex).collect();
+            entered.extend(
+                e.components
+                    .main
+                    .and_then(|m| e.components.first_hexes.get(m)),
+            );
+            let place = format!("`{}` elevation {}", map.file, e.elevation);
+            out.extend(large_pieces(&place, walkable, &entered, &people));
+        }
+    }
+    out.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.cmp(y)));
+    out.into_iter().map(|(_, said)| said).collect()
+}
+
+/// The pieces of one floor of at least [`LARGE_PIECE`] hexes with somebody
+/// of `people` on them and none of the hexes `entered` (one of the main
+/// ground, and where links arrive), with their sizes.
+fn large_pieces(
+    place: &str,
+    walkable: &[bool],
+    entered: &[i32],
+    people: &[(&str, i32)],
+) -> Vec<(usize, String)> {
+    let pieces = map_builder::islands::components(|h| walkable[h as usize]);
+    let reached: BTreeSet<usize> = entered.iter().filter_map(|h| pieces.around(*h)).collect();
+    let mut out = Vec::new();
+    for (id, &size) in pieces.sizes().iter().enumerate() {
+        if size < LARGE_PIECE || reached.contains(&id) {
+            continue;
+        }
+        let on: BTreeSet<&str> = people
+            .iter()
+            .filter(|(_, hex)| pieces.around(*hex) == Some(id))
+            .map(|(reference, _)| *reference)
+            .collect();
+        if on.is_empty() {
+            continue;
+        }
+        let named: Vec<&str> = on.iter().copied().take(6).collect();
+        let more = if on.len() > named.len() {
+            format!(" and {} more", on.len() - named.len())
+        } else {
+            String::new()
+        };
+        let first = pieces.first_hex(id).unwrap_or_default();
+        out.push((
+            size,
+            format!(
+                "{place}: {size} hexes at {first}, with {}{more}",
+                named.join(", ")
+            ),
+        ));
+    }
+    out
+}
+
 /// Bumped whenever a layer's output for the same inputs would change.
-const LAYER_VERSION: &str = "layer-39";
+const LAYER_VERSION: &str = "layer-133";
 
 /// Whether `name` (a `--slice` argument) names a layer file.
 pub fn is_layer_file(name: &str) -> bool {
@@ -839,16 +920,19 @@ fn door_interiors(inputs: &Inputs, mir: &Mir) -> Result<Vec<String>, ConvertErro
 }
 
 /// Editor ids of the people a layer's maps place (its exterior windows,
-/// with one cell of margin, and its interiors): what the critter stage
-/// renders above the minimal level.
+/// with one cell of margin, and its interiors), and in a whole world of
+/// those who come from elsewhere: what the critter stage renders above the
+/// minimal level.
 pub fn actor_ids(inputs: &Inputs, mir: &Mir) -> Result<Vec<String>, ConvertError> {
     let Some(layer) = inputs.layer_spec() else {
         return Ok(Vec::new());
     };
     let maps = layer.resolve(inputs, mir)?;
     let mut ids = BTreeSet::new();
-    let mut take = |references: &[mir::Reference]| {
-        for r in references {
+    let mut standing: Vec<mir::Reference> = Vec::new();
+    let mut taken: BTreeMap<String, CellDoc> = BTreeMap::new();
+    let mut take = |doc: CellDoc| {
+        for r in &doc.references {
             if matches!(
                 r.base_kind.as_deref(),
                 Some("NPC_" | "CREA" | "LVLN" | "LVLC")
@@ -857,11 +941,13 @@ pub fn actor_ids(inputs: &Inputs, mir: &Mir) -> Result<Vec<String>, ConvertError
                 ids.insert(id.clone());
             }
         }
+        standing.extend(doc.references.iter().cloned());
+        taken.insert(doc.form.to_string(), doc);
     };
     for map in &maps {
         if let Some(id) = &map.slice.interior {
             if let Some(doc) = mir.interior(id).map_err(stage)? {
-                take(&doc.references);
+                take(doc);
             }
             continue;
         }
@@ -872,9 +958,19 @@ pub fn actor_ids(inputs: &Inputs, mir: &Mir) -> Result<Vec<String>, ConvertError
         for y in ys {
             for x in xs.clone() {
                 if let Some(doc) = mir.cell(&worldspace, x, y).map_err(stage)? {
-                    take(&doc.references);
+                    take(doc);
                 }
             }
+        }
+    }
+    if layer.world.is_some()
+        && let Ok(records) = mir.records()
+    {
+        ids.extend(ids_made_by_scripts(&records, &standing)?);
+        if layer.presence_copies {
+            let away = cells_without(mir, |form| taken.contains_key(form))?;
+            let built: Vec<CellDoc> = taken.into_values().collect();
+            ids.extend(ids_from_elsewhere(&records, &built, &away)?);
         }
     }
     Ok(ids.into_iter().collect())
@@ -1018,6 +1114,8 @@ struct MapRun {
     /// A hub plaza vignette's walkable hexes (`hub::choose_plaza`): the
     /// picture fades to dark away from them; `None` elsewhere.
     plaza: Option<std::sync::Arc<BTreeSet<i32>>>,
+    /// One map of an interior of more than three storeys ([`further`]).
+    share: Option<further::ShareOf>,
 }
 
 /// What makes a map of the plan one district of a split source.
@@ -1048,6 +1146,8 @@ struct Plan {
     taken_stems: BTreeSet<String>,
     /// Remaining extra map slots before hitting the engine's `MAX_MAP` cap.
     extra_map_budget: usize,
+    /// Interiors whose further storeys are planned after every other map.
+    further: Vec<further::Queued>,
 }
 
 /// The open hexes of a run from its standable set.
@@ -1865,7 +1965,13 @@ fn plan_exterior_with(
         scene.slicer_config.furniture = Some(map_slicer::FurnitureRule::default());
     }
     map::apply_slice_keys(&inputs.slice, &mut scene);
-    map::apply_enable_groups(inputs, mir, &mut scene)?;
+    if inputs.slice.world_exit == Some(true) {
+        let records = mir.records().map_err(stage)?;
+        scene.build_options.world_exit_barred = records
+            .worldspace_bars_fast_travel(&inputs.slice.worldspace)
+            .map_err(stage)?;
+    }
+    map::apply_enable_groups(inputs, mir, &mut scene, false)?;
     let frame = map_builder::walk::Frame::new(&scene.window, &scene.projection).map_err(stage)?;
     let mut runs = Vec::new();
     let mut split_lines = Vec::new();
@@ -2243,6 +2349,7 @@ fn plan_exterior_with(
             hub: None,
             context_run: None,
             plaza: None,
+            share: None,
         },
         split,
     ))
@@ -2348,6 +2455,8 @@ struct InteriorLayout {
     world_rule: Option<WorldStoreys>,
     chosen: Vec<usize>,
     all_references: Vec<mir::Reference>,
+    /// The storeys it leaves out, on maps of their own ([`further`]).
+    further: Option<std::sync::Arc<further::FurtherStoreys>>,
 }
 
 /// How one district of a split interior picks its storey layout.
@@ -2363,6 +2472,13 @@ enum InteriorDistrictLayout<'a> {
         split: &'a map_builder::districts::DistrictSplit,
         index: usize,
         all_references: &'a [mir::Reference],
+    },
+    /// Further map `number` (from 1) of an interior of more than three
+    /// storeys ([`further`]).
+    Further {
+        layout: &'a InteriorLayout,
+        further: &'a std::sync::Arc<further::FurtherStoreys>,
+        number: usize,
     },
 }
 
@@ -2403,6 +2519,47 @@ fn wing_cells_for(
     out
 }
 
+/// Context passed into [`plan_interior_inner`]: either the live mutable
+/// [`Plan`] (sequential path) or a read-only pre-plan snapshot (parallel path).
+enum InteriorPlanCtx<'a> {
+    Live(&'a mut Plan),
+    Preplan { world: bool },
+}
+
+impl InteriorPlanCtx<'_> {
+    fn world(&self) -> bool {
+        match self {
+            Self::Live(plan) => plan.world,
+            Self::Preplan { world } => *world,
+        }
+    }
+
+    fn extra_map_budget(&self) -> usize {
+        match self {
+            Self::Live(plan) => plan.extra_map_budget,
+            Self::Preplan { .. } => usize::MAX,
+        }
+    }
+
+    fn reborrow(&mut self) -> InteriorPlanCtx<'_> {
+        match self {
+            Self::Live(plan) => InteriorPlanCtx::Live(plan),
+            Self::Preplan { world } => InteriorPlanCtx::Preplan { world: *world },
+        }
+    }
+}
+
+/// Result of [`plan_interior_inner`].
+enum InteriorPlanOutcome {
+    Run(Box<MapRun>, Box<InteriorLayout>),
+    /// Auto-split already populated `plan.maps` and `plan.stairs` on the live
+    /// sequential path.
+    AutoSplit,
+    /// Pre-planning hit an auto-district split that needs live `taken_stems` /
+    /// `extra_map_budget` in sequence.
+    NeedsSequential,
+}
+
 fn plan_interior(
     inputs: &Inputs,
     mir: &Mir,
@@ -2410,15 +2567,46 @@ fn plan_interior(
     plan: &mut Plan,
 ) -> Result<(), ConvertError> {
     let mut local_stairs = Vec::new();
-    let Some(run) =
-        plan_interior_inner(inputs, mir, first_map, &mut local_stairs, plan, true, None)?
+    let InteriorPlanOutcome::Run(run, layout) = plan_interior_inner(
+        inputs,
+        mir,
+        first_map,
+        &mut local_stairs,
+        InteriorPlanCtx::Live(plan),
+        true,
+        None,
+    )?
     else {
         // Auto-split already populated `plan.maps` and `plan.stairs`.
         return Ok(());
     };
-    plan.maps.push(run.0);
+    let run = *run;
+    queue_further(plan, inputs, *layout, vec![run.stem.clone()], None);
+    plan.maps.push(run);
     plan.stairs.extend(local_stairs);
     Ok(())
+}
+
+/// Queues an interior's further maps ([`further`]), if it has any, and keeps
+/// their numbers free.
+fn queue_further(
+    plan: &mut Plan,
+    inputs: &Inputs,
+    layout: InteriorLayout,
+    first: Vec<String>,
+    districts: Option<std::sync::Arc<map_builder::districts::DistrictSplit>>,
+) {
+    let Some(further) = layout.further.clone() else {
+        return;
+    };
+    plan.extra_map_budget = plan.extra_map_budget.saturating_sub(further.maps.len());
+    plan.further.push(further::Queued {
+        inputs: inputs.clone(),
+        layout: std::sync::Arc::new(layout),
+        further,
+        first,
+        districts,
+    });
 }
 
 fn plan_interior_with(
@@ -2429,8 +2617,20 @@ fn plan_interior_with(
     plan: &mut Plan,
     district: Option<&InteriorDistrictInput<'_>>,
 ) -> Result<(MapRun, InteriorLayout), ConvertError> {
-    plan_interior_inner(inputs, mir, first_map, stairs, plan, false, district)?
-        .ok_or_else(|| stage("plan_interior_with with allow_refit=false must return a run"))
+    match plan_interior_inner(
+        inputs,
+        mir,
+        first_map,
+        stairs,
+        InteriorPlanCtx::Live(plan),
+        false,
+        district,
+    )? {
+        InteriorPlanOutcome::Run(run, layout) => Ok((*run, *layout)),
+        InteriorPlanOutcome::AutoSplit | InteriorPlanOutcome::NeedsSequential => Err(stage(
+            "plan_interior_with with allow_refit=false must return a run",
+        )),
+    }
 }
 
 fn plan_interior_inner(
@@ -2438,11 +2638,11 @@ fn plan_interior_inner(
     mir: &Mir,
     first_map: usize,
     stairs: &mut Vec<map_builder::StairLink>,
-    plan: &mut Plan,
+    mut ctx: InteriorPlanCtx<'_>,
     allow_refit: bool,
     district: Option<&InteriorDistrictInput<'_>>,
-) -> Result<Option<(MapRun, InteriorLayout)>, ConvertError> {
-    let world = plan.world;
+) -> Result<InteriorPlanOutcome, ConvertError> {
+    let world = ctx.world();
     let slice = &inputs.slice;
     let id = slice.interior.clone().unwrap_or_default();
     let scene_time = crate::timings::span("interior scene");
@@ -2466,7 +2666,7 @@ fn plan_interior_inner(
         scene.slicer_config.furniture = Some(map_slicer::FurnitureRule::default());
     }
     map::apply_slice_keys(slice, &mut scene);
-    map::apply_enable_groups(inputs, mir, &mut scene)?;
+    let switched_off = map::apply_enable_groups(inputs, mir, &mut scene, world)?;
     let stem = slice.map_stem();
     let frame = map_builder::walk::Frame::new(&scene.window, &scene.projection).map_err(stage)?;
     let base_build = scene
@@ -2476,11 +2676,11 @@ fn plan_interior_inner(
         .expect("an interior scene builds an interior");
     let mut options = scene.build_options.clone();
     options.interior = None;
-    let builder_cells = scene.cells.clone();
     let room_floor = scene.interior.as_ref().map_or(0.0, |i| i.floor_z);
     let all_references: Vec<mir::Reference> = match district {
         Some(InteriorDistrictInput {
-            layout: InteriorDistrictLayout::Shared(l),
+            layout:
+                InteriorDistrictLayout::Shared(l) | InteriorDistrictLayout::Further { layout: l, .. },
             ..
         }) => l.all_references.clone(),
         Some(InteriorDistrictInput {
@@ -2493,50 +2693,25 @@ fn plan_interior_inner(
             .flat_map(|c| c.references.iter().cloned())
             .collect(),
     };
-    let make = |stem: String,
-                runs: Vec<Run>,
-                lines: Vec<String>,
-                entrance: Option<u8>,
-                band: Option<[f32; 2]>| MapRun {
-        inputs: inputs.clone(),
-        stem,
-        window: scene.window,
-        projection: scene.projection.clone(),
-        worldspace: scene.worldspace.clone(),
-        sampler: GroundSampler::flat(room_floor),
-        cells: scene.cells.clone(),
-        builder_cells: builder_cells.clone(),
-        references: scene.references.clone(),
-        build_options: options.clone(),
-        declutter: declutter.clone(),
-        interior: scene.interior.clone(),
-        footprints_on,
-        split_lines: lines,
-        entrance_elevation: entrance,
-        runs,
-        critters: Vec::new(),
-        people_skipped: Vec::new(),
-        groups: scene.groups.clone(),
-        critter_band: band,
-        readability: scene.readability.clone(),
-        yaw: scene.yaw,
-        calibration: scene.calibration.clone(),
-        clip: scene.clip.clone(),
-        view_fit: None,
-        backdrop: None,
-        district: None,
-        routes: None,
-        hub: None,
-        context_run: None,
-        plaza: None,
-    };
-
     let auto = slice.storeys.as_deref() == Some("auto");
     let split_options = map_builder::storeys::SplitOptions {
         below: base_build.below,
         above: base_build.above,
         floor_edge_connectors: world,
         ..map_builder::storeys::SplitOptions::default()
+    };
+    // One further map of an interior of more than three storeys.
+    let own_further = match district {
+        Some(InteriorDistrictInput {
+            layout:
+                InteriorDistrictLayout::Further {
+                    layout,
+                    further,
+                    number,
+                },
+            ..
+        }) => Some((*layout, &further.maps[number - 1])),
+        _ => None,
     };
     let (split, storeys, world_rule, chosen) = if let Some(InteriorDistrictInput {
         layout: InteriorDistrictLayout::Shared(l),
@@ -2548,6 +2723,13 @@ fn plan_interior_inner(
             l.storeys.clone(),
             l.world_rule.clone(),
             l.chosen.clone(),
+        )
+    } else if let Some((l, map)) = own_further {
+        (
+            l.split.clone(),
+            map.storeys.clone(),
+            Some(map.rule.clone()),
+            map.rule.chosen.clone(),
         )
     } else {
         let wing = match district {
@@ -2844,23 +3026,30 @@ fn plan_interior_inner(
                         };
                         let mut fallback_note: Option<String> = None;
                         if needed > cap.max_units {
-                            match try_plan_auto_interior_districts(
-                                inputs,
-                                mir,
-                                first_map,
-                                plan,
-                                &fit0,
-                                current_units,
-                                cap,
-                            )? {
-                                Some(()) => return Ok(None),
-                                None => {
-                                    fallback_note = Some(format!(
-                                        "interior district split: needed {needed:.1} units_per_hex \
-                                         (> {:.0}) but no auto split \
-                                         fitted within budget; keeping single-map view fit",
-                                        cap.max_units
-                                    ));
+                            match &mut ctx {
+                                InteriorPlanCtx::Preplan { .. } => {
+                                    return Ok(InteriorPlanOutcome::NeedsSequential);
+                                }
+                                InteriorPlanCtx::Live(plan) => {
+                                    match try_plan_auto_interior_districts(
+                                        inputs,
+                                        mir,
+                                        first_map,
+                                        plan,
+                                        &fit0,
+                                        current_units,
+                                        cap,
+                                    )? {
+                                        Some(()) => return Ok(InteriorPlanOutcome::AutoSplit),
+                                        None => {
+                                            fallback_note = Some(format!(
+                                                "interior district split: needed {needed:.1} units_per_hex \
+                                                 (> {:.0}) but no auto split \
+                                                 fitted within budget; keeping single-map view fit",
+                                                cap.max_units
+                                            ));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2890,8 +3079,20 @@ fn plan_interior_inner(
                             inputs.clone()
                         };
                         fitted.slice.map_center = Some(chosen_centre);
-                        let (mut run, layout) =
-                            plan_interior_with(&fitted, mir, first_map, stairs, plan, None)?;
+                        let InteriorPlanOutcome::Run(mut run, layout) = plan_interior_inner(
+                            &fitted,
+                            mir,
+                            first_map,
+                            stairs,
+                            ctx.reborrow(),
+                            false,
+                            None,
+                        )?
+                        else {
+                            return Err(stage(
+                                "plan_interior_inner with allow_refit=false must return a run",
+                            ));
+                        };
                         let dx = extent[1][0] - extent[0][0];
                         let dy = extent[1][1] - extent[0][1];
                         if let Some(note) = fallback_note {
@@ -2906,12 +3107,121 @@ fn plan_interior_inner(
                                 chosen_centre[0], chosen_centre[1]
                             ),
                         );
-                        return Ok(Some((run, layout)));
+                        return Ok(InteriorPlanOutcome::Run(run, layout));
                     }
                 }
             }
         }
     }
+    // The storeys this map leaves out, on maps of their own, and what stands
+    // on them: off this map (and off a further map what stands elsewhere).
+    let (number, further) = match district {
+        Some(InteriorDistrictInput {
+            layout: InteriorDistrictLayout::Shared(l),
+            ..
+        }) => (0, l.further.clone()),
+        Some(InteriorDistrictInput {
+            layout:
+                InteriorDistrictLayout::Further {
+                    further, number, ..
+                },
+            ..
+        }) => (*number, Some(std::sync::Arc::clone(further))),
+        _ => (
+            0,
+            match (&split, &world_rule) {
+                (Some(split), Some(rule)) => {
+                    further::of_scene(mir, &scene, split, &storeys, rule, ctx.extra_map_budget())?
+                        .map(std::sync::Arc::new)
+                }
+                _ => None,
+            },
+        ),
+    };
+    let scene_doors: Vec<mir::Reference> = scene
+        .references
+        .iter()
+        .filter(|r| r.teleport.is_some())
+        .cloned()
+        .collect();
+    let mut switched_off = switched_off;
+    let mut share = None;
+    if let Some(further) = &further {
+        let off: BTreeSet<String> = scene
+            .cells
+            .iter()
+            .flat_map(|c| &c.references)
+            .filter(|r| further.gone(number, &r.form))
+            .map(|r| r.form.to_string())
+            .collect();
+        for cell in &mut scene.cells {
+            cell.references.retain(|r| !further.gone(number, &r.form));
+        }
+        scene.references.retain(|r| !further.gone(number, &r.form));
+        switched_off.retain(|r| !further.gone(number, &r.form));
+        let groups = &mut scene.groups;
+        groups.hidden.retain(|(k, _)| !off.contains(k));
+        groups.left.retain(|(k, _)| !off.contains(k));
+        groups.originals.retain(|k, _| !off.contains(k));
+        for key in &off {
+            scene.build_options.hidden.remove(key);
+            options.hidden.remove(key);
+        }
+        share = Some(further::ShareOf {
+            number,
+            first: String::new(),
+            elsewhere: scene
+                .references
+                .iter()
+                .filter(|r| further.elsewhere(number, &r.form))
+                .map(|r| r.form.to_string())
+                .collect(),
+        });
+    }
+    let entrance_point = own_further.and_then(|(_, map)| map.entrance);
+    if let (Some((_, p)), Some(interior)) = (entrance_point, &mut scene.interior) {
+        interior.entrance_near = Some([p[0], p[1]]);
+        interior.entrance_from = "its first door or stair".to_owned();
+    }
+    let make = |stem: String,
+                runs: Vec<Run>,
+                lines: Vec<String>,
+                entrance: Option<u8>,
+                band: Option<[f32; 2]>| MapRun {
+        inputs: inputs.clone(),
+        stem,
+        window: scene.window,
+        projection: scene.projection.clone(),
+        worldspace: scene.worldspace.clone(),
+        sampler: GroundSampler::flat(room_floor),
+        cells: scene.cells.clone(),
+        builder_cells: scene.cells.clone(),
+        references: scene.references.clone(),
+        build_options: options.clone(),
+        declutter: declutter.clone(),
+        interior: scene.interior.clone(),
+        footprints_on,
+        split_lines: lines,
+        entrance_elevation: entrance,
+        runs,
+        critters: Vec::new(),
+        people_skipped: Vec::new(),
+        groups: scene.groups.clone(),
+        critter_band: band,
+        readability: scene.readability.clone(),
+        yaw: scene.yaw,
+        calibration: scene.calibration.clone(),
+        clip: scene.clip.clone(),
+        view_fit: None,
+        backdrop: None,
+        district: None,
+        routes: None,
+        hub: None,
+        context_run: None,
+        plaza: None,
+        share: share.clone(),
+    };
+
     let mut lines = Vec::new();
     if world_usable > 0 {
         lines.push(format!(
@@ -2920,6 +3230,9 @@ fn plan_interior_inner(
     }
     if let Some(rule) = &world_rule {
         lines.extend(rule.lines.iter().cloned());
+    }
+    if let Some(further) = further.as_ref().filter(|_| number == 0) {
+        lines.extend(further.lines.iter().cloned());
     }
     if let Some(split) = &split {
         lines.push(format!(
@@ -2962,7 +3275,9 @@ fn plan_interior_inner(
                         .as_ref()
                         .map(|r| r.merged.iter().filter(|m| m.storey == n).count())
                         .unwrap_or(0);
-                    if merged_count == 0 {
+                    if own_further.is_some_and(|(_, map)| n >= map.own) {
+                        "; built on another map".to_owned()
+                    } else if merged_count == 0 {
                         "; left out".to_owned()
                     } else {
                         let elevs: Vec<String> =
@@ -3012,7 +3327,7 @@ fn plan_interior_inner(
             ));
         }
     }
-    if chosen.len() < 2 {
+    if chosen.len() < 2 && own_further.is_none() {
         // One storey: today's run, at the chosen storey when one is named.
         let mut build = base_build.clone();
         let mut config = scene.slicer_config.clone();
@@ -3097,14 +3412,29 @@ fn plan_interior_inner(
         run.slicer_sampler = Some(floor_sampler);
         run.slicer_config = config;
         run.interior = Some(build);
+        let mut runs = vec![run];
+        if let (Some(rule), Some(split)) = (&world_rule, &split) {
+            lines.extend(hand_down_usable(
+                mir,
+                &scene,
+                split,
+                |floor| rule.elevation_of_floor(&storeys, floor),
+                &mut runs,
+                &frame,
+                &BTreeMap::new(),
+            )?);
+        }
         let layout = InteriorLayout {
             split,
             storeys,
             world_rule,
             chosen,
             all_references,
+            further,
         };
-        return Ok(Some((make(stem, vec![run], lines, None, None), layout)));
+        let mut map = make(stem, runs, lines, None, None);
+        settle_hidden(mir, &switched_off, &mut map);
+        return Ok(InteriorPlanOutcome::Run(Box::new(map), Box::new(layout)));
     }
     let split_ref = split.as_ref().expect("storeys come from a split");
     // The entrance storey: the one nearest the entrance door's height.
@@ -3150,16 +3480,24 @@ fn plan_interior_inner(
                 &wing_door_refs
             }
         }
+        Some(InteriorDistrictInput {
+            layout: InteriorDistrictLayout::Further { .. },
+            ..
+        })
+        | None => &scene_doors,
         Some(_) => &all_references,
-        None => &scene.references,
     };
     let entrance_door = map::first_door(door_refs);
-    let entrance_elevation = entrance_door
-        .and_then(|d| door_storey(d).or_else(|| nearest(d.transform.position[2])))
-        .unwrap_or(0);
+    let entrance_elevation = match (own_further, entrance_point) {
+        (Some(_), at) => at.map_or(0, |(e, _)| e),
+        _ => entrance_door
+            .and_then(|d| door_storey(d).or_else(|| nearest(d.transform.position[2])))
+            .unwrap_or(0),
+    };
     let door_elevation: BTreeMap<String, usize> = door_refs
         .iter()
         .filter(|r| r.teleport.is_some())
+        .filter(|r| further.as_ref().is_none_or(|f| !f.gone(number, &r.form)))
         .filter_map(|r| {
             door_storey(r)
                 .or_else(|| nearest(r.transform.position[2]))
@@ -3230,7 +3568,10 @@ fn plan_interior_inner(
             build.clamp_levels = true;
         }
         if e == entrance_elevation {
-            build.entrance_near = base_build.entrance_near;
+            build.entrance_near = match own_further {
+                Some(_) => entrance_point.map(|(_, p)| [p[0], p[1]]),
+                None => base_build.entrance_near,
+            };
         }
         let merged_here: Vec<&MergedIsland> = world_rule
             .as_ref()
@@ -3267,7 +3608,11 @@ fn plan_interior_inner(
         if let Some(above) = storeys
             .iter()
             .enumerate()
-            .filter(|(s, _)| world_rule.is_none() || chosen.contains(s))
+            .filter(|(s, _)| {
+                world_rule.is_none()
+                    || chosen.contains(s)
+                    || own_further.is_some_and(|(_, map)| *s >= map.own)
+            })
             .filter(|(_, g)| {
                 world_rule.is_none()
                     || storey.floors.iter().any(|&fl| {
@@ -3451,6 +3796,28 @@ fn plan_interior_inner(
         }
         runs.push(run);
     }
+    if let Some(rule) = &world_rule {
+        lines.extend(one_elevation_each(
+            mir,
+            &scene.slicer_config,
+            &scene.references,
+            || {
+                walked_surfaces(&scene, split_ref, |floor| {
+                    rule.elevation_of_floor(&storeys, floor)
+                })
+            },
+            &mut runs,
+        ));
+        lines.extend(hand_down_usable(
+            mir,
+            &scene,
+            split_ref,
+            |floor| rule.elevation_of_floor(&storeys, floor),
+            &mut runs,
+            &frame,
+            &door_elevation,
+        )?);
+    }
     // Stairs: each connector's landings on two kept storeys (or merged islands).
     let mut seen: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     let mut count = 0;
@@ -3501,7 +3868,8 @@ fn plan_interior_inner(
     // A whole-world layer: kept storeys no stair joins (the storeys between
     // them on the connectors' way were left out) get a stair across them
     // (`bridge_storeys`).
-    if world {
+    // With further maps the stairs lead over those ([`further`]).
+    if world && further.is_none() {
         let mut doors_on: Vec<Vec<[f32; 3]>> = vec![Vec::new(); chosen.len()];
         for r in door_refs {
             if let Some(&e) = door_elevation.get(&r.form.to_string())
@@ -3544,11 +3912,11 @@ fn plan_interior_inner(
         world_rule,
         chosen,
         all_references,
+        further,
     };
-    Ok(Some((
-        make(stem, runs, lines, Some(entrance_elevation as u8), None),
-        layout,
-    )))
+    let mut map = make(stem, runs, lines, Some(entrance_elevation as u8), None);
+    settle_hidden(mir, &switched_off, &mut map);
+    Ok(InteriorPlanOutcome::Run(Box::new(map), Box::new(layout)))
 }
 
 /// One end of a stair: the elevation and the landing's source point.
@@ -4191,7 +4559,73 @@ fn world_objects(mir: &Mir, scene: &mut map::Scene) -> Result<usize, ConvertErro
     scene.slicer_config.object_references.extend(objects);
     scene.slicer_config.holder_references.extend(holders);
     scene.build_options.door_stands.extend(stands);
+    let doors = state_doors(mir, &scene.references)?;
+    scene.build_options.state_doors.extend(doors);
     Ok(n)
+}
+
+/// The references whose open state a script reads (contracts 14.47): one a
+/// script names in `<name>.GetOpenState`, one whose own script asks for its
+/// state, and the linked reference of one whose script asks for any. The
+/// builder takes the doors among them (`BuildOptions::state_doors`).
+fn state_doors(mir: &Mir, references: &[mir::Reference]) -> Result<BTreeSet<String>, ConvertError> {
+    let named = crate::cache::records_memo(mir, "open_state_reads", |records| {
+        let mut names = BTreeSet::new();
+        for script in records.scripts()? {
+            names.extend(open_state_reads(script.source.as_deref().unwrap_or("")));
+        }
+        for (_, _, source) in records.embedded_scripts()? {
+            names.extend(open_state_reads(&source));
+        }
+        Ok(names)
+    })
+    .map_err(stage)?;
+    let records = mir.records().map_err(stage)?;
+    let mut reads: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut out = BTreeSet::new();
+    for r in references {
+        let own = reads.entry(r.base.to_string()).or_insert_with(|| {
+            records
+                .base_object(&r.base)
+                .ok()
+                .flatten()
+                .and_then(|o| o.script)
+                .and_then(|s| records.script_source(&s).ok().flatten())
+                .map(|source| open_state_reads(&source))
+                .unwrap_or_default()
+        });
+        let by_name = r
+            .editor_id
+            .as_ref()
+            .is_some_and(|e| named.contains(&e.to_ascii_lowercase()));
+        if by_name || own.iter().any(String::is_empty) {
+            out.insert(r.form.to_string());
+        }
+        if let Some(linked) = &r.linked_ref
+            && !own.is_empty()
+        {
+            out.insert(linked.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// What the `GetOpenState` calls of one script source are made on,
+/// lowercase; empty for a call on the script's own object. A comment (from
+/// `;`) holds none.
+fn open_state_reads(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .flat_map(|line| {
+            let code = line.split(';').next().unwrap_or("").to_ascii_lowercase();
+            code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+                .filter_map(|word| match word.strip_suffix("getopenstate")? {
+                    "" => Some(String::new()),
+                    on => on.strip_suffix('.').map(str::to_owned),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// Whether a script's source only holds code (`world_objects`): it has a
@@ -4283,6 +4717,594 @@ fn drop_overhead_unscripted_activators(
     before - references.len()
 }
 
+/// The walked triangles of an interior's floors, each with the elevation
+/// built from it.
+fn walked_surfaces(
+    scene: &map::Scene,
+    split: &map_builder::storeys::StoreySplit,
+    elevation_of: impl Fn(usize) -> Option<usize>,
+) -> Vec<crate::handdown::Surface> {
+    let mut surfaces = Vec::new();
+    let floor_of: BTreeMap<(&str, u32), usize> = split
+        .floors
+        .iter()
+        .enumerate()
+        .flat_map(|(n, f)| f.members.iter().map(move |(k, i)| ((k.as_str(), *i), n)))
+        .collect();
+    for cell in &scene.cells {
+        for navmesh in &cell.navmeshes {
+            let form = navmesh.form.to_string();
+            for i in 0..navmesh.triangles.len() {
+                if let (Some(corners), Some(floor)) =
+                    (navmesh.corners(i), floor_of.get(&(form.as_str(), i as u32)))
+                {
+                    surfaces.push(crate::handdown::Surface {
+                        corners,
+                        elevation: elevation_of(*floor),
+                    });
+                }
+            }
+        }
+    }
+    surfaces
+}
+
+/// The kinds a player or a script acts on, items apart: one object each.
+const USED_KINDS: [&str; 6] = ["DOOR", "CONT", "TERM", "TACT", "ACTI", "FURN"];
+
+/// Leaves each usable object on one elevation. Two islands merged onto two
+/// elevations ([`MergedIsland`]) are told apart by their boxes, so what
+/// stands in both was built twice: scripts, locks and the placement index
+/// know one of the two only, and that could be the one nobody reaches. It
+/// stays where its own floor is ([`crate::handdown::home`]); one no floor
+/// holds stays as it was. Teleport doors have their elevation already.
+fn one_elevation_each(
+    mir: &Mir,
+    config: &map_slicer::SlicerConfig,
+    references: &[mir::Reference],
+    surfaces: impl FnOnce() -> Vec<crate::handdown::Surface>,
+    runs: &mut [Run],
+) -> Vec<String> {
+    use crate::handdown::{self, Home};
+    let source: BTreeMap<&mir::FormKey, &mir::Reference> = references
+        .iter()
+        .filter(|r| {
+            let kind = r.base_kind.as_deref().unwrap_or("");
+            r.teleport.is_none()
+                && !r.trigger_volume
+                && !r.flags.deleted
+                && r.transform.is_finite()
+                && (USED_KINDS.contains(&kind) || config.item_kinds.iter().any(|k| k == kind))
+        })
+        .map(|r| (&r.form, r))
+        .collect();
+    // The elevations whose cut keeps each.
+    let mut kept: BTreeMap<&mir::FormKey, Vec<usize>> = BTreeMap::new();
+    for (e, run) in runs.iter().enumerate() {
+        let Some(cut) = &run.slicer_config.interior else {
+            return Vec::new();
+        };
+        for q in &run.references {
+            let Some((form, r)) = source.get_key_value(&q.form) else {
+                continue;
+            };
+            let shift = q.transform.position[2] - r.transform.position[2];
+            if sliced_bounds_z(mir, config, r)
+                .is_some_and(|z| !cut_skips(cut, z.map(|v| v + shift)))
+            {
+                kept.entry(*form).or_default().push(e);
+            }
+        }
+    }
+    kept.retain(|_, on| on.len() > 1);
+    if kept.is_empty() {
+        return Vec::new();
+    }
+    let surfaces = surfaces();
+    let mut stays: BTreeMap<mir::FormKey, usize> = BTreeMap::new();
+    let mut named = Vec::new();
+    for (form, on) in &kept {
+        let r = source[*form];
+        let [x, y, origin_z] = r.transform.position;
+        let Some(z) = sliced_bounds_z(mir, config, r) else {
+            continue;
+        };
+        // A floor-mounted mesh whose geometry extends both below and above its
+        // placement origin (for instance an animated desk with a tunnel shaft
+        // hanging into the storey underneath) stands on its origin's floor, not
+        // on the storey under its shaft (contracts 14.209).
+        let probe_z = if z[0] < origin_z && origin_z < z[1] {
+            [origin_z, z[1]]
+        } else {
+            z
+        };
+        let found = match handdown::home(&surfaces, [x, y], probe_z) {
+            Home::OutOfReach if probe_z != z => handdown::home(&surfaces, [x, y], z),
+            other => other,
+        };
+        if let Home::On { elevation, .. } = found
+            && on.contains(&elevation)
+        {
+            named.push(format!(
+                "{form} ({}, elevation {elevation})",
+                r.base_kind.as_deref().unwrap_or("")
+            ));
+            stays.insert((*form).clone(), elevation);
+        }
+    }
+    for (e, run) in runs.iter_mut().enumerate() {
+        run.references
+            .retain(|r| stays.get(&r.form).is_none_or(|own| *own == e));
+    }
+    if named.is_empty() {
+        return Vec::new();
+    }
+    vec![format!(
+        "{} usable objects stood on more than one elevation; each stays on its own floor's: {}",
+        named.len(),
+        named.join(", ")
+    )]
+}
+
+/// The usable objects of an interior that its height cut would leave off
+/// every elevation (contracts 14.32, `crate::handdown`): each one that a
+/// player or a script would miss, and that belongs to a storey that is
+/// built, is handed to the slicer once, on that storey's elevation, at its
+/// own height over its own floor and on a hex it may stand on. A teleport
+/// door is `doors_onto_floor`'s. An object some elevation places already, one
+/// of a storey not built, and one nobody could reach stay as they are; the
+/// lines name each object handed over or left off.
+fn hand_down_usable(
+    mir: &Mir,
+    scene: &map::Scene,
+    split: &map_builder::storeys::StoreySplit,
+    elevation_of: impl Fn(usize) -> Option<usize>,
+    runs: &mut [Run],
+    frame: &map_builder::walk::Frame,
+    door_elevation: &BTreeMap<String, usize>,
+) -> Result<Vec<String>, ConvertError> {
+    use crate::handdown::{self, Home};
+    let config = &scene.slicer_config;
+    let interactive = &scene.build_options.interactive;
+    let named = handdown_named(mir)?;
+    let mut facts = BaseFacts::new(mir)?;
+    let at: Vec<BTreeMap<mir::FormKey, usize>> = runs
+        .iter()
+        .map(|run| {
+            run.references
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.form.clone(), i))
+                .collect()
+        })
+        .collect();
+    // Each elevation's walked ground, its ways and what it places by itself;
+    // and what no elevation places.
+    let mut grounds: Vec<handdown::Ground> = runs
+        .iter()
+        .map(|run| {
+            let mut walked = vec![false; 40_000];
+            for h in run.slicer_config.landmark_walkers.iter().flatten() {
+                walked[*h as usize] = true;
+            }
+            handdown::Ground {
+                walked,
+                ..handdown::Ground::default()
+            }
+        })
+        .collect();
+    let hex_at = |p: [f32; 3]| frame.hex_of_source(f64::from(p[0]), f64::from(p[1]));
+    let mut dropped: BTreeMap<String, (&mir::Reference, [f32; 2], bool)> = BTreeMap::new();
+    for r in &scene.references {
+        let key = r.form.to_string();
+        if r.flags.deleted
+            || r.flags.initially_disabled
+            || r.trigger_volume
+            || !r.transform.is_finite()
+            || !interactive.contains(&key)
+        {
+            continue;
+        }
+        if r.teleport.is_some() {
+            if let Some(hex) = hex_at(r.transform.position) {
+                let e = door_elevation.get(&key).copied().unwrap_or(0);
+                if let Some(ground) = grounds.get_mut(e) {
+                    ground.ways.insert(hex);
+                }
+            }
+            continue;
+        }
+        let kind = r.base_kind.as_deref().unwrap_or("");
+        let item = config.item_kinds.iter().any(|k| k == kind);
+        let door = config.door_kinds.iter().any(|k| k == kind);
+        let known = facts.of(r, &named);
+        let missed = handdown::missed(kind, item, known);
+        if !missed && !door {
+            continue;
+        }
+        let Some(z) = sliced_bounds_z(mir, config, r) else {
+            continue;
+        };
+        let mut placed = false;
+        for (e, run) in runs.iter().enumerate() {
+            let Some(cut) = &run.slicer_config.interior else {
+                return Ok(Vec::new());
+            };
+            let Some(q) = at[e].get(&r.form).map(|i| &run.references[*i]) else {
+                continue;
+            };
+            let shift = q.transform.position[2] - r.transform.position[2];
+            if !cut_skips(cut, z.map(|v| v + shift)) {
+                placed = true;
+                if let Some(hex) = hex_at(q.transform.position) {
+                    if door {
+                        grounds[e].ways.insert(hex);
+                    } else {
+                        grounds[e].walked[hex as usize] = false;
+                    }
+                }
+            }
+        }
+        if !placed && missed {
+            dropped.insert(key, (r, z, handdown::is_trap(kind, known)));
+        }
+    }
+    if dropped.is_empty() {
+        return Ok(Vec::new());
+    }
+    let surfaces = walked_surfaces(scene, split, &elevation_of);
+    for landing in split.connectors.iter().flat_map(|c| &c.landings) {
+        if let (Some(e), Some(hex)) = (elevation_of(landing.floor), hex_at(landing.point)) {
+            grounds[e].ways.insert(hex);
+        }
+    }
+    let unit = f64::from(scene.window.size) / 200.0;
+    let limit = f64::from(handdown::ASIDE) + unit;
+    let sight = Sight::new(mir, config, scene.cells.iter().flat_map(|c| &c.references));
+    let mut handed: Vec<Vec<String>> = vec![Vec::new(); runs.len()];
+    let (mut unbuilt, mut out_of_reach, mut no_hex) = (Vec::new(), Vec::new(), Vec::new());
+    for (key, (r, z, trap)) in &dropped {
+        let kind = r.base_kind.as_deref().unwrap_or("");
+        let [ox, oy, _] = r.transform.position;
+        let [x, y] = sliced_footprint(mir, config, r)
+            .map_or([ox, oy], |f| handdown::seat([ox, oy], &f.polygon));
+        let aside = [x, y] != [ox, oy];
+        let inner = config.door_kinds.iter().any(|k| k == kind);
+        let home = handdown::home_in_sight(&surfaces, [x, y], *z, |a, b| {
+            inner || sight.blocked(&r.form, a, b)
+        });
+        let (e, floor_z) = match home {
+            Home::On { elevation, floor_z } => (elevation, floor_z),
+            Home::NotBuilt { floor_z } => {
+                unbuilt.push(format!("{key} ({kind}, floor z {floor_z:.0})"));
+                continue;
+            }
+            Home::OutOfReach => {
+                out_of_reach.push(format!("{key} ({kind})"));
+                continue;
+            }
+        };
+        let Some(own) = hex_at([x, y, 0.0]) else {
+            no_hex.push(format!("{key} ({kind}, outside the map)"));
+            continue;
+        };
+        let door = config.door_kinds.iter().any(|k| k == kind);
+        let hex = if door {
+            // An inner door stands in its doorway or nowhere.
+            grounds[e].joins(own).then_some(own)
+        } else if *trap {
+            // It works where it is: beside its place it is in the way.
+            grounds[e].takes(own).then_some(own)
+        } else {
+            let from = [f64::from(x), f64::from(y)];
+            let distance = |h: i32| {
+                frame.hex_centre_tile(h).map_or(f64::INFINITY, |c| {
+                    let c = frame.source_of_tile(c);
+                    (c[0] - from[0]).hypot(c[1] - from[1])
+                })
+            };
+            handdown::stand(own, &grounds[e], distance, limit)
+        };
+        let Some(hex) = hex else {
+            no_hex.push(format!("{key} ({kind}, elevation {e})"));
+            continue;
+        };
+        let cut = runs[e]
+            .slicer_config
+            .interior
+            .as_ref()
+            .expect("every run has a cut");
+        let up = handdown::rise(cut, *z, floor_z);
+        let mut moved = (*r).clone();
+        moved.transform.position[2] += cut.floor_z + up - z[0];
+        // Moved by whole hexes: things of one shelf keep their places on it.
+        if hex != own
+            && let (Some(from), Some(to)) = (frame.hex_centre_tile(own), frame.hex_centre_tile(hex))
+        {
+            let (from, to) = (frame.source_of_tile(from), frame.source_of_tile(to));
+            moved.transform.position[0] += (to[0] - from[0]) as f32;
+            moved.transform.position[1] += (to[1] - from[1]) as f32;
+        }
+        if aside {
+            let by = [0, 1].map(|k| moved.transform.position[k] - r.transform.position[k]);
+            runs[e]
+                .slicer_config
+                .stands
+                .insert(key.clone(), [x + by[0], y + by[1]]);
+        }
+        hand_over(&mut runs[e].references, moved);
+        if !door {
+            grounds[e].walked[hex as usize] = false;
+            grounds[e].taken.insert(hex);
+        }
+        handed[e].push(format!(
+            "{key} ({kind}, {:+.0} over its floor at z {floor_z:.0}, hex {own}{}{})",
+            z[0] - floor_z,
+            if hex == own {
+                String::new()
+            } else {
+                format!(" to {hex}")
+            },
+            if aside {
+                ", by its mesh, far from its origin"
+            } else {
+                ""
+            }
+        ));
+    }
+    let mut lines = Vec::new();
+    for (e, list) in handed.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+        lines.push(format!(
+            "elevation {e}: {} usable objects of the storey stand outside its slice's height \
+             band; handed to the slicer over its floor: {}",
+            list.len(),
+            list.join(", ")
+        ));
+    }
+    for (list, why) in [
+        (&unbuilt, "stand on a storey that is not built"),
+        (&out_of_reach, "are out of reach of every walked floor"),
+        (&no_hex, "have no hex to stand on"),
+    ] {
+        if !list.is_empty() {
+            lines.push(format!(
+                "{} usable objects outside every slice's height band {why}, left off: {}",
+                list.len(),
+                list.join(", ")
+            ));
+        }
+    }
+    Ok(lines)
+}
+
+/// [`map::settle_hidden`] over the elevations of an interior.
+fn settle_hidden(mir: &Mir, given: &[mir::Reference], map: &mut MapRun) {
+    let mut runs: Vec<_> = map
+        .runs
+        .iter_mut()
+        .map(|run| (&run.slicer_config, &mut run.references))
+        .collect();
+    map::settle_hidden(
+        given,
+        &mut map.groups,
+        &mut map.build_options.hidden,
+        &mut map.references,
+        &mut runs,
+        map.projection.tile_units(),
+        |config, r| {
+            let mut mesh = mir.mesh(r.mesh.as_deref()?).ok()?;
+            Some(config.mesh_facts(&mut mesh))
+        },
+    );
+}
+
+/// Puts a moved reference in place of its own copy among an elevation's
+/// references, or adds it (an island's pruning took it out). The other
+/// elevations keep their copies, which their cuts skip.
+fn hand_over(references: &mut Vec<mir::Reference>, moved: mir::Reference) {
+    match references.iter_mut().find(|r| r.form == moved.form) {
+        Some(r) => *r = moved,
+        None => references.push(moved),
+    }
+}
+
+/// What `crate::handdown` asks of a base object, read once.
+struct BaseFacts {
+    records: mir::Records,
+    bases: BTreeMap<String, crate::handdown::Facts>,
+}
+
+impl BaseFacts {
+    fn new(mir: &Mir) -> Result<Self, ConvertError> {
+        Ok(Self {
+            records: mir.records().map_err(stage)?,
+            bases: BTreeMap::new(),
+        })
+    }
+
+    /// The facts of a reference; `named`: [`handdown_named`].
+    fn of(&mut self, r: &mir::Reference, named: &BTreeSet<mir::FormKey>) -> crate::handdown::Facts {
+        use crate::handdown;
+        let records = &self.records;
+        let base = *self.bases.entry(r.base.to_string()).or_insert_with(|| {
+            let script = records
+                .base_object(&r.base)
+                .ok()
+                .flatten()
+                .and_then(|o| o.script);
+            let source = script
+                .as_ref()
+                .and_then(|s| records.script_source(s).ok().flatten());
+            let source = source.as_deref();
+            handdown::Facts {
+                script: script.is_some(),
+                used: source.is_some_and(handdown::runs_when_used),
+                touched: source.is_some_and(handdown::runs_when_touched),
+                water: crate::backdrop_stage::is_water_activator(
+                    records,
+                    r.base_kind.as_deref(),
+                    &r.base,
+                ),
+                items: records
+                    .inventory(&r.base)
+                    .is_ok_and(|items| !items.is_empty()),
+                ..handdown::Facts::default()
+            }
+        });
+        handdown::Facts {
+            named: named.contains(&r.form),
+            lock: r.lock.is_some(),
+            ..base
+        }
+    }
+}
+
+/// The placed references a player or a script would look for by name: quest
+/// targets, what a script, a condition or a package names, and what activates
+/// another reference (its activation parent).
+fn handdown_named(mir: &Mir) -> Result<std::sync::Arc<BTreeSet<mir::FormKey>>, ConvertError> {
+    crate::cache::records_memo(mir, "handdown_named", |records| {
+        Ok(records
+            .ref_referrals()?
+            .into_iter()
+            .filter(|r| {
+                matches!(
+                    r.reason,
+                    mir::RefReason::QuestTarget
+                        | mir::RefReason::Script
+                        | mir::RefReason::Condition
+                        | mir::RefReason::ConditionParam
+                        | mir::RefReason::PackageTarget
+                        | mir::RefReason::PackageLocation
+                        // A switch without a script: what it opens is lost
+                        // with it (14.39).
+                        | mir::RefReason::ActivateParent
+                )
+            })
+            .map(|r| r.reference)
+            .collect())
+    })
+    .map_err(stage)
+}
+
+/// The bounds of a mesh as the slicer measures it, by its hash and the
+/// slicer's three mesh filters.
+type MeshBounds = BTreeMap<(String, bool, bool, bool), Option<[[f32; 3]; 2]>>;
+
+/// The lowest and highest point of a reference's mesh as the slicer places
+/// it (`SlicerConfig::mesh_facts`); `None` without a converted mesh or its
+/// geometry. A mesh is read once per process: its hash is its content.
+fn sliced_bounds_z(
+    mir: &Mir,
+    config: &map_slicer::SlicerConfig,
+    r: &mir::Reference,
+) -> Option<[f32; 2]> {
+    sliced_footprint(mir, config, r).map(|f| f.z)
+}
+
+/// The outline and heights of a reference's mesh, as [`sliced_bounds_z`].
+fn sliced_footprint(
+    mir: &Mir,
+    config: &map_slicer::SlicerConfig,
+    r: &mir::Reference,
+) -> Option<map_slicer::Footprint> {
+    static SEEN: std::sync::Mutex<MeshBounds> = std::sync::Mutex::new(BTreeMap::new());
+    let hash = r.mesh.as_deref()?;
+    let key = (
+        hash.to_owned(),
+        config.skip_blend_shapes,
+        config.skip_flat_fills,
+        config.skip_helper_shapes,
+    );
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let bounds = (*seen.entry(key).or_insert_with(|| {
+        let mut mesh = mir.mesh(hash).ok()?;
+        config.mesh_facts(&mut mesh).bounds
+    }))?;
+    Some(map_slicer::Footprint::of(&r.transform, bounds))
+}
+
+/// The base kinds whose meshes stand in the way of a look.
+const SOLID_KINDS: [&str; 3] = ["STAT", "SCOL", "DOOR"];
+
+/// What stands between two points of an interior, by its meshes
+/// (`crate::handdown::home_in_sight`).
+struct Sight<'a> {
+    mir: &'a Mir,
+    config: &'a map_slicer::SlicerConfig,
+    solid: Vec<&'a mir::Reference>,
+    triangles: std::cell::RefCell<BTreeMap<String, Vec<[[f32; 3]; 3]>>>,
+}
+
+impl<'a> Sight<'a> {
+    fn new(
+        mir: &'a Mir,
+        config: &'a map_slicer::SlicerConfig,
+        references: impl Iterator<Item = &'a mir::Reference>,
+    ) -> Self {
+        let solid = references
+            .filter(|r| {
+                r.mesh.is_some()
+                    && !r.flags.deleted
+                    && !r.flags.initially_disabled
+                    && r.transform.is_finite()
+                    && r.base_kind
+                        .as_deref()
+                        .is_some_and(|k| SOLID_KINDS.contains(&k))
+            })
+            .collect();
+        Self {
+            mir,
+            config,
+            solid,
+            triangles: std::cell::RefCell::default(),
+        }
+    }
+
+    /// Whether something solid other than `own` is between `a` and `b`.
+    fn blocked(&self, own: &mir::FormKey, a: [f32; 3], b: [f32; 3]) -> bool {
+        let lo = [0, 1, 2].map(|i| a[i].min(b[i]));
+        let hi = [0, 1, 2].map(|i| a[i].max(b[i]));
+        self.solid.iter().any(|r| {
+            let Some([z0, z1]) = sliced_bounds_z(self.mir, self.config, r) else {
+                return false;
+            };
+            if &r.form == own || z1 < lo[2] || z0 > hi[2] {
+                return false;
+            }
+            let hash = r.mesh.clone().unwrap_or_default();
+            let mut cache = self.triangles.borrow_mut();
+            let triangles = cache.entry(hash).or_insert_with_key(|hash| {
+                let Ok(mut mesh) = self.mir.mesh(hash) else {
+                    return Vec::new();
+                };
+                // The slicer's filters: glows and flat fills are no walls.
+                self.config.mesh_facts(&mut mesh);
+                mesh.primitives
+                    .iter()
+                    .flat_map(|p| {
+                        p.indices.as_chunks::<3>().0.iter().filter_map(|t| {
+                            let at = |i: u32| p.positions.get(i as usize).copied();
+                            Some([at(t[0])?, at(t[1])?, at(t[2])?])
+                        })
+                    })
+                    .collect()
+            });
+            let m = r.transform.matrix();
+            let place = |p: [f32; 3]| {
+                [0, 1, 2].map(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2] + m[i][3])
+            };
+            triangles.iter().any(|t| {
+                let t = t.map(place);
+                (0..3).all(|i| t.iter().any(|c| c[i] >= lo[i]) && t.iter().any(|c| c[i] <= hi[i]))
+                    && crate::handdown::crosses(a, b, &t)
+            })
+        })
+    }
+}
+
 /// Whether the interior height cut skips a reference whose placed bounds
 /// span `z` (source heights): the slicer's rule (`map_slicer`, interior
 /// slicing) of a reference wholly above the cut, hanging from it, or wholly
@@ -4369,6 +5391,8 @@ struct WorldStoreys {
     /// Each teleport door's target elevation (when its storey is kept or its
     /// floor island merged onto a kept elevation).
     door_elevations: BTreeMap<String, usize>,
+    /// The navmesh floor each teleport door stands on.
+    door_floors: BTreeMap<String, usize>,
     lines: Vec<String>,
 }
 
@@ -4388,31 +5412,14 @@ impl WorldStoreys {
     }
 }
 
-/// The whole-world storey rule (contracts 14.4, "Generated maps"), over the
-/// storeys [`group_floors`] made:
-///
-/// - **Landings.** A storey of less than [`LANDING_HEXES`] hexes joins the
-///   storey a connector leads to from it (the largest such), repeatedly: a
-///   stair head or a door's step is walked as part of the floor it serves
-///   (a storey walks its floors' triangles at any height), never an
-///   elevation of its own whose few hexes the door's grids take.
-/// - **Doors first.** Each teleport door (`doors`: form key and position)
-///   belongs to the storey holding its floor: among the floors from
-///   [`DOOR_BELOW`] above its origin to [`DOOR_ABOVE`] below it (a door's
-///   origin may stand at the middle of its frame), the one whose plan box
-///   lies nearest the door, then the nearest in height; with none in that
-///   band, the floor nearest its height. At most three storeys are kept, those
-///   holding a door before those without (a door on a storey left out
-///   would leave its link one way), then the largest, in height order.
-fn world_storeys(
+/// The landing rule of [`world_storeys`]: each storey under `landing_area`
+/// joins the largest storey a connector leads to from it, the smallest first.
+fn join_landings(
     split: &map_builder::storeys::StoreySplit,
     storeys: &mut Vec<Storey>,
-    doors: &[(String, [f32; 3])],
-    window_side: f32,
-) -> WorldStoreys {
-    let mut lines = Vec::new();
-    let hex = window_side / 200.0;
-    let landing_area = LANDING_HEXES * hex * hex;
+    landing_area: f32,
+    lines: &mut Vec<String>,
+) {
     // Storeys a connector joins, by storey index pair.
     let joined = |storeys: &[Storey]| -> BTreeSet<(usize, usize)> {
         let mut out = BTreeSet::new();
@@ -4464,6 +5471,94 @@ fn world_storeys(
         storeys[into].floors.extend(landing.floors);
         storeys[into].floors.sort_unstable();
     }
+}
+
+/// The landing rule for what is left of a storey once its other floors were
+/// merged onto kept elevations ([`choose_storeys`]): a rest of less than
+/// `landing_area` is no storey of its own, and each of its floors joins the
+/// largest kept storey a connector leads to from it. A floor no connector
+/// joins to a kept elevation stays left out.
+fn join_rests(
+    split: &map_builder::storeys::StoreySplit,
+    storeys: &mut [Storey],
+    chosen: &[usize],
+    merged: &[MergedIsland],
+    landing_area: f32,
+    lines: &mut Vec<String>,
+) {
+    let elevation_of = |storeys: &[Storey], floor: usize| {
+        storey_of(storeys, floor)
+            .and_then(|s| chosen.iter().position(|c| *c == s))
+            .or_else(|| {
+                merged
+                    .iter()
+                    .find(|m| m.floor == floor)
+                    .map(|m| m.elevation)
+            })
+    };
+    let area = |floors: &[usize]| floors.iter().map(|f| split.floors[*f].area).sum::<f32>();
+    for s in (0..storeys.len()).filter(|s| !chosen.contains(s)) {
+        let rest: Vec<usize> = storeys[s]
+            .floors
+            .iter()
+            .copied()
+            .filter(|f| merged.iter().all(|m| m.floor != *f))
+            .collect();
+        if area(&rest) >= landing_area {
+            continue;
+        }
+        for f in rest {
+            let Some(into) = split
+                .connectors
+                .iter()
+                .filter(|c| c.landings.iter().any(|l| l.floor == f))
+                .flat_map(|c| &c.landings)
+                .filter_map(|l| Some(chosen[elevation_of(storeys, l.floor)?]))
+                .max_by(|a, b| storeys[*a].area.total_cmp(&storeys[*b].area).then(b.cmp(a)))
+            else {
+                continue;
+            };
+            let floor = &split.floors[f];
+            lines.push(format!(
+                "landing joined: the floor at z {:.1} ({:.0} square units), left of a storey \
+                 merged onto others, is walked with the storey at z {:.1}",
+                floor.floor_z, floor.area, storeys[into].floor_z
+            ));
+            storeys[s].floors.retain(|g| *g != f);
+            storeys[s].area -= floor.area;
+            storeys[into].area += floor.area;
+            storeys[into].floors.push(f);
+            storeys[into].floors.sort_unstable();
+        }
+    }
+}
+
+/// The whole-world storey rule (contracts 14.4, "Generated maps"), over the
+/// storeys [`group_floors`] made:
+///
+/// - **Landings.** A storey of less than [`LANDING_HEXES`] hexes joins the
+///   storey a connector leads to from it (the largest such), repeatedly: a
+///   stair head or a door's step is walked as part of the floor it serves
+///   (a storey walks its floors' triangles at any height), never an
+///   elevation of its own whose few hexes the door's grids take.
+/// - **Doors first.** Each teleport door (`doors`: form key and position)
+///   belongs to the storey holding its floor: among the floors from
+///   [`DOOR_BELOW`] above its origin to [`DOOR_ABOVE`] below it (a door's
+///   origin may stand at the middle of its frame), the one whose plan box
+///   lies nearest the door, then the nearest in height; with none in that
+///   band, the floor nearest its height. At most three storeys are kept, those
+///   holding a door before those without (a door on a storey left out
+///   would leave its link one way), then the largest, in height order.
+fn world_storeys(
+    split: &map_builder::storeys::StoreySplit,
+    storeys: &mut Vec<Storey>,
+    doors: &[(String, [f32; 3])],
+    window_side: f32,
+) -> WorldStoreys {
+    let mut lines = Vec::new();
+    let hex = window_side / 200.0;
+    let landing_area = LANDING_HEXES * hex * hex;
+    join_landings(split, storeys, landing_area, &mut lines);
     // Each door's storey and specific navmesh floor (doc above).
     let mut door_storeys = BTreeMap::new();
     let mut door_floors: BTreeMap<String, usize> = BTreeMap::new();
@@ -4495,6 +5590,71 @@ fn world_storeys(
         }
     }
     let with_door: BTreeSet<usize> = door_storeys.values().copied().collect();
+    let door_floor_set: BTreeSet<usize> = door_floors.values().copied().collect();
+    let (chosen, merged) =
+        choose_storeys(split, storeys, &with_door, &door_floor_set, hex, &mut lines);
+    join_rests(split, storeys, &chosen, &merged, landing_area, &mut lines);
+    for (form, f) in &door_floors {
+        if let Some(s) = storey_of(storeys, *f) {
+            door_storeys.insert(form.clone(), s);
+        }
+    }
+
+    let mut door_elevations: BTreeMap<String, usize> = BTreeMap::new();
+    for (form, &s) in &door_storeys {
+        if let Some(e) = chosen.iter().position(|c| *c == s) {
+            door_elevations.insert(form.clone(), e);
+        } else if let Some(&f) = door_floors.get(form)
+            && let Some(m) = merged.iter().find(|m| m.floor == f)
+        {
+            door_elevations.insert(form.clone(), m.elevation);
+        }
+    }
+    let doors_left_out: Vec<&String> = door_storeys
+        .keys()
+        .filter(|d| !door_elevations.contains_key(*d))
+        .collect();
+    if !with_door.is_empty() {
+        lines.push(format!(
+            "storeys holding doors kept first: {} of {} storeys hold a teleport door{}",
+            with_door.len(),
+            storeys.len(),
+            if doors_left_out.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; more than three do, so doors {} stand on the nearest kept storey",
+                    doors_left_out
+                        .iter()
+                        .map(|d| d.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        ));
+    }
+    WorldStoreys {
+        chosen,
+        merged,
+        door_storeys,
+        door_elevations,
+        door_floors,
+        lines,
+    }
+}
+
+/// The storeys one map keeps of `storeys`, as elevations 0, 1, 2, and the
+/// floors of the others it takes too: at most three, those holding a door
+/// (`with_door`) first, then the largest; a floor left out goes onto a kept
+/// elevation it lies clear of.
+fn choose_storeys(
+    split: &map_builder::storeys::StoreySplit,
+    storeys: &[Storey],
+    with_door: &BTreeSet<usize>,
+    door_floor_set: &BTreeSet<usize>,
+    hex: f32,
+    lines: &mut Vec<String>,
+) -> (Vec<usize>, Vec<MergedIsland>) {
     let mut order: Vec<usize> = (0..storeys.len()).collect();
     order.sort_by(|a, b| {
         with_door
@@ -4527,7 +5687,6 @@ fn world_storeys(
                     .collect()
             })
             .collect();
-        let door_floor_set: BTreeSet<usize> = door_floors.values().copied().collect();
         let mut candidates: Vec<(usize, usize)> = Vec::new();
         for (s, storey) in storeys.iter().enumerate() {
             if chosen.contains(&s) {
@@ -4591,47 +5750,7 @@ fn world_storeys(
             }
         }
     }
-
-    let mut door_elevations: BTreeMap<String, usize> = BTreeMap::new();
-    for (form, &s) in &door_storeys {
-        if let Some(e) = chosen.iter().position(|c| *c == s) {
-            door_elevations.insert(form.clone(), e);
-        } else if let Some(&f) = door_floors.get(form)
-            && let Some(m) = merged.iter().find(|m| m.floor == f)
-        {
-            door_elevations.insert(form.clone(), m.elevation);
-        }
-    }
-    let doors_left_out: Vec<&String> = door_storeys
-        .keys()
-        .filter(|d| !door_elevations.contains_key(*d))
-        .collect();
-    if !with_door.is_empty() {
-        lines.push(format!(
-            "storeys holding doors kept first: {} of {} storeys hold a teleport door{}",
-            with_door.len(),
-            storeys.len(),
-            if doors_left_out.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "; more than three do, so doors {} stand on the nearest kept storey",
-                    doors_left_out
-                        .iter()
-                        .map(|d| d.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            }
-        ));
-    }
-    WorldStoreys {
-        chosen,
-        merged,
-        door_storeys,
-        door_elevations,
-        lines,
-    }
+    (chosen, merged)
 }
 
 /// Plans every map of the layer, in order.
@@ -4668,6 +5787,7 @@ fn plan(
         world: world_plan.is_some(),
         taken_stems,
         extra_map_budget,
+        further: Vec::new(),
     };
     {
         let _t = crate::timings::span("plan the maps");
@@ -4680,15 +5800,18 @@ fn plan(
         {
             hub::plan_world_maps(inputs, mir, maps, world_text, &mut plan)?;
         } else {
-            for map in maps {
-                plan_one(inputs, mir, maps, map, &mut plan)?;
-            }
+            let all: Vec<usize> = (0..maps.len()).collect();
+            plan_selected_maps(inputs, mir, maps, &all, &mut plan)?;
         }
+    }
+    {
+        let _t = crate::timings::span("plan the further storeys");
+        further::plan_queued(mir, &mut plan)?;
     }
     let has_hubs = !plan.hubs.is_empty();
     {
         let _t = crate::timings::span("backdrop and routes");
-        apply_backdrop(&mut plan, mir)?;
+        apply_backdrop(&mut plan, mir, inputs.sim_on())?;
         apply_routes(&mut plan, mir)?;
         // A hub interior's storeys nothing arrives on go, then the routes
         // are planned again over what is left.
@@ -5228,6 +6351,180 @@ fn ground_slope(sampler: &GroundSampler, b: &[[f32; 3]; 2]) -> Option<(f32, f32)
     Some((rise.atan2(run).to_degrees(), b[1][2] - high))
 }
 
+/// Pure per-map planning output computed on a worker thread before sequential
+/// assembly into [`Plan`].
+enum PreplannedMap {
+    Ready {
+        run: Box<MapRun>,
+        stairs: Vec<map_builder::StairLink>,
+        layout: Option<Box<InteriorLayout>>,
+        needs_default_entrance: Option<[f64; 2]>,
+    },
+    /// Map has explicit districts or triggered an auto-district split and must
+    /// run sequentially through [`plan_one`] against the live `taken_stems`
+    /// and `extra_map_budget`.
+    Sequential,
+}
+
+/// Computes the pure per-map portion of [`plan_one`] without mutating [`Plan`].
+fn try_preplan_single_map(
+    inputs: &Inputs,
+    mir: &Mir,
+    maps: &[LayerMap],
+    map: &LayerMap,
+    world: bool,
+) -> Result<PreplannedMap, ConvertError> {
+    let one = inputs.for_map(&map.slice);
+    if one.districts()?.is_some() {
+        return Ok(PreplannedMap::Sequential);
+    }
+    let mut stairs = Vec::new();
+    if map.slice.is_interior() {
+        match plan_interior_inner(
+            &one,
+            mir,
+            0,
+            &mut stairs,
+            InteriorPlanCtx::Preplan { world },
+            true,
+            None,
+        )? {
+            InteriorPlanOutcome::Run(run, layout) => Ok(PreplannedMap::Ready {
+                run,
+                stairs,
+                layout: Some(layout),
+                needs_default_entrance: None,
+            }),
+            InteriorPlanOutcome::AutoSplit | InteriorPlanOutcome::NeedsSequential => {
+                Ok(PreplannedMap::Sequential)
+            }
+        }
+    } else if needs_focus_fit(&one)? {
+        let fitted = focus_fit(&one, mir, maps)?;
+        let (mut run, _) = plan_exterior_with(
+            &fitted.inputs,
+            mir,
+            0,
+            &mut stairs,
+            None,
+            Some(fitted.window),
+        )?;
+        run.build_options.view_box_only = true;
+        run.split_lines.extend(fitted.lines);
+        Ok(PreplannedMap::Ready {
+            run: Box::new(run),
+            stairs,
+            layout: None,
+            needs_default_entrance: one.slice.entrance.is_none().then_some(fitted.centre),
+        })
+    } else {
+        let run = plan_exterior(&one, mir, 0, &mut stairs)?;
+        Ok(PreplannedMap::Ready {
+            run: Box::new(run),
+            stairs,
+            layout: None,
+            needs_default_entrance: None,
+        })
+    }
+}
+
+/// Plans `indices` of `maps` into `plan` in exact `indices` order, running the
+/// pure per-map planning work across up to `inputs.jobs` scoped threads while
+/// applying stems, budgets, stairs, further queues and district splits in
+/// sequence so output never depends on job count or thread scheduling.
+fn plan_selected_maps(
+    inputs: &Inputs,
+    mir: &Mir,
+    maps: &[LayerMap],
+    indices: &[usize],
+    plan: &mut Plan,
+) -> Result<(), ConvertError> {
+    let workers = inputs.jobs.clamp(1, indices.len().max(1));
+    if workers == 1 || indices.len() <= 1 {
+        for &idx in indices {
+            let map = &maps[idx];
+            let _t = crate::timings::span(format!("plan {}", map.slice.map_stem()));
+            plan_one(inputs, mir, maps, map, plan)?;
+        }
+        return Ok(());
+    }
+    let world = plan.world;
+    let next = AtomicUsize::new(0);
+    let mut tagged: Vec<(usize, Result<PreplannedMap, ConvertError>)> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut out = Vec::new();
+                        loop {
+                            let slot = next.fetch_add(1, Ordering::Relaxed);
+                            if slot >= indices.len() {
+                                break;
+                            }
+                            let map = &maps[indices[slot]];
+                            let res = try_preplan_single_map(inputs, mir, maps, map, world);
+                            out.push((slot, res));
+                        }
+                        out
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| match h.join() {
+                    Ok(part) => part,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                })
+                .collect()
+        });
+    tagged.sort_unstable_by_key(|(slot, _)| *slot);
+    for (slot, res) in tagged {
+        let map = &maps[indices[slot]];
+        match res? {
+            PreplannedMap::Ready {
+                mut run,
+                mut stairs,
+                layout,
+                needs_default_entrance,
+            } => {
+                // If this map queued more further-storey maps than remain in
+                // the live extra_map_budget, re-plan sequentially so
+                // `further::of_scene` sees the exact remaining budget.
+                let over_budget = layout
+                    .as_ref()
+                    .and_then(|l| l.further.as_ref())
+                    .is_some_and(|f| f.maps.len() > plan.extra_map_budget);
+                if over_budget {
+                    plan_one(inputs, mir, maps, map, plan)?;
+                    continue;
+                }
+                let actual_index = plan.maps.len();
+                if actual_index == 0
+                    && let Some(centre) = needs_default_entrance
+                {
+                    default_entrance(&mut run, &centre);
+                }
+                for stair in &mut stairs {
+                    for end in &mut stair.ends {
+                        end.map += actual_index;
+                    }
+                }
+                let run = *run;
+                if let Some(layout) = layout {
+                    let one = inputs.for_map(&map.slice);
+                    queue_further(plan, &one, *layout, vec![run.stem.clone()], None);
+                }
+                plan.maps.push(run);
+                plan.stairs.extend(stairs);
+            }
+            PreplannedMap::Sequential => {
+                plan_one(inputs, mir, maps, map, plan)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Plans one map of the layer file (an interior, a split source's
 /// districts, or an exterior) at the end of `plan.maps`.
 fn plan_one(
@@ -5339,12 +6636,13 @@ fn apply_floorplate(plan: &mut Plan) {
 /// interactive and hidden references staying objects; the lower-level
 /// context comes from the composer (the finished elevation below), not
 /// from floor tiles. Nothing changes on a map of the tile target.
-fn apply_backdrop(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
-    let mut activation: Option<BTreeSet<mir::FormKey>> = None;
+fn apply_backdrop(plan: &mut Plan, mir: &Mir, sim_on: bool) -> Result<(), ConvertError> {
+    let mut activation: Option<std::sync::Arc<BTreeSet<mir::FormKey>>> = None;
     for map in &mut plan.maps {
         map.backdrop = map.inputs.backdrop()?;
-        let activation =
+        let activation: &BTreeSet<mir::FormKey> =
             activation.get_or_insert_with(|| crate::backdrop_stage::activation_named(mir));
+        let map_sim = sim_on || map.inputs.sim_on();
         let Some(settings) = map.backdrop.clone() else {
             // Target A: the same use and talk flags (contracts 12.4,
             // "Interaction", item 2), and nothing else of Target B.
@@ -5352,6 +6650,7 @@ fn apply_backdrop(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
                 mir,
                 &map.references,
                 activation,
+                map_sim,
             )?);
             continue;
         };
@@ -5363,11 +6662,12 @@ fn apply_backdrop(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
             &map.references,
             &map.build_options.interactive,
             activation,
+            map_sim,
         )?;
         map.build_options.interactive = all;
         map.build_options.interaction = Some(map_builder::Interaction {
             usable,
-            talk: BTreeSet::new(),
+            ..map_builder::Interaction::default()
         });
         let interactive: BTreeSet<String> = map
             .build_options
@@ -5411,6 +6711,12 @@ fn apply_backdrop(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
         let (facing, line) = approach_facing(map);
         map.build_options.approach_facing = facing;
         map.split_lines.push(line);
+        let water_types = crate::backdrop_stage::water_types(mir, &map.references)?;
+        let cell_water = crate::backdrop_stage::cell_water(
+            mir,
+            (!indoors).then_some(map.worldspace.as_str()),
+            &map.cells,
+        )?;
         let fields: Vec<(u8, Vec<[[f32; 3]; 3]>)> = map
             .runs
             .iter()
@@ -5427,6 +6733,8 @@ fn apply_backdrop(plan: &mut Plan, mir: &Mir) -> Result<(), ConvertError> {
             };
             let mut config =
                 crate::backdrop_stage::slicer_config(settings, interactive.clone(), floor_z);
+            config.water_types = water_types.clone();
+            config.cell_water = cell_water.clone();
             let triangles = &fields[r].1;
             // Flattened floors: one floor reference per painted elevation,
             // the band's floor far from the navmesh, the terrain on an
@@ -5975,6 +7283,7 @@ fn ground_image_of(
         route: route.as_ref(),
         flatten: config.and_then(|c| c.floor_mode.reference()),
         floorplate: config.and_then(|c| c.floorplate.as_ref()),
+        water: config.and_then(|c| c.cell_water.as_ref()),
     };
     let image = map_terrain::build_ground_image_painted(
         source,
@@ -6221,7 +7530,7 @@ fn plan_interior_districts_explicit(
         .iter()
         .map(|s| s.entrance.map(|[x, y]| [x as f32, y as f32]))
         .collect();
-    let Some((runs, stairs, dropped)) = finish_interior_districts(
+    let Some((runs, stairs, dropped, _)) = finish_interior_districts(
         inputs,
         mir,
         first,
@@ -6241,6 +7550,7 @@ fn plan_interior_districts_explicit(
             "{stem}: districts: at least one district owns no walkable ground"
         )));
     };
+    queue_further(plan, inputs, layout, stems, Some(split.split.clone()));
     plan.maps.extend(runs);
     plan.stairs.extend(stairs);
     if let Some(map) = plan.maps.get_mut(first) {
@@ -6457,7 +7767,7 @@ fn try_plan_auto_interior_districts(
                     "interior district split: kept + merged storeys span {dx:.0} by {dy:.0} units \
                      ({reason}); split into {n} districts at units_per_hex {chosen_units:.0}"
                 );
-                if let Some((runs, stairs, dropped)) = finish_interior_districts(
+                if let Some((runs, stairs, dropped, wings)) = finish_interior_districts(
                     &district_base,
                     mir,
                     first,
@@ -6474,6 +7784,15 @@ fn try_plan_auto_interior_districts(
                 )? {
                     plan.taken_stems = temp_taken;
                     plan.extra_map_budget = plan.extra_map_budget.saturating_sub(n - 1);
+                    if wings.is_empty() {
+                        let layout = layout_at.unwrap_or(layout);
+                        let split = Some(split_plan.split.clone());
+                        queue_further(plan, inputs, layout, stems, split);
+                    } else {
+                        for (wing, stem) in wings.into_iter().zip(stems) {
+                            queue_further(plan, inputs, wing, vec![stem], None);
+                        }
+                    }
                     plan.maps.extend(runs);
                     plan.stairs.extend(stairs);
                     if let Some(map) = plan.maps.get_mut(first) {
@@ -6512,7 +7831,14 @@ fn interior_walk_masks(whole: &MapRun) -> Vec<Vec<bool>> {
 /// interior district split so cuts never shave off tiny void-separated crumbs.
 const MIN_AUTO_DISTRICT_WALKERS: usize = 16;
 
-type FinishedInteriorDistricts = (Vec<MapRun>, Vec<map_builder::StairLink>, Vec<String>);
+/// The districts' maps, the stairs, the stairs dropped, and per independent
+/// wing its own storey layout (its further maps).
+type FinishedInteriorDistricts = (
+    Vec<MapRun>,
+    Vec<map_builder::StairLink>,
+    Vec<String>,
+    Vec<InteriorLayout>,
+);
 
 /// Builds each district `MapRun` of a split interior and assigns stairs across
 /// them. When `auto_whole_contact` is `Some` (auto-split), returns `Ok(None)`
@@ -6556,6 +7882,7 @@ fn finish_interior_districts(
     let mut built_runs = Vec::with_capacity(split.districts.len());
     let mut indices = Vec::with_capacity(split.districts.len());
     let mut wing_stairs = Vec::new();
+    let mut wing_layouts = Vec::new();
     for (k, fitted) in split.districts.iter().enumerate() {
         let mut one = inputs.clone();
         one.slice.map = Some(stems[k].clone());
@@ -6578,7 +7905,7 @@ fn finish_interior_districts(
             InteriorDistrictLayout::Shared(layout)
         };
         let mut local_stairs = Vec::new();
-        let (mut run, _) = plan_interior_with(
+        let (mut run, own_layout) = plan_interior_with(
             &one,
             mir,
             index,
@@ -6591,6 +7918,7 @@ fn finish_interior_districts(
         )?;
         if independent_wings {
             wing_stairs.extend(local_stairs);
+            wing_layouts.push(own_layout);
         }
         let d_frame = map_builder::walk::Frame::new(&run.window, &run.projection).map_err(stage)?;
         let d_masks = d::district_masks(&d_frame, &split.split, k);
@@ -6742,10 +8070,10 @@ fn finish_interior_districts(
         built_runs.push(run);
     }
     if independent_wings {
-        Ok(Some((built_runs, wing_stairs, Vec::new())))
+        Ok(Some((built_runs, wing_stairs, Vec::new(), wing_layouts)))
     } else {
         let (stairs, dropped) = d::assign_stairs(whole_stairs, &split.split, first, &indices);
-        Ok(Some((built_runs, stairs, dropped)))
+        Ok(Some((built_runs, stairs, dropped, Vec::new())))
     }
 }
 
@@ -7439,6 +8767,7 @@ fn prune_unwalkable(plan: &mut Plan) -> Result<Vec<String>, ConvertError> {
 /// Builds the layer's maps and writes the layer (module notes).
 pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, ConvertError> {
     let started = std::time::Instant::now();
+    crate::map::check_output_dir(&inputs.out)?;
     let mir = Mir::open(&inputs.mir_dir()).map_err(stage)?;
     let palette_bytes = inputs.f2_file("color.pal")?;
     let palette = inputs.palette()?;
@@ -7611,11 +8940,18 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             let _t = crate::timings::span(format!("slice {}", run.label));
             let sliced = if logic_only {
                 // The objects alone, through the stub renderer
-                // (`crate::logic_only`): their hexes, no art.
+                // (`crate::logic_only`): their hexes, no art. A hidden one
+                // is an object whatever its kind.
+                let objects: BTreeSet<String> = map
+                    .build_options
+                    .interactive
+                    .union(&map.build_options.hidden)
+                    .cloned()
+                    .collect();
                 crate::logic_only::slice_run(
                     &assets,
                     &run.references,
-                    &map.build_options.interactive,
+                    &objects,
                     &map.window,
                     run.slicer_sampler.as_ref().unwrap_or(&map.sampler),
                     &map.projection,
@@ -8013,16 +9349,23 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     let mut sets: BTreeMap<String, usize> = BTreeMap::new();
     let mut critter_art: Vec<map_builder::CritterArt> = Vec::new();
     let critter_records = mir.records().ok();
+    if layer.world.is_some()
+        && let Some(records) = critter_records.as_ref()
+    {
+        add_edge_people(records, &mut plan.maps)?;
+    }
     for map in &mut plan.maps {
         // Target B and rendered whole-world maps place creatures too
         // (contracts 12.4, "Creatures"): every creature reference with a
-        // rendered set, as a fighter. `--logic-only` keeps plain critters.
+        // rendered set, as a fighter. `--logic-only` places all of them,
+        // with the same figures (contracts 14.58).
         let mut creatures = BTreeMap::new();
-        let sink =
-            (map.backdrop.is_some() || (plan.world && !logic_only)).then_some(map::CreatureSink {
-                mir: &mir,
-                creatures: &mut creatures,
-            });
+        let drawn = map.backdrop.is_some() || (plan.world && !logic_only);
+        let sink = (drawn || logic_only).then_some(map::CreatureSink {
+            mir: &mir,
+            drawn,
+            creatures: &mut creatures,
+        });
         let (mut critters, skipped) = map::critter_inputs_into(
             &map.inputs,
             &map.cells,
@@ -8062,21 +9405,74 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             critters.retain(|c| z_of.get(&c.reference).is_some_and(|z| *z >= lo && *z <= hi));
         }
         map.critters = critters;
-        map.people_skipped = skipped;
+        map.people_skipped.extend(skipped);
+    }
+    // Where everybody belongs, before the copies: map and area, for the
+    // level rules (contracts 14.59).
+    let area_names = layer
+        .world
+        .as_deref()
+        .map(crate::world::map_areas)
+        .unwrap_or_default();
+    let mut homes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for map in &plan.maps {
+        for critter in &map.critters {
+            homes.entry(critter.reference.clone()).or_insert_with(|| {
+                let area = area_names.get(&map.stem).cloned();
+                std::iter::once(map.stem.clone()).chain(area).collect()
+            });
+        }
     }
     // Hidden copies of named actors on the maps their packages lead to.
-    let presence_notes = if layer.presence_copies {
+    let mut presence_notes = if layer.presence_copies {
         add_presence_copies(
             inputs,
             &mir,
             &mut plan,
             &mut sets,
             &mut critter_art,
-            layer.world.is_some(),
+            layer.world.as_deref(),
         )?
     } else {
         Vec::new()
     };
+    if layer.presence_copies {
+        presence_notes.extend(add_follower_copies(&mir, &mut plan)?);
+    }
+
+    // Those nobody placed and scripts make.
+    let mut made: Vec<MadePerson> = Vec::new();
+    if layer.world.is_some()
+        && let Some(records) = critter_records.as_ref()
+    {
+        let (people, notes) = made_people(
+            &mir,
+            records,
+            &plan,
+            &mut sets,
+            &mut critter_art,
+            logic_only,
+        )?;
+        presence_notes.extend(notes);
+        for one in &people {
+            let stem = &plan.maps[one.map].stem;
+            let places = std::iter::once(stem).chain(area_names.get(stem));
+            homes.insert(one.critter.reference.clone(), places.cloned().collect());
+        }
+        made = people;
+    }
+    let mut chests: Vec<MadeChest> = Vec::new();
+    if layer.world.is_some()
+        && let Some(records) = critter_records.as_ref()
+    {
+        let (found, notes) = made_chests(records, &plan)?;
+        presence_notes.extend(notes);
+        chests = found;
+    }
+    let stand_ins: BTreeMap<String, mir::FormKey> = made
+        .iter()
+        .map(|one| (one.critter.reference.clone(), one.near.clone()))
+        .collect();
 
     // Loot: one catalogue over every map's references and placements.
     let catalogue = if inputs.loot_on() {
@@ -8105,7 +9501,25 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             // kit, side and inventory (a quest item a condition counts).
             critters.extend(map.critters.iter().cloned());
         }
+        for one in &made {
+            references.push(one.reference.clone());
+            critters.push(one.critter.clone());
+        }
+        // As if it stood where the one it looks like stands.
+        for one in &chests {
+            let like = one.like.form.to_string();
+            let like = placements.iter().find(|p| p.reference == like);
+            let own = like.map(|p| map_slicer::Placement {
+                reference: one.reference.form.to_string(),
+                ..p.clone()
+            });
+            references.push(one.reference.clone());
+            placements.extend(own);
+        }
         let built = crate::catalogue::build(&crate::catalogue::CatalogueInput {
+            stand_ins: &stand_ins,
+            homes: &homes,
+            by_confidence: layer.world.is_some(),
             inputs,
             mir: &mir,
             rebalance: &rebalance,
@@ -8137,6 +9551,15 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         map.build_options.protected_hexes = protected.into_iter().collect();
         if map.footprints_on {
             map.build_options.footprints = footprints;
+        }
+        if map.inputs.enable_groups_on() {
+            let records = mir.records().ok();
+            let members = map::group_members_with_records(
+                map.cells.iter().flat_map(|cell| cell.references.iter()),
+                records.as_ref(),
+            );
+            map.build_options.closers =
+                crate::closers::of(&mir, &map.references, &members, &map.build_options.hidden)?;
         }
     }
 
@@ -8172,6 +9595,21 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         // border when one can be (other layers as before).
         arrivals_in_view: layer.world.is_some(),
         extended_art,
+        chests: chests
+            .iter()
+            .map(|one| map_builder::Chest {
+                reference: one.reference.form.to_string(),
+                like: one.like.form.to_string(),
+            })
+            .collect(),
+        moulds: made
+            .iter()
+            .map(|one| map_builder::Mould {
+                critter: one.critter.clone(),
+                creature: one.creature.clone(),
+                talk: one.reference.kind == mir::RefKind::Npc,
+            })
+            .collect(),
         ..map_builder::LayerOptions::default()
     };
     // Where scripts send the player.
@@ -8224,10 +9662,12 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 options.keep_used_pockets = true;
                 options.open_object_approaches = true;
                 options.bridge_link_islands = true;
+                options.exits_keep_ways = true;
                 options.arrival_markers = arrival_markers(map, &player_destinations);
             }
             if let Some(interaction) = options.interaction.as_mut() {
                 interaction.talk = crate::backdrop_stage::talkers(&mir, &map.critters)?;
+                interaction.barter = crate::backdrop_stage::traders(&mir, &interaction.talk)?;
             }
             if map.backdrop.as_ref().is_some_and(|b| b.clean_descriptions) {
                 options.clean_descriptions = true;
@@ -8251,7 +9691,41 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 options,
             });
         }
+        // The areas of a whole-world layer, by the map each is entered on: a
+        // map can be the entrance of several.
+        let mut points: BTreeMap<usize, Vec<crate::world::ArrivalPoint>> = BTreeMap::new();
+        for point in layer
+            .world
+            .iter()
+            .flat_map(|p| crate::world::arrival_points(p))
+        {
+            if let Some(m) = plan.maps.iter().position(|m| m.stem == point.stem) {
+                points.entry(m).or_default().push(point);
+            }
+        }
+        let landing = |m: usize, ground: &Ground| {
+            let points = points.get(&m).into_iter().flatten();
+            points
+                .filter_map(|p| world_landing(&plan.maps[m], ground, p))
+                .collect()
+        };
+        let start = layer.world.as_deref().and_then(crate::world::start_map);
+        let starts = |m: usize, ground: &Ground| {
+            let map = &plan.maps[m];
+            let first = start.as_ref() == Some(&map.stem);
+            world_starts(map, ground, first, &player_destinations)
+        };
+        let beyond = |cut: &map_builder::cut_off::CutOff,
+                      reached: &map_builder::cut_off::Reached| {
+            beyond_window(&mir, &plan.maps, cut, reached)
+        };
+        let rules = map_builder::cut_off::WorldRules {
+            landing: &landing,
+            starts: &starts,
+            beyond: &beyond,
+        };
         map_builder::build_layer(&map_builder::LayerInput {
+            landing: layer.world.is_some().then_some(rules),
             layer_id: map::LAYER_ID,
             layer_name: &layer_name,
             base_files: &base,
@@ -8528,50 +10002,39 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             } else {
                 hub::WorldHubsDone::default()
             };
-            // A marker's place on a built map: its elevation, and the
-            // walkable hex nearest it inside the engine's view border.
+            // Where each area is entered on its built map, by its marker.
             let mut places: BTreeMap<(String, String), (i32, i32)> = BTreeMap::new();
-            for (stem, marker) in crate::world::entrance_markers(plan_text) {
-                let Some(m) = plan.maps.iter().position(|m| m.stem == stem) else {
+            for point in crate::world::arrival_points(plan_text) {
+                let Some(m) = plan.maps.iter().position(|m| m.stem == point.stem) else {
                     continue;
                 };
-                let map = &plan.maps[m];
-                let Some(r) = map.references.iter().find(|r| r.form.to_string() == marker) else {
-                    continue;
-                };
-                let e = marker_elevation(map, r);
-                let Ok(frame) = map_builder::walk::Frame::new(&map.window, &map.projection) else {
-                    continue;
-                };
-                let [x, y, _] = r.transform.position;
-                let Some(centre) = frame.hex_of_source(f64::from(x), f64::from(y)) else {
-                    continue;
-                };
-                let Some(walkable) = built
+                if let Some(place) = built
                     .maps
                     .get(m)
-                    .and_then(|b| b.walkable.get(usize::from(e)))
-                else {
-                    continue;
-                };
-                let found = (0..=12).find_map(|radius| {
-                    map_builder::exits::hexes_around(centre, radius, true)
-                        .into_iter()
-                        .filter(|h| {
-                            walkable.get(*h as usize).copied().unwrap_or(false)
-                                && map_builder::inside_view_border(*h)
-                        })
-                        .min()
-                });
-                if let Some(h) = found {
-                    places.insert((stem, marker), (i32::from(e), h));
+                    .and_then(|b| arrival_place(&plan.maps[m], &ground_of(b), &point))
+                {
+                    places.insert((point.stem, point.marker), place);
                 }
             }
             let marker_hex = |stem: &str, marker: &str| {
                 places.get(&(stem.to_owned(), marker.to_owned())).copied()
             };
-            let done =
-                crate::world::finish(inputs, plan_text, &mut built, &marker_hex, &world_hubs)?;
+            let further: Vec<(String, String)> = plan
+                .maps
+                .iter()
+                .filter_map(|m| {
+                    let share = m.share.as_ref().filter(|s| s.number > 0)?;
+                    Some((share.first.clone(), m.stem.clone()))
+                })
+                .collect();
+            let done = crate::world::finish(
+                inputs,
+                plan_text,
+                &mut built,
+                &marker_hex,
+                &world_hubs,
+                &further,
+            )?;
             (Some(done), previews)
         }
         None => (None, Vec::new()),
@@ -8733,6 +10196,8 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
 
     // The placement index beside the report, never inside the layer.
     let mut marker_nudge_notes: Vec<Vec<String>> = vec![Vec::new(); plan.maps.len()];
+    let mut marker_cut_counts: Vec<map_builder::PlaceCutCounts> =
+        vec![map_builder::PlaceCutCounts::default(); plan.maps.len()];
     {
         let _t = crate::timings::span("placement index");
         let (mut referenced, why) = crate::placements::referenced_of(&mir);
@@ -8776,6 +10241,20 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             }
         }
         let records = mir.records().ok();
+        let (person_stay_places, unconditional_stay_targets) =
+            collect_person_stay_places(&plan.maps, records.as_ref(), &player_destinations);
+        let player_dest_refs: BTreeSet<String> = plan
+            .maps
+            .iter()
+            .flat_map(|m| m.references.iter())
+            .filter(|r| {
+                !r.flags.deleted
+                    && r.editor_id
+                        .as_deref()
+                        .is_some_and(|id| player_destinations.contains(&id.to_ascii_lowercase()))
+            })
+            .map(|r| r.form.to_string())
+            .collect();
         let known: BTreeSet<String> = plan
             .maps
             .iter()
@@ -8799,12 +10278,15 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                             .collect(),
                     );
                 }
-                map.district.as_ref().map(|d| {
+                let elsewhere = map.share.as_ref().map(|s| &s.elsewhere);
+                (map.district.is_some() || elsewhere.is_some()).then(|| {
                     map.references
                         .iter()
                         .filter(|r| {
                             let [x, y, _] = r.transform.position;
-                            d.split.owner_of([f64::from(x), f64::from(y)]) == Some(d.index)
+                            map.district.as_ref().is_none_or(|d| {
+                                d.split.owner_of([f64::from(x), f64::from(y)]) == Some(d.index)
+                            }) && elsewhere.is_none_or(|e| !e.contains(&r.form.to_string()))
                         })
                         .cloned()
                         .collect()
@@ -8826,6 +10308,25 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         // moving any map window.
         let out_of_window_markers: Vec<Vec<&mir::Reference>> = if layer.world.is_some() {
             assign_out_of_window_markers(&plan.maps, &known, &referenced_keys, &grouped_refs)
+        } else {
+            vec![Vec::new(); plan.maps.len()]
+        };
+        // The further maps' files: the stairs to and from one are ways for
+        // the people, like a door.
+        let further_files: BTreeSet<String> = plan
+            .maps
+            .iter()
+            .zip(&built.maps)
+            .filter(|(map, _)| map.share.as_ref().is_some_and(|s| s.number > 0))
+            .map(|(_, b)| b.file.clone())
+            .collect();
+        let reaching_boxes = if layer.world.is_some() {
+            boxes_from_outside(&plan.maps)
+        } else {
+            vec![Vec::new(); plan.maps.len()]
+        };
+        let landings = if layer.world.is_some() {
+            landings(&plan.maps, &built.maps)
         } else {
             vec![Vec::new(); plan.maps.len()]
         };
@@ -8864,6 +10365,8 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                 stage.key_pids = crate::placements::key_pids_of(built.loot.as_ref());
                 stage.originals = map.groups.originals.clone();
                 stage.exits = exits_of(built_map);
+                stage.world_grids = built_map.world_grids.clone();
+                stage.exits.extend(stairs_off(built_map, &further_files));
                 if let Some(exits) = hub_exits.get(&map.stem) {
                     stage
                         .exits
@@ -8888,28 +10391,195 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                         .iter()
                         .map(|o| o.reference.as_str())
                         .collect();
-                    // A script holder placed as an object is no trigger.
-                    stage.triggers = crate::placements::trigger_spots(references, &frame, |r| {
-                        trigger_elevation(map, &built_map.walkable, &frame, r)
-                    })
-                    .into_iter()
-                    .filter(|t| !placed.contains(t.reference.as_str()))
-                    .collect();
+                    stage.triggers = map_triggers(map, &ground_of(built_map), references, &frame);
+                    stage.mines = crate::placements::mines(
+                        references,
+                        &frame,
+                        catalogue.as_ref().map(|c| &c.catalogue),
+                    );
+                    if map.interior.is_some()
+                        && let Some(records) = &records
+                    {
+                        stage.stair_doors =
+                            hatches::over_stairs(built_map, references, &frame, &|base| {
+                                records.base_object(base).ok().flatten()?.bounds
+                            });
+                    }
+                    let surfaces = every_surface(map).filter(|_| !reaching_boxes[m].is_empty());
+                    let from_outside = reaching_boxes[m].iter().map(|one| {
+                        let mut spot = one.spot.clone();
+                        (spot.elevation, spot.storeys) = trigger_elevation(
+                            map,
+                            &built_map.walkable,
+                            surfaces.as_ref(),
+                            &frame,
+                            &one.reference,
+                        );
+                        spot
+                    });
+                    stage
+                        .triggers
+                        .extend(from_outside.filter(|t| !placed.contains(t.reference.as_str())));
+                    if layer.world.is_some() {
+                        let sources: BTreeMap<String, &mir::Reference> = references
+                            .iter()
+                            .chain(reaching_boxes[m].iter().map(|one| &one.reference))
+                            .filter(|r| r.trigger_volume)
+                            .map(|r| (r.form.to_string(), r))
+                            .collect();
+                        for spot in &mut stage.triggers {
+                            let e = usize::from(spot.elevation);
+                            let (Some(source), Some(mask)) =
+                                (sources.get(&spot.reference), built_map.walkable.get(e))
+                            else {
+                                continue;
+                            };
+                            let through: BTreeSet<i32> = landings[m]
+                                .iter()
+                                .filter(|landing| arrivals::passed(mask, landing, spot, source))
+                                .map(|landing| landing.hex)
+                                .collect();
+                            spot.passed = through.into_iter().collect();
+                        }
+                    }
+                    stage.from_outside = reaching_boxes[m].iter().map(|b| &b.reference).collect();
+                    // Nobody gets away from the map's rim: what is walked to
+                    // stands further in.
+                    let ground: Vec<Vec<bool>> = built_map
+                        .walkable
+                        .iter()
+                        .map(|mask| map_builder::walk::without_rim(mask))
+                        .collect();
+                    // What stands outside the window goes to ground people
+                    // come to.
+                    let reached: Vec<Vec<bool>> = built_map
+                        .walkable
+                        .iter()
+                        .zip(&built_map.elevations)
+                        .map(|(mask, e)| {
+                            let from: Vec<i32> = match &e.entrance {
+                                Some(entrance) => vec![entrance.hex],
+                                None => e.arrivals.iter().map(|(_, hex, _)| *hex).collect(),
+                            };
+                            map_builder::walk::reached_ground(mask, &from)
+                        })
+                        .collect();
                     stage.positions =
                         crate::placements::marker_spots(references, &placed, &frame, |r| {
                             marker_elevation(map, r)
                         });
-                    marker_nudge_notes[m] = nudge_rescaled_markers(
+                    let dead_refs: BTreeSet<&str> = map
+                        .critters
+                        .iter()
+                        .filter(|c| c.dead)
+                        .map(|c| c.reference.as_str())
+                        .collect();
+                    let copy_of: BTreeMap<&str, &str> = map
+                        .critters
+                        .iter()
+                        .filter_map(|c| Some((c.reference.as_str(), c.presence_of.as_deref()?)))
+                        .collect();
+                    let by_ref_map: BTreeMap<String, &mir::Reference> =
+                        references.iter().map(|r| (r.form.to_string(), r)).collect();
+                    let mut arrival_hexes: Vec<BTreeSet<i32>> = vec![BTreeSet::new(); ground.len()];
+                    for (e, elev) in built_map.elevations.iter().enumerate() {
+                        if let Some(en) = &elev.entrance {
+                            arrival_hexes[e].insert(en.hex);
+                        }
+                        for (_, hex, _) in &elev.arrivals {
+                            arrival_hexes[e].insert(*hex);
+                        }
+                    }
+                    for exit in &built_map.report.exits {
+                        let e = usize::from(built_map.entrance_elevation);
+                        if let Some(set) = arrival_hexes.get_mut(e) {
+                            set.insert(exit.return_hex);
+                        }
+                    }
+                    for spot in &stage.positions {
+                        if player_dest_refs.contains(&spot.reference)
+                            && let Some(walk) = ground.get(usize::from(spot.elevation))
+                            && let Some(set) = arrival_hexes.get_mut(usize::from(spot.elevation))
+                        {
+                            set.insert(map_builder::walk::inward(spot.hex, walk));
+                        }
+                    }
+                    let mut base_needed: Vec<BTreeSet<i32>> = arrival_hexes.clone();
+                    for exit in &stage.exits {
+                        let e = usize::from(exit.elevation);
+                        if let Some(set) = base_needed.get_mut(e) {
+                            set.insert(exit.hex);
+                            set.extend(exit.grids.iter().copied());
+                        }
+                    }
+                    for obj in &built_map.objects {
+                        if obj.hidden {
+                            continue;
+                        }
+                        let cat = obj.pid >> 24;
+                        let is_needed = cat == 0
+                            || (cat == 2
+                                && (map.build_options.interactive.contains(&obj.reference)
+                                    || matches!(
+                                        by_ref_map
+                                            .get(&obj.reference)
+                                            .and_then(|r| r.base_kind.as_deref()),
+                                        Some("DOOR" | "CONT" | "TERM" | "ACTI")
+                                    )));
+                        if is_needed
+                            && let Some(set) = base_needed.get_mut(usize::from(obj.elevation))
+                        {
+                            set.insert(obj.hex);
+                        }
+                    }
+                    let mut placed_people: Vec<PeoplePlaces> = vec![BTreeMap::new(); ground.len()];
+                    for obj in &built_map.objects {
+                        if (obj.pid >> 24) == 1
+                            && !dead_refs.contains(obj.reference.as_str())
+                            && let Some(by_person) =
+                                placed_people.get_mut(usize::from(obj.elevation))
+                        {
+                            let person = copy_of
+                                .get(obj.reference.as_str())
+                                .copied()
+                                .unwrap_or(obj.reference.as_str())
+                                .to_owned();
+                            let has_uncond_on_elev = unconditional_stay_targets
+                                .get(&person)
+                                .is_some_and(|targets| {
+                                    stage.positions.iter().any(|p| {
+                                        p.elevation == obj.elevation
+                                            && targets.iter().any(|t| t == &p.reference)
+                                    })
+                                });
+                            if !has_uncond_on_elev {
+                                by_person.entry(person).or_default().push((obj.hex, None));
+                            }
+                        }
+                    }
+                    let (nudge_notes, cut_counts) = place_markers_avoiding_cuts(
                         map.readability.units_per_hex,
                         &mut stage.positions,
                         references,
-                        &built_map.walkable,
+                        &ground,
                         &built_map.objects,
                         &stage.exits,
                         &frame,
                         &referenced_keys,
                         &linked_targets,
                         &grouped_refs,
+                        &player_dest_refs,
+                        &arrival_hexes,
+                        &base_needed,
+                        &person_stay_places,
+                        &mut placed_people,
+                        true,
+                    );
+                    marker_nudge_notes[m] = nudge_notes;
+                    marker_cut_counts[m].add(cut_counts);
+                    let surfaces = exterior_surfaces(
+                        map,
+                        &joined_elevations(built_map.entrance_elevation, &built_map.links),
                     );
                     // A split source's outside markers go on its first
                     // district only.
@@ -8928,6 +10598,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                             &frame,
                             &known,
                             &map.yaw,
+                            |p| outside_elevation(map, surfaces.as_ref(), p),
                         );
                     }
                     if !out_of_window_markers[m].is_empty() {
@@ -8942,10 +10613,14 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                                 continue;
                             }
                             let [x, y, _] = r.transform.position;
-                            let want_elev = marker_elevation(map, r);
+                            let want_elev = if map.interior.is_some() {
+                                marker_elevation(map, r)
+                            } else {
+                                outside_elevation(map, surfaces.as_ref(), r.transform.position)
+                            };
                             if let Some((elev, hex)) = snap_out_of_window_marker_hex(
                                 &frame,
-                                &built_map.walkable,
+                                &reached,
                                 want_elev,
                                 f64::from(x),
                                 f64::from(y),
@@ -8965,8 +10640,47 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                             .outside
                             .sort_by(|a, b| a.spot.reference.cmp(&b.spot.reference));
                     }
+                    crate::placements::off_the_rim(
+                        stage.positions.iter_mut(),
+                        true,
+                        &built_map.walkable,
+                        &reached,
+                    );
+                    crate::placements::off_the_rim(
+                        stage.outside.iter_mut().map(|o| &mut o.spot),
+                        false,
+                        &built_map.walkable,
+                        &reached,
+                    );
+                    let (out_notes, out_cuts) = avoid_cuts_on_outside_markers(
+                        map.readability.units_per_hex,
+                        &mut stage.outside,
+                        &ground,
+                        &built_map.objects,
+                        &stage.exits,
+                        &frame,
+                        &player_dest_refs,
+                        &arrival_hexes,
+                        &base_needed,
+                        &person_stay_places,
+                        &mut placed_people,
+                        true,
+                    );
+                    marker_nudge_notes[m].extend(out_notes);
+                    marker_cut_counts[m].add(out_cuts);
                 }
                 stage.interior = map.interior.is_some();
+                if layer.world.is_some() {
+                    let source = match &map.interior {
+                        Some(scene) => Some(scene.form.clone()),
+                        None => worldspace_form(&map.cells).map(|w| w.to_string()),
+                    };
+                    let shows = crate::placements::Shows {
+                        window: map.window,
+                        yaw: map.yaw,
+                    };
+                    stage.shows = source.map(|source| (source, shows));
+                }
                 stage.walkable = built_map
                     .walkable
                     .iter()
@@ -8986,6 +10700,20 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
                     }
                 }
                 stage.items = items.clone();
+                if m == 0 {
+                    let kinds = made.iter().zip(&built.moulds);
+                    stage.made = kinds
+                        .map(|(one, mould)| {
+                            crate::placements::MadeKind::new(&one.reference.base, &one.at, mould)
+                        })
+                        .collect();
+                    let kinds = chests.iter().zip(&built.chests);
+                    stage.made.extend(kinds.filter_map(|(one, chest)| {
+                        let (base, chest) = (&one.reference.base, chest.as_ref()?);
+                        let nowhere = BTreeSet::new();
+                        Some(crate::placements::MadeKind::new(base, &nowhere, chest))
+                    }));
+                }
                 stage.world_yaw_deg = map.yaw.degrees();
                 stage.district = map
                     .district
@@ -9005,6 +10733,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
             &stage_maps,
             &referenced,
             records.as_ref(),
+            &going_rounds(&plan, records.as_ref())?,
         )
         .map_err(stage)?;
     }
@@ -9021,6 +10750,7 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
         &critter_art,
         &presence_notes,
         &marker_nudge_notes,
+        &marker_cut_counts,
         redirected,
         started.elapsed().as_secs_f64(),
     );
@@ -9041,6 +10771,14 @@ pub fn map_layer(inputs: &Inputs, layer: &LayerSpec) -> Result<MapSummary, Conve
     if problems > 0 {
         eprintln!(
             "warning: Target B interaction check: {problems} problems (map-report.md, \"interaction check\")"
+        );
+    }
+    let pieces = layer_pieces(&built);
+    if !pieces.is_empty() {
+        eprintln!(
+            "warning: {} large pieces of ground are cut off from their map's main ground \
+             (map-report.md, \"Ground in more than one piece\")",
+            pieces.len()
         );
     }
     if let Some(done) = &hub_done {
@@ -9536,6 +11274,27 @@ fn elevation_reach(text: &mut String, e: &map_builder::ElevationReport) {
         None => {}
     }
     for passage in &e.passages {
+        if passage.island_size == 0 {
+            let _ = writeln!(
+                text,
+                "- slope {} to {}: opened {:?}, the source walks it",
+                passage.from, passage.to, passage.opened
+            );
+            continue;
+        }
+        if passage.is_raised() {
+            let _ = writeln!(
+                text,
+                "- raised ground {} to {}: opened {:?}, the source walks it; joins {} hexes at {} holding {}",
+                passage.from,
+                passage.to,
+                passage.opened,
+                passage.island_size,
+                passage.island_hex,
+                passage.holds[1..].join(", ")
+            );
+            continue;
+        }
         let _ = writeln!(
             text,
             "- passage {} to {}: {} hexes, joins an island of {} holding {}",
@@ -9570,6 +11329,341 @@ fn elevation_reach(text: &mut String, e: &map_builder::ElevationReport) {
     let _ = writeln!(text, "- people here: {}", e.critters.len());
 }
 
+/// How far from a marker or its arrival point the player may be put down,
+/// in hexes.
+const ARRIVAL_REACH: i32 = 12;
+
+/// Where the player who travels to a marker over the world map is put down
+/// on a built map (contracts 14.57), as (elevation, hex): beside the
+/// reference the marker links to, which is where the source puts him, on
+/// ground that is joined to the rest of the map ([`joined_ground`]), and in
+/// the trigger volumes that reference lies in when the reach has such a hex;
+/// for a satellite area without one, beside the marker. `None`: at the map's
+/// own entrance.
+fn arrival_place(
+    map: &MapRun,
+    built: &Ground,
+    point: &crate::world::ArrivalPoint,
+) -> Option<(i32, i32)> {
+    let find = |form: &str| map.references.iter().find(|r| r.form.to_string() == form);
+    let marker = find(&point.marker)?;
+    let frame = map_builder::walk::Frame::new(&map.window, &map.projection).ok()?;
+    let near = |r: &mir::Reference, ground: &dyn Fn(usize, i32) -> bool| {
+        let e = marker_elevation(map, r);
+        let [x, y, _] = r.transform.position;
+        let centre = frame.hex_of_source(f64::from(x), f64::from(y))?;
+        let walkable = built.walkable.get(usize::from(e))?;
+        let hex = (0..=ARRIVAL_REACH).find_map(|radius| {
+            map_builder::exits::hexes_around(centre, radius, true)
+                .into_iter()
+                .filter(|h| {
+                    walkable.get(*h as usize).copied().unwrap_or(false)
+                        && map_builder::inside_view_border(*h)
+                        && ground(usize::from(e), *h)
+                })
+                .min()
+        })?;
+        Some((i32::from(e), hex))
+    };
+    // Not on a door's grid: he would leave again at once.
+    let (grids, entry) = (&built.grids, built.entry);
+    let mut grounds: BTreeMap<usize, BTreeSet<i32>> = BTreeMap::new();
+    for (e, walkable) in built.walkable.iter().enumerate() {
+        let entry = (entry.0 == e).then_some(entry.1);
+        grounds.insert(e, joined_ground(walkable, entry));
+    }
+    marker
+        .linked_ref
+        .as_ref()
+        .and_then(|link| find(&link.to_string()))
+        .and_then(|arrival| {
+            let good =
+                |e: usize, hex: i32| grounds[&e].contains(&hex) && !grids.contains(&(e, hex));
+            let (elevation, nearest) = near(arrival, &good)?;
+            let volumes = volumes_beside(map, built, &frame, arrival, nearest);
+            near(arrival, &|e, hex| good(e, hex) && volumes.keep(hex))
+                .or(Some((elevation, nearest)))
+        })
+        .or_else(|| {
+            point
+                .at_marker
+                .then(|| near(marker, &|_, _| true))
+                .flatten()
+        })
+}
+
+/// The ground of a built map, for [`arrival_place`].
+fn ground_of(built: &map_builder::BuiltMap) -> Ground {
+    Ground {
+        walkable: built.walkable.clone(),
+        grids: exits_of(built)
+            .into_iter()
+            .flat_map(|e| {
+                let elevation = usize::from(e.elevation);
+                e.grids.into_iter().map(move |hex| (elevation, hex))
+            })
+            .collect(),
+        entry: (
+            usize::from(built.entrance_elevation),
+            built.report.entry_hex,
+        ),
+        placed: built.objects.iter().map(|o| o.reference.clone()).collect(),
+    }
+}
+
+/// Where the world map lands on `map` ([`arrival_place`]), for the exit
+/// beside it (contracts 14.129), with the hexes of its elevation in trigger
+/// volumes.
+fn world_landing(
+    map: &MapRun,
+    ground: &Ground,
+    point: &crate::world::ArrivalPoint,
+) -> Option<map_builder::arrival_exits::WorldLanding> {
+    // Without a place of its own an area is entered at the map's entrance.
+    let entry = (i32::try_from(ground.entry.0).ok()?, ground.entry.1);
+    let (elevation, hex) = arrival_place(map, ground, point).unwrap_or(entry);
+    let elevation = u8::try_from(elevation).ok()?;
+    let frame = map_builder::walk::Frame::new(&map.window, &map.projection).ok()?;
+    Some(map_builder::arrival_exits::WorldLanding {
+        elevation,
+        hex,
+        triggers: trigger_hexes(map, ground, &frame, elevation),
+    })
+}
+
+/// The hexes of an elevation in trigger volumes.
+fn trigger_hexes(
+    map: &MapRun,
+    ground: &Ground,
+    frame: &map_builder::walk::Frame,
+    elevation: u8,
+) -> BTreeSet<i32> {
+    let mut volumes = map_triggers(map, ground, &map.references, frame);
+    volumes.retain(|v| v.elevation == elevation);
+    (0..map_builder::walk::HEXES as i32)
+        .filter(|h| volumes.iter().any(|v| covers(v, *h)))
+        .collect()
+}
+
+/// How far (steps) from a hex a script puts the player on he may come to
+/// stand: ground that near counts as entered by the script.
+const SCRIPT_REACH: i32 = 5;
+
+/// Where on a whole-world map somebody stands who came by no exit (contracts
+/// 14.138): at the entrance of an exterior and of the map the game begins on,
+/// and where scripts put the player.
+fn world_starts(
+    map: &MapRun,
+    ground: &Ground,
+    first: bool,
+    player_destinations: &BTreeSet<String>,
+) -> Vec<(usize, i32)> {
+    let mut out = Vec::new();
+    if first || map.interior.is_none() {
+        out.push(ground.entry);
+    }
+    for (elevation, hex) in script_places(map, player_destinations) {
+        let elevation = usize::from(elevation);
+        let Some(walkable) = ground.walkable.get(elevation) else {
+            continue;
+        };
+        let near = map_builder::exits::hexes_around(hex, SCRIPT_REACH, true);
+        out.extend(
+            near.into_iter()
+                .filter(|h| walkable.get(*h as usize) == Some(&true))
+                .map(|h| (elevation, h)),
+        );
+    }
+    out
+}
+
+/// Why nobody may be put down behind the door of cut-off ground: a lock, a
+/// script or its absence would be passed by.
+fn shut_door(
+    mir: &mir::Mir,
+    maps: &[MapRun],
+    cut: &map_builder::cut_off::CutOff,
+) -> Option<String> {
+    let find = |form: &str| {
+        let mut all = maps.iter().flat_map(|m| &m.references);
+        all.find(|r| r.form.to_string() == form)
+    };
+    let Some(door) = find(&cut.door) else {
+        return Some(format!("its door {} is not known", cut.door));
+    };
+    let partner = door.teleport.as_ref().map(|t| t.door.to_string());
+    let partner = partner.and_then(|form| find(&form));
+    let scripted = mir
+        .records()
+        .ok()
+        .and_then(|records| records.base_object(&door.base).ok().flatten())
+        .is_none_or(|base| base.script.is_some());
+    passed_by(door, partner, scripted).map(|what| format!("its door {} {what}", cut.door))
+}
+
+/// What of a door somebody put down behind it would pass by.
+fn passed_by(
+    door: &mir::Reference,
+    partner: Option<&mir::Reference>,
+    scripted: bool,
+) -> Option<&'static str> {
+    if door.lock.is_some() || partner.is_some_and(|p| p.lock.is_some()) {
+        Some("is locked")
+    } else if door.flags.initially_disabled {
+        Some("is hidden at the start")
+    } else {
+        scripted.then_some("has a script of its own")
+    }
+}
+
+/// Whether the source leads from ground a map's window cuts off to ground of
+/// the world that is reached (contracts 14.138, [`beyond`]).
+fn beyond_window(
+    mir: &mir::Mir,
+    maps: &[MapRun],
+    cut: &map_builder::cut_off::CutOff,
+    reached: &map_builder::cut_off::Reached,
+) -> map_builder::cut_off::Beyond {
+    use map_builder::cut_off::Beyond;
+    let frame_of = |map: &MapRun| map_builder::walk::Frame::new(&map.window, &map.projection).ok();
+    let map = &maps[cut.map];
+    let Some(frame) = frame_of(map) else {
+        return Beyond::No("its map has no window".to_owned());
+    };
+    // The meshes lie in the source; a turned map turns its points.
+    let back = map.yaw.inverse();
+    let from: Vec<[f64; 2]> = cut
+        .hexes
+        .iter()
+        .filter_map(|h| frame.hex_centre_tile(*h))
+        .map(|c| frame.source_of_tile(c))
+        .map(|[x, y]| back.apply_xy64(x, y))
+        .collect();
+    let hex_on = |map: &MapRun, frame: &map_builder::walk::Frame, [x, y]: [f64; 2]| {
+        let [x, y] = map.yaw.apply_xy64(x, y);
+        frame.hex_of_source(x, y)
+    };
+    let neighbours: Vec<(usize, &MapRun, map_builder::walk::Frame)> = maps
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.interior.is_none() && m.worldspace.eq_ignore_ascii_case(&map.worldspace))
+        .filter_map(|(k, m)| Some((k, m, frame_of(m)?)))
+        .collect();
+    let country = beyond::Worldspace {
+        mir,
+        name: &map.worldspace,
+    };
+    let way = beyond::way(
+        &country,
+        &from,
+        &|p| hex_on(map, &frame, p).is_some(),
+        &|p| hex_on(map, &frame, p).is_some_and(|h| reached.holds(cut.map, h)),
+        &|p| {
+            neighbours
+                .iter()
+                .any(|(k, m, frame)| hex_on(m, frame, p).is_some_and(|h| reached.holds(*k, h)))
+        },
+    );
+    match way {
+        Ok(beyond::Way::Round(_)) => match shut_door(mir, maps, cut) {
+            Some(why) => Beyond::No(why),
+            None => Beyond::Leads,
+        },
+        Ok(beyond::Way::Inside) => Beyond::No(
+            "the source joins it inside the window (a slope or a thing shuts it here)".to_owned(),
+        ),
+        Ok(beyond::Way::Past(things)) => Beyond::No(format!(
+            "the source leads to it only past {}",
+            things.into_iter().collect::<Vec<_>>().join(", ")
+        )),
+        Ok(beyond::Way::Nowhere) => {
+            Beyond::No("the source's navmesh leads from it to no ground that is reached".to_owned())
+        }
+        Ok(beyond::Way::NoMesh) => Beyond::No("the source has no navmesh under it".to_owned()),
+        Err(e) => Beyond::No(format!("the source's navmesh is not readable: {e}")),
+    }
+}
+
+/// The trigger volumes of a map among `references`. A script holder placed
+/// as an object is none.
+fn map_triggers(
+    map: &MapRun,
+    built: &Ground,
+    references: &[mir::Reference],
+    frame: &map_builder::walk::Frame,
+) -> Vec<crate::placements::TriggerSpot> {
+    let surfaces = every_surface(map);
+    crate::placements::trigger_spots(references, frame, |r| {
+        trigger_elevation(map, &built.walkable, surfaces.as_ref(), frame, r)
+    })
+    .into_iter()
+    .filter(|t| !built.placed.contains(&t.reference))
+    .collect()
+}
+
+/// The trigger volumes that matter for a landing near a reference.
+struct LandingVolumes {
+    /// Those the reference lies in: a story that takes note of a traveller
+    /// at his landing does it with one of them.
+    around: Vec<crate::placements::TriggerSpot>,
+    /// Those neither it nor the nearest hex lies in: a landing moved into
+    /// one would set off what the source does not.
+    other: Vec<crate::placements::TriggerSpot>,
+}
+
+impl LandingVolumes {
+    /// Whether a landing on `hex` lies in every volume the reference lies
+    /// in, and in none it has nothing to do with.
+    fn keep(&self, hex: i32) -> bool {
+        self.around.iter().all(|v| covers(v, hex)) && !self.other.iter().any(|v| covers(v, hex))
+    }
+}
+
+/// The [`LandingVolumes`] of a map for a landing at `reference`, when the
+/// nearest hex the player can be put down on is `nearest`.
+fn volumes_beside(
+    map: &MapRun,
+    built: &Ground,
+    frame: &map_builder::walk::Frame,
+    reference: &mir::Reference,
+    nearest: i32,
+) -> LandingVolumes {
+    let [x, y, _] = reference.transform.position;
+    let spot = frame.hex_of_source(f64::from(x), f64::from(y));
+    let elevation = marker_elevation(map, reference);
+    let mut volumes = map_triggers(map, built, &map.references, frame);
+    volumes.retain(|v| v.elevation == elevation);
+    let (around, mut other): (Vec<_>, Vec<_>) = volumes
+        .into_iter()
+        .partition(|v| spot.is_some_and(|hex| covers(v, hex)));
+    other.retain(|v| !covers(v, nearest));
+    LandingVolumes { around, other }
+}
+
+/// Whether a trigger volume covers `hex`: within its radius and, for a box,
+/// between its sides. One of unknown size covers nothing.
+fn covers(volume: &crate::placements::TriggerSpot, hex: i32) -> bool {
+    volume.radius.is_some_and(|radius| {
+        vault_formats::HexGrid::lattice_distance(volume.hex, hex).is_ok_and(|d| d <= radius as i32)
+    }) && volume.sides.as_ref().is_none_or(|sides| sides.covers(hex))
+}
+
+/// The walkable hexes of an elevation the player can be put down on without
+/// being shut in: those joined to the map's entry, or, on an elevation
+/// without it, those of a piece that is at least half of its ground.
+fn joined_ground(walkable: &[bool], entry: Option<i32>) -> BTreeSet<i32> {
+    // As the engine walks: nobody goes on from a map's outermost hexes.
+    let pieces = map_builder::islands::components(|h| walkable[h as usize]);
+    let piece = match entry {
+        Some(hex) => pieces.of(hex),
+        None => {
+            let total: usize = pieces.sizes().iter().sum();
+            pieces.sizes().iter().position(|size| size * 2 >= total)
+        }
+    };
+    piece.map_or_else(BTreeSet::new, |id| pieces.members(id).collect())
+}
+
 /// The elevation a reference that became no object would stand on: the
 /// highest run of `map` that took it (a level's run takes its own
 /// references, the ground level takes every one), else the run whose
@@ -9586,6 +11680,56 @@ fn marker_elevation(map: &MapRun, reference: &mir::Reference) -> u8 {
         .map(|run| run.elevation)
         .max()
         .unwrap_or_else(|| reference_elevation(map, reference))
+}
+
+/// The elevations of a built map somebody gets to: the entrance's, and each
+/// one a door or a stair leads from.
+fn joined_elevations(entrance: u8, links: &[map_builder::LinkReport]) -> BTreeSet<u8> {
+    std::iter::once(entrance)
+        .chain(links.iter().map(|l| l.elevation))
+        .collect()
+}
+
+/// The surfaces of an exterior split into levels, per run, without those of
+/// an elevation not in `joined` (as a person is never left on one); `None`
+/// for a map of one level and for an interior.
+fn exterior_surfaces(
+    map: &MapRun,
+    joined: &BTreeSet<u8>,
+) -> Option<map_builder::levels::LevelGeometry> {
+    if map.interior.is_some() || map.runs.len() < 2 {
+        return None;
+    }
+    let levels: Vec<_> = map
+        .runs
+        .iter()
+        .map(|run| {
+            run.level
+                .as_ref()
+                .filter(|_| joined.contains(&run.elevation))
+        })
+        .collect();
+    map_builder::levels::LevelGeometry::new(&map.cells, &levels)
+}
+
+/// [`exterior_surfaces`] of all its elevations.
+fn every_surface(map: &MapRun) -> Option<map_builder::levels::LevelGeometry> {
+    exterior_surfaces(map, &map.runs.iter().map(|run| run.elevation).collect())
+}
+
+/// The elevation of an exterior map a point outside its window belongs on
+/// (contracts 14.74): the one whose surface it stands on, by the rule that
+/// places people (`LevelGeometry::elevation_toward`); 0 on a map of one
+/// level.
+fn outside_elevation(
+    map: &MapRun,
+    surfaces: Option<&map_builder::levels::LevelGeometry>,
+    position: [f32; 3],
+) -> u8 {
+    surfaces
+        .and_then(|s| s.elevation_toward(position))
+        .and_then(|run| map.runs.get(run))
+        .map_or(0, |run| run.elevation)
 }
 
 /// The worldspace record of an exterior map's cells.
@@ -9637,6 +11781,33 @@ fn exits_of(built: &map_builder::BuiltMap) -> Vec<crate::placements::ExitFact> {
     out
 }
 
+/// The stairs of a built map with an end on one of the `further` maps (their
+/// files), as exits: the nearest a watched person can walk to on the way.
+fn stairs_off(
+    built: &map_builder::BuiltMap,
+    further: &BTreeSet<String>,
+) -> Vec<crate::placements::ExitFact> {
+    built
+        .links
+        .iter()
+        .filter(|l| l.kind == map_builder::LinkKind::Stairs && l.to_file != built.file)
+        .filter(|l| further.contains(&built.file) || further.contains(&l.to_file))
+        .filter_map(|l| {
+            Some(crate::placements::ExitFact {
+                door: l.from.clone(),
+                elevation: l.elevation,
+                hex: *l.grid_hexes.first()?,
+                to: l
+                    .to_file
+                    .trim_start_matches("maps/")
+                    .trim_end_matches(".map")
+                    .to_owned(),
+                grids: Vec::new(),
+            })
+        })
+        .collect()
+}
+
 /// One candidate elevation for [`pick_trigger_elevation`].
 struct TriggerBand {
     elevation: u8,
@@ -9650,11 +11821,25 @@ struct TriggerBand {
     holds_ref: bool,
     walkable_in_radius: bool,
     walkable_at_center: bool,
+    /// How many hexes there are on which somebody stands in the volume: it
+    /// covers them, they are walkable here, and their ground lies at the
+    /// volume's height. 0 also where no ground's height is known.
+    stood_in: usize,
+    /// The same whether the hexes are walkable or not: the volume in a
+    /// doorway whose door is shut has nobody standing in it, but a floor.
+    ground_in: usize,
 }
 
-/// Chooses the elevation a trigger volume fires on: among elevations where at
+/// How far a body reaches up from the ground it stands on, in source units.
+const BODY_HEIGHT: f32 = 128.0;
+
+/// Chooses the elevation a trigger volume fires on: the one with the most
+/// hexes to stand on inside the volume (contracts 14.192). When no
+/// elevation has any: among elevations where at
 /// least one hex inside the trigger's footprint is walkable (so a trigger
-/// never lands on an elevation where nothing can walk into it), the one whose
+/// never lands on an elevation where nothing can walk into it), the one with
+/// the most hexes of ground inside the volume (with as many, the one whose
+/// floor lies nearest the volume's lower edge), then the one whose
 /// vertical span overlaps or lies nearest the trigger's vertical bounds
 /// `[z - half_z, z + half_z]`, preferring walkable center, then nearest floor
 /// height, then lowest elevation.
@@ -9686,8 +11871,16 @@ fn pick_trigger_elevation(bands: &[TriggerBand], z: f32, half_z: f32) -> u8 {
             };
             let floor_dist =
                 |b: &TriggerBand| -> f32 { b.floor_z.map_or(f32::INFINITY, |fz| (z - fz).abs()) };
-            (!a.walkable_in_radius)
-                .cmp(&(!b.walkable_in_radius))
+            // A volume stands on the floor at its lower edge.
+            let foot_dist = |b: &TriggerBand| -> f32 {
+                let floor = b.floor_z.filter(|_| b.ground_in > 0);
+                floor.map_or(f32::INFINITY, |fz| (trig_lo - fz).abs())
+            };
+            b.stood_in
+                .cmp(&a.stood_in)
+                .then_with(|| (!a.walkable_in_radius).cmp(&(!b.walkable_in_radius)))
+                .then_with(|| b.ground_in.cmp(&a.ground_in))
+                .then_with(|| foot_dist(a).total_cmp(&foot_dist(b)))
                 .then_with(|| span_dist(a).total_cmp(&span_dist(b)))
                 .then_with(|| (!a.walkable_at_center).cmp(&(!b.walkable_at_center)))
                 .then_with(|| floor_dist(a).total_cmp(&floor_dist(b)))
@@ -9700,15 +11893,17 @@ fn pick_trigger_elevation(bands: &[TriggerBand], z: f32, half_z: f32) -> u8 {
 /// walkability under the trigger's footprint and each elevation's vertical
 /// slice span (expanding by the trigger box's vertical half-extent), never
 /// falling back blindly to elevation 0 when a tall volume's centre lies above
-/// `InteriorBuild::above`.
+/// `InteriorBuild::above`. With it the elevations people stand in it on,
+/// each with its hexes, when there are several.
 fn trigger_elevation(
     map: &MapRun,
     walkable: &[Vec<bool>],
+    surfaces: Option<&map_builder::levels::LevelGeometry>,
     frame: &map_builder::walk::Frame,
     reference: &mir::Reference,
-) -> u8 {
+) -> (u8, Vec<(u8, u32)>) {
     if map.runs.len() <= 1 {
-        return map.runs.first().map_or(0, |r| r.elevation);
+        return (map.runs.first().map_or(0, |r| r.elevation), Vec::new());
     }
     let [x, y, z] = reference.transform.position;
     let center = frame.hex_of_source(f64::from(x), f64::from(y));
@@ -9752,10 +11947,30 @@ fn trigger_elevation(
         }
         None => Vec::new(),
     };
+    let sides = bounds.and_then(|b| {
+        crate::placements::project_box(
+            frame,
+            [x, y],
+            reference.transform.rotation[2],
+            reference.transform.scale,
+            b,
+        )
+    });
+    // The hexes it covers, each with the source's place of its centre.
+    let covered: Vec<(i32, [f32; 2])> = footprint
+        .iter()
+        .filter(|h| sides.as_ref().is_none_or(|s| s.covers(**h)))
+        .filter_map(|h| {
+            let at = frame.source_of_tile(frame.hex_centre_tile(*h)?);
+            Some((*h, at.map(|v| v as f32)))
+        })
+        .collect();
+    let at_its_height = |ground: f32| ground >= z - half_z - BODY_HEIGHT && ground <= z + half_z;
     let bands: Vec<TriggerBand> = map
         .runs
         .iter()
-        .map(|run| {
+        .enumerate()
+        .map(|(index, run)| {
             let mask = walkable.get(run.elevation as usize);
             let walkable_at_center = center
                 .and_then(|c| mask.and_then(|m| m.get(c as usize).copied()))
@@ -9781,6 +11996,19 @@ fn trigger_elevation(
             } else {
                 (None, None)
             };
+            let grounds: Vec<i32> = covered
+                .iter()
+                .filter(|(_, [x, y])| match (surfaces, &run.interior) {
+                    (Some(s), _) => s.heights_at(index, *x, *y).any(at_its_height),
+                    (None, Some(floor)) => at_its_height(floor.floor_z_at(*x, *y)),
+                    (None, None) => false,
+                })
+                .map(|(h, _)| *h)
+                .collect();
+            let stood_in = grounds
+                .iter()
+                .filter(|h| mask.is_some_and(|m| m.get(**h as usize) == Some(&true)))
+                .count();
             let holds_ref =
                 run.elevation > 0 && run.references.iter().any(|r| r.form == reference.form);
             TriggerBand {
@@ -9790,10 +12018,20 @@ fn trigger_elevation(
                 holds_ref,
                 walkable_in_radius,
                 walkable_at_center,
+                stood_in,
+                ground_in: grounds.len(),
             }
         })
         .collect();
-    pick_trigger_elevation(&bands, z, half_z)
+    let mut storeys: Vec<(u8, u32)> = bands
+        .iter()
+        .filter(|b| b.stood_in > 0)
+        .map(|b| (b.elevation, u32::try_from(b.stood_in).unwrap_or(u32::MAX)))
+        .collect();
+    if storeys.len() < 2 {
+        storeys.clear();
+    }
+    (pick_trigger_elevation(&bands, z, half_z), storeys)
 }
 
 /// Spec 7.6: a hidden copy of every named actor on each other map of the
@@ -9874,6 +12112,30 @@ fn script_actor_moves(source: &str) -> Vec<(String, ScriptMove)> {
     out
 }
 
+/// Everything the source texts move by name, wherever to (lowercase editor
+/// ids): it does not stay where it is placed.
+fn moved_by_name(sources: &[String]) -> BTreeSet<String> {
+    let moves = sources.iter().flat_map(|src| script_actor_moves(src));
+    moves
+        .filter(|(_, mv)| matches!(mv, ScriptMove::MoveTo(_)))
+        .map(|(who, _)| who)
+        .collect()
+}
+
+/// The placed reference a package is about when it names no place: the
+/// target of a package without any location of its own (somebody sent to
+/// talk to a person, say). `None` for a package that names a place.
+fn target_alone(row: &mir::PackageRow) -> Option<&mir::FormKey> {
+    /// "Near where he stands", the one location that is no place.
+    const NEAR_CURRENT: i32 = 2;
+    let mut places = [&row.location, &row.location2].into_iter().flatten();
+    if places.any(|l| l.location_type != NEAR_CURRENT) {
+        return None;
+    }
+    let target = row.target.as_ref().filter(|t| t.target_type == 0)?;
+    target.form.as_ref()
+}
+
 /// Whether a placed actor's presence copies are made: always when it is
 /// shown; when it is written hidden (it starts disabled), only when
 /// something can show it later: a script or a quest target names it, a
@@ -9933,13 +12195,905 @@ fn keep_standing(
     }
 }
 
+/// A copy a script asks for: the critter it names, moved to a place of
+/// another map.
+struct ScriptCopy {
+    critter: map_builder::CritterPlacement,
+    dest: usize,
+    place: Place,
+}
+
+/// Who gets a presence copy where (contracts 14.30). The packages of a base
+/// are every reference's, so their copies are kept by base: one per map, or
+/// a crowd of one base would stand there once per member. A script moves the
+/// one reference it names, so its copies are kept by reference, whatever
+/// other references of the base stand on the map.
+#[derive(Default)]
+struct CopyBook {
+    /// The package-driven copies, by base and map.
+    by_base: BTreeSet<(String, usize)>,
+    /// Every copy, by reference and map.
+    by_reference: BTreeSet<(String, usize)>,
+    /// The references scripts move to another map, by base.
+    movers: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl CopyBook {
+    /// A script moves `reference` of `base` to another map.
+    fn names(&mut self, base: &str, reference: &str) {
+        self.movers
+            .entry(base.to_owned())
+            .or_default()
+            .insert(reference.to_owned());
+    }
+
+    /// Whether a package of `base` gives `reference` a copy on map `dest`:
+    /// the first of the base to ask. When scripts move some references of
+    /// the base, only those ask: the person of the story follows its
+    /// packages too, not a namesake.
+    fn for_package(&mut self, base: &str, reference: &str, dest: usize) -> bool {
+        if self
+            .movers
+            .get(base)
+            .is_some_and(|movers| !movers.contains(reference))
+            || !self.by_base.insert((base.to_owned(), dest))
+        {
+            return false;
+        }
+        self.by_reference.insert((reference.to_owned(), dest))
+    }
+
+    /// Whether a script gives `reference` a copy on map `dest`: one, unless
+    /// a package gave it one there.
+    fn for_script(&mut self, reference: &str, dest: usize) -> bool {
+        self.by_reference.insert((reference.to_owned(), dest))
+    }
+}
+
+/// The copies made so far, each on its map. The first place asked for a copy
+/// is its place; one outside the map's window gives way to the next one asked
+/// for that is inside (contracts 14.61). A copy with no place inside stays
+/// where it is, and the map stage reports that it does not place it.
+#[derive(Default)]
+struct Copies {
+    list: Vec<(usize, map_builder::CritterPlacement)>,
+    /// The entries of `list` that stand outside, by reference and map.
+    outside: BTreeMap<(String, usize), usize>,
+}
+
+impl Copies {
+    fn add(&mut self, dest: usize, copy: map_builder::CritterPlacement, inside: bool) {
+        if !inside && let Some(of) = &copy.presence_of {
+            self.outside.insert((of.clone(), dest), self.list.len());
+        }
+        self.list.push((dest, copy));
+    }
+
+    /// `place` for the copy of `reference` on map `dest`, when that copy
+    /// stands outside and `place` is inside.
+    fn move_in(&mut self, reference: &str, dest: usize, place: Place) {
+        if place.inside
+            && let Some(i) = self.outside.remove(&(reference.to_owned(), dest))
+        {
+            let copy = &mut self.list[i].1;
+            copy.position = place.at;
+            copy.z = place.z;
+        }
+    }
+}
+
+/// A place of a copy on its map, and whether the map's window holds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Place {
+    at: [f32; 2],
+    z: Option<f32>,
+    inside: bool,
+}
+
+impl Place {
+    /// Where a reference stands.
+    fn of(standing: &Standing) -> (usize, Self) {
+        let ((map, at), inside) = *standing;
+        let place = Self {
+            at: [at[0], at[1]],
+            z: Some(at[2]),
+            inside,
+        };
+        (map, place)
+    }
+
+    /// A place that is on the map by itself: its middle, or the actor's own.
+    fn on_map(at: [f32; 2], z: Option<f32>) -> Self {
+        Self {
+            at,
+            z,
+            inside: true,
+        }
+    }
+}
+
+/// Where a location can be found.
+struct Standings {
+    /// A reference's map and position.
+    ref_at: BTreeMap<String, Standing>,
+    /// A cell's map.
+    cell_at: BTreeMap<String, usize>,
+    /// A reference's map and position by its editor id, lowercase.
+    ref_by_edid: BTreeMap<String, Standing>,
+}
+
+impl Standings {
+    fn read(plan: &Plan) -> Self {
+        let mut out = Self {
+            ref_at: BTreeMap::new(),
+            cell_at: BTreeMap::new(),
+            ref_by_edid: BTreeMap::new(),
+        };
+        for (m, map) in plan.maps.iter().enumerate() {
+            for cell in &map.cells {
+                out.cell_at.entry(cell.form.to_string()).or_insert(m);
+                for r in &cell.references {
+                    let key = r.form.to_string();
+                    // A hub's references are on the pocket owning their level;
+                    // a district's references are on the district owning their XY.
+                    if map.hub.as_ref().is_some_and(|h| !h.owns(&key)) || !district_owns_ref(map, r)
+                    {
+                        continue;
+                    }
+                    let inside = standing_inside(map, r);
+                    let at = (m, r.transform.position);
+                    if let Some(edid) = r.editor_id.as_deref() {
+                        let edid = edid.to_ascii_lowercase();
+                        keep_standing(&mut out.ref_by_edid, edid, at, inside);
+                    }
+                    keep_standing(&mut out.ref_at, key, at, inside);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Whether a reference stands in the part of a worldspace a map is for.
+fn district_owns_ref(map: &MapRun, r: &mir::Reference) -> bool {
+    map.district.as_ref().is_none_or(|d| {
+        let [x, y, _] = r.transform.position;
+        d.split.owner_of([f64::from(x), f64::from(y)]) == Some(d.index)
+    })
+}
+
+/// The hidden presence copy of `critter` on the map `stem`.
+fn copy_of(
+    critter: &map_builder::CritterPlacement,
+    stem: &str,
+    place: Place,
+) -> map_builder::CritterPlacement {
+    let mut copy = critter.clone();
+    copy.reference = format!("{}@{stem}", critter.reference);
+    copy.position = place.at;
+    copy.z = place.z;
+    copy.hidden = true;
+    copy.presence_of = Some(critter.reference.clone());
+    copy
+}
+
+/// The scripted patrols that cross maps (contracts 14.69) and the rounds from
+/// town to town (14.182): their actors have a copy on every map they walk over.
+struct PatrolWays {
+    /// Each reference's linked reference.
+    links: BTreeMap<String, mir::FormKey>,
+    /// The points that run a script or say a topic.
+    speaking: BTreeSet<String>,
+    /// How long somebody waits at a point, in seconds.
+    waits: BTreeMap<String, f64>,
+}
+
+impl PatrolWays {
+    fn read(plan: &Plan, records: &mir::Records) -> Self {
+        let mut links = BTreeMap::new();
+        for r in plan
+            .maps
+            .iter()
+            .flat_map(|m| &m.cells)
+            .flat_map(|c| &c.references)
+        {
+            if let Some(to) = &r.linked_ref {
+                links.entry(r.form.to_string()).or_insert(to.clone());
+            }
+        }
+        // A MIR without the table has no point scripts either.
+        let points = records.patrol_points().unwrap_or_default();
+        let waits = points
+            .iter()
+            .map(|p| (p.reference.to_string(), p.idle_time))
+            .collect();
+        let speaking = points
+            .into_iter()
+            .filter(|p| p.script_source.is_some() || p.topic.is_some())
+            .map(|p| p.reference.to_string())
+            .collect();
+        Self {
+            links,
+            speaking,
+            waits,
+        }
+    }
+
+    /// Where the points of a patrol package stand for an actor whose linked
+    /// reference is `linked`: those of a scripted patrol ([`Self::chain`]) or
+    /// of a round ([`Self::round`]). None for another package.
+    fn places(
+        &self,
+        row: &mir::PackageRow,
+        linked: Option<&mir::FormKey>,
+        ref_at: &BTreeMap<String, Standing>,
+    ) -> Vec<(usize, Place)> {
+        let scripted = Self::start(row, linked).map(|start| self.chain(start, ref_at));
+        match scripted {
+            Some(places) if !places.is_empty() => places,
+            _ => self.posts(row, linked, ref_at),
+        }
+    }
+
+    /// Where a patrol package begins; `None` for another package.
+    fn start<'a>(
+        row: &'a mir::PackageRow,
+        linked: Option<&'a mir::FormKey>,
+    ) -> Option<&'a mir::FormKey> {
+        let kind = row.package_type.map(transpile::ir::PackageKind::from_code);
+        if kind != Some(transpile::ir::PackageKind::Patrol) {
+            return None;
+        }
+        match &row.location {
+            Some(l) if l.location_type == 0 => l.form.as_ref(),
+            _ => linked,
+        }
+    }
+
+    /// The posts of a package that is a round at any time; none for another.
+    fn posts(
+        &self,
+        row: &mir::PackageRow,
+        linked: Option<&mir::FormKey>,
+        ref_at: &BTreeMap<String, Standing>,
+    ) -> Vec<(usize, Place)> {
+        let always = row.conditions.is_empty()
+            && row.patrol_repeats != Some(false)
+            && row
+                .schedule
+                .as_ref()
+                .is_none_or(|s| s.hour < 0 && s.day_of_week < 0 && s.month < 0 && s.date == 0);
+        let start = Self::start(row, linked).filter(|_| always);
+        start.map_or_else(Vec::new, |start| self.round(start, ref_at))
+    }
+
+    /// The posts of a round from town to town (contracts 14.182): the closed
+    /// chain from `start` has one post on each of its maps, a stay at every
+    /// one, and no script. None for any other chain.
+    fn round(
+        &self,
+        start: &mir::FormKey,
+        ref_at: &BTreeMap<String, Standing>,
+    ) -> Vec<(usize, Place)> {
+        let next = |r: &mir::FormKey| self.links.get(&r.to_string()).cloned();
+        let (chain, _) = transpile::packages::patrol_chain(start, next);
+        let closed = chain.last().and_then(next).as_ref() == Some(start);
+        let silent = !chain.iter().any(|r| self.speaking.contains(&r.to_string()));
+        let posts: Option<Vec<(usize, Place)>> = chain
+            .iter()
+            .map(|r| ref_at.get(&r.to_string()).map(Place::of))
+            .collect();
+        let Some(posts) = posts.filter(|_| closed && silent) else {
+            return Vec::new();
+        };
+        let wait = |r: &mir::FormKey| self.waits.get(&r.to_string()).copied().unwrap_or(0.0);
+        let stops: Vec<(usize, f64)> = posts
+            .iter()
+            .zip(&chain)
+            .map(|((m, _), r)| (*m, wait(r)))
+            .collect();
+        match transpile::patrol_rounds::is_round(&stops) {
+            true => posts,
+            false => Vec::new(),
+        }
+    }
+
+    /// Where the points of the chain from `start` stand, in its order; none
+    /// for a chain on one map and for one without a script.
+    fn chain(
+        &self,
+        start: &mir::FormKey,
+        ref_at: &BTreeMap<String, Standing>,
+    ) -> Vec<(usize, Place)> {
+        let (chain, _) =
+            transpile::packages::patrol_chain(start, |r| self.links.get(&r.to_string()).cloned());
+        if !chain.iter().any(|r| self.speaking.contains(&r.to_string())) {
+            return Vec::new();
+        }
+        let places: Vec<(usize, Place)> = chain
+            .iter()
+            .filter_map(|r| ref_at.get(&r.to_string()).map(Place::of))
+            .collect();
+        let maps: BTreeSet<usize> = places.iter().map(|(m, _)| *m).collect();
+        if maps.len() < 2 { Vec::new() } else { places }
+    }
+}
+
+/// The people of the plan who go a round from town to town (contracts
+/// 14.182).
+fn going_rounds(
+    plan: &Plan,
+    records: Option<&mir::Records>,
+) -> Result<BTreeSet<String>, ConvertError> {
+    let Some(records) = records else {
+        return Ok(BTreeSet::new());
+    };
+    let ways = PatrolWays::read(plan, records);
+    let standings = Standings::read(plan);
+    let people: BTreeSet<&str> = plan
+        .maps
+        .iter()
+        .flat_map(|m| &m.critters)
+        .filter(|c| c.presence_of.is_some() && !c.dead)
+        .map(person_of)
+        .collect();
+    let mut out = BTreeSet::new();
+    for person in records.placed_people().map_err(stage)? {
+        let who = person.form.to_string();
+        let Some(base) = person.base.filter(|_| people.contains(who.as_str())) else {
+            continue;
+        };
+        for key in records.actor_packages(&base).map_err(stage)? {
+            let Some(row) = records.package(&key).map_err(stage)? else {
+                continue;
+            };
+            let linked = ways.links.get(&who);
+            if !ways.posts(&row, linked, &standings.ref_at).is_empty() {
+                out.insert(who);
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Gives each exterior the people who stand just beyond its window and in
+/// no other ([`edge::choose`]), their position drawn in to the edge; the
+/// builder finds them their hex ([`map_builder::edge`]). Who starts
+/// switched off for good is listed as skipped.
+fn add_edge_people(records: &mir::Records, maps: &mut [MapRun]) -> Result<(), ConvertError> {
+    let reasons: BTreeMap<String, BTreeSet<mir::RefReason>> = records
+        .referenced_ref_reasons()
+        .map_err(stage)?
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    // Exteriors only: an interior's cells are its own, whole.
+    let outside: Vec<usize> = (0..maps.len())
+        .filter(|m| maps[*m].interior.is_none())
+        .collect();
+    let views: Vec<edge::View<'_>> = outside.iter().map(|m| edge_view(&maps[*m])).collect();
+    let choice = edge::choose(&views, &reasons);
+    for ((m, people), never) in outside.into_iter().zip(choice.maps).zip(choice.never) {
+        let map = &mut maps[m];
+        for one in people {
+            map.build_options
+                .edge_people
+                .push(map_builder::edge::EdgePerson {
+                    reference: one.reference.form.to_string(),
+                    at: one.at,
+                });
+            map.references.push(one.reference);
+        }
+        map.people_skipped
+            .extend(never.into_iter().map(|reference| PersonSkip {
+                name: "somebody beyond the edge".to_owned(),
+                reference,
+                reason: "never switched on in the source".to_owned(),
+            }));
+    }
+    Ok(())
+}
+
+/// What an exterior shows of itself to those beyond its window.
+fn edge_view(map: &MapRun) -> edge::View<'_> {
+    edge::View {
+        window: map.window,
+        units_per_hex: map.readability.units_per_hex,
+        cells: &map.cells,
+        takes: map.district.as_ref().is_none_or(|d| d.index == 0)
+            && map
+                .hub
+                .as_ref()
+                .is_none_or(|h| h.level.is_none_or(|l| l == h.lowest)),
+    }
+}
+
+/// Where the links of the layer set the player down, by map, each with the
+/// place the source has for it (contracts 14.109).
+fn landings(maps: &[MapRun], built: &[map_builder::BuiltMap]) -> Vec<Vec<arrivals::Landing>> {
+    let points: BTreeMap<String, [f32; 3]> = maps
+        .iter()
+        .flat_map(|map| map.cells.iter().flat_map(|cell| &cell.references))
+        .filter_map(|r| Some((r.form.to_string(), r.teleport.as_ref()?.position)))
+        .collect();
+    maps.iter()
+        .zip(built)
+        .map(|(map, target)| {
+            let Ok(frame) = map_builder::walk::Frame::new(&map.window, &map.projection) else {
+                return Vec::new();
+            };
+            built
+                .iter()
+                .flat_map(|b| &b.links)
+                .filter(|l| l.to_file == target.file)
+                .filter_map(|l| {
+                    let at = *points.get(&l.from)?;
+                    Some(arrivals::Landing {
+                        elevation: l.to_elevation,
+                        hex: l.to_hex,
+                        source: frame.hex_of_source(f64::from(at[0]), f64::from(at[1]))?,
+                        at,
+                    })
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The trigger boxes that reach into each map from outside every window
+/// (contracts 14.108), by map; none for an interior.
+fn boxes_from_outside(maps: &[MapRun]) -> Vec<Vec<boxes::Reaching>> {
+    let mut out = vec![Vec::new(); maps.len()];
+    let (at, views): (Vec<usize>, Vec<_>) = maps
+        .iter()
+        .enumerate()
+        .filter(|(_, map)| map.interior.is_none())
+        .filter_map(|(m, map)| {
+            let frame = map_builder::walk::Frame::new(&map.window, &map.projection).ok()?;
+            Some((m, (edge_view(map), frame)))
+        })
+        .unzip();
+    for (m, list) in at.into_iter().zip(boxes::reaching(&views)) {
+        out[m] = list;
+    }
+    out
+}
+
+/// Someone no map holds and where scripts move them: the cell, the
+/// reference, and per map one place and the texts that make the move.
+type Fetched = (
+    CellDoc,
+    mir::Reference,
+    BTreeMap<usize, (Place, BTreeSet<String>)>,
+);
+
+/// The MIR's cells `has` does not know, sorted: those no map of the layer
+/// builds.
+fn cells_without(mir: &Mir, has: impl Fn(&str) -> bool) -> Result<Vec<CellDoc>, ConvertError> {
+    let mut away: Vec<CellDoc> = Vec::new();
+    let interiors: Vec<mir::FormKey> = mir.interiors().map(|e| e.form.clone()).collect();
+    for form in interiors {
+        if !has(&form.to_string())
+            && let Some(doc) = mir.interior_by_form(&form).map_err(stage)?
+        {
+            away.push(doc);
+        }
+    }
+    let exteriors: Vec<mir::CellKey> = mir.cells().collect();
+    for key in exteriors {
+        if let Some(doc) = mir.cell(&key.worldspace, key.x, key.y).map_err(stage)?
+            && !has(&doc.form.to_string())
+        {
+            away.push(doc);
+        }
+    }
+    away.sort_by_key(|c| c.form.to_string());
+    Ok(away)
+}
+
+/// What [`crate::fetched::read`] needs to say whom scripts move where: the
+/// references of `cells`, the scripts, and the people the records have in
+/// `rooms`, who are the second result.
+fn move_facts<'a>(
+    records: &mir::Records,
+    cells: impl Iterator<Item = &'a CellDoc>,
+    rooms: &[String],
+) -> Result<(crate::fetched::Facts, BTreeSet<String>), ConvertError> {
+    let mut facts = crate::fetched::Facts::default();
+    let mut scripts: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for r in cells.flat_map(|c| &c.references) {
+        let form = r.form.to_string();
+        if let Some(name) = &r.editor_id {
+            let name = name.to_ascii_lowercase();
+            facts.by_name.entry(name).or_insert_with(|| form.clone());
+        }
+        if let Some(to) = &r.linked_ref {
+            facts.linked.insert(form.clone(), to.to_string());
+        }
+        let base = r.base.to_string();
+        if !scripts.contains_key(&base) {
+            let row = records.base_object(&r.base).map_err(stage)?;
+            let script = row.and_then(|b| b.script).map(|s| s.to_string());
+            scripts.insert(base.clone(), script);
+        }
+        if let Some(Some(script)) = scripts.get(&base) {
+            facts.script_of.insert(form, script.clone());
+        }
+    }
+    for script in records.scripts().map_err(stage)? {
+        if let Some(source) = script.source {
+            let form = script.form.to_string();
+            let label = script.editor_id.unwrap_or_else(|| form.clone());
+            facts.texts.push((Some(form), source, label));
+        }
+    }
+    for (owner, context, source) in records.embedded_scripts().map_err(stage)? {
+        facts
+            .texts
+            .push((None, source, format!("{owner} {context}")));
+    }
+    // Whom the records have, whatever the extract read.
+    let mut unbuilt: BTreeSet<String> = BTreeSet::new();
+    for room in rooms {
+        for form in records.find_editor_id(room).map_err(stage)? {
+            unbuilt.insert(form.to_string());
+        }
+    }
+    let mut held: BTreeSet<String> = BTreeSet::new();
+    for person in records.placed_people().map_err(stage)? {
+        let cell = person.cell.as_ref().map(ToString::to_string);
+        if person.deleted || !cell.is_some_and(|c| unbuilt.contains(&c)) {
+            continue;
+        }
+        let form = person.form.to_string();
+        if let Some(name) = person.editor_id {
+            let name = name.to_ascii_lowercase();
+            facts.by_name.entry(name).or_insert_with(|| form.clone());
+        }
+        held.insert(form);
+    }
+    for quest in crate::fetched::owners(&facts) {
+        for form in records.find_editor_id(&quest).map_err(stage)? {
+            let row = records.base_object(&form).map_err(stage)?;
+            if let Some(script) = row.filter(|r| r.kind == "QUST").and_then(|r| r.script) {
+                facts
+                    .quest_scripts
+                    .insert(quest.clone(), script.to_string());
+            }
+        }
+    }
+    Ok((facts, held))
+}
+
+/// Editor ids of the people no map places who can get a copy on one: those
+/// a script moves to something in `built`, and those whose package leads
+/// there (contracts 14.95). They need a figure like everybody placed.
+fn ids_from_elsewhere(
+    records: &mir::Records,
+    built: &[CellDoc],
+    away: &[CellDoc],
+) -> Result<BTreeSet<String>, ConvertError> {
+    let (facts, _) = move_facts(records, built.iter().chain(away), &[])?;
+    let places: BTreeSet<String> = built
+        .iter()
+        .flat_map(|c| c.references.iter().map(|r| &r.form).chain([&c.form]))
+        .map(ToString::to_string)
+        .collect();
+    let moved: BTreeSet<String> = crate::fetched::read(&facts)
+        .moves
+        .into_keys()
+        .filter(|(_, target)| places.contains(target))
+        .map(|(who, _)| who)
+        .collect();
+    let mut ids = BTreeSet::new();
+    for r in away.iter().flat_map(|c| &c.references) {
+        let Some(id) = &r.base_editor_id else {
+            continue;
+        };
+        if !matches!(r.base_kind.as_deref(), Some("NPC_" | "CREA"))
+            || r.flags.deleted
+            || !r.flags.persistent
+            || ids.contains(id)
+        {
+            continue;
+        }
+        let mut comes = moved.contains(&r.form.to_string());
+        if !comes && r.base_kind.as_deref() == Some("NPC_") {
+            let linked = r.linked_ref.as_ref();
+            for key in records.actor_packages(&r.base).map_err(stage)? {
+                let Some(row) = records.package(&key).map_err(stage)? else {
+                    continue;
+                };
+                comes |= [&row.location, &row.location2]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| match l.location_type {
+                        0 | 1 => l.form.as_ref(),
+                        6 => linked,
+                        _ => None,
+                    })
+                    .any(|form| places.contains(&form.to_string()));
+            }
+        }
+        if comes {
+            ids.insert(id.clone());
+        }
+    }
+    Ok(ids)
+}
+
+/// Editor ids of the people only scripts make on the maps that hold
+/// `standing` (contracts 14.163): they need a figure like everybody placed.
+fn ids_made_by_scripts(
+    records: &mir::Records,
+    standing: &[mir::Reference],
+) -> Result<BTreeSet<String>, ConvertError> {
+    let references: Vec<&mir::Reference> = standing.iter().collect();
+    let mut ids = BTreeSet::new();
+    for base in mir::made_by_scripts(records, &references)
+        .map_err(stage)?
+        .keys()
+    {
+        let row = records.base_object(base).map_err(stage)?;
+        ids.extend(row.and_then(|b| b.editor_id));
+    }
+    Ok(ids)
+}
+
+/// The people no map of the layer holds whom a script's `MoveTo` brings to
+/// one ([`crate::fetched`], contracts 14.95): their cell has no map (`away`),
+/// or they stand outside the window of the one it has. Persistent
+/// references, sorted by reference. And how many more the records have in
+/// the rooms the world builds no map of (`rooms`): those the extract should
+/// have read and did not, then those moved only to a place the running game
+/// knows (contracts 14.103).
+fn fetched_people(
+    plan: &Plan,
+    records: &mir::Records,
+    away: &[CellDoc],
+    ref_at: &BTreeMap<String, Standing>,
+    rooms: &[String],
+) -> Result<(Vec<Fetched>, usize, usize), ConvertError> {
+    let built = || plan.maps.iter().flat_map(|m| &m.cells);
+    let (facts, held) = move_facts(records, built().chain(away), rooms)?;
+    let mut wanted: BTreeMap<String, BTreeMap<usize, (Place, BTreeSet<String>)>> = BTreeMap::new();
+    let done = crate::fetched::read(&facts);
+    for ((moved, target), texts) in done.moves {
+        let homeless = ref_at.get(&moved).is_none_or(|(_, inside)| !inside);
+        if !homeless || moved == target {
+            continue;
+        }
+        let Some((dest, place)) = ref_at.get(&target).map(Place::of) else {
+            continue;
+        };
+        if !place.inside {
+            continue;
+        }
+        wanted
+            .entry(moved)
+            .or_default()
+            .entry(dest)
+            .or_insert((place, BTreeSet::new()))
+            .1
+            .extend(texts);
+    }
+    let elsewhere = done
+        .anywhere
+        .iter()
+        .filter(|r| held.contains(*r) && !wanted.contains_key(*r))
+        .count();
+    let mut out: BTreeMap<String, Fetched> = BTreeMap::new();
+    for cell in away.iter().chain(built()) {
+        for r in &cell.references {
+            let form = r.form.to_string();
+            if !matches!(r.base_kind.as_deref(), Some("NPC_" | "CREA"))
+                || r.flags.deleted
+                || !r.flags.persistent
+                || out.contains_key(&form)
+            {
+                continue;
+            }
+            // Whom nothing ever switches on nobody would see there.
+            let shown = !r.flags.initially_disabled
+                || r.enable_parent.is_some()
+                || done.enabled.contains(&form);
+            if let Some(dests) = wanted.remove(&form).filter(|_| shown) {
+                out.insert(form, (cell.clone(), r.clone(), dests));
+            }
+        }
+    }
+    let read: BTreeSet<String> = away
+        .iter()
+        .flat_map(|c| &c.references)
+        .map(|r| r.form.to_string())
+        .collect();
+    let missed = wanted
+        .keys()
+        .filter(|r| held.contains(*r) && !read.contains(*r))
+        .count();
+    Ok((out.into_values().collect(), missed, elsewhere))
+}
+
+/// The first of some names, and how many more there are.
+fn first_of(names: &BTreeSet<String>) -> String {
+    match (names.first(), names.len()) {
+        (None, _) => "nothing".to_owned(),
+        (Some(name), 1) => name.clone(),
+        (Some(name), n) => format!("{name} and {} more", n - 1),
+    }
+}
+
+/// Somebody a script makes, as if it stood where the first call makes it.
+struct MadePerson {
+    /// A reference no record has; its form names the base.
+    reference: mir::Reference,
+    critter: map_builder::CritterPlacement,
+    creature: Option<map_builder::Creature>,
+    /// The references it is made at; the first is `near`, and its map.
+    at: BTreeSet<mir::FormKey>,
+    near: mir::FormKey,
+    map: usize,
+}
+
+/// The people scripts make on the maps of a whole-world layer (contracts
+/// 14.163), sorted by base, and a line for each that has no figure.
+fn made_people(
+    mir: &Mir,
+    records: &mir::Records,
+    plan: &Plan,
+    sets: &mut BTreeMap<String, usize>,
+    critter_art: &mut Vec<map_builder::CritterArt>,
+    logic_only: bool,
+) -> Result<(Vec<MadePerson>, Vec<String>), ConvertError> {
+    let mut on: BTreeMap<&mir::FormKey, usize> = BTreeMap::new();
+    let mut references: Vec<&mir::Reference> = Vec::new();
+    for (m, map) in plan.maps.iter().enumerate() {
+        for r in &map.references {
+            on.entry(&r.form).or_insert(m);
+            references.push(r);
+        }
+    }
+    let (mut people, mut notes) = (Vec::new(), Vec::new());
+    for (base, at) in mir::made_by_scripts(records, &references).map_err(stage)? {
+        let Some(near) = at.first().cloned() else {
+            continue;
+        };
+        let map = on[&near];
+        let row = records.base_object(&base).map_err(stage)?;
+        let row = row.expect("the base has a record");
+        let name = row.editor_id.clone().unwrap_or_else(|| base.to_string());
+        let kind = if row.kind == "CREA" {
+            mir::RefKind::Creature
+        } else {
+            mir::RefKind::Npc
+        };
+        let reference = made_reference(kind, base, row.kind, row.editor_id);
+        let drawn = plan.world && !logic_only;
+        let mut creatures = BTreeMap::new();
+        let sink = (drawn || logic_only).then_some(map::CreatureSink {
+            mir,
+            drawn,
+            creatures: &mut creatures,
+        });
+        let (critters, _) = map::critter_inputs_into(
+            &plan.maps[map].inputs,
+            &[],
+            std::slice::from_ref(&reference),
+            sets,
+            critter_art,
+            sink,
+            Some(records),
+        )?;
+        let Some(critter) = critters.into_iter().find(|c| !c.dead) else {
+            notes.push(format!("{name}: a script makes it, and it has no figure"));
+            continue;
+        };
+        people.push(MadePerson {
+            creature: creatures.remove(&critter.reference),
+            reference,
+            critter,
+            at,
+            near,
+            map,
+        });
+    }
+    Ok((people, notes))
+}
+
+/// The reference of what a script makes: no record has it, and its form names
+/// the base.
+fn made_reference(
+    kind: mir::RefKind,
+    base: mir::FormKey,
+    base_kind: String,
+    base_editor_id: Option<String>,
+) -> mir::Reference {
+    mir::Reference {
+        form: mir::FormKey::new(&format!("made.{}", base.plugin), base.local_id),
+        editor_id: None,
+        kind,
+        group: mir::RefGroup::Temporary,
+        base,
+        base_kind: Some(base_kind),
+        base_editor_id,
+        model: None,
+        mesh: None,
+        transform: mir::Transform {
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: 1.0,
+        },
+        flags: mir::RefFlags::default(),
+        teleport: None,
+        enable_parent: None,
+        lock: None,
+        count: None,
+        linked_ref: None,
+        owner: None,
+        trigger_volume: false,
+        primitive: None,
+        armed: None,
+    }
+}
+
+/// A container a script makes, and one with the same model that stands on a
+/// map: its picture.
+struct MadeChest {
+    reference: mir::Reference,
+    like: mir::Reference,
+}
+
+/// The containers scripts make (contracts 14.185), sorted by base, and a line
+/// for each that looks like nothing on a map.
+fn made_chests(
+    records: &mir::Records,
+    plan: &Plan,
+) -> Result<(Vec<MadeChest>, Vec<String>), ConvertError> {
+    let (mut chests, mut notes) = (Vec::new(), Vec::new());
+    for base in mir::containers_by_scripts(records).map_err(stage)? {
+        let row = records.base_object(&base).map_err(stage)?;
+        let row = row.expect("the base has a record");
+        let model = row.model.as_deref().map(str::to_ascii_lowercase);
+        let like = plan.maps.iter().find_map(|map| {
+            let sliced = map.runs.iter().filter_map(|run| run.sliced.as_ref());
+            let boxes: BTreeSet<&str> = sliced
+                .flat_map(|s| &s.placements)
+                .filter(|p| p.role == map_slicer::Role::Container)
+                .map(|p| p.reference.as_str())
+                .collect();
+            let mut same = map.references.iter().filter(|r| {
+                let own = r.model.as_deref().map(str::to_ascii_lowercase);
+                own.is_some() && own == model
+            });
+            same.find(|r| boxes.contains(r.form.to_string().as_str()))
+        });
+        let Some(like) = like.cloned() else {
+            let name = row.editor_id.unwrap_or_else(|| base.to_string());
+            notes.push(format!(
+                "{name}: a script makes it, and no container on a map looks like it"
+            ));
+            continue;
+        };
+        let kind = like.kind;
+        chests.push(MadeChest {
+            reference: made_reference(kind, base, row.kind, row.editor_id),
+            like,
+        });
+    }
+    Ok((chests, notes))
+}
+
+/// Adds the hidden presence copies of the named actors (spec 7.6): of a
+/// base's packages, and in a whole-world layer of the references scripts
+/// move ([`CopyBook`]).
 fn add_presence_copies(
     inputs: &Inputs,
     mir: &Mir,
     plan: &mut Plan,
     sets: &mut BTreeMap<String, usize>,
     critter_art: &mut Vec<map_builder::CritterArt>,
-    world: bool,
+    world: Option<&str>,
 ) -> Result<Vec<String>, ConvertError> {
     let mut notes = Vec::new();
     let records = match mir.records() {
@@ -9965,41 +13119,11 @@ fn add_presence_copies(
         .collect();
     let copied =
         |c: &map_builder::CritterPlacement| copies_allowed(c.hidden, reasons.get(&c.reference));
-    // Where a location can be found: a reference's map and position, a
-    // cell's map.
-    let district_owns_ref = |map: &MapRun, r: &mir::Reference| -> bool {
-        match &map.district {
-            Some(d) => {
-                let [x, y, _] = r.transform.position;
-                d.split.owner_of([f64::from(x), f64::from(y)]) == Some(d.index)
-            }
-            None => true,
-        }
-    };
-    let mut ref_at: BTreeMap<String, Standing> = BTreeMap::new();
-    let mut cell_at: BTreeMap<String, usize> = BTreeMap::new();
-    for (m, map) in plan.maps.iter().enumerate() {
-        for cell in &map.cells {
-            cell_at.entry(cell.form.to_string()).or_insert(m);
-            for r in &cell.references {
-                let r_key = r.form.to_string();
-                // A hub's references are on the pocket owning their level;
-                // a district's references are on the district owning their XY.
-                if let Some(h) = &map.hub
-                    && !h.owns(&r_key)
-                {
-                    continue;
-                }
-                if !district_owns_ref(map, r) {
-                    continue;
-                }
-                let inside = standing_inside(map, r);
-                keep_standing(&mut ref_at, r_key, (m, r.transform.position), inside);
-            }
-        }
-    }
-    let ref_at: BTreeMap<String, (usize, [f32; 3])> =
-        ref_at.into_iter().map(|(k, (at, _))| (k, at)).collect();
+    let Standings {
+        ref_at,
+        cell_at,
+        ref_by_edid,
+    } = Standings::read(plan);
     let centre = |m: usize| {
         let w = &plan.maps[m].window;
         [w.x_west + w.size / 2.0, w.y_north - w.size / 2.0]
@@ -10019,220 +13143,18 @@ fn add_presence_copies(
         .map(|(m, map)| {
             map.critters
                 .iter()
-                .filter(|c| copied(c))
+                .filter(|c| copied(c) && !c.dead)
                 .filter_map(|c| base_of(m, &c.reference))
                 .collect()
         })
         .collect();
-    let mut packages: BTreeMap<String, Option<mir::PackageRow>> = BTreeMap::new();
-    let mut additions: Vec<(usize, map_builder::CritterPlacement)> = Vec::new();
-    let mut wanted: BTreeSet<(String, usize)> = BTreeSet::new();
-    // What the packages of the named actors came to, for the report:
-    // actors, locations by stored type, and what became of those on a
-    // reference or a cell.
-    let mut actors = 0usize;
-    let mut kinds: BTreeMap<i32, usize> = BTreeMap::new();
-    let (mut elsewhere, mut here, mut unknown) = (0usize, 0usize, 0usize);
-    for m in 0..plan.maps.len() {
-        for critter in plan.maps[m].critters.iter().filter(|c| copied(c)) {
-            let Some(base) = base_of(m, &critter.reference) else {
-                continue;
-            };
-            if !named.contains(base.as_str()) {
-                continue;
-            }
-            actors += 1;
-            let Some(source) = plan.maps[m]
-                .references
-                .iter()
-                .find(|r| r.form.to_string() == critter.reference)
-            else {
-                continue;
-            };
-            let actor = source.base.clone();
-            let linked = source.linked_ref.as_ref().map(ToString::to_string);
-            let keys = records.actor_packages(&actor).map_err(stage)?;
-            for key in keys {
-                let row = match packages.get(&key.to_string()) {
-                    Some(row) => row.clone(),
-                    None => {
-                        let row = records.package(&key).map_err(stage)?;
-                        packages.insert(key.to_string(), row.clone());
-                        row
-                    }
-                };
-                let Some(row) = row else { continue };
-                for location in [&row.location, &row.location2].into_iter().flatten() {
-                    *kinds.entry(location.location_type).or_default() += 1;
-                    // A reference (type 0), a cell (1), or the actor's own
-                    // linked reference (6).
-                    let form = match location.location_type {
-                        6 => linked.clone(),
-                        _ => location.form.as_ref().map(ToString::to_string),
-                    };
-                    let Some(form) = form else {
-                        unknown += 1;
-                        continue;
-                    };
-                    let target = match location.location_type {
-                        0 | 6 => ref_at
-                            .get(&form)
-                            .map(|(dest, at)| (*dest, [at[0], at[1]], Some(at[2]))),
-                        1 => {
-                            let stays_here = plan.maps[m]
-                                .cells
-                                .iter()
-                                .any(|c| c.form.to_string() == form);
-                            if stays_here {
-                                Some((m, critter.position, critter.z))
-                            } else {
-                                cell_at.get(&form).map(|dest| (*dest, centre(*dest), None))
-                            }
-                        }
-                        _ => None,
-                    };
-                    let Some((dest, at, z)) = target else {
-                        unknown += 1;
-                        continue;
-                    };
-                    if dest == m {
-                        here += 1;
-                        continue;
-                    }
-                    elsewhere += 1;
-                    if present[dest].contains(&base) || !wanted.insert((base.clone(), dest)) {
-                        continue;
-                    }
-                    let mut copy = critter.clone();
-                    copy.reference = format!("{}@{}", critter.reference, plan.maps[dest].stem);
-                    copy.position = at;
-                    copy.z = z;
-                    copy.hidden = true;
-                    copy.presence_of = Some(critter.reference.clone());
-                    additions.push((dest, copy));
-                }
-            }
-            present[m].insert(base);
-        }
-    }
-    // Actors whose own cell no map builds: the MIR's other cells.
-    let mut away: Vec<CellDoc> = Vec::new();
-    let interiors: Vec<mir::FormKey> = mir.interiors().map(|e| e.form.clone()).collect();
-    for form in interiors {
-        if !cell_at.contains_key(&form.to_string())
-            && let Some(doc) = mir.interior_by_form(&form).map_err(stage)?
-        {
-            away.push(doc);
-        }
-    }
-    let exteriors: Vec<mir::CellKey> = mir.cells().collect();
-    for key in exteriors {
-        if let Some(doc) = mir.cell(&key.worldspace, key.x, key.y).map_err(stage)?
-            && !cell_at.contains_key(&doc.form.to_string())
-        {
-            away.push(doc);
-        }
-    }
-    away.sort_by_key(|c| c.form.to_string());
-    let placed_anywhere: BTreeSet<String> = present.iter().flatten().cloned().collect();
-    let (mut homeless, mut homeless_actors) = (0usize, 0usize);
-    for cell in &away {
-        for reference in &cell.references {
-            let base = reference.base.to_string();
-            if reference.base_kind.as_deref() != Some("NPC_")
-                || reference.flags.deleted
-                || !reference.flags.persistent
-                || !named.contains(base.as_str())
-                || placed_anywhere.contains(&base)
-            {
-                continue;
-            }
-            let linked = reference.linked_ref.as_ref().map(ToString::to_string);
-            let mut dests: BTreeMap<usize, ([f32; 2], Option<f32>)> = BTreeMap::new();
-            for key in records.actor_packages(&reference.base).map_err(stage)? {
-                let row = match packages.get(&key.to_string()) {
-                    Some(row) => row.clone(),
-                    None => {
-                        let row = records.package(&key).map_err(stage)?;
-                        packages.insert(key.to_string(), row.clone());
-                        row
-                    }
-                };
-                let Some(row) = row else { continue };
-                for location in [&row.location, &row.location2].into_iter().flatten() {
-                    let form = match location.location_type {
-                        6 => linked.clone(),
-                        _ => location.form.as_ref().map(ToString::to_string),
-                    };
-                    let target = form.and_then(|form| match location.location_type {
-                        0 | 6 => ref_at
-                            .get(&form)
-                            .map(|(dest, at)| (*dest, [at[0], at[1]], Some(at[2]))),
-                        1 => cell_at.get(&form).map(|dest| (*dest, centre(*dest), None)),
-                        _ => None,
-                    });
-                    if let Some((dest, at, z)) = target {
-                        dests.entry(dest).or_insert((at, z));
-                    }
-                }
-            }
-            let mut copied = false;
-            for (dest, (at, z)) in dests {
-                if !wanted.insert((base.clone(), dest)) {
-                    continue;
-                }
-                let (people, _) = map::critter_inputs_into(
-                    &plan.maps[dest].inputs,
-                    std::slice::from_ref(cell),
-                    std::slice::from_ref(reference),
-                    sets,
-                    critter_art,
-                    None,
-                    Some(&records),
-                )?;
-                let Some(mut copy) = people.into_iter().next() else {
-                    continue;
-                };
-                copy.reference = format!("{}@{}", reference.form, plan.maps[dest].stem);
-                copy.position = at;
-                copy.z = z;
-                copy.hidden = true;
-                copy.presence_of = Some(reference.form.to_string());
-                additions.push((dest, copy));
-                homeless += 1;
-                copied = true;
-            }
-            homeless_actors += usize::from(copied);
-        }
-    }
+    let mut book = CopyBook::default();
     // Whole-world layers: scripts also relocate named actors across maps via
     // `<ActorRef>.MoveTo <MarkerRef>` or `<ActorRef>.AddScriptPackage <Pkg>`.
-    let mut script_copies = 0usize;
-    if world {
-        let mut ref_by_edid: BTreeMap<String, Standing> = BTreeMap::new();
-        for (m, map) in plan.maps.iter().enumerate() {
-            for cell in &map.cells {
-                for r in &cell.references {
-                    if let Some(h) = &map.hub
-                        && !h.owns(&r.form.to_string())
-                    {
-                        continue;
-                    }
-                    if !district_owns_ref(map, r) {
-                        continue;
-                    }
-                    if let Some(edid) = r.editor_id.as_deref() {
-                        let inside = standing_inside(map, r);
-                        let at = (m, r.transform.position);
-                        keep_standing(&mut ref_by_edid, edid.to_ascii_lowercase(), at, inside);
-                    }
-                }
-            }
-        }
-        let ref_by_edid: BTreeMap<String, (usize, [f32; 3])> = ref_by_edid
-            .into_iter()
-            .map(|(k, (at, _))| (k, at))
-            .collect();
+    // Each names one reference, and that reference gets the copy
+    // ([`CopyBook`]).
+    let mut script_moves: Vec<ScriptCopy> = Vec::new();
+    if world.is_some() {
         // Named placed critters indexed by placed reference editor id (and
         // base editor id when unique).
         let mut actor_by_edid: BTreeMap<String, (usize, String, map_builder::CritterPlacement)> =
@@ -10280,29 +13202,89 @@ fn add_presence_copies(
                 }
             }
         }
+        let own = crate::own_packages::OwnPackages::read(&records).map_err(stage)?;
         let mut all_sources: Vec<String> = Vec::new();
         if let Ok(scripts) = records.scripts() {
             for s in scripts {
                 if let Some(src) = s.source {
-                    all_sources.push(src);
+                    all_sources.push(own.written_out(&s.form, "", src));
                 }
             }
         }
         if let Ok(embedded) = records.embedded_scripts() {
-            for (_, _, src) in embedded {
-                all_sources.push(src);
+            for (owner, context, src) in embedded {
+                all_sources.push(own.written_out(&owner, &context, src));
             }
         }
+        // Who does not stay where it is placed: whatever a script moves, by
+        // name, wherever to.
+        let moved = moved_by_name(&all_sources);
+        // The map of a package's target, when that stays there (contracts
+        // 14.145).
+        let target_at = |row: &mir::PackageRow| -> Result<Option<(usize, Place)>, ConvertError> {
+            let Some(form) = target_alone(row) else {
+                return Ok(None);
+            };
+            let Some(standing) = ref_at.get(&form.to_string()) else {
+                return Ok(None);
+            };
+            let (map, place) = Place::of(standing);
+            let Some(target) = plan.maps[map]
+                .cells
+                .iter()
+                .flat_map(|c| &c.references)
+                .find(|r| r.form == *form)
+            else {
+                return Ok(None);
+            };
+            let named = |name: &Option<String>| {
+                name.as_deref()
+                    .is_some_and(|n| moved.contains(&n.to_ascii_lowercase()))
+            };
+            if named(&target.editor_id) || named(&target.base_editor_id) {
+                return Ok(None);
+            }
+            for key in records.actor_packages(&target.base).map_err(stage)? {
+                let Some(own) = records.package(&key).map_err(stage)? else {
+                    continue;
+                };
+                let away = [&own.location, &own.location2]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|loc| {
+                        let form = match loc.location_type {
+                            6 => target.linked_ref.as_ref()?.to_string(),
+                            _ => loc.form.as_ref()?.to_string(),
+                        };
+                        match loc.location_type {
+                            0 | 6 => ref_at.get(&form).map(|at| at.0.0),
+                            1 => cell_at.get(&form).copied(),
+                            _ => None,
+                        }
+                    })
+                    .any(|at| at != map);
+                if away {
+                    return Ok(None);
+                }
+            }
+            Ok(Some((map, place)))
+        };
         for src in &all_sources {
             for (actor_key, mv) in script_actor_moves(src) {
                 let Some((m, base, critter)) = actor_by_edid.get(&actor_key) else {
                     continue;
                 };
-                let targets: Vec<(usize, [f32; 2], Option<f32>)> = match mv {
-                    ScriptMove::MoveTo(tkey) => ref_by_edid
-                        .get(&tkey)
-                        .map(|(dest, at)| vec![(*dest, [at[0], at[1]], Some(at[2]))])
-                        .unwrap_or_default(),
+                let targets: Vec<(usize, Place)> = match mv {
+                    ScriptMove::MoveTo(tkey) => {
+                        ref_by_edid.get(&tkey).map(Place::of).into_iter().collect()
+                    }
+                    ScriptMove::AddPackage(pkey)
+                        if pkg_by_edid
+                            .get(&pkey)
+                            .is_some_and(|row| target_alone(row).is_some()) =>
+                    {
+                        target_at(&pkg_by_edid[&pkey])?.into_iter().collect()
+                    }
                     ScriptMove::AddPackage(pkey) => pkg_by_edid
                         .get(&pkey)
                         .map(|row| {
@@ -10312,20 +13294,21 @@ fn add_presence_copies(
                                 .filter_map(|loc| {
                                     let form = loc.form.as_ref()?.to_string();
                                     match loc.location_type {
-                                        0 => ref_at
-                                            .get(&form)
-                                            .map(|(dest, at)| (*dest, [at[0], at[1]], Some(at[2]))),
+                                        0 => ref_at.get(&form).map(Place::of),
                                         1 => {
                                             let stays_here = plan.maps[*m]
                                                 .cells
                                                 .iter()
                                                 .any(|c| c.form.to_string() == form);
                                             if stays_here {
-                                                Some((*m, critter.position, critter.z))
+                                                Some((
+                                                    *m,
+                                                    Place::on_map(critter.position, critter.z),
+                                                ))
                                             } else {
-                                                cell_at
-                                                    .get(&form)
-                                                    .map(|dest| (*dest, centre(*dest), None))
+                                                cell_at.get(&form).map(|dest| {
+                                                    (*dest, Place::on_map(centre(*dest), None))
+                                                })
                                             }
                                         }
                                         _ => None,
@@ -10335,27 +13318,275 @@ fn add_presence_copies(
                         })
                         .unwrap_or_default(),
                 };
-                for (dest, at, z) in targets {
-                    if dest == *m
-                        || present[dest].contains(base)
-                        || !wanted.insert((base.clone(), dest))
-                    {
-                        continue;
+                for (dest, place) in targets {
+                    if dest != *m {
+                        book.names(base, &critter.reference);
+                        script_moves.push(ScriptCopy {
+                            critter: critter.clone(),
+                            dest,
+                            place,
+                        });
                     }
-                    let mut copy = critter.clone();
-                    copy.reference = format!("{}@{}", critter.reference, plan.maps[dest].stem);
-                    copy.position = at;
-                    copy.z = z;
-                    copy.hidden = true;
-                    copy.presence_of = Some(critter.reference.clone());
-                    additions.push((dest, copy));
-                    script_copies += 1;
                 }
             }
         }
     }
-    let count = additions.len();
-    for (dest, copy) in additions {
+    let mut packages: BTreeMap<String, Option<mir::PackageRow>> = BTreeMap::new();
+    let ways = PatrolWays::read(plan, &records);
+    let mut additions = Copies::default();
+    // What the packages of the named actors came to, for the report:
+    // actors, locations by stored type, and what became of those on a
+    // reference or a cell.
+    let mut actors = 0usize;
+    let mut kinds: BTreeMap<i32, usize> = BTreeMap::new();
+    let (mut elsewhere, mut here, mut unknown) = (0usize, 0usize, 0usize);
+    for m in 0..plan.maps.len() {
+        // A body (contracts 14.88) follows no package.
+        for critter in plan.maps[m]
+            .critters
+            .iter()
+            .filter(|c| copied(c) && !c.dead)
+        {
+            let Some(base) = base_of(m, &critter.reference) else {
+                continue;
+            };
+            if !named.contains(base.as_str()) {
+                continue;
+            }
+            actors += 1;
+            let Some(source) = plan.maps[m]
+                .references
+                .iter()
+                .find(|r| r.form.to_string() == critter.reference)
+            else {
+                continue;
+            };
+            let actor = source.base.clone();
+            let linked = source.linked_ref.as_ref().map(ToString::to_string);
+            let keys = records.actor_packages(&actor).map_err(stage)?;
+            for key in keys {
+                let row = match packages.get(&key.to_string()) {
+                    Some(row) => row.clone(),
+                    None => {
+                        let row = records.package(&key).map_err(stage)?;
+                        packages.insert(key.to_string(), row.clone());
+                        row
+                    }
+                };
+                let Some(row) = row else { continue };
+                for location in [&row.location, &row.location2].into_iter().flatten() {
+                    *kinds.entry(location.location_type).or_default() += 1;
+                    // A reference (type 0), a cell (1), or the actor's own
+                    // linked reference (6).
+                    let form = match location.location_type {
+                        6 => linked.clone(),
+                        _ => location.form.as_ref().map(ToString::to_string),
+                    };
+                    let Some(form) = form else {
+                        unknown += 1;
+                        continue;
+                    };
+                    let target = match location.location_type {
+                        0 | 6 => ref_at.get(&form).map(Place::of),
+                        1 => {
+                            let stays_here = plan.maps[m]
+                                .cells
+                                .iter()
+                                .any(|c| c.form.to_string() == form);
+                            if stays_here {
+                                Some((m, Place::on_map(critter.position, critter.z)))
+                            } else {
+                                cell_at
+                                    .get(&form)
+                                    .map(|dest| (*dest, Place::on_map(centre(*dest), None)))
+                            }
+                        }
+                        _ => None,
+                    };
+                    let Some((dest, place)) = target else {
+                        unknown += 1;
+                        continue;
+                    };
+                    if dest == m {
+                        here += 1;
+                        continue;
+                    }
+                    elsewhere += 1;
+                    if present[dest].contains(&base) {
+                        continue;
+                    }
+                    if book.for_package(&base, &critter.reference, dest) {
+                        let copy = copy_of(critter, &plan.maps[dest].stem, place);
+                        additions.add(dest, copy, place.inside);
+                    } else {
+                        additions.move_in(&critter.reference, dest, place);
+                    }
+                }
+                for (dest, place) in ways.places(&row, source.linked_ref.as_ref(), &ref_at) {
+                    if dest == m || present[dest].contains(&base) {
+                        continue;
+                    }
+                    if book.for_package(&base, &critter.reference, dest) {
+                        let copy = copy_of(critter, &plan.maps[dest].stem, place);
+                        additions.add(dest, copy, place.inside);
+                    } else {
+                        additions.move_in(&critter.reference, dest, place);
+                    }
+                }
+            }
+            present[m].insert(base);
+        }
+    }
+    // Actors whose own cell no map builds: the MIR's other cells.
+    let away = cells_without(mir, |form| cell_at.contains_key(form))?;
+    let placed_anywhere: BTreeSet<String> = present.iter().flatten().cloned().collect();
+    let (mut homeless, mut homeless_actors) = (0usize, 0usize);
+    for cell in &away {
+        for reference in &cell.references {
+            let base = reference.base.to_string();
+            if reference.base_kind.as_deref() != Some("NPC_")
+                || reference.flags.deleted
+                || !reference.flags.persistent
+                || !named.contains(base.as_str())
+                || placed_anywhere.contains(&base)
+            {
+                continue;
+            }
+            let linked = reference.linked_ref.as_ref().map(ToString::to_string);
+            let mut dests: BTreeMap<usize, Place> = BTreeMap::new();
+            for key in records.actor_packages(&reference.base).map_err(stage)? {
+                let row = match packages.get(&key.to_string()) {
+                    Some(row) => row.clone(),
+                    None => {
+                        let row = records.package(&key).map_err(stage)?;
+                        packages.insert(key.to_string(), row.clone());
+                        row
+                    }
+                };
+                let Some(row) = row else { continue };
+                for location in [&row.location, &row.location2].into_iter().flatten() {
+                    let form = match location.location_type {
+                        6 => linked.clone(),
+                        _ => location.form.as_ref().map(ToString::to_string),
+                    };
+                    let target = form.and_then(|form| match location.location_type {
+                        0 | 6 => ref_at.get(&form).map(Place::of),
+                        1 => cell_at
+                            .get(&form)
+                            .map(|dest| (*dest, Place::on_map(centre(*dest), None))),
+                        _ => None,
+                    });
+                    if let Some((dest, place)) = target {
+                        let first = dests.entry(dest).or_insert(place);
+                        if place.inside && !first.inside {
+                            *first = place;
+                        }
+                    }
+                }
+                for (dest, place) in ways.places(&row, reference.linked_ref.as_ref(), &ref_at) {
+                    let first = dests.entry(dest).or_insert(place);
+                    if place.inside && !first.inside {
+                        *first = place;
+                    }
+                }
+            }
+            let mut copied = false;
+            for (dest, place) in dests {
+                if !book.for_package(&base, &reference.form.to_string(), dest) {
+                    continue;
+                }
+                let (people, _) = map::critter_inputs_into(
+                    &plan.maps[dest].inputs,
+                    std::slice::from_ref(cell),
+                    std::slice::from_ref(reference),
+                    sets,
+                    critter_art,
+                    None,
+                    Some(&records),
+                )?;
+                let Some(mut copy) = people.into_iter().find(|c| !c.dead) else {
+                    book.by_reference
+                        .remove(&(reference.form.to_string(), dest));
+                    continue;
+                };
+                copy.reference = format!("{}@{}", reference.form, plan.maps[dest].stem);
+                copy.position = place.at;
+                copy.z = place.z;
+                copy.hidden = true;
+                copy.presence_of = Some(reference.form.to_string());
+                additions.add(dest, copy, place.inside);
+                homeless += 1;
+                copied = true;
+            }
+            homeless_actors += usize::from(copied);
+        }
+    }
+    let (fetched, missed, called) = match world {
+        Some(text) => {
+            let rooms = crate::world::rooms_not_built(text);
+            fetched_people(plan, &records, &away, &ref_at, &rooms)?
+        }
+        None => Default::default(),
+    };
+    let (mut fetched_copies, mut bare) = (0usize, 0usize);
+    for (cell, reference, dests) in &fetched {
+        for (dest, (place, texts)) in dests {
+            let waits = format!(
+                "{} ({}) of {} waits hidden on map {}, brought by {}",
+                reference.form,
+                reference.editor_id.as_deref().unwrap_or("no name"),
+                cell.editor_id.as_deref().unwrap_or("a cell with no name"),
+                plan.maps[*dest].stem,
+                first_of(texts),
+            );
+            if !book.for_script(&reference.form.to_string(), *dest) {
+                // A package brought them there already, if they have a figure.
+                additions.move_in(&reference.form.to_string(), *dest, *place);
+                notes.push(format!("{waits}; a package leads there too"));
+                continue;
+            }
+            let (people, _) = map::critter_inputs_into(
+                &plan.maps[*dest].inputs,
+                std::slice::from_ref(cell),
+                std::slice::from_ref(reference),
+                sets,
+                critter_art,
+                None,
+                Some(&records),
+            )?;
+            // Nobody without a figure, and nobody the data has dead.
+            let Some(person) = people.into_iter().find(|c| !c.dead) else {
+                notes.push(format!("{} has no figure, so no copy", reference.form));
+                bare += 1;
+                continue;
+            };
+            let copy = copy_of(&person, &plan.maps[*dest].stem, *place);
+            additions.add(*dest, copy, place.inside);
+            notes.push(waits);
+            fetched_copies += 1;
+        }
+    }
+    // The script-driven copies, of the reference each script names.
+    let mut script_copies = 0usize;
+    for mv in script_moves {
+        // Not where it stands itself (a map two districts share it with).
+        let stands = plan.maps[mv.dest]
+            .critters
+            .iter()
+            .any(|c| c.reference == mv.critter.reference);
+        if stands {
+            continue;
+        }
+        if book.for_script(&mv.critter.reference, mv.dest) {
+            let copy = copy_of(&mv.critter, &plan.maps[mv.dest].stem, mv.place);
+            additions.add(mv.dest, copy, mv.place.inside);
+            script_copies += 1;
+        } else {
+            additions.move_in(&mv.critter.reference, mv.dest, mv.place);
+        }
+    }
+    let count = additions.list.len();
+    for (dest, copy) in additions.list {
         notes.push(format!(
             "{} ({}) on map {}",
             copy.reference, copy.name, plan.maps[dest].stem
@@ -10383,7 +13614,630 @@ fn add_presence_copies(
          ({} such cells in the MIR)",
         away.len()
     ));
+    if world.is_some() {
+        notes.push(format!(
+            "{fetched_copies} of them for {} people no map holds, whom a script's MoveTo fetches; \
+             {called} more are only called to the player or to a place a variable holds, and \
+             get none; {missed} the extract did not read, {bare} copies left out for want of a \
+             figure",
+            fetched.len()
+        ));
+        if missed + bare > 0 {
+            eprintln!(
+                "warning: scripts fetch people no map holds who will be missing in the game: \
+                 {missed} the extract did not read, {bare} copies without a figure"
+            );
+        }
+    }
     Ok(notes)
+}
+
+/// Contracts 14.127: whoever follows somebody has a hidden copy on each map of
+/// that one's where the records let the follow hold while the one followed is
+/// there ([`crate::followers`]). Run after [`add_presence_copies`], whose
+/// copies are places of the ones followed. The copy stands beside the one
+/// followed. Returns the notes for the report, the undecided places included.
+fn add_follower_copies(mir: &Mir, plan: &mut Plan) -> Result<Vec<String>, ConvertError> {
+    // Without records nobody follows; the presence copies have said so.
+    let Ok(records) = mir.records() else {
+        return Ok(Vec::new());
+    };
+    let cast = Cast::read(plan, &records)?;
+    let people = cast.people(&records)?;
+    let answers = crate::followers::along(&people, &cast.quests.facts);
+    let mut notes = Vec::new();
+    let mut waiting: Vec<&crate::followers::Answer> = Vec::new();
+    let (mut never, mut visits) = (0usize, 0usize);
+    for answer in &answers {
+        match answer.verdict {
+            crate::followers::Verdict::Along => waiting.push(answer),
+            crate::followers::Verdict::Open => notes.push(format!(
+                "open: {} with {} on map {}: {}",
+                cast.name(plan, &answer.who),
+                cast.name(plan, &answer.leader),
+                plan.maps[answer.map].stem,
+                answer.because
+            )),
+            crate::followers::Verdict::Never => never += 1,
+            crate::followers::Verdict::Visit => visits += 1,
+        }
+    }
+    let on = |plan: &Plan, who: &str, map: usize| {
+        plan.maps[map]
+            .critters
+            .iter()
+            .find(|c| person_of(c) == who)
+            .cloned()
+    };
+    // One who follows a follower waits for that one's copy.
+    let mut added = 0usize;
+    loop {
+        let before = waiting.len();
+        let mut left = Vec::new();
+        for answer in waiting {
+            let Some(beside) = on(plan, &answer.leader, answer.map) else {
+                left.push(answer);
+                continue;
+            };
+            let Some(&(home, i)) = cast.at.get(&answer.who) else {
+                continue;
+            };
+            let mut copy = plan.maps[home].critters[i].clone();
+            copy.reference = format!("{}@{}", answer.who, plan.maps[answer.map].stem);
+            copy.position = beside.position;
+            copy.z = beside.z;
+            copy.hidden = true;
+            copy.presence_of = Some(answer.who.clone());
+            copy.with = Some(beside.reference.clone());
+            notes.push(format!(
+                "{} ({}) on map {} with {}: {}",
+                copy.reference,
+                copy.name,
+                plan.maps[answer.map].stem,
+                cast.name(plan, &answer.leader),
+                answer.because
+            ));
+            plan.maps[answer.map].critters.push(copy);
+            added += 1;
+        }
+        waiting = left;
+        if waiting.is_empty() || waiting.len() == before {
+            break;
+        }
+    }
+    notes.push(format!(
+        "{added} copies of those who follow somebody; at {never} places the two are never together, \
+         {visits} are visits at set hours"
+    ));
+    Ok(notes)
+}
+
+/// The placed reference a critter is, or is a copy of.
+fn person_of(critter: &map_builder::CritterPlacement) -> &str {
+    critter.presence_of.as_ref().unwrap_or(&critter.reference)
+}
+
+/// What the scripts do with quests ([`crate::followers::Facts`]).
+struct Quests {
+    facts: crate::followers::Facts,
+    /// Every script text with its owner and where in the owner it is.
+    sources: Vec<(mir::FormKey, String, String)>,
+}
+
+impl Quests {
+    fn read(records: &mir::Records) -> Result<Self, ConvertError> {
+        let mut sources = records.embedded_scripts().map_err(stage)?;
+        for script in records.scripts().map_err(stage)? {
+            if let Some(source) = script.source {
+                sources.push((script.form, String::new(), source));
+            }
+        }
+        let own = crate::own_packages::OwnPackages::read(records).map_err(stage)?;
+        for (owner, context, source) in &mut sources {
+            *source = own.written_out(owner, context, std::mem::take(source));
+        }
+        let quests = records.quest_variables().map_err(stage)?;
+        let staged: BTreeMap<String, String> = quests
+            .iter()
+            .filter(|q| q.has_stages)
+            .filter_map(|q| {
+                Some((
+                    q.editor_id.as_ref()?.to_ascii_lowercase(),
+                    q.form.to_string(),
+                ))
+            })
+            .collect();
+        let with_stages: BTreeSet<&String> = staged.values().collect();
+        // The values each variable is set to, by its name; none when one of
+        // them is no plain number. Who sets a quest's stage, and to which.
+        let mut set: BTreeMap<String, Option<Vec<f64>>> = BTreeMap::new();
+        /// The stage set, and the quest and stage that set it.
+        type Site = (u32, Option<(String, u32)>);
+        let mut begins: BTreeMap<String, Vec<Site>> = BTreeMap::new();
+        for (owner, context, source) in &sources {
+            for line in source.lines().map(|l| l.split(';').next().unwrap_or("")) {
+                if let Some((name, value)) = variable_set(line) {
+                    let values = set.entry(name).or_insert_with(|| Some(vec![0.0]));
+                    match (value.parse::<f64>(), values.as_mut()) {
+                        (Ok(n), Some(list)) => list.push(n),
+                        _ => *values = None,
+                    }
+                }
+                let Some((quest, to)) = stage_set(line) else {
+                    continue;
+                };
+                if let Some(quest) = staged.get(&quest) {
+                    let owner = owner.to_string();
+                    let by = stage_of(context)
+                        .filter(|_| with_stages.contains(&owner))
+                        .map(|stage| (owner, stage));
+                    begins.entry(quest.clone()).or_default().push((to, by));
+                }
+            }
+        }
+        let mut facts = crate::followers::Facts::default();
+        for (quest, sites) in begins {
+            let Some(lowest) = sites.iter().map(|s| s.0).min() else {
+                continue;
+            };
+            let first: Option<Vec<(String, u32)>> = sites
+                .into_iter()
+                .filter(|s| s.0 == lowest)
+                .map(|s| s.1)
+                .collect();
+            if let Some((by, stage)) = first.and_then(|f| {
+                f.into_iter().reduce(|a, b| {
+                    // Two different quests decide nothing: the empty name.
+                    if a.0 == b.0 {
+                        (a.0, a.1.min(b.1))
+                    } else {
+                        (String::new(), 0)
+                    }
+                })
+            }) && !by.is_empty()
+                && by != quest
+            {
+                facts.begun_by.insert(quest, (by, stage));
+            }
+        }
+        for quest in quests {
+            for (index, name) in quest.variables {
+                let values = match set.get(&name.to_ascii_lowercase()) {
+                    Some(None) => continue,
+                    Some(Some(list)) => list.clone(),
+                    None => vec![0.0],
+                };
+                facts.values.insert((quest.form.to_string(), index), values);
+            }
+        }
+        Ok(Self { facts, sources })
+    }
+}
+
+/// The stage of a quest a script belongs to, from its context.
+fn stage_of(context: &str) -> Option<u32> {
+    let mut words = context.split_ascii_whitespace();
+    (words.next() == Some("stage")).then(|| words.next()?.parse().ok())?
+}
+
+/// `set [owner.]name to value` of a script line: the name, lowercase, and the
+/// value.
+fn variable_set(line: &str) -> Option<(String, &str)> {
+    let line = line.trim();
+    let (word, rest) = line.split_once(|c: char| c.is_ascii_whitespace())?;
+    if !word.eq_ignore_ascii_case("set") {
+        return None;
+    }
+    let at = rest.to_ascii_lowercase().find(" to ")?;
+    let name = rest[..at].rsplit('.').next()?.trim().trim_matches('"');
+    Some((name.to_ascii_lowercase(), rest[at + 4..].trim()))
+}
+
+/// `SetStage quest n` or `StartQuest quest` of a script line: the quest's
+/// editor id, lowercase, and the stage.
+fn stage_set(line: &str) -> Option<(String, u32)> {
+    let mut words = line
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|w| !w.is_empty());
+    let verb = words.next()?;
+    let quest = words.next()?.to_ascii_lowercase();
+    if verb.eq_ignore_ascii_case("startquest") {
+        return Some((quest, 0));
+    }
+    let stage = words.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    verb.eq_ignore_ascii_case("setstage")
+        .then_some((quest, stage))
+}
+
+/// Everybody on the maps, for [`add_follower_copies`].
+struct Cast {
+    /// Each living person's own critter, or the first of the copies: the map
+    /// and the place in its list.
+    at: BTreeMap<String, (usize, usize)>,
+    /// The map each was placed on, for those who have one.
+    home: BTreeMap<String, usize>,
+    /// The maps each has an object on.
+    maps: BTreeMap<String, BTreeSet<usize>>,
+    /// Each person's record and linked reference.
+    rows: BTreeMap<String, (mir::FormKey, Option<mir::FormKey>)>,
+    /// The person of each editor id, lowercase.
+    by_edid: BTreeMap<String, String>,
+    standings: Standings,
+    /// The maps of each cell and each worldspace.
+    ground: BTreeMap<String, BTreeSet<usize>>,
+    ways: PatrolWays,
+    quests: Quests,
+    first_plugin: String,
+}
+
+impl Cast {
+    fn read(plan: &Plan, records: &mir::Records) -> Result<Self, ConvertError> {
+        let mut at: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        let mut home = BTreeMap::new();
+        let mut maps: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        let mut ground: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        for (m, map) in plan.maps.iter().enumerate() {
+            for cell in &map.cells {
+                ground.entry(cell.form.to_string()).or_default().insert(m);
+                if let mir::CellLocation::Exterior {
+                    worldspace_form, ..
+                } = &cell.location
+                {
+                    let world = worldspace_form.to_string();
+                    ground.entry(world).or_default().insert(m);
+                }
+            }
+            let w = &map.window;
+            let indoors = map.cells.iter().all(|c| c.is_interior());
+            for (i, critter) in map.critters.iter().enumerate().filter(|(_, c)| !c.dead) {
+                // The builder leaves out a copy beyond the map.
+                if critter.presence_of.is_some()
+                    && !indoors
+                    && !in_window([w.x_west, w.y_north], w.size, critter.position)
+                {
+                    continue;
+                }
+                let who = person_of(critter).to_owned();
+                maps.entry(who.clone()).or_default().insert(m);
+                if critter.presence_of.is_none() && !home.contains_key(&who) {
+                    home.insert(who.clone(), m);
+                    at.insert(who, (m, i));
+                } else {
+                    at.entry(who).or_insert((m, i));
+                }
+            }
+        }
+        let ways = PatrolWays::read(plan, records);
+        let mut rows = BTreeMap::new();
+        let mut by_edid = BTreeMap::new();
+        for person in records.placed_people().map_err(stage)? {
+            let who = person.form.to_string();
+            if !at.contains_key(&who) {
+                continue;
+            }
+            if let Some(edid) = person.editor_id {
+                by_edid.insert(edid.to_ascii_lowercase(), who.clone());
+            }
+            if let Some(base) = person.base {
+                let linked = ways.links.get(&who).cloned();
+                rows.insert(who, (base, linked));
+            }
+        }
+        let plugins = records.plugin_masters().map_err(stage)?;
+        Ok(Self {
+            at,
+            home,
+            maps,
+            rows,
+            standings: Standings::read(plan),
+            ground,
+            ways,
+            by_edid,
+            quests: Quests::read(records)?,
+            first_plugin: plugins.into_iter().next().map_or_else(String::new, |p| p.0),
+        })
+    }
+
+    /// Somebody's name and reference, for the report.
+    fn name(&self, plan: &Plan, who: &str) -> String {
+        self.at.get(who).map_or_else(
+            || who.to_owned(),
+            |&(m, i)| format!("{} ({who})", plan.maps[m].critters[i].name),
+        )
+    }
+
+    /// Everybody with a package, as [`crate::followers`] asks for them.
+    fn people(
+        &self,
+        records: &mir::Records,
+    ) -> Result<Vec<crate::followers::Person>, ConvertError> {
+        let mut rows: BTreeMap<String, Option<mir::PackageRow>> = BTreeMap::new();
+        let mut people = Vec::new();
+        for (who, (base, _)) in &self.rows {
+            let mut packages = Vec::new();
+            for key in records.actor_packages(base).map_err(stage)? {
+                let row = match rows.get(&key.to_string()) {
+                    Some(row) => row,
+                    None => {
+                        let row = records.package(&key).map_err(stage)?;
+                        rows.entry(key.to_string()).or_insert(row)
+                    }
+                };
+                if let Some(row) = row {
+                    packages.push(self.package(row, who));
+                }
+            }
+            people.push(crate::followers::Person {
+                reference: who.clone(),
+                home: self.home.get(who).copied(),
+                maps: self.maps.get(who).cloned().unwrap_or_default(),
+                packages,
+                moves: Vec::new(),
+            });
+        }
+        self.moves(records, &mut people)?;
+        Ok(people)
+    }
+
+    /// The scripts' moves of everybody.
+    fn moves(
+        &self,
+        records: &mir::Records,
+        people: &mut [crate::followers::Person],
+    ) -> Result<(), ConvertError> {
+        let index: BTreeMap<String, usize> = people
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.reference.clone(), i))
+            .collect();
+        let packages: BTreeMap<String, mir::PackageRow> = records
+            .packages()
+            .map_err(stage)?
+            .into_iter()
+            .filter_map(|row| Some((row.editor_id.as_ref()?.to_ascii_lowercase(), row)))
+            .collect();
+        for (owner, context, source) in &self.quests.sources {
+            for (actor, what) in script_actor_moves(source) {
+                let Some(&i) = self.by_edid.get(&actor).and_then(|who| index.get(who)) else {
+                    continue;
+                };
+                let who = people[i].reference.clone();
+                let (to, package) = match what {
+                    ScriptMove::MoveTo(target) => {
+                        let Some(standing) = self.standings.ref_by_edid.get(&target) else {
+                            continue;
+                        };
+                        (BTreeSet::from([standing.0.0]), None)
+                    }
+                    ScriptMove::AddPackage(name) => {
+                        let Some(row) = packages.get(&name) else {
+                            continue;
+                        };
+                        let package = self.package(row, &who);
+                        let crate::followers::Leads::To(to) = package.leads.clone() else {
+                            continue;
+                        };
+                        (to, Some(package))
+                    }
+                };
+                people[i].moves.push(crate::followers::Move {
+                    name: format!("{owner} {context}").trim_end().to_owned(),
+                    to,
+                    when: self.known_at(records, owner, context)?,
+                    package,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// What is known to hold once a script has run, and stays so: the stage
+    /// it belongs to, or the stages its line of dialogue asks for.
+    fn known_at(
+        &self,
+        records: &mir::Records,
+        owner: &mir::FormKey,
+        context: &str,
+    ) -> Result<Option<Vec<crate::followers::Clause>>, ConvertError> {
+        use crate::followers::{Condition, Literal, Op, Var};
+        if let Some(stage) = stage_of(context) {
+            let reached = Literal::Compare(Var::Stage(owner.to_string()), Op::Ge, f64::from(stage));
+            return Ok(Some(vec![vec![vec![reached]]]));
+        }
+        if !context.starts_with("result") {
+            return Ok(None);
+        }
+        let rows = records.conditions(owner).map_err(stage)?;
+        let lasting = |c: Condition| match c {
+            Condition::Is(Literal::Compare(v @ Var::Stage(_), Op::Eq | Op::Ge, n)) => {
+                Some(vec![Literal::Compare(v, Op::Ge, n)])
+            }
+            Condition::Is(
+                l @ Literal::Compare(Var::Stage(_), Op::Gt, _)
+                | l @ Literal::Compare(Var::Done(..), Op::Eq | Op::Ge | Op::Gt, _),
+            ) => Some(vec![l]),
+            _ => None,
+        };
+        Ok(Some(
+            self.conditions(&rows, owner, "")
+                .into_iter()
+                .filter_map(|group| group.into_iter().map(lasting).collect())
+                .collect(),
+        ))
+    }
+
+    /// A package of `who`'s.
+    fn package(&self, row: &mir::PackageRow, who: &str) -> crate::followers::Package {
+        use crate::followers::Leads;
+        let target = row
+            .target
+            .as_ref()
+            .and_then(|t| t.form.as_ref())
+            .map(ToString::to_string);
+        let kind = row.type_name.as_deref().unwrap_or("");
+        let follow = matches!(kind, "follow" | "accompany");
+        let whom = target.as_ref().filter(|_| follow).and_then(|t| {
+            if self.at.contains_key(t) {
+                return Some(t.clone());
+            }
+            // A record that only one person on the maps has.
+            let mut of = self.rows.iter().filter(|(_, r)| r.0.to_string() == *t);
+            of.next()
+                .filter(|_| of.next().is_none())
+                .map(|r| r.0.clone())
+        });
+        let mut to: BTreeSet<usize> = BTreeSet::new();
+        let mut beside = None;
+        for location in [&row.location, &row.location2].into_iter().flatten() {
+            let form = location.form.as_ref().map(ToString::to_string);
+            match (location.location_type, form) {
+                (0, Some(form)) => match self.maps.get(&form) {
+                    Some(maps) if form != who && maps.len() > 1 => beside = Some(maps.clone()),
+                    _ => to.extend(self.standings.ref_at.get(&form).map(|s| s.0.0)),
+                },
+                (1, Some(form)) => to.extend(self.standings.cell_at.get(&form)),
+                (3, _) => to.extend(self.home.get(who)),
+                (6, _) => {
+                    let mut at = self.rows.get(who).and_then(|r| r.1.clone());
+                    let mut seen = BTreeSet::new();
+                    while let Some(point) = at.map(|p| p.to_string())
+                        && seen.insert(point.clone())
+                    {
+                        to.extend(self.standings.ref_at.get(&point).map(|s| s.0.0));
+                        at = self.ways.links.get(&point).cloned();
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A round leads to each of its posts (contracts 14.182).
+        let linked = self.rows.get(who).and_then(|r| r.1.as_ref());
+        let posts = self.ways.posts(row, linked, &self.standings.ref_at);
+        to.extend(posts.iter().map(|(m, _)| *m));
+        if to.is_empty()
+            && !follow
+            && let Some(target) = target.filter(|t| !self.at.contains_key(t))
+        {
+            to.extend(self.standings.ref_at.get(&target).map(|s| s.0.0));
+        }
+        let near_here = row.location.as_ref().is_none_or(|l| l.location_type == 2);
+        let leads = match beside {
+            Some(maps) if to.is_empty() => Leads::Beside(maps),
+            _ if to.is_empty() && near_here => Leads::Stay,
+            _ => Leads::To(to),
+        };
+        let hours = row.schedule.as_ref().and_then(|s| {
+            let from = u32::try_from(s.hour).ok()?;
+            let long = u32::try_from(s.duration)
+                .ok()
+                .filter(|d| (1..24).contains(d))?;
+            Some((0..long).map(|h| (from + h) % 24).collect())
+        });
+        let days = row.schedule.as_ref().and_then(|s| match s.day_of_week {
+            day @ 0..=6 => Some(BTreeSet::from([u32::try_from(day).ok()?])),
+            7 => Some((1..=5).collect()),
+            8 => Some(BTreeSet::from([0, 6])),
+            9 => Some(BTreeSet::from([1, 3, 5])),
+            10 => Some(BTreeSet::from([2, 4])),
+            _ => None,
+        });
+        crate::followers::Package {
+            name: row
+                .editor_id
+                .clone()
+                .unwrap_or_else(|| row.form.to_string()),
+            follows: whom.filter(|w| w != who),
+            conditions: self.conditions(&row.conditions, &row.form, who),
+            hours,
+            days,
+            leads,
+        }
+    }
+
+    /// The conditions of a record that `who` has, in their groups.
+    fn conditions(
+        &self,
+        rows: &[mir::ConditionRow],
+        owner: &mir::FormKey,
+        who: &str,
+    ) -> Vec<Vec<crate::followers::Condition>> {
+        let mut out = Vec::new();
+        let mut group = Vec::new();
+        for row in rows {
+            if let Some(condition) = self.condition(row, owner, who) {
+                group.push(condition);
+            }
+            if !row.is_or {
+                out.push(std::mem::take(&mut group));
+            }
+        }
+        out.push(group);
+        out.retain(|g| !g.is_empty());
+        out
+    }
+
+    fn condition(
+        &self,
+        row: &mir::ConditionRow,
+        owner: &mir::FormKey,
+        who: &str,
+    ) -> Option<crate::followers::Condition> {
+        use crate::followers::{Condition, Literal, Op, Var};
+        // The functions, by their numbers in the records.
+        const TIME: u32 = 18;
+        const DISABLED: u32 = 35;
+        const DEAD: u32 = 46;
+        const RUNNING: u32 = 56;
+        const STAGE: u32 = 58;
+        const STAGE_DONE: u32 = 59;
+        const IN_CELL: u32 = 67;
+        const IN_FACTION: u32 = 71;
+        const VARIABLE: u32 = 79;
+        const IN_WORLDSPACE: u32 = 310;
+        const COMPLETED: u32 = 546;
+        let op = Op::parse(&row.comparison)?;
+        let about = row
+            .param1_ref
+            .clone()
+            .or_else(|| mir::param_form(row.param1, owner, &self.first_plugin))
+            .map_or_else(|| row.param1.to_string(), |k| k.to_string());
+        let on = row
+            .reference
+            .as_ref()
+            .map_or_else(|| who.to_owned(), ToString::to_string);
+        let other = |text: String| Some(Var::Other(text));
+        let flag = |text: String| Var::Flag(text);
+        let named = format!("{} {on} {about} {}", row.function, row.param2);
+        let (var, value) = match (row.value, &row.global) {
+            (Some(value), None) => (None, value),
+            // Compared with a number the game keeps: anything.
+            (_, global) => (other(format!("{named} {global:?}")), 0.0),
+        };
+        if var.is_none()
+            && !matches!(row.run_on, 1 | 3 | 4)
+            && matches!(row.function, IN_CELL | IN_WORLDSPACE)
+        {
+            let maps = self.ground.get(&about).cloned().unwrap_or_default();
+            let else_ = Literal::Compare(flag(named), op, value);
+            return Some(Condition::On {
+                who: on,
+                maps,
+                holds: [op.holds(0.0, value), op.holds(1.0, value)],
+                else_,
+            });
+        }
+        let var = var.unwrap_or_else(|| match (row.run_on, row.function) {
+            (1 | 3 | 4, _) => Var::Other(format!("{} {named}", row.run_on)),
+            (_, STAGE) => Var::Stage(about),
+            (_, STAGE_DONE) => Var::Done(about, row.param2),
+            (_, VARIABLE) => Var::Quest(about, row.param2),
+            (_, RUNNING | COMPLETED) => Var::Runs(about, row.function),
+            (_, TIME) => Var::Hour,
+            (_, DEAD | DISABLED | IN_FACTION) => flag(named),
+            _ => Var::Other(named),
+        });
+        Some(Condition::Is(Literal::Compare(var, op, value)))
+    }
 }
 
 /// The editor ids (lowercase) a script's `player.MoveTo` names, from every
@@ -10398,6 +14252,305 @@ fn player_destinations(mir: &mir::Mir) -> Result<BTreeSet<String>, ConvertError>
         out.extend(player_move_targets(&source));
     }
     Ok(out)
+}
+
+/// One staying-place claim of a placed living person at optional scheduled hours.
+type PeoplePlaces = BTreeMap<String, Vec<(i32, Option<u32>)>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StayClaim {
+    person: String,
+    /// Bitmask of hours `0..24` when schedule specifies `0 <= hour < 24`; `None` for any/unknown.
+    hours: Option<u32>,
+}
+
+fn schedule_hours_mask(schedule: Option<fnv_esm::PackageSchedule>) -> Option<u32> {
+    let s = schedule?;
+    if !(0..24).contains(&s.hour) {
+        return None;
+    }
+    let dur = s.duration.clamp(1, 24);
+    let mut mask = 0u32;
+    for d in 0..dur {
+        let h = (i32::from(s.hour) + d).rem_euclid(24);
+        mask |= 1u32 << h;
+    }
+    Some(mask)
+}
+
+fn hours_meet(a: Option<u32>, b: Option<u32>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => (x & y) != 0,
+        _ => true,
+    }
+}
+
+/// Staying-place claims for markers: only seats, beds, or spots named by a
+/// non-patrol, non-follower, non-flee package of a placed living person (via
+/// `actor_packages` or script `AddScriptPackage`), and actor `MoveTo` targets.
+/// Unreferenced furniture chairs, patrol points, linked-ref patrol chains,
+/// and player arrival markers are excluded (contracts 14.136).
+/// Returns `(stay_claims_by_marker, unconditional_stay_targets_by_person)`.
+/// The second map records placed living actors whose `actor_packages` list
+/// hits an unconditional, unscheduled staying-place package (non-dialogue)
+/// before any non-dialogue current/editor-location package.
+fn collect_person_stay_places(
+    maps: &[MapRun],
+    records: Option<&mir::Records>,
+    player_destinations: &BTreeSet<String>,
+) -> (
+    BTreeMap<String, Vec<StayClaim>>,
+    BTreeMap<String, Vec<String>>,
+) {
+    let mut out: BTreeMap<String, Vec<StayClaim>> = BTreeMap::new();
+    let mut unconditional_targets: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let Some(records) = records else {
+        return (out, unconditional_targets);
+    };
+    let mut by_base: BTreeMap<String, Vec<(String, Option<String>)>> = BTreeMap::new();
+    let mut actor_by_edid: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+    let mut base_edid_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut base_edid_entry: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+    let mut actor_refs: BTreeSet<String> = BTreeSet::new();
+    let mut player_dest_refs: BTreeSet<String> = BTreeSet::new();
+    let mut ref_by_edid: BTreeMap<String, String> = BTreeMap::new();
+
+    for map in maps {
+        let living_orig: BTreeSet<&str> = map
+            .critters
+            .iter()
+            .filter(|c| !c.dead && c.presence_of.is_none())
+            .map(|c| c.reference.as_str())
+            .collect();
+        for r in &map.references {
+            if r.flags.deleted {
+                continue;
+            }
+            let key = r.form.to_string();
+            let is_actor = matches!(r.kind, mir::RefKind::Npc | mir::RefKind::Creature)
+                || matches!(r.base_kind.as_deref(), Some("NPC_" | "CREA"))
+                || r.form.local_id == 0x14
+                || r.form.local_id == 0x07;
+            if is_actor {
+                actor_refs.insert(key.clone());
+            }
+            if let Some(eid) = r.editor_id.as_deref() {
+                let low = eid.to_ascii_lowercase();
+                ref_by_edid
+                    .entry(low.clone())
+                    .or_insert_with(|| key.clone());
+                if player_destinations.contains(&low) {
+                    player_dest_refs.insert(key.clone());
+                }
+            }
+            if living_orig.contains(key.as_str()) {
+                let linked = r.linked_ref.as_ref().map(ToString::to_string);
+                by_base
+                    .entry(r.base.to_string())
+                    .or_default()
+                    .push((key.clone(), linked.clone()));
+                if let Some(eid) = r.editor_id.as_deref() {
+                    actor_by_edid
+                        .entry(eid.to_ascii_lowercase())
+                        .or_insert_with(|| (key.clone(), linked.clone()));
+                }
+                if let Some(beid) = r.base_editor_id.as_deref() {
+                    let low = beid.to_ascii_lowercase();
+                    *base_edid_counts.entry(low.clone()).or_default() += 1;
+                    base_edid_entry.entry(low).or_insert((key, linked));
+                }
+            }
+        }
+        for c in &map.cells {
+            for r in &c.references {
+                if r.flags.deleted {
+                    continue;
+                }
+                let key = r.form.to_string();
+                if let Some(eid) = r.editor_id.as_deref() {
+                    let low = eid.to_ascii_lowercase();
+                    ref_by_edid
+                        .entry(low.clone())
+                        .or_insert_with(|| key.clone());
+                    if player_destinations.contains(&low) {
+                        player_dest_refs.insert(key);
+                    }
+                }
+            }
+        }
+    }
+    for (k, entry) in base_edid_entry {
+        if base_edid_counts.get(&k) == Some(&1) {
+            actor_by_edid.entry(k).or_insert(entry);
+        }
+    }
+
+    let push_claim = |out: &mut BTreeMap<String, Vec<StayClaim>>,
+                      marker: String,
+                      person: String,
+                      hours: Option<u32>| {
+        if actor_refs.contains(&marker) || player_dest_refs.contains(&marker) {
+            return;
+        }
+        if let Some((_, id_hex)) = marker.rsplit_once(':')
+            && matches!(u32::from_str_radix(id_hex, 16), Ok(0x14 | 0x07))
+        {
+            return;
+        }
+        let claim = StayClaim { person, hours };
+        let list = out.entry(marker).or_default();
+        if !list.contains(&claim) {
+            list.push(claim);
+        }
+    };
+
+    let package_stay_targets = |row: &mir::PackageRow, linked: Option<&str>| {
+        // Leave out patrol (13), sandbox (12), and moving-target
+        // follow/escort/accompany/flee packages (1, 2, 7, 10): people do not
+        // stay at waypoints or wander centres there.
+        if matches!(row.package_type, Some(1 | 2 | 7 | 10 | 12 | 13)) {
+            return (None, Vec::new());
+        }
+        let hours = schedule_hours_mask(row.schedule);
+        let mut targets = Vec::new();
+        for loc in [&row.location, &row.location2].into_iter().flatten() {
+            let f = match loc.location_type {
+                0 => loc.form.as_ref().map(ToString::to_string),
+                6 => linked.map(str::to_owned),
+                _ => None,
+            };
+            if let Some(form) = f {
+                targets.push(form);
+            }
+        }
+        for tgt in [&row.target, &row.target2].into_iter().flatten() {
+            if tgt.target_type == 0
+                && let Some(form) = &tgt.form
+            {
+                targets.push(form.to_string());
+            }
+        }
+        (hours, targets)
+    };
+
+    let mut pkg_cache: BTreeMap<String, Option<mir::PackageRow>> = BTreeMap::new();
+    let mut pkg_by_edid: BTreeMap<String, mir::PackageRow> = BTreeMap::new();
+    if let Ok(all_pkgs) = records.packages() {
+        for row in all_pkgs {
+            if let Some(edid) = row.editor_id.as_deref() {
+                pkg_by_edid
+                    .entry(edid.to_ascii_lowercase())
+                    .or_insert_with(|| row.clone());
+            }
+            pkg_cache.insert(row.form.to_string(), Some(row));
+        }
+    }
+
+    for (base_key, actors) in &by_base {
+        let Some((plugin, local)) = base_key.split_once(':') else {
+            continue;
+        };
+        let Ok(local_id) = u32::from_str_radix(local, 16) else {
+            continue;
+        };
+        let base_form = mir::FormKey {
+            plugin: plugin.to_owned(),
+            local_id,
+        };
+        let Ok(pkg_keys) = records.actor_packages(&base_form) else {
+            continue;
+        };
+        let mut saw_spawn_loc: BTreeSet<String> = BTreeSet::new();
+        for pkg_key in pkg_keys {
+            let pkey = pkg_key.to_string();
+            let row = match pkg_cache.get(&pkey) {
+                Some(r) => r.clone(),
+                None => {
+                    let r = records.package(&pkg_key).ok().flatten();
+                    pkg_cache.insert(pkey, r.clone());
+                    r
+                }
+            };
+            let Some(row) = row else {
+                continue;
+            };
+            let is_non_dialogue = row.package_type != Some(15);
+            let keeps_spawn = is_non_dialogue
+                && [&row.location, &row.location2]
+                    .into_iter()
+                    .flatten()
+                    .any(|loc| matches!(loc.location_type, 2 | 3));
+            for (person, linked) in actors {
+                let (hours, targets) = package_stay_targets(&row, linked.as_deref());
+                for marker in &targets {
+                    push_claim(&mut out, marker.clone(), person.clone(), hours);
+                }
+                if keeps_spawn {
+                    saw_spawn_loc.insert(person.clone());
+                } else if is_non_dialogue
+                    && row.conditions.is_empty()
+                    && hours.is_none()
+                    && !saw_spawn_loc.contains(person)
+                    && !unconditional_targets.contains_key(person)
+                {
+                    let valid: Vec<String> = targets
+                        .into_iter()
+                        .filter(|m| {
+                            !actor_refs.contains(m)
+                                && !player_dest_refs.contains(m)
+                                && !m.rsplit_once(':').is_some_and(|(_, id_hex)| {
+                                    matches!(u32::from_str_radix(id_hex, 16), Ok(0x14 | 0x07))
+                                })
+                        })
+                        .collect();
+                    if !valid.is_empty() {
+                        unconditional_targets.insert(person.clone(), valid);
+                    }
+                }
+            }
+        }
+    }
+
+    let own = crate::own_packages::OwnPackages::read(records).unwrap_or_default();
+    let mut sources: Vec<String> = Vec::new();
+    if let Ok(scripts) = records.scripts() {
+        for s in scripts {
+            if let Some(src) = s.source {
+                sources.push(own.written_out(&s.form, "", src));
+            }
+        }
+    }
+    if let Ok(embedded) = records.embedded_scripts() {
+        for (owner, context, src) in embedded {
+            sources.push(own.written_out(&owner, &context, src));
+        }
+    }
+    for src in &sources {
+        for (actor_key, mv) in script_actor_moves(src) {
+            if actor_key == "player" || actor_key == "playerref" {
+                continue;
+            }
+            let Some((person, linked)) = actor_by_edid.get(&actor_key) else {
+                continue;
+            };
+            match mv {
+                ScriptMove::MoveTo(target_key) => {
+                    if let Some(marker) = ref_by_edid.get(&target_key) {
+                        push_claim(&mut out, marker.clone(), person.clone(), None);
+                    }
+                }
+                ScriptMove::AddPackage(pkg_key) => {
+                    if let Some(row) = pkg_by_edid.get(&pkg_key) {
+                        let (hours, targets) = package_stay_targets(row, linked.as_deref());
+                        for marker in targets {
+                            push_claim(&mut out, marker, person.clone(), hours);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (out, unconditional_targets)
 }
 
 /// The targets of the `player.MoveTo` calls of one script source, lowercase;
@@ -10431,6 +14584,12 @@ fn arrival_markers(map: &MapRun, player_destinations: &BTreeSet<String>) -> BTre
     if map.readability.units_per_hex <= DEFAULT_UNITS_PER_HEX + 1e-6 {
         return BTreeSet::new();
     }
+    script_places(map, player_destinations)
+}
+
+/// The elevation and hex of each of a map's markers scripts send the player
+/// to.
+fn script_places(map: &MapRun, player_destinations: &BTreeSet<String>) -> BTreeSet<(u8, i32)> {
     let Ok(frame) = map_builder::walk::Frame::new(&map.window, &map.projection) else {
         return BTreeSet::new();
     };
@@ -10450,38 +14609,170 @@ fn arrival_markers(map: &MapRun, player_destinations: &BTreeSet<String>) -> BTre
         .collect()
 }
 
-/// Nudges active cell markers off blocked/occupied hexes or marker-to-marker
-/// collisions on maps rescaled above the default 70 units per hex.
-///
-/// Maps built at `<= 70.0` units per hex are never touched so default-scale
-/// maps and byte-identity baselines remain unchanged. Markers are processed in
-/// ascending reference-id order (the order `placements::marker_spots` yields);
-/// any marker whose projected hex is unwalkable, holds an exit grid or a
-/// non-hidden non-item placed object, or was already claimed by an earlier
-/// marker moves to the nearest free walkable hex on the same elevation.
+fn active_taken_snapshots(
+    placed_people: &PeoplePlaces,
+    exclude_person: &str,
+    hours: Option<u32>,
+) -> Vec<BTreeSet<i32>> {
+    let pick_unscheduled = |latest: bool| -> BTreeSet<i32> {
+        let mut taken = BTreeSet::new();
+        for (q, list) in placed_people {
+            if q == exclude_person {
+                continue;
+            }
+            let found = if latest {
+                list.iter().rev().find(|&&(_, qh)| qh.is_none())
+            } else {
+                list.iter().find(|&&(_, qh)| qh.is_none())
+            };
+            if let Some(&(h, _)) = found {
+                taken.insert(h);
+            }
+        }
+        taken
+    };
+    let pick_at_hour = |hr: u32, latest: bool| -> BTreeSet<i32> {
+        let bit = 1u32 << hr;
+        let mut taken = BTreeSet::new();
+        for (q, list) in placed_people {
+            if q == exclude_person {
+                continue;
+            }
+            let found = if latest {
+                list.iter()
+                    .rev()
+                    .find(|&&(_, qh)| qh.is_some_and(|m| (m & bit) != 0))
+                    .or_else(|| list.iter().rev().find(|&&(_, qh)| qh.is_none()))
+            } else {
+                list.iter()
+                    .find(|&&(_, qh)| qh.is_some_and(|m| (m & bit) != 0))
+                    .or_else(|| list.iter().find(|&&(_, qh)| qh.is_none()))
+            };
+            if let Some(&(h, _)) = found {
+                taken.insert(h);
+            }
+        }
+        taken
+    };
+
+    let mut snapshots: Vec<BTreeSet<i32>> = Vec::new();
+    let push_unique = |snaps: &mut Vec<BTreeSet<i32>>, s: BTreeSet<i32>| {
+        if !snaps.contains(&s) {
+            snaps.push(s);
+        }
+    };
+
+    let has_scheduled = placed_people
+        .iter()
+        .any(|(q, list)| q != exclude_person && list.iter().any(|&(_, qh)| qh.is_some()));
+    if !has_scheduled {
+        push_unique(&mut snapshots, pick_unscheduled(false));
+        push_unique(&mut snapshots, pick_unscheduled(true));
+        return snapshots;
+    }
+    let mask = hours.unwrap_or((1u32 << 24) - 1);
+    let mut prev_active: Option<u32> = None;
+    for hr in 0..24u32 {
+        if (mask & (1u32 << hr)) == 0 {
+            continue;
+        }
+        let mut sig = 0u32;
+        for (q, list) in placed_people {
+            if q != exclude_person {
+                for &(_, qh) in list {
+                    if let Some(m) = qh
+                        && (m & (1u32 << hr)) != 0
+                    {
+                        sig = sig.wrapping_mul(31).wrapping_add(m);
+                    }
+                }
+            }
+        }
+        if prev_active == Some(sig) {
+            continue;
+        }
+        prev_active = Some(sig);
+        push_unique(&mut snapshots, pick_at_hour(hr, false));
+        push_unique(&mut snapshots, pick_at_hour(hr, true));
+    }
+    if snapshots.is_empty() {
+        snapshots.push(BTreeSet::new());
+    }
+    snapshots
+}
+
+fn verdict_for_claims(
+    walk: &[bool],
+    base_needed: &BTreeSet<i32>,
+    placed_people: &PeoplePlaces,
+    all_people: &PeoplePlaces,
+    claims: &[StayClaim],
+    hex: i32,
+) -> map_builder::CutVerdict {
+    let mut worst = map_builder::CutVerdict::None;
+    for claim in claims {
+        let mut needed = base_needed.clone();
+        for (q, list) in all_people {
+            if q == &claim.person {
+                continue;
+            }
+            for &(h, qh) in list {
+                if hours_meet(claim.hours, qh) {
+                    needed.insert(h);
+                }
+            }
+        }
+        for taken in active_taken_snapshots(placed_people, &claim.person, claim.hours) {
+            match map_builder::classify_ground_cut(walk, &taken, &needed, hex) {
+                map_builder::CutVerdict::Cuts => return map_builder::CutVerdict::Cuts,
+                map_builder::CutVerdict::Spared => worst = map_builder::CutVerdict::Spared,
+                map_builder::CutVerdict::None => {}
+            }
+        }
+    }
+    worst
+}
+
 #[allow(clippy::too_many_arguments)]
-fn nudge_rescaled_markers(
-    units_per_hex: f64,
-    positions: &mut [crate::placements::MarkerSpot],
-    references: &[mir::Reference],
-    walkable: &[Vec<bool>],
+fn can_stand_without_cut(
+    h: i32,
+    walk: &[bool],
+    occ: &[bool],
+    claimed: &BTreeMap<i32, String>,
+    arrival_hexes: &BTreeSet<i32>,
+    base_needed: &BTreeSet<i32>,
+    placed_people: &PeoplePlaces,
+    all_people: &PeoplePlaces,
+    claims: &[StayClaim],
+) -> bool {
+    const HEXES: usize = 40_000;
+    if !(0..HEXES as i32).contains(&h)
+        || !walk.get(h as usize).copied().unwrap_or(false)
+        || occ[h as usize]
+        || claimed.contains_key(&h)
+        || arrival_hexes.contains(&h)
+    {
+        return false;
+    }
+    for claim in claims {
+        for taken in active_taken_snapshots(placed_people, &claim.person, claim.hours) {
+            if taken.contains(&h) {
+                return false;
+            }
+        }
+    }
+    verdict_for_claims(walk, base_needed, placed_people, all_people, claims, h)
+        != map_builder::CutVerdict::Cuts
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_marker_static_occ(
+    elevations: usize,
     objects: &[map_builder::ObjectRef],
     exits: &[crate::placements::ExitFact],
-    frame: &map_builder::walk::Frame,
-    referenced_keys: &BTreeSet<String>,
-    linked_targets: &BTreeSet<String>,
-    grouped_refs: &BTreeSet<String>,
-) -> Vec<String> {
-    const DEFAULT_UNITS_PER_HEX: f64 = 70.0;
+) -> Vec<Vec<bool>> {
     const HEXES: usize = 40_000;
-    if units_per_hex <= DEFAULT_UNITS_PER_HEX + 1e-6 || walkable.is_empty() {
-        return Vec::new();
-    }
-
-    let by_ref: BTreeMap<String, &mir::Reference> =
-        references.iter().map(|r| (r.form.to_string(), r)).collect();
-
-    let mut occupied_static: Vec<Vec<bool>> = vec![vec![false; HEXES]; walkable.len()];
+    let mut occupied_static: Vec<Vec<bool>> = vec![vec![false; HEXES]; elevations];
     for exit in exits {
         let e = exit.elevation as usize;
         if let Some(occ) = occupied_static.get_mut(e) {
@@ -10510,11 +14801,86 @@ fn nudge_rescaled_markers(
             occ[obj.hex as usize] = true;
         }
     }
+    occupied_static
+}
 
+/// Nudges active cell markers off blocked/occupied hexes on rescaled maps
+/// (`units_per_hex > 70.0`), and keeps people's staying places from cutting a
+/// floor's walkable ground between needed hexes (contracts 14.136).
+///
+/// When `allow_default_scale_cuts` is `false`, default-scale maps
+/// (`units_per_hex <= 70.0`) are left completely untouched.
+#[allow(clippy::too_many_arguments)]
+fn place_markers_avoiding_cuts(
+    units_per_hex: f64,
+    positions: &mut [crate::placements::MarkerSpot],
+    references: &[mir::Reference],
+    walkable: &[Vec<bool>],
+    objects: &[map_builder::ObjectRef],
+    exits: &[crate::placements::ExitFact],
+    frame: &map_builder::walk::Frame,
+    referenced_keys: &BTreeSet<String>,
+    linked_targets: &BTreeSet<String>,
+    grouped_refs: &BTreeSet<String>,
+    player_dest_refs: &BTreeSet<String>,
+    arrival_hexes: &[BTreeSet<i32>],
+    base_needed: &[BTreeSet<i32>],
+    person_stay_places: &BTreeMap<String, Vec<StayClaim>>,
+    placed_people: &mut [PeoplePlaces],
+    allow_default_scale_cuts: bool,
+) -> (Vec<String>, map_builder::PlaceCutCounts) {
+    const DEFAULT_UNITS_PER_HEX: f64 = 70.0;
+    const HEXES: usize = 40_000;
+    let mut counts = map_builder::PlaceCutCounts::default();
+    if walkable.is_empty() {
+        return (Vec::new(), counts);
+    }
+    let rescaled = units_per_hex > DEFAULT_UNITS_PER_HEX + 1e-6;
+    if !rescaled && !allow_default_scale_cuts {
+        return (Vec::new(), counts);
+    }
+    let by_ref: BTreeMap<String, &mir::Reference> =
+        references.iter().map(|r| (r.form.to_string(), r)).collect();
+    let occupied_static = build_marker_static_occ(walkable.len(), objects, exits);
     let mut claimed: Vec<BTreeMap<i32, String>> = vec![BTreeMap::new(); walkable.len()];
-    let mut notes: Vec<String> = Vec::new();
+    let mut moved_to: Vec<BTreeSet<i32>> = vec![BTreeSet::new(); walkable.len()];
+    let mut spot_notes: Vec<Option<String>> = vec![None; positions.len()];
 
-    for spot in positions.iter_mut() {
+    // Seed all_people with placed living critters plus every staying-place
+    // marker's initial hex so other people's places count as needed hexes.
+    let mut all_people: Vec<PeoplePlaces> = placed_people.to_vec();
+    for spot in positions.iter() {
+        if player_dest_refs.contains(&spot.reference) {
+            continue;
+        }
+        let Some(claims) = person_stay_places.get(&spot.reference) else {
+            continue;
+        };
+        let e = usize::from(spot.elevation);
+        if let Some(by_p) = all_people.get_mut(e) {
+            for claim in claims {
+                by_p.entry(claim.person.clone())
+                    .or_default()
+                    .push((spot.hex, claim.hours));
+            }
+        }
+    }
+
+    let initial_standing: Vec<BTreeSet<i32>> = placed_people
+        .iter()
+        .map(|by_p| {
+            by_p.values()
+                .filter_map(|list| list.first().map(|&(h, _)| h))
+                .collect()
+        })
+        .collect();
+
+    // Reserve free, unblocked raw hexes of later-pass (non-FURN-staying)
+    // relevant markers so furniture staying places placed in earlier passes
+    // never steal a hex another relevant marker already stands on directly
+    // (contracts 14.136).
+    let mut unblocked_owners: Vec<BTreeMap<i32, usize>> = vec![BTreeMap::new(); walkable.len()];
+    for (idx, spot) in positions.iter().enumerate() {
         let Some(r) = by_ref.get(&spot.reference).copied() else {
             continue;
         };
@@ -10526,52 +14892,467 @@ fn nudge_rescaled_markers(
         if !is_scenery || grouped_refs.contains(&spot.reference) {
             continue;
         }
-        let is_relevant = r.linked_ref.is_some()
+        let is_player_dest = player_dest_refs.contains(&spot.reference);
+        let claims = if is_player_dest {
+            None
+        } else {
+            person_stay_places.get(&spot.reference)
+        };
+        let is_furn_stay = claims.is_some() && r.base_kind.as_deref() == Some("FURN");
+        if is_furn_stay || (!rescaled && claims.is_none()) {
+            continue;
+        }
+        let is_relevant = claims.is_some()
+            || r.linked_ref.is_some()
             || linked_targets.contains(&spot.reference)
             || referenced_keys.contains(&spot.reference);
         if !is_relevant {
             continue;
         }
-        let e = spot.elevation as usize;
+        let e = usize::from(spot.elevation);
         let Some(walk) = walkable.get(e) else {
             continue;
         };
-        let occ = &occupied_static[e];
         let from = spot.hex;
-        let is_free = |h: i32, claimed_e: &BTreeMap<i32, String>| -> bool {
-            (0..HEXES as i32).contains(&h)
-                && walk.get(h as usize).copied().unwrap_or(false)
-                && !occ[h as usize]
-                && !claimed_e.contains_key(&h)
-        };
-        if is_free(from, &claimed[e]) {
-            claimed[e].insert(from, spot.reference.clone());
-            continue;
-        }
-        let reason = if let Some(prev) = claimed[e].get(&from) {
-            format!("collides with {prev}")
-        } else {
-            "blocked hex".to_owned()
-        };
-        let target_xy = [
-            f64::from(r.transform.position[0]),
-            f64::from(r.transform.position[1]),
-        ];
-        if let Some((to, steps)) =
-            find_nearest_free_marker_hex(from, walk, occ, &claimed[e], frame, target_xy)
+        if (0..HEXES as i32).contains(&from)
+            && walk.get(from as usize).copied().unwrap_or(false)
+            && !occupied_static[e][from as usize]
         {
-            spot.hex = to;
-            claimed[e].insert(to, spot.reference.clone());
+            unblocked_owners[e].entry(from).or_insert(idx);
+        }
+    }
+
+    // Place standalone furniture staying places (no standing person beside
+    // them) first, then furniture staying places beside a standing person,
+    // then all other markers.
+    for pass_id in [0u8, 1, 2] {
+        for (idx, spot) in positions.iter_mut().enumerate() {
+            let Some(r) = by_ref.get(&spot.reference).copied() else {
+                continue;
+            };
+            let is_scenery = matches!(r.kind, mir::RefKind::Object)
+                && r.base_kind
+                    .as_deref()
+                    .and_then(crate::placements::PlacedKind::from_signature)
+                    .is_none();
+            if !is_scenery || grouped_refs.contains(&spot.reference) {
+                continue;
+            }
+            let is_player_dest = player_dest_refs.contains(&spot.reference);
+            let claims = if is_player_dest {
+                None
+            } else {
+                person_stay_places.get(&spot.reference)
+            };
+            let is_furn_stay = claims.is_some() && r.base_kind.as_deref() == Some("FURN");
+            let e = usize::from(spot.elevation);
+            let Some(walk) = walkable.get(e) else {
+                continue;
+            };
+            let occ = &occupied_static[e];
+            let from = spot.hex;
+            let reserved_by_other = |h: i32, owners_e: &BTreeMap<i32, usize>| -> bool {
+                pass_id < 2 && owners_e.get(&h).is_some_and(|&owner| owner != idx)
+            };
+            let target_xy = [
+                f64::from(r.transform.position[0]),
+                f64::from(r.transform.position[1]),
+            ];
+            let my_pass = if is_furn_stay {
+                let probe_nat = if (0..HEXES as i32).contains(&from)
+                    && walk.get(from as usize).copied().unwrap_or(false)
+                    && !occ[from as usize]
+                {
+                    Some(from)
+                } else if rescaled {
+                    find_nearest_free_marker_hex_with(from, walk, frame, target_xy, |h| {
+                        (0..HEXES as i32).contains(&h)
+                            && walk.get(h as usize).copied().unwrap_or(false)
+                            && !occ[h as usize]
+                            && !unblocked_owners[e]
+                                .get(&h)
+                                .is_some_and(|&owner| owner != idx)
+                    })
+                    .map(|(to, _)| to)
+                } else {
+                    Some(from)
+                };
+                let adj_standing = probe_nat.is_some_and(|nat_h| {
+                    map_builder::walk::neighbours(nat_h)
+                        .into_iter()
+                        .any(|nb| initial_standing[e].contains(&nb))
+                });
+                u8::from(adj_standing)
+            } else {
+                2
+            };
+            if my_pass != pass_id {
+                continue;
+            }
+            let is_relevant = claims.is_some()
+                || r.linked_ref.is_some()
+                || linked_targets.contains(&spot.reference)
+                || referenced_keys.contains(&spot.reference);
+            if !is_relevant {
+                continue;
+            }
+            let arr = arrival_hexes.get(e).map_or(&EMPTY_HEXES, |s| s);
+            let need = base_needed.get(e).map_or(&EMPTY_HEXES, |s| s);
+            let is_free = |h: i32,
+                           claimed_e: &BTreeMap<i32, String>,
+                           owners_e: &BTreeMap<i32, usize>|
+             -> bool {
+                (0..HEXES as i32).contains(&h)
+                    && walk.get(h as usize).copied().unwrap_or(false)
+                    && !occ[h as usize]
+                    && !claimed_e.contains_key(&h)
+                    && !reserved_by_other(h, owners_e)
+            };
             let label = match &r.editor_id {
                 Some(eid) if !eid.is_empty() => format!("{} ({eid})", spot.reference),
                 _ => spot.reference.clone(),
             };
+
+            if !rescaled {
+                if let Some(claims) = claims
+                    && (0..HEXES as i32).contains(&from)
+                    && walk.get(from as usize).copied().unwrap_or(false)
+                {
+                    let collides_moved = moved_to[e].contains(&from);
+                    let verdict = verdict_for_claims(
+                        walk,
+                        need,
+                        &placed_people[e],
+                        &all_people[e],
+                        claims,
+                        from,
+                    );
+                    if !collides_moved && verdict != map_builder::CutVerdict::Cuts {
+                        if verdict == map_builder::CutVerdict::Spared {
+                            counts.spared += 1;
+                        }
+                        for claim in claims {
+                            placed_people[e]
+                                .entry(claim.person.clone())
+                                .or_default()
+                                .push((from, claim.hours));
+                        }
+                    } else if let Some((safe_hex, _)) =
+                        find_nearest_free_marker_hex_with(from, walk, frame, target_xy, |h| {
+                            !reserved_by_other(h, &unblocked_owners[e])
+                                && can_stand_without_cut(
+                                    h,
+                                    walk,
+                                    occ,
+                                    &claimed[e],
+                                    arr,
+                                    need,
+                                    &placed_people[e],
+                                    &all_people[e],
+                                    claims,
+                                )
+                        })
+                    {
+                        spot.hex = safe_hex;
+                        claimed[e].insert(safe_hex, spot.reference.clone());
+                        moved_to[e].insert(safe_hex);
+                        for claim in claims {
+                            placed_people[e]
+                                .entry(claim.person.clone())
+                                .or_default()
+                                .push((safe_hex, claim.hours));
+                            if let Some(list) = all_people[e].get_mut(&claim.person)
+                                && let Some(entry) = list
+                                    .iter_mut()
+                                    .find(|entry| entry.0 == from && entry.1 == claim.hours)
+                            {
+                                entry.0 = safe_hex;
+                            }
+                        }
+                        counts.moved += 1;
+                        let steps =
+                            vault_formats::geometry::HexGrid::lattice_distance(from, safe_hex)
+                                .unwrap_or(0);
+                        spot_notes[idx] = Some(format!(
+                            "marker {label} on elevation {e}: hex {from} -> {safe_hex} (kept walkable ground in one piece, {steps} step(s))"
+                        ));
+                    } else {
+                        counts.kept += 1;
+                        for claim in claims {
+                            placed_people[e]
+                                .entry(claim.person.clone())
+                                .or_default()
+                                .push((from, claim.hours));
+                        }
+                        spot_notes[idx] = Some(format!(
+                            "marker {label} on elevation {e}: kept on hex {from} (cuts walkable ground; no free hex avoids it)"
+                        ));
+                    }
+                }
+                continue;
+            }
+
+            if let Some(claims) = claims {
+                let nat = if is_free(from, &claimed[e], &unblocked_owners[e]) {
+                    Some((from, 0u32, None))
+                } else {
+                    let reason = if let Some(prev) = claimed[e].get(&from) {
+                        format!("collides with {prev}")
+                    } else {
+                        "blocked hex".to_owned()
+                    };
+                    find_nearest_free_marker_hex_with(from, walk, frame, target_xy, |h| {
+                        is_free(h, &claimed[e], &unblocked_owners[e])
+                    })
+                    .map(|(to, steps)| (to, steps, Some(reason)))
+                };
+                if let Some((nat_hex, nat_steps, nudge_reason)) = nat {
+                    let verdict = verdict_for_claims(
+                        walk,
+                        need,
+                        &placed_people[e],
+                        &all_people[e],
+                        claims,
+                        nat_hex,
+                    );
+                    if verdict != map_builder::CutVerdict::Cuts {
+                        spot.hex = nat_hex;
+                        claimed[e].insert(nat_hex, spot.reference.clone());
+                        if verdict == map_builder::CutVerdict::Spared {
+                            counts.spared += 1;
+                        }
+                        for claim in claims {
+                            placed_people[e]
+                                .entry(claim.person.clone())
+                                .or_default()
+                                .push((nat_hex, claim.hours));
+                            if nat_hex != from
+                                && let Some(list) = all_people[e].get_mut(&claim.person)
+                                && let Some(entry) = list
+                                    .iter_mut()
+                                    .find(|entry| entry.0 == from && entry.1 == claim.hours)
+                            {
+                                entry.0 = nat_hex;
+                            }
+                        }
+                        if let Some(reason) = nudge_reason {
+                            spot_notes[idx] = Some(format!(
+                                "marker {label} on elevation {e}: hex {from} -> {nat_hex} ({reason}, {nat_steps} step(s))"
+                            ));
+                        }
+                    } else if let Some((safe_hex, _)) =
+                        find_nearest_free_marker_hex_with(from, walk, frame, target_xy, |h| {
+                            !reserved_by_other(h, &unblocked_owners[e])
+                                && can_stand_without_cut(
+                                    h,
+                                    walk,
+                                    occ,
+                                    &claimed[e],
+                                    arr,
+                                    need,
+                                    &placed_people[e],
+                                    &all_people[e],
+                                    claims,
+                                )
+                        })
+                    {
+                        spot.hex = safe_hex;
+                        claimed[e].insert(safe_hex, spot.reference.clone());
+                        for claim in claims {
+                            placed_people[e]
+                                .entry(claim.person.clone())
+                                .or_default()
+                                .push((safe_hex, claim.hours));
+                            if let Some(list) = all_people[e].get_mut(&claim.person)
+                                && let Some(entry) = list
+                                    .iter_mut()
+                                    .find(|entry| entry.0 == from && entry.1 == claim.hours)
+                            {
+                                entry.0 = safe_hex;
+                            }
+                        }
+                        counts.moved += 1;
+                        let steps =
+                            vault_formats::geometry::HexGrid::lattice_distance(from, safe_hex)
+                                .unwrap_or(0);
+                        spot_notes[idx] = Some(format!(
+                            "marker {label} on elevation {e}: hex {from} -> {safe_hex} (kept walkable ground in one piece, {steps} step(s))"
+                        ));
+                    } else {
+                        spot.hex = nat_hex;
+                        claimed[e].insert(nat_hex, spot.reference.clone());
+                        for claim in claims {
+                            placed_people[e]
+                                .entry(claim.person.clone())
+                                .or_default()
+                                .push((nat_hex, claim.hours));
+                        }
+                        counts.kept += 1;
+                        spot_notes[idx] = Some(format!(
+                            "marker {label} on elevation {e}: kept on hex {nat_hex} (cuts walkable ground; no free hex avoids it)"
+                        ));
+                    }
+                }
+            } else if is_free(from, &claimed[e], &unblocked_owners[e]) {
+                claimed[e].insert(from, spot.reference.clone());
+            } else {
+                let reason = if let Some(prev) = claimed[e].get(&from) {
+                    format!("collides with {prev}")
+                } else {
+                    "blocked hex".to_owned()
+                };
+                if let Some((to, steps)) =
+                    find_nearest_free_marker_hex_with(from, walk, frame, target_xy, |h| {
+                        is_free(h, &claimed[e], &unblocked_owners[e])
+                    })
+                {
+                    spot.hex = to;
+                    claimed[e].insert(to, spot.reference.clone());
+                    spot_notes[idx] = Some(format!(
+                        "marker {label} on elevation {e}: hex {from} -> {to} ({reason}, {steps} step(s))"
+                    ));
+                }
+            }
+        }
+    }
+    let notes: Vec<String> = spot_notes.into_iter().flatten().collect();
+    (notes, counts)
+}
+
+static EMPTY_HEXES: BTreeSet<i32> = BTreeSet::new();
+
+/// Checks out-of-window package staying markers after `off_the_rim` so none
+/// cuts a floor's walkable ground between needed hexes.
+#[allow(clippy::too_many_arguments)]
+fn avoid_cuts_on_outside_markers(
+    units_per_hex: f64,
+    outside: &mut [crate::placements::OutsideSpot],
+    walkable: &[Vec<bool>],
+    objects: &[map_builder::ObjectRef],
+    exits: &[crate::placements::ExitFact],
+    frame: &map_builder::walk::Frame,
+    player_dest_refs: &BTreeSet<String>,
+    arrival_hexes: &[BTreeSet<i32>],
+    base_needed: &[BTreeSet<i32>],
+    person_stay_places: &BTreeMap<String, Vec<StayClaim>>,
+    placed_people: &mut [PeoplePlaces],
+    allow_default_scale_cuts: bool,
+) -> (Vec<String>, map_builder::PlaceCutCounts) {
+    const DEFAULT_UNITS_PER_HEX: f64 = 70.0;
+    let mut notes = Vec::new();
+    let mut counts = map_builder::PlaceCutCounts::default();
+    if outside.is_empty() || walkable.is_empty() {
+        return (notes, counts);
+    }
+    let rescaled = units_per_hex > DEFAULT_UNITS_PER_HEX + 1e-6;
+    if !rescaled && !allow_default_scale_cuts {
+        return (notes, counts);
+    }
+    let occupied_static = build_marker_static_occ(walkable.len(), objects, exits);
+    let mut claimed: Vec<BTreeMap<i32, String>> = vec![BTreeMap::new(); walkable.len()];
+    let mut all_people: Vec<PeoplePlaces> = placed_people.to_vec();
+    for out in outside.iter() {
+        if player_dest_refs.contains(&out.spot.reference) {
+            continue;
+        }
+        let Some(claims) = person_stay_places.get(&out.spot.reference) else {
+            continue;
+        };
+        let e = usize::from(out.spot.elevation);
+        if let Some(by_p) = all_people.get_mut(e) {
+            for claim in claims {
+                by_p.entry(claim.person.clone())
+                    .or_default()
+                    .push((out.spot.hex, claim.hours));
+            }
+        }
+    }
+    for out in outside.iter_mut() {
+        if player_dest_refs.contains(&out.spot.reference) {
+            continue;
+        }
+        let Some(claims) = person_stay_places.get(&out.spot.reference) else {
+            continue;
+        };
+        let e = usize::from(out.spot.elevation);
+        let Some(walk) = walkable.get(e) else {
+            continue;
+        };
+        let arr = arrival_hexes.get(e).map_or(&EMPTY_HEXES, |s| s);
+        let need = base_needed.get(e).map_or(&EMPTY_HEXES, |s| s);
+        let from = out.spot.hex;
+        let verdict =
+            verdict_for_claims(walk, need, &placed_people[e], &all_people[e], claims, from);
+        if verdict != map_builder::CutVerdict::Cuts {
+            if verdict == map_builder::CutVerdict::Spared {
+                counts.spared += 1;
+            }
+            if walk.get(from as usize).copied().unwrap_or(false) {
+                for claim in claims {
+                    placed_people[e]
+                        .entry(claim.person.clone())
+                        .or_default()
+                        .push((from, claim.hours));
+                }
+            }
+            continue;
+        }
+        let target_xy = frame
+            .hex_centre_tile(from)
+            .map(|tile| frame.source_of_tile(tile))
+            .unwrap_or([0.0, 0.0]);
+        if let Some((safe_hex, _)) =
+            find_nearest_free_marker_hex_with(from, walk, frame, target_xy, |h| {
+                can_stand_without_cut(
+                    h,
+                    walk,
+                    &occupied_static[e],
+                    &claimed[e],
+                    arr,
+                    need,
+                    &placed_people[e],
+                    &all_people[e],
+                    claims,
+                )
+            })
+        {
+            out.spot.hex = safe_hex;
+            claimed[e].insert(safe_hex, out.spot.reference.clone());
+            for claim in claims {
+                placed_people[e]
+                    .entry(claim.person.clone())
+                    .or_default()
+                    .push((safe_hex, claim.hours));
+                if let Some(list) = all_people[e].get_mut(&claim.person)
+                    && let Some(entry) = list
+                        .iter_mut()
+                        .find(|entry| entry.0 == from && entry.1 == claim.hours)
+                {
+                    entry.0 = safe_hex;
+                }
+            }
+            counts.moved += 1;
+            let steps =
+                vault_formats::geometry::HexGrid::lattice_distance(from, safe_hex).unwrap_or(0);
             notes.push(format!(
-                "marker {label} on elevation {e}: hex {from} -> {to} ({reason}, {steps} step(s))"
+                "marker {} on elevation {e}: hex {from} -> {safe_hex} (kept walkable ground in one piece, {steps} step(s))",
+                out.spot.reference
+            ));
+        } else {
+            for claim in claims {
+                placed_people[e]
+                    .entry(claim.person.clone())
+                    .or_default()
+                    .push((from, claim.hours));
+            }
+            counts.kept += 1;
+            notes.push(format!(
+                "marker {} on elevation {e}: kept on hex {from} (cuts walkable ground; no free hex avoids it)",
+                out.spot.reference
             ));
         }
     }
-    notes
+    (notes, counts)
 }
 
 /// Euclidean distance from source point `(x, y)` to a [`MapWindow`] rectangle
@@ -10706,24 +15487,17 @@ fn snap_out_of_window_marker_hex(
     None
 }
 
-fn find_nearest_free_marker_hex(
+fn find_nearest_free_marker_hex_with(
     from: i32,
     walk: &[bool],
-    occ: &[bool],
-    claimed: &BTreeMap<i32, String>,
     frame: &map_builder::walk::Frame,
     target_xy: [f64; 2],
+    is_free: impl Fn(i32) -> bool,
 ) -> Option<(i32, u32)> {
     const HEXES: usize = 40_000;
     if !(0..HEXES as i32).contains(&from) {
         return None;
     }
-    let is_free = |h: i32| -> bool {
-        (0..HEXES as i32).contains(&h)
-            && walk.get(h as usize).copied().unwrap_or(false)
-            && !occ[h as usize]
-            && !claimed.contains_key(&h)
-    };
     let bfs = |stay_walkable: bool| -> Option<(i32, u32)> {
         let mut seen = vec![false; HEXES];
         let mut queue = std::collections::VecDeque::new();
@@ -10790,6 +15564,7 @@ fn report_text(
     critter_art: &[map_builder::CritterArt],
     presence_notes: &[String],
     marker_nudge_notes: &[Vec<String>],
+    marker_cut_counts: &[map_builder::PlaceCutCounts],
     redirected: usize,
     seconds: f64,
 ) -> String {
@@ -10843,6 +15618,30 @@ fn report_text(
             map.links.len(),
             map.report.exits.len()
         );
+    }
+    let mut total_cuts = map_builder::PlaceCutCounts::default();
+    for (m, map) in built.maps.iter().enumerate() {
+        total_cuts.add(map.places_off_cuts);
+        if let Some(&mc) = marker_cut_counts.get(m) {
+            total_cuts.add(mc);
+        }
+    }
+    let _ = writeln!(
+        text,
+        "\nPlaces off ground cuts: {} moved to keep walkable ground in one piece, {} kept where no free hex avoids a cut, {} spared.",
+        total_cuts.moved, total_cuts.kept, total_cuts.spared
+    );
+    let pieces = layer_pieces(built);
+    if !pieces.is_empty() {
+        let _ = writeln!(
+            text,
+            "\n### Ground in more than one piece\n\nPieces of at least {LARGE_PIECE} hexes with \
+             somebody on them, to which neither the floor's main ground nor a link leads. After a \
+             window was moved, compare with the build before.\n"
+        );
+        for piece in &pieces {
+            let _ = writeln!(text, "- {piece}");
+        }
     }
     let _ = writeln!(text, "\n### Links\n");
     let mut both = 0;
@@ -11141,6 +15940,15 @@ fn report_text(
         for line in b.report.critters_summary() {
             let _ = writeln!(text, "- {line}");
         }
+        let mut map_cuts = b.places_off_cuts;
+        if let Some(&mc) = marker_cut_counts.get(m) {
+            map_cuts.add(mc);
+        }
+        let _ = writeln!(
+            text,
+            "- places off ground cuts: {} moved to keep walkable ground in one piece, {} kept where no free hex avoids a cut, {} spared",
+            map_cuts.moved, map_cuts.kept, map_cuts.spared
+        );
         let _ = writeln!(text, "\n## Notes\n");
         for note in &b.report.notes {
             let _ = writeln!(text, "- {note}");
@@ -11157,6 +15965,95 @@ fn report_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_large_pieces_of_cut_off_ground_with_people_are_named() {
+        // Four fields, a wall of one row between any two: rows 10 to 19 (the
+        // main ground), 21 to 23 (somebody on it), 25 to 27 (nobody), 29 to
+        // 31 (a link arrives).
+        let mut walkable = vec![false; 40_000];
+        for rows in [10..20, 21..24, 25..28, 29..32] {
+            for row in rows {
+                for column in 5..195 {
+                    walkable[row * 200 + column] = true;
+                }
+            }
+        }
+        let people = [
+            ("p:1", 11 * 200 + 50),
+            ("p:2", 22 * 200 + 50),
+            ("p:3", 30 * 200 + 50),
+        ];
+        let entered = [10 * 200 + 5, 30 * 200 + 90];
+        let said = large_pieces("`a.map` elevation 0", &walkable, &entered, &people);
+        assert_eq!(
+            said,
+            [(
+                570,
+                "`a.map` elevation 0: 570 hexes at 4205, with p:2".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_moved_landing_keeps_to_the_volumes_of_its_reference() {
+        let spot = |hex: i32, radius: Option<u32>| crate::placements::TriggerSpot {
+            reference: format!("t:{hex}"),
+            elevation: 0,
+            hex,
+            shape: None,
+            radius,
+            sides: None,
+            outside: Vec::new(),
+            passed: Vec::new(),
+            storeys: Vec::new(),
+        };
+        let at = |c: i32| 100 * 200 + c;
+        let volumes = LandingVolumes {
+            around: vec![spot(at(50), Some(6)), spot(at(52), Some(6))],
+            other: vec![spot(at(57), Some(1))],
+        };
+        // In both, and in neither only half.
+        assert!(volumes.keep(at(54)));
+        assert!(!volumes.keep(at(45)), "in the first only");
+        // Not into one that lies beside the reference.
+        assert!(!volumes.keep(at(56)));
+        // A volume of unknown size covers nothing.
+        assert!(!covers(&spot(at(50), None), at(50)));
+    }
+
+    #[test]
+    fn nobody_is_put_down_on_an_island() {
+        let mut walkable = vec![false; 40_000];
+        let row = |r: i32, columns: std::ops::Range<i32>| columns.map(move |c| r * 200 + c);
+        // A field, and a pocket apart from it.
+        let field: BTreeSet<i32> = (100..104).flat_map(|r| row(r, 90..110)).collect();
+        let pocket: BTreeSet<i32> = row(120, 100..103).collect();
+        for hex in field.iter().chain(&pocket) {
+            walkable[*hex as usize] = true;
+        }
+        // On the entry's elevation: the entry's own ground, however small.
+        assert_eq!(joined_ground(&walkable, Some(100 * 200 + 95)), field);
+        assert_eq!(joined_ground(&walkable, Some(120 * 200 + 101)), pocket);
+        // Along the map's edge nobody walks from one piece to the next.
+        let mut rim = vec![false; 40_000];
+        let left: BTreeSet<i32> = (0..3).flat_map(|r| row(r, 90..100)).collect();
+        let right: BTreeSet<i32> = (0..3).flat_map(|r| row(r, 105..110)).collect();
+        for hex in left.iter().chain(&right).copied().chain(row(0, 100..105)) {
+            rim[hex as usize] = true;
+        }
+        let ground = joined_ground(&rim, Some(2 * 200 + 95));
+        assert!(ground.contains(&(200 + 91)) && !ground.contains(&(200 + 107)));
+        // On another: the piece that is most of it, or none.
+        assert_eq!(joined_ground(&walkable, None), field);
+        let mut parts = vec![false; 40_000];
+        for r in [60, 80, 100] {
+            for hex in row(r, 100..110) {
+                parts[hex as usize] = true;
+            }
+        }
+        assert!(joined_ground(&parts, None).is_empty());
+    }
 
     #[test]
     fn a_hidden_actor_keeps_its_presence_copies_when_something_can_show_it() {
@@ -11181,6 +16078,18 @@ mod tests {
             true,
             Some(&set(&[R::Condition, R::PackageTarget]))
         ));
+    }
+
+    #[test]
+    fn a_script_says_whose_open_state_it_reads() {
+        assert_eq!(
+            open_state_reads(
+                "scn A\nif ( PPBulkhead02Ref.GetOpenState == 1 )\n\
+                 if getOpenState >= 3 || myLink.getopenstate==1\n\
+                 ; X.GetOpenState\nset Y.SetOpenState to 1\n"
+            ),
+            ["ppbulkhead02ref", "", "mylink"]
+        );
     }
 
     #[test]
@@ -11242,6 +16151,31 @@ mod tests {
         }
     }
 
+    /// Nobody is put down behind a door that is locked on either side, hidden
+    /// at the start or has a script (contracts 14.138).
+    #[test]
+    fn a_shut_door_is_not_passed_by() {
+        let door = placed(1, "DOOR", [0.0; 3]);
+        assert_eq!(passed_by(&door, Some(&door), false), None);
+        assert_eq!(passed_by(&door, None, false), None);
+        assert_eq!(
+            passed_by(&door, None, true),
+            Some("has a script of its own")
+        );
+        let mut locked = door.clone();
+        locked.lock = Some(mir::LockDoc {
+            level: 25,
+            key: None,
+            flags: 0,
+        });
+        assert_eq!(passed_by(&locked, None, false), Some("is locked"));
+        assert_eq!(passed_by(&door, Some(&locked), false), Some("is locked"));
+        let mut hidden = door.clone();
+        hidden.flags.initially_disabled = true;
+        let why = passed_by(&hidden, None, false);
+        assert_eq!(why, Some("is hidden at the start"));
+    }
+
     fn placed(id: u32, kind: &str, position: [f32; 3]) -> mir::Reference {
         let key = |local_id| mir::FormKey {
             plugin: "test.esm".to_owned(),
@@ -11270,8 +16204,58 @@ mod tests {
             linked_ref: None,
             owner: None,
             trigger_volume: false,
+            armed: None,
             primitive: None,
         }
+    }
+
+    #[test]
+    fn a_usable_object_outside_the_height_bands_stands_on_one_elevation_only() {
+        use crate::handdown::{Home, Surface, home, rise};
+        // Two storeys, sliced at 0 and at 600; the upper one has a landing
+        // at 900, walked with it. A terminal hangs 100 over the landing; the
+        // upper elevation's pruning took it out of its references.
+        let cuts = [0.0, 600.0].map(map_slicer::InteriorSlice::at);
+        let span = |r: &mir::Reference| {
+            let z = r.transform.position[2];
+            [z - 5.0, z + 40.0]
+        };
+        let terminal = placed(0x30, "TERM", [50.0, 50.0, 1005.0]);
+        let mut lists = [
+            vec![placed(0x31, "CONT", [0.0; 3]), terminal.clone()],
+            vec![],
+        ];
+        let floor = |z: f32, elevation| Surface {
+            corners: [[0.0, 0.0, z], [200.0, 0.0, z], [0.0, 200.0, z]],
+            elevation: Some(elevation),
+        };
+        let floors = [floor(0.0, 0), floor(600.0, 1), floor(900.0, 1)];
+        let on = |lists: &[Vec<mir::Reference>; 2]| -> Vec<usize> {
+            (0..2)
+                .filter(|e| {
+                    lists[*e]
+                        .iter()
+                        .any(|r| r.form == terminal.form && !cut_skips(&cuts[*e], span(r)))
+                })
+                .collect()
+        };
+        assert!(on(&lists).is_empty());
+        let z = span(&terminal);
+        let Home::On { elevation, floor_z } = home(&floors, [50.0, 50.0], z) else {
+            panic!("no floor");
+        };
+        assert_eq!((elevation, floor_z), (1, 900.0));
+        let mut moved = terminal.clone();
+        let cut = &cuts[elevation];
+        moved.transform.position[2] += cut.floor_z + rise(cut, z, floor_z) - z[0];
+        // Handed over twice, it is still there once.
+        hand_over(&mut lists[elevation], moved.clone());
+        hand_over(&mut lists[elevation], moved);
+        assert_eq!(on(&lists), [1]);
+        assert_eq!(lists[1].len(), 1);
+        assert_eq!(lists[1][0].transform.position, [50.0, 50.0, 705.0]);
+        // The lower elevation's copy is the source's, and its cut skips it.
+        assert_eq!(lists[0][1], terminal);
     }
 
     #[test]
@@ -11544,6 +16528,8 @@ mod tests {
                 holds_ref: false,
                 walkable_in_radius: false,
                 walkable_at_center: false,
+                stood_in: 0,
+                ground_in: 0,
             },
             TriggerBand {
                 elevation: 1,
@@ -11552,6 +16538,8 @@ mod tests {
                 holds_ref: false,
                 walkable_in_radius: true,
                 walkable_at_center: true,
+                stood_in: 0,
+                ground_in: 0,
             },
             TriggerBand {
                 elevation: 2,
@@ -11560,6 +16548,8 @@ mod tests {
                 holds_ref: false,
                 walkable_in_radius: false,
                 walkable_at_center: false,
+                stood_in: 0,
+                ground_in: 0,
             },
         ];
         assert_eq!(pick_trigger_elevation(&bands, 8134.5, 64.0), 1);
@@ -11574,6 +16564,8 @@ mod tests {
                 holds_ref: false,
                 walkable_in_radius: true,
                 walkable_at_center: true,
+                stood_in: 0,
+                ground_in: 0,
             },
             TriggerBand {
                 elevation: 1,
@@ -11582,10 +16574,45 @@ mod tests {
                 holds_ref: false,
                 walkable_in_radius: true,
                 walkable_at_center: true,
+                stood_in: 0,
+                ground_in: 0,
             },
         ];
         assert_eq!(pick_trigger_elevation(&stacked, 60.0, 40.0), 0);
         assert_eq!(pick_trigger_elevation(&stacked, 320.0, 40.0), 1);
+    }
+
+    #[test]
+    fn a_trigger_lies_where_people_stand_in_it_though_the_ground_has_no_span() {
+        // The ground of an outdoor map has no span of its own; a roof whose
+        // band reaches down to the box has one, and a walkable hex near it.
+        let band = |elevation, span, at_center, stood_in| TriggerBand {
+            elevation,
+            span,
+            floor_z: None,
+            holds_ref: false,
+            walkable_in_radius: true,
+            walkable_at_center: at_center,
+            stood_in,
+            ground_in: stood_in,
+        };
+        let roof = Some([6960.0, 7300.0]);
+        let bands = [band(0, None, true, 90), band(1, roof, false, 0)];
+        assert_eq!(pick_trigger_elevation(&bands, 7120.0, 128.0), 0);
+        // Over both storeys: the one with more room in it.
+        let bands = [band(0, None, true, 12), band(1, roof, true, 90)];
+        assert_eq!(pick_trigger_elevation(&bands, 7120.0, 128.0), 1);
+        // In a shut doorway nobody stands: the storey whose floor it is on.
+        let mut doorway = [band(0, None, false, 0), band(1, roof, true, 0)];
+        assert_eq!(pick_trigger_elevation(&doorway, 7120.0, 128.0), 1);
+        doorway[0].ground_in = 3;
+        assert_eq!(pick_trigger_elevation(&doorway, 7120.0, 128.0), 0);
+        // A tall one with the floors of two storeys in it stands on the lower,
+        // though its centre is nearer the upper.
+        let mut tall = [band(0, None, false, 0), band(1, None, false, 0)];
+        (tall[0].ground_in, tall[0].floor_z) = (5, Some(5952.0));
+        (tall[1].ground_in, tall[1].floor_z) = (5, Some(6208.0));
+        assert_eq!(pick_trigger_elevation(&tall, 6093.0, 150.0), 0);
     }
 
     #[test]
@@ -11611,6 +16638,70 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_package_without_a_place_is_about_its_target() {
+        let form = |id| mir::FormKey::new("a.esm", id);
+        let place = |location_type, form| mir::PackageLocationRow {
+            location_type,
+            form,
+            value: 0,
+            radius: 0,
+        };
+        let target = |target_type| mir::PackageTargetRow {
+            target_type,
+            form: Some(form(7)),
+            value: 7,
+            count: 0,
+        };
+        let row = |location, target| mir::PackageRow {
+            form: form(1),
+            editor_id: None,
+            package_type: Some(15),
+            type_name: None,
+            flags: None,
+            schedule: None,
+            location,
+            location2: None,
+            target,
+            target2: None,
+            dialogue_topic: None,
+            combat_style: None,
+            conditions: Vec::new(),
+            scripts: Vec::new(),
+            pkdt_size: None,
+            behaviour_flags: None,
+            behaviour_flags_raw: None,
+            type_flags: None,
+            patrol_repeats: None,
+            events: Vec::new(),
+        };
+        let person = Some(target(0));
+        assert_eq!(target_alone(&row(None, person.clone())), Some(&form(7)));
+        // "Near where he stands" names no place.
+        let near = Some(place(2, None));
+        assert_eq!(target_alone(&row(near, person.clone())), Some(&form(7)));
+        // A place of its own, its home or the linked one goes before the
+        // target.
+        let home = Some(place(3, None));
+        assert_eq!(target_alone(&row(home, person.clone())), None);
+        let own = Some(place(0, Some(form(9))));
+        assert_eq!(target_alone(&row(own, person.clone())), None);
+        assert_eq!(target_alone(&row(Some(place(6, None)), person)), None);
+        // A kind of object is nobody in particular.
+        assert_eq!(target_alone(&row(None, Some(target(1)))), None);
+        assert_eq!(target_alone(&row(None, None)), None);
+    }
+
+    #[test]
+    fn who_a_script_moves_does_not_stay() {
+        let sources = [
+            "CassRef.MoveTo player".to_owned(),
+            "; KeithRef.MoveTo Cell\nParkerRef.AddScriptPackage Arrest".to_owned(),
+        ];
+        let moved = moved_by_name(&sources);
+        assert_eq!(moved.into_iter().collect::<Vec<_>>(), ["cassref"]);
     }
 
     /// A split of `floors` (height, area), joined by connectors between
@@ -12216,6 +17307,7 @@ mod tests {
                 linked_ref: None,
                 owner: None,
                 trigger_volume: false,
+                armed: None,
                 primitive: None,
             }
         };
@@ -12235,6 +17327,7 @@ mod tests {
             hex: critter_hex,
             pid: 0x0100_0001,
             hidden: false,
+            closes: None,
         }];
         let exits = vec![crate::placements::ExitFact {
             door: "test.esm:000088".to_owned(),
@@ -12264,7 +17357,8 @@ mod tests {
         // At default 70 u/hex (and finer 50 u/hex), no marker is ever moved.
         for scale in [70.0, 50.0] {
             let mut spots = base_spots.clone();
-            let notes = nudge_rescaled_markers(
+            let mut placed_people = vec![BTreeMap::new()];
+            let (notes, _) = place_markers_avoiding_cuts(
                 scale,
                 &mut spots,
                 &refs,
@@ -12275,6 +17369,12 @@ mod tests {
                 &referenced,
                 &linked,
                 &grouped,
+                &BTreeSet::new(),
+                &[BTreeSet::new()],
+                &[BTreeSet::new()],
+                &BTreeMap::new(),
+                &mut placed_people,
+                true,
             );
             assert!(notes.is_empty(), "scale {scale} must not nudge markers");
             assert_eq!(spots, base_spots);
@@ -12283,7 +17383,8 @@ mod tests {
         // At 120 u/hex (> 70), colliding MarkerB skips critter_hex and exit_hex
         // and lands on free_nbr; MarkerBlocked moves 1 step onto blocked_room_hex.
         let mut spots = base_spots;
-        let notes = nudge_rescaled_markers(
+        let mut placed_people = vec![BTreeMap::new()];
+        let (notes, _) = place_markers_avoiding_cuts(
             120.0,
             &mut spots,
             &refs,
@@ -12294,6 +17395,12 @@ mod tests {
             &referenced,
             &linked,
             &grouped,
+            &BTreeSet::new(),
+            &[BTreeSet::new()],
+            &[BTreeSet::new()],
+            &BTreeMap::new(),
+            &mut placed_people,
+            true,
         );
         assert_eq!(spots[0].hex, center);
         assert_eq!(spots[1].hex, free_nbr);
@@ -12301,6 +17408,942 @@ mod tests {
         assert_eq!(notes.len(), 2);
         assert!(notes[0].contains("collides with test.esm:000010"));
         assert!(notes[1].contains("blocked hex, 1 step(s)"));
+    }
+
+    #[test]
+    fn a_seat_marker_that_cuts_with_a_placed_person_moves_off_the_aisle() {
+        let cal = foundry_render::Calibration::default();
+        let projection = Projection::new(&cal).unwrap();
+        let window = MapWindow::from_center([0.0, 0.0], projection.tile_units());
+        let frame = map_builder::walk::Frame::new(&window, &projection).unwrap();
+
+        // Two rooms joined by a 2-hex-wide aisle: (99, 100) and (100, 100).
+        let mut walk = vec![false; 40_000];
+        for r in 96..=103 {
+            for c in 94..=98 {
+                walk[r * 200 + c] = true;
+            }
+            for c in 102..=106 {
+                walk[r * 200 + c] = true;
+            }
+        }
+        for r in 99..=100 {
+            for c in 99..=101 {
+                walk[r * 200 + c] = true;
+            }
+        }
+        let person_hex = 99 * 200 + 100;
+        let seat_hex = 100 * 200 + 100;
+        let blocked_seat_hex = 101 * 200 + 100;
+        let left_need = 100 * 200 + 95;
+        let right_need = 100 * 200 + 105;
+        let base_needed = vec![BTreeSet::from([left_need, right_need])];
+
+        let make_seat = |form_id: u32, editor_id: &str, hex: i32| -> mir::Reference {
+            let tile = frame.hex_centre_tile(hex).unwrap();
+            let [sx, sy] = frame.source_of_tile(tile);
+            mir::Reference {
+                form: mir::FormKey {
+                    plugin: "test.esm".to_owned(),
+                    local_id: form_id,
+                },
+                editor_id: Some(editor_id.to_owned()),
+                kind: mir::RefKind::Object,
+                group: mir::RefGroup::Persistent,
+                base: mir::FormKey {
+                    plugin: "test.esm".to_owned(),
+                    local_id: 0x90,
+                },
+                base_kind: Some("FURN".to_owned()),
+                base_editor_id: Some("Chair".to_owned()),
+                model: None,
+                mesh: None,
+                transform: mir::Transform {
+                    position: [sx as f32, sy as f32, 0.0],
+                    rotation: [0.0, 0.0, 0.0],
+                    scale: 1.0,
+                },
+                flags: mir::RefFlags::default(),
+                teleport: None,
+                enable_parent: None,
+                lock: None,
+                count: None,
+                linked_ref: None,
+                owner: None,
+                trigger_volume: false,
+                armed: None,
+                primitive: None,
+            }
+        };
+
+        let seat_ref = make_seat(0x50, "BoothSeat", blocked_seat_hex);
+        let person_a = "test.esm:000040".to_owned();
+        let person_b = "test.esm:000041".to_owned();
+        let stay_places = BTreeMap::from([(
+            seat_ref.form.to_string(),
+            vec![StayClaim {
+                person: person_b.clone(),
+                hours: None,
+            }],
+        )]);
+        let objects = vec![map_builder::ObjectRef {
+            reference: person_a.clone(),
+            elevation: 0,
+            id: 1,
+            hex: person_hex,
+            pid: 0x0100_0001,
+            hidden: true,
+            closes: None,
+        }];
+        let mut placed_people = vec![BTreeMap::from([(
+            person_a.clone(),
+            vec![(person_hex, None)],
+        )])];
+        let mut spots = vec![crate::placements::MarkerSpot {
+            reference: seat_ref.form.to_string(),
+            elevation: 0,
+            hex: seat_hex,
+        }];
+        let (notes, counts) = place_markers_avoiding_cuts(
+            75.0,
+            &mut spots,
+            std::slice::from_ref(&seat_ref),
+            std::slice::from_ref(&walk),
+            &objects,
+            &[],
+            &frame,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[BTreeSet::new()],
+            &base_needed,
+            &stay_places,
+            &mut placed_people,
+            true,
+        );
+        assert_eq!(counts.moved, 1, "{notes:?}");
+        assert_eq!(counts.kept, 0, "{notes:?}");
+        assert_ne!(spots[0].hex, seat_hex);
+        assert!(
+            !map_builder::cuts_ground(
+                &walk,
+                &BTreeSet::from([person_hex]),
+                &base_needed[0],
+                spots[0].hex
+            ),
+            "moved seat {} still cuts",
+            spots[0].hex
+        );
+        assert!(notes[0].contains("kept walkable ground in one piece"));
+
+        // With allow_default_scale_cuts = false at 70.0 u/hex, a cutting seat
+        // is left untouched.
+        let mut rescaled_only_spots = vec![crate::placements::MarkerSpot {
+            reference: seat_ref.form.to_string(),
+            elevation: 0,
+            hex: seat_hex,
+        }];
+        let mut rescaled_only_people = vec![BTreeMap::from([(
+            person_a.clone(),
+            vec![(person_hex, None)],
+        )])];
+        let (ro_notes, ro_counts) = place_markers_avoiding_cuts(
+            70.0,
+            &mut rescaled_only_spots,
+            std::slice::from_ref(&seat_ref),
+            std::slice::from_ref(&walk),
+            &objects,
+            &[],
+            &frame,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[BTreeSet::new()],
+            &base_needed,
+            &stay_places,
+            &mut rescaled_only_people,
+            false,
+        );
+        assert_eq!(rescaled_only_spots[0].hex, seat_hex);
+        assert_eq!(ro_counts, map_builder::PlaceCutCounts::default());
+        assert!(ro_notes.is_empty());
+
+        // An unreferenced FURN chair (not in person_stay_places) stays put.
+        let mut unref_spots = vec![crate::placements::MarkerSpot {
+            reference: seat_ref.form.to_string(),
+            elevation: 0,
+            hex: seat_hex,
+        }];
+        let mut unref_people = vec![BTreeMap::from([(
+            person_a.clone(),
+            vec![(person_hex, None)],
+        )])];
+        let (unref_notes, unref_counts) = place_markers_avoiding_cuts(
+            70.0,
+            &mut unref_spots,
+            std::slice::from_ref(&seat_ref),
+            std::slice::from_ref(&walk),
+            &objects,
+            &[],
+            &frame,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[BTreeSet::new()],
+            &base_needed,
+            &BTreeMap::new(),
+            &mut unref_people,
+            true,
+        );
+        assert_eq!(unref_spots[0].hex, seat_hex);
+        assert_eq!(unref_counts, map_builder::PlaceCutCounts::default());
+        assert!(unref_notes.is_empty());
+
+        // Non-cutting seat at default scale stays put with 0 moved, 0 kept.
+        let open_hex = 98 * 200 + 96;
+        let open_ref = make_seat(0x51, "OpenSeat", open_hex);
+        let mut open_people = vec![BTreeMap::from([(person_a, vec![(person_hex, None)])])];
+        let mut open_spots = vec![crate::placements::MarkerSpot {
+            reference: open_ref.form.to_string(),
+            elevation: 0,
+            hex: open_hex,
+        }];
+        let open_claims = BTreeMap::from([(
+            open_ref.form.to_string(),
+            vec![StayClaim {
+                person: person_b.clone(),
+                hours: None,
+            }],
+        )]);
+        let (open_notes, open_counts) = place_markers_avoiding_cuts(
+            70.0,
+            &mut open_spots,
+            std::slice::from_ref(&open_ref),
+            std::slice::from_ref(&walk),
+            &objects,
+            &[],
+            &frame,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[BTreeSet::new()],
+            &base_needed,
+            &open_claims,
+            &mut open_people,
+            true,
+        );
+        assert_eq!(open_spots[0].hex, open_hex);
+        assert_eq!(open_counts.moved, 0);
+        assert_eq!(open_counts.kept, 0);
+        assert!(open_notes.is_empty());
+
+        // When every free walkable hex cuts (3-hex line with exits at both ends),
+        // the seat stays and is counted as kept.
+        let line_hexes = [120 * 200 + 99, 120 * 200 + 100, 120 * 200 + 101];
+        let mut line_walk = vec![false; 40_000];
+        for h in line_hexes {
+            line_walk[h as usize] = true;
+        }
+        let line_seat = make_seat(0x52, "LineSeat", line_hexes[1]);
+        let line_exits = vec![
+            crate::placements::ExitFact {
+                door: "test.esm:000081".to_owned(),
+                elevation: 0,
+                hex: line_hexes[0],
+                to: "a".to_owned(),
+                grids: vec![line_hexes[0]],
+            },
+            crate::placements::ExitFact {
+                door: "test.esm:000082".to_owned(),
+                elevation: 0,
+                hex: line_hexes[2],
+                to: "b".to_owned(),
+                grids: vec![line_hexes[2]],
+            },
+        ];
+        let line_needed = vec![BTreeSet::from([line_hexes[0], line_hexes[2]])];
+        let mut line_people = vec![BTreeMap::new()];
+        let mut line_spots = vec![crate::placements::MarkerSpot {
+            reference: line_seat.form.to_string(),
+            elevation: 0,
+            hex: line_hexes[1],
+        }];
+        let line_claims = BTreeMap::from([(
+            line_seat.form.to_string(),
+            vec![StayClaim {
+                person: person_b,
+                hours: None,
+            }],
+        )]);
+        let (line_notes, line_counts) = place_markers_avoiding_cuts(
+            70.0,
+            &mut line_spots,
+            std::slice::from_ref(&line_seat),
+            std::slice::from_ref(&line_walk),
+            &[],
+            &line_exits,
+            &frame,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[BTreeSet::new()],
+            &line_needed,
+            &line_claims,
+            &mut line_people,
+            true,
+        );
+        assert_eq!(line_spots[0].hex, line_hexes[1]);
+        assert_eq!(line_counts.moved, 0);
+        assert_eq!(line_counts.kept, 1);
+        assert!(line_notes[0].contains("no free hex avoids it"));
+    }
+
+    #[test]
+    fn a_nook_marker_is_spared_when_only_one_side_holds_needed_things() {
+        let cal = foundry_render::Calibration::default();
+        let projection = Projection::new(&cal).unwrap();
+        let window = MapWindow::from_center([0.0, 0.0], projection.tile_units());
+        let frame = map_builder::walk::Frame::new(&window, &projection).unwrap();
+
+        let mut walk = vec![false; 40_000];
+        for r in 98..=103 {
+            for c in 96..=104 {
+                walk[r * 200 + c] = true;
+            }
+        }
+        let neck = 97 * 200 + 100;
+        let mouth = 96 * 200 + 100;
+        let nook = 95 * 200 + 100;
+        walk[neck as usize] = true;
+        walk[mouth as usize] = true;
+        walk[nook as usize] = true;
+        let exit_hex = 102 * 200 + 100;
+        let tile = frame.hex_centre_tile(mouth).unwrap();
+        let [sx, sy] = frame.source_of_tile(tile);
+        let seat_ref = mir::Reference {
+            form: mir::FormKey {
+                plugin: "test.esm".to_owned(),
+                local_id: 0x60,
+            },
+            editor_id: Some("NookSeat".to_owned()),
+            kind: mir::RefKind::Object,
+            group: mir::RefGroup::Persistent,
+            base: mir::FormKey {
+                plugin: "test.esm".to_owned(),
+                local_id: 0x90,
+            },
+            base_kind: Some("FURN".to_owned()),
+            base_editor_id: Some("Chair".to_owned()),
+            model: None,
+            mesh: None,
+            transform: mir::Transform {
+                position: [sx as f32, sy as f32, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                scale: 1.0,
+            },
+            flags: mir::RefFlags::default(),
+            teleport: None,
+            enable_parent: None,
+            lock: None,
+            count: None,
+            linked_ref: None,
+            owner: None,
+            trigger_volume: false,
+            armed: None,
+            primitive: None,
+        };
+        let stay_places = BTreeMap::from([(
+            seat_ref.form.to_string(),
+            vec![StayClaim {
+                person: "test.esm:000040".to_owned(),
+                hours: None,
+            }],
+        )]);
+        let mut spots = vec![crate::placements::MarkerSpot {
+            reference: seat_ref.form.to_string(),
+            elevation: 0,
+            hex: mouth,
+        }];
+        let mut placed_people = vec![BTreeMap::new()];
+        let (notes, counts) = place_markers_avoiding_cuts(
+            75.0,
+            &mut spots,
+            std::slice::from_ref(&seat_ref),
+            std::slice::from_ref(&walk),
+            &[],
+            &[],
+            &frame,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[BTreeSet::new()],
+            &[BTreeSet::from([exit_hex])],
+            &stay_places,
+            &mut placed_people,
+            true,
+        );
+        assert_eq!(spots[0].hex, mouth);
+        assert_eq!(counts.moved, 0);
+        assert_eq!(counts.kept, 0);
+        assert_eq!(counts.spared, 1);
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn one_person_with_two_places_and_disjoint_hours_do_not_block() {
+        let cal = foundry_render::Calibration::default();
+        let projection = Projection::new(&cal).unwrap();
+        let window = MapWindow::from_center([0.0, 0.0], projection.tile_units());
+        let frame = map_builder::walk::Frame::new(&window, &projection).unwrap();
+
+        let mut walk = vec![false; 40_000];
+        for r in 96..=103 {
+            for c in 94..=98 {
+                walk[r * 200 + c] = true;
+            }
+            for c in 102..=106 {
+                walk[r * 200 + c] = true;
+            }
+        }
+        for r in 99..=100 {
+            for c in 99..=101 {
+                walk[r * 200 + c] = true;
+            }
+        }
+        let first_hex = 99 * 200 + 100;
+        let second_hex = 100 * 200 + 100;
+        let base_needed = vec![BTreeSet::from([100 * 200 + 95, 100 * 200 + 105])];
+        let tile = frame.hex_centre_tile(second_hex).unwrap();
+        let [sx, sy] = frame.source_of_tile(tile);
+        let mk_ref = mir::Reference {
+            form: mir::FormKey {
+                plugin: "test.esm".to_owned(),
+                local_id: 0x70,
+            },
+            editor_id: Some("SecondSpot".to_owned()),
+            kind: mir::RefKind::Object,
+            group: mir::RefGroup::Persistent,
+            base: mir::FormKey {
+                plugin: "test.esm".to_owned(),
+                local_id: 0x90,
+            },
+            base_kind: Some("FURN".to_owned()),
+            base_editor_id: Some("Chair".to_owned()),
+            model: None,
+            mesh: None,
+            transform: mir::Transform {
+                position: [sx as f32, sy as f32, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                scale: 1.0,
+            },
+            flags: mir::RefFlags::default(),
+            teleport: None,
+            enable_parent: None,
+            lock: None,
+            count: None,
+            linked_ref: None,
+            owner: None,
+            trigger_volume: false,
+            armed: None,
+            primitive: None,
+        };
+        let p_a = "test.esm:0000a1".to_owned();
+        let p_b = "test.esm:0000b1".to_owned();
+
+        // Same person owns both hexes -> never blocks self.
+        let mut spots_same = vec![crate::placements::MarkerSpot {
+            reference: mk_ref.form.to_string(),
+            elevation: 0,
+            hex: second_hex,
+        }];
+        let mut placed_same = vec![BTreeMap::from([(p_a.clone(), vec![(first_hex, None)])])];
+        let claims_same = BTreeMap::from([(
+            mk_ref.form.to_string(),
+            vec![StayClaim {
+                person: p_a.clone(),
+                hours: None,
+            }],
+        )]);
+        let (_, counts_same) = place_markers_avoiding_cuts(
+            75.0,
+            &mut spots_same,
+            std::slice::from_ref(&mk_ref),
+            std::slice::from_ref(&walk),
+            &[],
+            &[],
+            &frame,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[BTreeSet::new()],
+            &base_needed,
+            &claims_same,
+            &mut placed_same,
+            true,
+        );
+        assert_eq!(spots_same[0].hex, second_hex);
+        assert_eq!(counts_same.moved, 0);
+
+        // Two different people at disjoint hours (08..16 vs 20..04) -> do not meet.
+        let day = schedule_hours_mask(Some(fnv_esm::PackageSchedule {
+            month: -1,
+            day_of_week: -1,
+            date: 0,
+            hour: 8,
+            duration: 8,
+        }));
+        let night = schedule_hours_mask(Some(fnv_esm::PackageSchedule {
+            month: -1,
+            day_of_week: -1,
+            date: 0,
+            hour: 20,
+            duration: 8,
+        }));
+        let mut spots_disjoint = vec![crate::placements::MarkerSpot {
+            reference: mk_ref.form.to_string(),
+            elevation: 0,
+            hex: second_hex,
+        }];
+        let mut placed_disjoint = vec![BTreeMap::from([(p_a.clone(), vec![(first_hex, day)])])];
+        let claims_disjoint = BTreeMap::from([(
+            mk_ref.form.to_string(),
+            vec![StayClaim {
+                person: p_b.clone(),
+                hours: night,
+            }],
+        )]);
+        let (_, counts_disjoint) = place_markers_avoiding_cuts(
+            75.0,
+            &mut spots_disjoint,
+            std::slice::from_ref(&mk_ref),
+            std::slice::from_ref(&walk),
+            &[],
+            &[],
+            &frame,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[BTreeSet::new()],
+            &base_needed,
+            &claims_disjoint,
+            &mut placed_disjoint,
+            true,
+        );
+        assert_eq!(spots_disjoint[0].hex, second_hex);
+        assert_eq!(counts_disjoint.moved, 0);
+
+        // Two different people at overlapping hours (08..16 vs 12..20) -> cuts and moves.
+        let noon = schedule_hours_mask(Some(fnv_esm::PackageSchedule {
+            month: -1,
+            day_of_week: -1,
+            date: 0,
+            hour: 12,
+            duration: 8,
+        }));
+        let mut spots_overlap = vec![crate::placements::MarkerSpot {
+            reference: mk_ref.form.to_string(),
+            elevation: 0,
+            hex: second_hex,
+        }];
+        let mut placed_overlap = vec![BTreeMap::from([(p_a, vec![(first_hex, day)])])];
+        let claims_overlap = BTreeMap::from([(
+            mk_ref.form.to_string(),
+            vec![StayClaim {
+                person: p_b,
+                hours: noon,
+            }],
+        )]);
+        let (_, counts_overlap) = place_markers_avoiding_cuts(
+            75.0,
+            &mut spots_overlap,
+            std::slice::from_ref(&mk_ref),
+            std::slice::from_ref(&walk),
+            &[],
+            &[],
+            &frame,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[BTreeSet::new()],
+            &base_needed,
+            &claims_overlap,
+            &mut placed_overlap,
+            true,
+        );
+        assert_ne!(spots_overlap[0].hex, second_hex);
+        assert_eq!(counts_overlap.moved, 1);
+    }
+
+    #[test]
+    fn a_player_arrival_marker_stays_where_it_was() {
+        let cal = foundry_render::Calibration::default();
+        let projection = Projection::new(&cal).unwrap();
+        let window = MapWindow::from_center([0.0, 0.0], projection.tile_units());
+        let frame = map_builder::walk::Frame::new(&window, &projection).unwrap();
+
+        let line = [100 * 200 + 99, 100 * 200 + 100, 100 * 200 + 101];
+        let mut walk = vec![false; 40_000];
+        for h in line {
+            walk[h as usize] = true;
+        }
+        let tile = frame.hex_centre_tile(line[1]).unwrap();
+        let [sx, sy] = frame.source_of_tile(tile);
+        let arr_ref = mir::Reference {
+            form: mir::FormKey {
+                plugin: "test.esm".to_owned(),
+                local_id: 0x80,
+            },
+            editor_id: Some("ArrivalSpot".to_owned()),
+            kind: mir::RefKind::Object,
+            group: mir::RefGroup::Persistent,
+            base: mir::FormKey {
+                plugin: "test.esm".to_owned(),
+                local_id: 0x34,
+            },
+            base_kind: Some("STAT".to_owned()),
+            base_editor_id: Some("MarkerHeading".to_owned()),
+            model: None,
+            mesh: None,
+            transform: mir::Transform {
+                position: [sx as f32, sy as f32, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                scale: 1.0,
+            },
+            flags: mir::RefFlags::default(),
+            teleport: None,
+            enable_parent: None,
+            lock: None,
+            count: None,
+            linked_ref: None,
+            owner: None,
+            trigger_volume: false,
+            armed: None,
+            primitive: None,
+        };
+        let player_dest_refs = BTreeSet::from([arr_ref.form.to_string()]);
+        let stay_places = BTreeMap::from([(
+            arr_ref.form.to_string(),
+            vec![StayClaim {
+                person: "test.esm:000040".to_owned(),
+                hours: None,
+            }],
+        )]);
+        let mut spots = vec![crate::placements::MarkerSpot {
+            reference: arr_ref.form.to_string(),
+            elevation: 0,
+            hex: line[1],
+        }];
+        let mut placed_people = vec![BTreeMap::new()];
+        let (notes, counts) = place_markers_avoiding_cuts(
+            75.0,
+            &mut spots,
+            std::slice::from_ref(&arr_ref),
+            std::slice::from_ref(&walk),
+            &[],
+            &[],
+            &frame,
+            &player_dest_refs,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &player_dest_refs,
+            &[BTreeSet::from([line[1]])],
+            &[BTreeSet::from([line[0], line[2]])],
+            &stay_places,
+            &mut placed_people,
+            true,
+        );
+        assert_eq!(spots[0].hex, line[1]);
+        assert_eq!(counts, map_builder::PlaceCutCounts::default());
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn two_decided_seats_of_different_people_do_not_cut_together() {
+        let cal = foundry_render::Calibration::default();
+        let projection = Projection::new(&cal).unwrap();
+        let window = MapWindow::from_center([0.0, 0.0], projection.tile_units());
+        let frame = map_builder::walk::Frame::new(&window, &projection).unwrap();
+
+        // Two rooms joined by a 2-hex vertical neck at (row 100, col 100) and
+        // (row 101, col 100). Two people spawn away from the neck on side hexes
+        // and each has an unscheduled FURN seat at one of the two neck hexes.
+        let mut walk = vec![false; 40_000];
+        let mut west = Vec::new();
+        let mut east = Vec::new();
+        for r in 98..=103 {
+            for c in 96..=99 {
+                let h = r * 200 + c;
+                walk[h as usize] = true;
+                west.push(h);
+            }
+            for c in 101..=104 {
+                let h = r * 200 + c;
+                walk[h as usize] = true;
+                east.push(h);
+            }
+        }
+        let neck_a = 100 * 200 + 100;
+        let neck_b = 101 * 200 + 100;
+        walk[neck_a as usize] = true;
+        walk[neck_b as usize] = true;
+
+        let make_seat = |local_id: u32, editor_id: &str, hex: i32| {
+            let tile = frame.hex_centre_tile(hex).unwrap();
+            let [sx, sy] = frame.source_of_tile(tile);
+            mir::Reference {
+                form: mir::FormKey {
+                    plugin: "test.esm".to_owned(),
+                    local_id,
+                },
+                editor_id: Some(editor_id.to_owned()),
+                kind: mir::RefKind::Object,
+                group: mir::RefGroup::Persistent,
+                base: mir::FormKey {
+                    plugin: "test.esm".to_owned(),
+                    local_id: 0x90,
+                },
+                base_kind: Some("FURN".to_owned()),
+                base_editor_id: Some("Chair".to_owned()),
+                model: None,
+                mesh: None,
+                transform: mir::Transform {
+                    position: [sx as f32, sy as f32, 0.0],
+                    rotation: [0.0, 0.0, 0.0],
+                    scale: 1.0,
+                },
+                flags: mir::RefFlags::default(),
+                teleport: None,
+                enable_parent: None,
+                lock: None,
+                count: None,
+                linked_ref: None,
+                owner: None,
+                trigger_volume: false,
+                armed: None,
+                primitive: None,
+            }
+        };
+
+        let seat_a = make_seat(0x61, "SeatA", neck_a);
+        let seat_b = make_seat(0x62, "SeatB", neck_b);
+        let p_a = "test.esm:0000c1".to_owned();
+        let p_b = "test.esm:0000c2".to_owned();
+        let spawn_a = 98 * 200 + 96;
+        let spawn_b = 103 * 200 + 104;
+        let refs = vec![seat_a.clone(), seat_b.clone()];
+        let stay_places = BTreeMap::from([
+            (
+                seat_a.form.to_string(),
+                vec![StayClaim {
+                    person: p_a.clone(),
+                    hours: None,
+                }],
+            ),
+            (
+                seat_b.form.to_string(),
+                vec![StayClaim {
+                    person: p_b.clone(),
+                    hours: None,
+                }],
+            ),
+        ]);
+        let mut spots = vec![
+            crate::placements::MarkerSpot {
+                reference: seat_a.form.to_string(),
+                elevation: 0,
+                hex: neck_a,
+            },
+            crate::placements::MarkerSpot {
+                reference: seat_b.form.to_string(),
+                elevation: 0,
+                hex: neck_b,
+            },
+        ];
+        let mut placed_people = vec![BTreeMap::from([
+            (p_a, vec![(spawn_a, None)]),
+            (p_b, vec![(spawn_b, None)]),
+        ])];
+        let need_west = west[0];
+        let need_east = east[east.len() - 1];
+        let base_needed = vec![BTreeSet::from([need_west, need_east])];
+
+        let (_notes, counts) = place_markers_avoiding_cuts(
+            75.0,
+            &mut spots,
+            &refs,
+            std::slice::from_ref(&walk),
+            &[],
+            &[],
+            &frame,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[BTreeSet::new()],
+            &base_needed,
+            &stay_places,
+            &mut placed_people,
+            true,
+        );
+        assert_eq!(spots[0].hex, neck_a);
+        assert_ne!(spots[1].hex, neck_b);
+        assert_eq!(counts.moved, 1);
+    }
+
+    #[test]
+    fn a_blocked_seat_does_not_steal_an_unblocked_markers_own_hex() {
+        let cal = foundry_render::Calibration::default();
+        let projection = Projection::new(&cal).unwrap();
+        let window = MapWindow::from_center([0.0, 0.0], projection.tile_units());
+        let frame = map_builder::walk::Frame::new(&window, &projection).unwrap();
+
+        // A small room with a blocked center hex (row 100, col 100) adjacent
+        // to both a free hex holding a relevant STAT marker (row 100, col 101)
+        // and another empty free hex (row 100, col 99).
+        let mut walk = vec![false; 40_000];
+        for r in 98..=102 {
+            for c in 98..=102 {
+                walk[(r * 200 + c) as usize] = true;
+            }
+        }
+        let blocked = 100 * 200 + 100;
+        let own_hex = 100 * 200 + 101;
+        walk[blocked as usize] = false;
+
+        let make_ref = |local_id: u32, editor_id: &str, base_kind: &str, hex: i32| {
+            let tile = frame.hex_centre_tile(hex).unwrap();
+            let [sx, sy] = frame.source_of_tile(tile);
+            mir::Reference {
+                form: mir::FormKey {
+                    plugin: "test.esm".to_owned(),
+                    local_id,
+                },
+                editor_id: Some(editor_id.to_owned()),
+                kind: mir::RefKind::Object,
+                group: mir::RefGroup::Persistent,
+                base: mir::FormKey {
+                    plugin: "test.esm".to_owned(),
+                    local_id: 0x90,
+                },
+                base_kind: Some(base_kind.to_owned()),
+                base_editor_id: Some(base_kind.to_owned()),
+                model: None,
+                mesh: None,
+                transform: mir::Transform {
+                    position: [sx as f32, sy as f32, 0.0],
+                    rotation: [0.0, 0.0, 0.0],
+                    scale: 1.0,
+                },
+                flags: mir::RefFlags::default(),
+                teleport: None,
+                enable_parent: None,
+                lock: None,
+                count: None,
+                linked_ref: None,
+                owner: None,
+                trigger_volume: false,
+                armed: None,
+                primitive: None,
+            }
+        };
+
+        let seat = make_ref(0x71, "BlockedSeat", "FURN", blocked);
+        let marker = make_ref(0x72, "UnblockedMarker", "STAT", own_hex);
+        let person = "test.esm:0000d1".to_owned();
+        let refs = vec![seat.clone(), marker.clone()];
+        let stay_places = BTreeMap::from([(
+            seat.form.to_string(),
+            vec![StayClaim {
+                person: person.clone(),
+                hours: None,
+            }],
+        )]);
+        // Even though the seat is listed first and runs in an earlier pass,
+        // it must not nudge onto the relevant marker's own free hex.
+        let mut spots = vec![
+            crate::placements::MarkerSpot {
+                reference: seat.form.to_string(),
+                elevation: 0,
+                hex: blocked,
+            },
+            crate::placements::MarkerSpot {
+                reference: marker.form.to_string(),
+                elevation: 0,
+                hex: own_hex,
+            },
+        ];
+        let mut placed_people = vec![BTreeMap::from([(person, vec![(98 * 200 + 98, None)])])];
+        let referenced_keys = BTreeSet::from([marker.form.to_string()]);
+        // Make own_hex strictly closer in source space to the seat's target
+        // position so without reservation the seat would prefer own_hex.
+        let tile_own = frame.hex_centre_tile(own_hex).unwrap();
+        let [ox, oy] = frame.source_of_tile(tile_own);
+        let tile_blk = frame.hex_centre_tile(blocked).unwrap();
+        let [bx, by] = frame.source_of_tile(tile_blk);
+        let mut refs = refs;
+        refs[0].transform.position = [(bx + ox) as f32 * 0.5, (by + oy) as f32 * 0.5, 0.0];
+
+        let (_notes, counts) = place_markers_avoiding_cuts(
+            110.0,
+            &mut spots,
+            &refs,
+            std::slice::from_ref(&walk),
+            &[],
+            &[],
+            &frame,
+            &referenced_keys,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[BTreeSet::new()],
+            &[BTreeSet::new()],
+            &stay_places,
+            &mut placed_people,
+            true,
+        );
+        assert_eq!(spots[1].hex, own_hex);
+        assert_ne!(spots[0].hex, own_hex);
+        assert_ne!(spots[0].hex, blocked);
+        assert!(
+            map_builder::walk::neighbours(blocked).any(|nb| nb == spots[0].hex),
+            "seat should move to an adjacent free hex instead of stealing {own_hex}, got {}",
+            spots[0].hex
+        );
+        assert_eq!(counts.moved, 0);
+    }
+
+    #[test]
+    fn a_floor_no_way_leads_to_is_not_joined() {
+        let stair = |elevation| map_builder::LinkReport {
+            kind: map_builder::LinkKind::Stairs,
+            from: "levels 0-2 #1".into(),
+            elevation,
+            door_hex: None,
+            grid_hexes: vec![100],
+            grid_steps: 1,
+            to_file: "maps/a.map".into(),
+            to_number: 1,
+            to_elevation: 2 - elevation,
+            to_hex: 100,
+            to_orientation: 0,
+            returns: true,
+            why_one_way: None,
+        };
+        assert_eq!(joined_elevations(0, &[]), BTreeSet::from([0]));
+        assert_eq!(
+            joined_elevations(0, &[stair(0), stair(2)]),
+            BTreeSet::from([0, 2]),
+            "elevation 1 has no way up"
+        );
     }
 
     #[test]
@@ -12435,6 +18478,7 @@ mod tests {
                 linked_ref: None,
                 owner: None,
                 trigger_volume: false,
+                armed: None,
                 primitive: None,
             })
             .collect();
@@ -12539,6 +18583,267 @@ mod tests {
             rendered_slice: None,
         };
         (inputs, map)
+    }
+
+    /// Four storeys over each other, 300 apart, a ramp from each to the
+    /// next: the one left out is planned behind every other map, with the
+    /// person who stands there, and the stair leads to it.
+    #[test]
+    fn the_storey_a_map_leaves_out_is_a_map_behind_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        write_synthetic_interior_mir(dir.path(), "TestHall", 1_000.0, 1_000.0, &[0.0]);
+        let path = dir.path().join("interiors/testhall.json");
+        let mut doc: mir::CellDoc = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let person = |n: u32, z: f32| {
+            let mut r = doc.references[0].clone();
+            r.form = mir::FormKey::new("test.esm", n);
+            r.editor_id = None;
+            r.kind = mir::RefKind::Npc;
+            r.base_kind = Some("NPC_".to_owned());
+            r.teleport = None;
+            r.transform.position = [100.0, 100.0, z];
+            r
+        };
+        let people = [person(0x3000, 600.0), person(0x3001, 900.0)];
+        doc.references.extend(people);
+        let mesh = &mut doc.navmeshes[0];
+        mesh.vertices.clear();
+        mesh.triangles.clear();
+        let mut quad = |corners: [[f32; 3]; 4]| {
+            let n = mesh.vertices.len() as u32;
+            mesh.vertices.extend(corners);
+            for vertices in [[n, n + 1, n + 2], [n, n + 2, n + 3]] {
+                mesh.triangles.push(mir::NavTriangleDoc {
+                    vertices,
+                    links: [-1, -1, -1],
+                    flags: 0,
+                });
+            }
+        };
+        for k in 0..4 {
+            let z = 300.0 * k as f32;
+            quad([
+                [-1000.0, -1000.0, z],
+                [1000.0, -1000.0, z],
+                [1000.0, 1000.0, z],
+                [-1000.0, 1000.0, z],
+            ]);
+            if k < 3 {
+                let x = -700.0 + 400.0 * k as f32;
+                quad([
+                    [x, -500.0, z],
+                    [x + 300.0, -500.0, z + 300.0],
+                    [x + 300.0, -300.0, z + 300.0],
+                    [x, -300.0, z],
+                ]);
+            }
+        }
+        std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let mir = Mir::open(dir.path()).unwrap();
+        let (inputs, map) = synthetic_interior_inputs(dir.path(), "TestHall", "testhall");
+        let mut second = map.clone();
+        second.slice.map = Some("other".to_owned());
+        let planned = plan(
+            &inputs,
+            &mir,
+            &[map, second],
+            None,
+            Some(r#"{"limits":{"first_map":151}}"#),
+        )
+        .unwrap();
+        let stems: Vec<&str> = planned.maps.iter().map(|m| m.stem.as_str()).collect();
+        assert_eq!(stems, ["testhall", "other", "testllu2", "otheru2"]);
+        let holds = |m: usize, n: u32| {
+            let form = mir::FormKey::new("test.esm", n);
+            let map = &planned.maps[m];
+            let own = map.references.iter().any(|r| r.form == form);
+            let cells = map.cells.iter().chain(&map.builder_cells);
+            for cell in cells {
+                assert_eq!(cell.references.iter().any(|r| r.form == form), own);
+            }
+            own
+        };
+        assert!(holds(0, 0x2000) && holds(0, 0x3000) && !holds(0, 0x3001));
+        assert!(!holds(2, 0x2000) && !holds(2, 0x3000) && holds(2, 0x3001));
+        assert_eq!(planned.maps[0].runs.len(), 3);
+        assert_eq!(planned.maps[2].runs.len(), 1);
+        let ways: Vec<[(usize, u8); 2]> = planned
+            .stairs
+            .iter()
+            .map(|s| s.ends.each_ref().map(|e| (e.map, e.elevation)))
+            .collect();
+        assert!(ways.contains(&[(0, 2), (2, 0)]), "{ways:?}");
+        assert!(
+            !ways
+                .iter()
+                .any(|w| w.contains(&(1, 0)) && w.contains(&(2, 0)))
+        );
+        let entry = planned.maps[2].interior.as_ref().unwrap().entrance_near;
+        let frame =
+            map_builder::walk::Frame::new(&planned.maps[2].window, &planned.maps[2].projection)
+                .unwrap();
+        let hex = entry.and_then(|[x, y]| frame.hex_of_source(f64::from(x), f64::from(y)));
+        assert!(hex.is_some_and(map_builder::inside_view_border));
+    }
+
+    /// What two elevations' cuts keep stays on its own floor's only.
+    #[test]
+    fn a_usable_object_in_two_islands_boxes_stands_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mir = write_synthetic_interior_mir(dir.path(), "TestHall", 1_000.0, 1_000.0, &[0.0]);
+        let (inputs, map) = synthetic_interior_inputs(dir.path(), "TestHall", "testhall");
+        let world = Some(r#"{"limits":{"first_map":151}}"#);
+        let planned = plan(&inputs, &mir, std::slice::from_ref(&map), None, world).unwrap();
+        let one = &planned.maps[0];
+        let mesh = std::fs::read_dir(dir.path().join("meshes"))
+            .unwrap()
+            .filter_map(|f| f.unwrap().file_name().into_string().ok())
+            .filter_map(|n| Some(n.strip_suffix(".glb")?.to_owned()))
+            .find(|h| mir.mesh(h).is_ok_and(|m| !m.primitives.is_empty()))
+            .expect("the fixture's extract has a mesh");
+        let thing = |n: u32, kind: &str| {
+            let mut r = one.references[0].clone();
+            r.form = mir::FormKey::new("test.esm", n);
+            r.base_kind = Some(kind.to_owned());
+            r.teleport = None;
+            r.mesh = Some(mesh.clone());
+            r.transform.position = [0.0, 0.0, 300.0];
+            r
+        };
+        // A door on the upper floor, a statue beside it, and a box on a
+        // floor nobody walks: each built on both elevations.
+        let mut far = thing(0x4002, "CONT");
+        far.transform.position = [90_000.0, 0.0, 300.0];
+        let references = [thing(0x4000, "DOOR"), thing(0x4001, "STAT"), far];
+        let floor = |z: f32, elevation| crate::handdown::Surface {
+            corners: [[-900.0, -900.0, z], [900.0, -900.0, z], [0.0, 900.0, z]],
+            elevation: Some(elevation),
+        };
+        let mut cut = map_slicer::InteriorSlice {
+            floor_z: 0.0,
+            ..one.runs[0].slicer_config.interior.clone().unwrap()
+        };
+        cut.cut_height = 10_000.0;
+        cut.hang_clearance = 10_000.0;
+        cut.floor_band[0] = -10_000.0;
+        let mut runs: Vec<Run> = (0..2u8)
+            .map(|e| {
+                let mut run = empty_run(format!("elevation {e}"), String::new(), e);
+                run.references = references.to_vec();
+                run.slicer_config = one.runs[0].slicer_config.clone();
+                run.slicer_config.interior = Some(cut.clone());
+                run
+            })
+            .collect();
+        let config = runs[0].slicer_config.clone();
+        let surfaces = || vec![floor(0.0, 0), floor(300.0, 1)];
+        let lines = one_elevation_each(&mir, &config, &references, surfaces, &mut runs);
+        let on =
+            |e: usize| -> Vec<u32> { runs[e].references.iter().map(|r| r.form.local_id).collect() };
+        assert_eq!(on(0), [0x4001, 0x4002]);
+        assert_eq!(on(1), [0x4000, 0x4001, 0x4002]);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("test.esm:004000 (DOOR, elevation 1)"));
+    }
+
+    /// A floor-mounted interactive object whose mesh carries an under-floor
+    /// shaft extending toward the storey below stays on its own floor's
+    /// elevation rather than being reassigned to the lower storey (contracts
+    /// 14.209).
+    #[test]
+    fn one_elevation_each_keeps_floor_mounted_object_with_under_floor_shaft_on_its_own_storey() {
+        let dir = tempfile::tempdir().unwrap();
+        let mir = write_synthetic_interior_mir(dir.path(), "TestHall", 1_000.0, 1_000.0, &[0.0]);
+        let (inputs, map) = synthetic_interior_inputs(dir.path(), "TestHall", "testhall");
+        let world = Some(r#"{"limits":{"first_map":151}}"#);
+        let planned = plan(&inputs, &mir, std::slice::from_ref(&map), None, world).unwrap();
+        let one = &planned.maps[0];
+        // Write a textured mesh spanning z in [-135, +48] around origin (like a desk over a shaft).
+        let shaft_mesh = nif::StaticMesh {
+            primitives: vec![nif::Primitive {
+                positions: vec![
+                    [-60.0, -60.0, -135.0],
+                    [60.0, -60.0, -135.0],
+                    [60.0, 60.0, 48.0],
+                    [-60.0, 60.0, 48.0],
+                ],
+                normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+                uvs: Some(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+                indices: vec![0, 1, 2, 0, 2, 3],
+                material: nif::Material {
+                    textures: vec!["textures\\white.dds".to_owned()],
+                    ..nif::Material::default()
+                },
+                ..nif::Primitive::default()
+            }],
+            ..nif::StaticMesh::default()
+        };
+        let shaft_hash = "f120100000000000000000000000000000000000000000000000000000000001";
+        let glb = nif::glb::write(&shaft_mesh);
+        std::fs::write(
+            dir.path().join("meshes").join(format!("{shaft_hash}.glb")),
+            glb,
+        )
+        .unwrap();
+        // Also update mir manifest.json mesh_info so sliced_bounds_z sees [-135, +48].
+        let manifest_path = dir.path().join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        manifest["mesh_info"][shaft_hash] = serde_json::json!({
+            "primitives": 1,
+            "vertices": 24,
+            "triangles": 12,
+            "bounds": [[-60.0, -60.0, -135.0], [60.0, 60.0, 48.0]],
+            "textures": [],
+            "skipped_blocks": {},
+            "collision": false,
+            "skinned_primitives": 0
+        });
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let mir = mir::Mir::open(dir.path()).unwrap();
+
+        let make_ref = |n: u32, origin_z: f32| {
+            let mut r = one.references[0].clone();
+            r.form = mir::FormKey::new("test.esm", n);
+            r.base_kind = Some("ACTI".to_owned());
+            r.teleport = None;
+            r.mesh = Some(shaft_hash.to_owned());
+            r.transform.position = [0.0, 0.0, origin_z];
+            r
+        };
+        // Desk on elevation 1 (z = 256): bounds [121, 304] reach elevation 0 eyes (120).
+        // Broken door/panel on elevation 0 (z = 0): bounds [-135, 48] sit on elevation 0.
+        let references = [make_ref(0x5001, 256.0), make_ref(0x5002, 0.0)];
+        let floor = |z: f32, elevation| crate::handdown::Surface {
+            corners: [[-900.0, -900.0, z], [900.0, -900.0, z], [0.0, 900.0, z]],
+            elevation: Some(elevation),
+        };
+        let mut cut = map_slicer::InteriorSlice {
+            floor_z: 0.0,
+            ..one.runs[0].slicer_config.interior.clone().unwrap()
+        };
+        cut.cut_height = 10_000.0;
+        cut.hang_clearance = 10_000.0;
+        cut.floor_band[0] = -10_000.0;
+        let mut runs: Vec<Run> = (0..2u8)
+            .map(|e| {
+                let mut run = empty_run(format!("elevation {e}"), String::new(), e);
+                run.references = references.to_vec();
+                run.slicer_config = one.runs[0].slicer_config.clone();
+                run.slicer_config.interior = Some(cut.clone());
+                run
+            })
+            .collect();
+        let config = runs[0].slicer_config.clone();
+        let surfaces = || vec![floor(0.0, 0), floor(256.0, 1)];
+        let lines = one_elevation_each(&mir, &config, &references, surfaces, &mut runs);
+        let on =
+            |e: usize| -> Vec<u32> { runs[e].references.iter().map(|r| r.form.local_id).collect() };
+        assert_eq!(on(0), [0x5002], "elevation 0 keeps only the floor-0 object");
+        assert_eq!(on(1), [0x5001], "elevation 1 keeps the desk over the shaft");
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("test.esm:005001 (ACTI, elevation 1)"));
+        assert!(lines[0].contains("test.esm:005002 (ACTI, elevation 0)"));
     }
 
     #[test]
@@ -12771,6 +19076,7 @@ mod tests {
                 linked_ref: None,
                 owner: None,
                 trigger_volume: false,
+                armed: None,
                 primitive: None,
             });
         }
@@ -12807,6 +19113,7 @@ mod tests {
                 linked_ref: None,
                 owner: None,
                 trigger_volume: false,
+                armed: None,
                 primitive: None,
             });
         }
@@ -12939,6 +19246,7 @@ mod tests {
             linked_ref: None,
             lock: None,
             trigger_volume: false,
+            armed: None,
             primitive: None,
             count: None,
             owner: None,
@@ -13078,6 +19386,58 @@ mod tests {
     }
 
     #[test]
+    fn a_scripted_patrol_asks_for_a_copy_on_each_of_its_maps() {
+        let key = |id: u32| mir::FormKey::new("ways.esm", id);
+        // Five points: two on map 0, one on map 2, one nowhere, one on 1.
+        let links = (1..5).map(|i| (key(i).to_string(), key(i + 1))).collect();
+        let ref_at: BTreeMap<String, Standing> = [(1, 0), (2, 0), (3, 2), (5, 1)]
+            .into_iter()
+            .map(|(i, m)| (key(i).to_string(), ((m, [i as f32, 0.0, 0.0]), true)))
+            .collect();
+        let maps = |ways: &PatrolWays, from: u32| -> Vec<usize> {
+            let places = ways.chain(&key(from), &ref_at);
+            places.into_iter().map(|(m, _)| m).collect()
+        };
+        let mut ways = PatrolWays {
+            links,
+            speaking: BTreeSet::from([key(4).to_string()]),
+            waits: BTreeMap::new(),
+        };
+        assert_eq!(maps(&ways, 1), [0, 0, 2, 1]);
+        assert!(maps(&ways, 5).is_empty(), "one map");
+        ways.speaking.clear();
+        assert!(maps(&ways, 1).is_empty(), "no script");
+    }
+
+    #[test]
+    fn a_merchants_round_asks_for_a_copy_at_each_of_its_posts() {
+        let key = |id: u32| mir::FormKey::new("ways.esm", id);
+        // Three posts in a ring, on the maps 2, 0 and 1; 4 leads into it.
+        let links = [(1, 2), (2, 3), (3, 1), (4, 1)];
+        let links = links.map(|(a, b)| (key(a).to_string(), key(b)));
+        let ref_at: BTreeMap<String, Standing> = [(1, 2), (2, 0), (3, 1), (4, 3)]
+            .into_iter()
+            .map(|(i, m)| (key(i).to_string(), ((m, [i as f32, 0.0, 0.0]), true)))
+            .collect();
+        let maps = |ways: &PatrolWays, from: u32| -> Vec<usize> {
+            let posts = ways.round(&key(from), &ref_at);
+            posts.into_iter().map(|(m, _)| m).collect()
+        };
+        let mut ways = PatrolWays {
+            links: links.into_iter().collect(),
+            speaking: BTreeSet::new(),
+            waits: (1..5).map(|i| (key(i).to_string(), 180.0)).collect(),
+        };
+        assert_eq!(maps(&ways, 1), [2, 0, 1]);
+        assert!(maps(&ways, 4).is_empty(), "does not come back to 4");
+        ways.waits.insert(key(2).to_string(), 7.0);
+        assert!(maps(&ways, 1).is_empty(), "a guard's pause");
+        ways.waits.insert(key(2).to_string(), 180.0);
+        ways.speaking.insert(key(3).to_string());
+        assert!(maps(&ways, 1).is_empty(), "a script has its own rule");
+    }
+
+    #[test]
     fn elevated_single_level_exterior_detects_sky_decks_only() {
         let region =
             |level: Option<u8>, above_terrain: Option<f32>| map_builder::levels::LevelRegion {
@@ -13137,6 +19497,281 @@ mod tests {
     }
 
     #[test]
+    fn package_copies_go_by_base_and_script_copies_by_reference() {
+        // Two references of one base; a script moves the second.
+        let mut book = CopyBook::default();
+        book.names("base", "moved");
+        // The base's packages lead to maps 1 and 2: the moved one's copies.
+        assert!(!book.for_package("base", "other", 1));
+        assert!(book.for_package("base", "moved", 1));
+        assert!(!book.for_package("base", "moved", 1), "one per map");
+        // The script's own targets: map 1 has its copy, map 3 (where the
+        // other may stand) gets one.
+        assert!(!book.for_script("moved", 1));
+        assert!(book.for_script("moved", 3));
+        assert!(!book.for_script("moved", 3));
+        // A crowd no script names: one copy per map for the whole base, the
+        // first reference's.
+        let given = (0..38)
+            .filter(|i| book.for_package("crowd", &format!("ref{i}"), 1))
+            .count();
+        assert_eq!(given, 1);
+        // Two references of one base, each moved by name to one map.
+        assert!(book.for_script("ref1", 2));
+        assert!(book.for_script("ref2", 2));
+    }
+
+    #[test]
+    fn a_copy_whose_first_place_is_outside_takes_the_next_one_inside() {
+        let person = |reference: &str| map_builder::CritterPlacement {
+            art: 0,
+            reference: reference.into(),
+            name: "Somebody".into(),
+            description: String::new(),
+            position: [0.0, 0.0],
+            yaw: 0.0,
+            hit_points: 1,
+            female: false,
+            hidden: false,
+            presence_of: None,
+            with: None,
+            z: None,
+            dead: false,
+        };
+        let place = |x: f32, inside: bool| Place {
+            at: [x, 0.0],
+            z: Some(x),
+            inside,
+        };
+        let at = |copies: &Copies| -> Vec<f32> {
+            copies.list.iter().map(|(_, c)| c.position[0]).collect()
+        };
+        let mut copies = Copies::default();
+        let add = |copies: &mut Copies, who: &str, dest: usize, p: Place| {
+            copies.add(dest, copy_of(&person(who), "map", p), p.inside);
+        };
+        add(&mut copies, "a", 1, place(1.0, false));
+        add(&mut copies, "a", 2, place(2.0, true));
+        add(&mut copies, "b", 1, place(3.0, false));
+        // Another place outside, somebody else's place, another map: nothing.
+        copies.move_in("a", 1, place(10.0, false));
+        copies.move_in("c", 1, place(11.0, true));
+        copies.move_in("a", 3, place(12.0, true));
+        assert_eq!(at(&copies), [1.0, 2.0, 3.0]);
+        // The first place inside is taken, with its height; the next is not.
+        copies.move_in("a", 1, place(13.0, true));
+        copies.move_in("a", 1, place(14.0, true));
+        assert_eq!(copies.list[0].1.z, Some(13.0));
+        // A copy whose first place is inside keeps it.
+        copies.move_in("a", 2, place(15.0, true));
+        // One with no place inside stays outside, for the map stage to report.
+        assert_eq!(at(&copies), [13.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn people_beyond_every_window_go_to_the_nearest_ones_edge() {
+        let window = |x_west: f32| MapWindow {
+            x_west,
+            y_north: 7000.0,
+            size: 14_000.0,
+        };
+        let person = |id: u32, x: f32, off: bool| {
+            let mut r = placed(id, "NPC_", [x, 0.0, 0.0]);
+            r.flags.initially_disabled = off;
+            r
+        };
+        let cell = |id: u32, references: Vec<mir::Reference>| CellDoc {
+            schema_version: 1,
+            form: mir::FormKey {
+                plugin: "test.esm".to_owned(),
+                local_id: id,
+            },
+            editor_id: None,
+            name: None,
+            location: CellLocation::Interior,
+            flags: 0,
+            water_height: None,
+            land: None,
+            references,
+            navmeshes: Vec::new(),
+        };
+        // The windows end at 14,000 and begin again at 18,000. Every map
+        // carries the worldspace's persistent cell.
+        let cells = vec![cell(
+            1,
+            vec![
+                person(1, 14_700.0, false),
+                person(2, 17_300.0, true),
+                person(3, 14_300.0, true),
+                person(4, 13_000.0, false),
+                person(5, 16_000.0, false),
+                person(6, 14_140.0, false),
+                placed(7, "STAT", [14_100.0, 0.0, 0.0]),
+            ],
+        )];
+        let view = |x_west: f32, takes: bool| edge::View {
+            window: window(x_west),
+            units_per_hex: 70.0,
+            cells: &cells,
+            takes,
+        };
+        let key = |id: u32| placed(id, "NPC_", [0.0; 3]).form.to_string();
+        let reasons = BTreeMap::from([
+            (key(2), BTreeSet::from([mir::RefReason::Script])),
+            (key(3), BTreeSet::from([mir::RefReason::Condition])),
+        ]);
+        let ids = |list: &[edge::Beyond]| -> Vec<u32> {
+            list.iter().map(|b| b.reference.form.local_id).collect()
+        };
+        let choice = edge::choose(&[view(0.0, true), view(18_000.0, true)], &reasons);
+        // The nearest first; a condition on 3 never switches 3 on; 4 is in
+        // the window; 5 is further off than twenty hexes from both.
+        assert_eq!(ids(&choice.maps[0]), [6, 1]);
+        assert_eq!(ids(&choice.maps[1]), [2]);
+        assert_eq!(choice.never, [vec![key(3)], vec![]]);
+        let one = &choice.maps[0][1];
+        assert_eq!(one.at, [14_700.0, 0.0]);
+        assert_eq!(one.reference.transform.position, [13_895.0, 0.0, 0.0]);
+        assert!((one.hexes - 10.0).abs() < 1e-6);
+        // A map that takes nobody still has its own people.
+        let shut = edge::choose(&[view(0.0, false), view(18_000.0, true)], &reasons);
+        assert_eq!(ids(&shut.maps[0]), Vec::<u32>::new());
+        assert_eq!(ids(&shut.maps[1]), [2]);
+    }
+
+    /// The hexes of rows 100 and 101, a corridor; and one arrival moved
+    /// twenty hexes along it.
+    fn corridor(rows: std::ops::Range<usize>) -> Vec<bool> {
+        (0..40_000).map(|hex| rows.contains(&(hex / 200))).collect()
+    }
+
+    fn volume(hex: i32, radius: u32, z: f32) -> (crate::placements::TriggerSpot, mir::Reference) {
+        let mut reference = placed(1, "ACTI", [0.0, 0.0, z]);
+        reference.trigger_volume = true;
+        reference.primitive = Some(mir::PrimitiveDoc {
+            bounds: [100.0, 100.0, 50.0],
+            shape: mir::PrimitiveShape::Box,
+        });
+        let spot = crate::placements::TriggerSpot {
+            reference: reference.form.to_string(),
+            elevation: 0,
+            hex,
+            shape: Some("box".to_owned()),
+            radius: Some(radius),
+            sides: None,
+            outside: Vec::new(),
+            passed: Vec::new(),
+            storeys: Vec::new(),
+        };
+        (spot, reference)
+    }
+
+    #[test]
+    fn an_arrival_passes_what_the_source_leads_it_through() {
+        let landing = arrivals::Landing {
+            elevation: 0,
+            hex: 20_120,
+            source: 20_100,
+            at: [0.0, 0.0, 0.0],
+        };
+        let narrow = corridor(100..102);
+        let wide = corridor(60..140);
+        let goes = |open: &[bool], landing: &arrivals::Landing, hex: i32, radius: u32, z: f32| {
+            let (spot, reference) = volume(hex, radius, z);
+            arrivals::passed(open, landing, &spot, &reference)
+        };
+        // It holds the source's arrival, whatever the ground.
+        assert!(goes(&corridor(0..0), &landing, 20_100, 2, 50.0));
+        // Far above his head, or he stands in it here too: no.
+        assert!(!goes(&narrow, &landing, 20_100, 2, 900.0));
+        assert!(!goes(&narrow, &landing, 20_110, 30, 50.0));
+        // Across the corridor: through it. On open ground there is a way
+        // round.
+        assert!(goes(&narrow, &landing, 20_110, 3, 50.0));
+        assert!(!goes(&wide, &landing, 20_110, 3, 50.0));
+        // Without ground to walk on nobody goes through anything.
+        assert!(!goes(&corridor(0..10), &landing, 20_110, 3, 50.0));
+        // Hardly moved: he walks through what is there himself.
+        let near = arrivals::Landing {
+            hex: 20_103,
+            ..landing
+        };
+        assert!(!goes(&narrow, &near, 20_099, 1, 50.0));
+    }
+
+    /// A trigger box whose centre no window holds counts on the map it covers
+    /// the most of, with that part; one inside a window, a sphere, one that
+    /// reaches nothing, and one at a map that takes nobody do not.
+    #[test]
+    fn a_box_that_reaches_into_a_window_counts_there() {
+        let projection =
+            foundry_render::Projection::new(&foundry_render::Calibration::default()).unwrap();
+        let mid = mir::MapWindow::from_center([0.0, 0.0], projection.tile_units());
+        let half = f64::from(mid.size) as f32 / 2.0;
+        let volume = |id: u32, x: f32, wide: f32, shape: mir::PrimitiveShape| {
+            let mut r = placed(id, "ACTI", [x, 0.0, 0.0]);
+            r.trigger_volume = true;
+            r.primitive = Some(mir::PrimitiveDoc {
+                bounds: [wide, 500.0, 500.0],
+                shape,
+            });
+            r
+        };
+        let square = mir::PrimitiveShape::Box;
+        // The windows abut at a gap of 1,000: 1 lies nearer the left one.
+        let cells = vec![CellDoc {
+            schema_version: 1,
+            form: mir::FormKey {
+                plugin: "test.esm".to_owned(),
+                local_id: 1,
+            },
+            editor_id: None,
+            name: None,
+            location: CellLocation::Interior,
+            flags: 0,
+            water_height: None,
+            land: None,
+            references: vec![
+                volume(1, half + 400.0, 1_500.0, square),
+                volume(2, half - 100.0, 1_500.0, square),
+                volume(3, half + 500.0, 300.0, square),
+                volume(4, half + 400.0, 1_500.0, mir::PrimitiveShape::Sphere),
+            ],
+            navmeshes: Vec::new(),
+        }];
+        let view = |x: f32, takes: bool| {
+            let window = mir::MapWindow::from_center([x, 0.0], projection.tile_units());
+            let frame = map_builder::walk::Frame::new(&window, &projection).unwrap();
+            let view = edge::View {
+                window,
+                units_per_hex: 70.0,
+                cells: &cells,
+                takes,
+            };
+            (view, frame)
+        };
+        let far = 2.0 * half + 1_000.0;
+        let both = boxes::reaching(&[view(0.0, true), view(far, true)]);
+        assert_eq!((both[0].len(), both[1].len()), (1, 0));
+        let spot = &both[0][0].spot;
+        assert!(spot.reference.ends_with("000001"));
+        // The box's own sides, and a disc that holds the part on the map.
+        let sides = spot.sides.unwrap();
+        assert!(sides.covers(spot.hex));
+        let frame = view(0.0, true).1;
+        let hex = |x: f64, y: f64| frame.hex_of_source(x, y).unwrap();
+        let inside = hex(f64::from(half) - 900.0, 0.0);
+        assert!(sides.covers(inside));
+        let reach = vault_formats::HexGrid::lattice_distance(spot.hex, inside).unwrap();
+        assert!(reach <= spot.radius.unwrap() as i32);
+        assert!(!sides.covers(hex(f64::from(half) - 1_500.0, 0.0)));
+        assert!(!sides.covers(hex(f64::from(half) - 900.0, 900.0)));
+        // A map that takes nothing from outside leaves it to the other.
+        let shut = boxes::reaching(&[view(0.0, false), view(far, true)]);
+        assert_eq!((shut[0].len(), shut[1].len()), (0, 1));
+    }
+
+    #[test]
     fn a_reference_stands_on_the_map_whose_window_holds_it() {
         // Two windows side by side; both maps carry the persistent cell.
         assert!(in_window([0.0, 100.0], 100.0, [50.0, 50.0]));
@@ -13152,5 +19787,56 @@ mod tests {
         keep_standing(&mut known, "b".into(), (3, at), false);
         keep_standing(&mut known, "b".into(), (4, at), false);
         assert_eq!(known["b"].0.0, 3, "in no window: the first that carries it");
+    }
+
+    #[test]
+    fn parallel_map_planning_matches_serial_for_any_job_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let mir =
+            write_synthetic_interior_mir(dir.path(), "TestHall", 1_000.0, 1_000.0, &[0.0, 160.0]);
+        let (base_inputs, first_map) = synthetic_interior_inputs(dir.path(), "TestHall", "hall1");
+        let maps: Vec<LayerMap> = (1..=6)
+            .map(|n| {
+                let mut m = first_map.clone();
+                m.slice.map = Some(format!("hall{n}"));
+                m.slice.name = format!("hall{n}");
+                m
+            })
+            .collect();
+        let world = Some(r#"{"limits":{"first_map":151}}"#);
+        let run_with = |jobs: usize| {
+            let mut inp = base_inputs.clone();
+            inp.jobs = jobs;
+            let p = plan(&inp, &mir, &maps, None, world).unwrap();
+            let summary: Vec<(String, usize, Option<u8>, Vec<usize>)> = p
+                .maps
+                .iter()
+                .map(|m| {
+                    (
+                        m.stem.clone(),
+                        m.runs.len(),
+                        m.entrance_elevation,
+                        m.runs.iter().map(|r| r.open.walkers).collect(),
+                    )
+                })
+                .collect();
+            let stairs: Vec<(usize, u8, usize, u8)> = p
+                .stairs
+                .iter()
+                .map(|s| {
+                    (
+                        s.ends[0].map,
+                        s.ends[0].elevation,
+                        s.ends[1].map,
+                        s.ends[1].elevation,
+                    )
+                })
+                .collect();
+            (summary, stairs, p.taken_stems, p.extra_map_budget)
+        };
+        let serial = run_with(1);
+        for jobs in [2, 4, 8] {
+            assert_eq!(run_with(jobs), serial, "jobs={jobs} diverged from serial");
+        }
     }
 }

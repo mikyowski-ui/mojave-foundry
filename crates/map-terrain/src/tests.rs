@@ -2127,3 +2127,76 @@ fn the_land_raster_reads_heights_and_colours_on_its_grid() {
         .is_err()
     );
 }
+
+#[test]
+fn cell_water_tints_only_terrain_below_the_water_plane() {
+    // Cell (0, 0) spans [0, 4096] x [0, 4096]: depress its west half to z = -30
+    // and keep its east half dry at z = +20.
+    let mut world = flat_world([150, 120, 90]);
+    let mut depressed_sampler = mir::GroundSampler::default();
+    for (&(cx, cy), doc) in &world.land.cells {
+        let mut cell = doc.clone();
+        if cx == 0 && cy == 0 {
+            for row in 0..mir::LAND_GRID {
+                for col in 0..mir::LAND_GRID {
+                    cell.heights[row * mir::LAND_GRID + col] = if col < mir::LAND_GRID / 2 {
+                        -30.0
+                    } else {
+                        20.0
+                    };
+                }
+            }
+        } else {
+            cell.heights.fill(20.0);
+        }
+        depressed_sampler.insert(cx, cy, &cell);
+    }
+    world.sampler = depressed_sampler;
+
+    let mut undithered = options();
+    undithered.dither_strength = 0.0;
+    let plain = build_painted(&world, &undithered, &GroundPaint::default());
+
+    let look = foundry_render::WaterLook {
+        shallow_rgb: [40, 90, 50],
+        deep_rgb: [25, 130, 80],
+        reflection_rgb: [50, 110, 70],
+        opacity: 0,
+        reflectivity: 0.3,
+        fresnel: 0.02,
+        fog_near: 0.0,
+        fog_far: 80.0,
+    };
+    let mut cells = std::collections::BTreeMap::new();
+    cells.insert((0, 0), foundry_render::CellWater { height: 0.0, look });
+    let water = foundry_render::CellWaterMap::Exterior(cells);
+
+    let wet = build_painted(
+        &world,
+        &undithered,
+        &GroundPaint {
+            water: Some(&water),
+            ..GroundPaint::default()
+        },
+    );
+    let mut changed = 0usize;
+    let mut unchanged = 0usize;
+    for (a, b) in plain.indexed.iter().zip(&wet.indexed) {
+        if *a == 0 {
+            continue;
+        }
+        if a != b {
+            changed += 1;
+        } else {
+            unchanged += 1;
+        }
+    }
+    assert!(
+        changed > 500,
+        "submerged basin pixels must change, got {changed}"
+    );
+    assert!(
+        unchanged > 500,
+        "dry terrain above water must stay unchanged, got {unchanged}"
+    );
+}

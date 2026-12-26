@@ -68,6 +68,9 @@ fn defaults_round_trip_through_toml() {
         }
         over.skills
             .retain(|skill, _| default.skills.contains_key(skill));
+        // The voices of the two games likewise.
+        over.voices
+            .retain(|voice, _| default.voices.contains_key(voice));
         assert_eq!(over, default);
         // An empty file changes nothing.
         assert_eq!(overlaid(game, "").unwrap(), default);

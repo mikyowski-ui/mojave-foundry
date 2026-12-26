@@ -7,14 +7,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use fnv_esm::{CellChildKind, FormId, PlacedKind, PlacedRef, Record, sigs};
+use fnv_esm::{CellChildKind, FormId, PlacedKind, PlacedRef, Record, TypedRecord, sigs};
 
+use crate::WorldWindows;
 use crate::error::MirError;
 use crate::finite;
 use crate::index::{Entry, Index, Key};
 use crate::model::{
-    CellDoc, CellLocation, CellRef, EnableParentDoc, InteriorEntry, Issue, LandDefault, LandDoc,
-    LandLayer, LayerOpacity, LockDoc, NavDoorLinkDoc, NavExternalLinkDoc, NavTriangleDoc,
+    ArmedDoc, CellDoc, CellLocation, CellRef, EnableParentDoc, InteriorEntry, Issue, LandDefault,
+    LandDoc, LandLayer, LayerOpacity, LockDoc, NavDoorLinkDoc, NavExternalLinkDoc, NavTriangleDoc,
     NavmeshDoc, PrimitiveDoc, PrimitiveShape, RefFlags, RefGroup, RefKind, Reference,
     SCHEMA_VERSION, Slice, TeleportDoc, Transform, cell_of,
 };
@@ -84,13 +85,15 @@ struct Builder<'i, 'a> {
     land_textures: BTreeMap<Key, LandTextureInfo>,
     /// The engine's default land texture, normalised.
     default_land_texture: String,
+    /// The game settings asked for, by editor id.
+    settings: BTreeMap<&'static str, Option<f32>>,
     worlds: BTreeMap<Key, String>,
     issues: Vec<Issue>,
     notes: Vec<Issue>,
 }
 
 fn is_placed(sig: fnv_esm::Sig) -> bool {
-    sig == sigs::REFR || sig == sigs::ACHR || sig == sigs::ACRE
+    sig == sigs::REFR || sig == sigs::ACHR || sig == sigs::ACRE || sig == sigs::PGRE
 }
 
 /// Base record types whose references become trigger volumes when they
@@ -142,6 +145,7 @@ impl<'i, 'a> Builder<'i, 'a> {
             bases: BTreeMap::new(),
             land_textures: BTreeMap::new(),
             default_land_texture: default_land_texture.to_owned(),
+            settings: BTreeMap::new(),
             worlds: BTreeMap::new(),
             issues: Vec::new(),
             notes: Vec::new(),
@@ -380,7 +384,34 @@ impl<'i, 'a> Builder<'i, 'a> {
             self.issue(entry, "the reference's transform holds a non-finite number");
             return None;
         }
-        let base = self.base_info(base_key);
+        // A mine the world laid names its projectile: here it is the weapon
+        // that lays it, with the laid thing's own model.
+        let laid =
+            (entry.sig() == sigs::PGRE).then(|| self.base_info(base_key).and_then(|b| b.model));
+        let (base_key, armed) = if laid.is_some() {
+            let outside = entry
+                .cell
+                .and_then(|cell| self.cell_info(cell))
+                .is_some_and(|cell| !cell.interior);
+            let Some((weapon, armed)) = self.armed(base_key, outside) else {
+                let what = index
+                    .summary(base_key)
+                    .and_then(|s| s.editor_id)
+                    .unwrap_or_else(|| index.form_key(base_key).to_string());
+                self.note(
+                    entry,
+                    format!("a placed {what}: no weapon lays it and is taken up for it; left out"),
+                );
+                return None;
+            };
+            (weapon, Some(armed))
+        } else {
+            (base_key, None)
+        };
+        let mut base = self.base_info(base_key);
+        if let (Some(base), Some(Some(model))) = (&mut base, laid) {
+            base.model = Some(model);
+        }
         let mut teleport = None;
         let mut teleport_door = None;
         if let Some(t) = placed.teleport {
@@ -445,11 +476,111 @@ impl<'i, 'a> Builder<'i, 'a> {
                     bounds: p.bounds,
                     shape: PrimitiveShape::from_code(p.shape),
                 }),
+            armed,
         };
         Some(Built {
             reference,
             teleport_door,
         })
+    }
+
+    /// The placed reference of an entry. A placed projectile (`PGRE`) has
+    /// the subrecords of an object's and no typed decoder.
+    fn placed(&mut self, entry: &Entry<'a>) -> Option<PlacedRef> {
+        if entry.sig() == sigs::PGRE {
+            let read = entry.record.data().and_then(|data| {
+                let subs = data.collect()?;
+                Ok(PlacedRef::decode(
+                    sigs::PGRE,
+                    entry.record.header.meta,
+                    &subs,
+                ))
+            });
+            return match read {
+                Ok(placed) => Some(placed),
+                Err(error) => {
+                    self.issue(entry, error.to_string());
+                    None
+                }
+            };
+        }
+        match self.decode(entry) {
+            Some(Record::Placed(placed)) => Some(placed),
+            _ => None,
+        }
+    }
+
+    /// What a laid mine does and the weapon it is taken up as: the one its
+    /// projectile names, when that weapon lays this projectile. `None` for
+    /// one that waits for nobody, or that no such weapon lays (the charges
+    /// a quest sets off).
+    fn armed(&mut self, projectile: Key, outside: bool) -> Option<(Key, ArmedDoc)> {
+        let index = self.index;
+        let entry = index.get(projectile).copied()?;
+        let Some(Record::Projectile(record)) = self.decode(&entry) else {
+            return None;
+        };
+        let data = record.data().filter(|d| d.waits())?;
+        let weapon = index.resolve(entry.plugin, data.weapon)?;
+        let explosion = index.resolve(entry.plugin, data.blast()?)?;
+        let held = index.get(weapon).copied()?;
+        let Some(Record::Weapon(lays)) = self.decode(&held) else {
+            return None;
+        };
+        let laid = lays.combat().map(|c| c.projectile)?;
+        if index.resolve(held.plugin, laid) != Some(projectile) {
+            return None;
+        }
+        let blast = index.get(explosion).copied()?;
+        let Some(Record::Explosion(blast)) = self.decode(&blast) else {
+            return None;
+        };
+        let radius = blast.data()?.radius;
+        let finite = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let factor = match self.setting("fMineExteriorRadiusMult") {
+            Some(factor) if outside && factor > 0.0 => factor,
+            _ => 1.0,
+        };
+        Some((
+            weapon,
+            ArmedDoc {
+                proximity: data.proximity * factor,
+                timer: finite(data.timer),
+                shortest: finite(self.setting("fMinesDelayMin").unwrap_or(0.0)),
+                experience: finite(self.setting("iMineDisarmExperience").unwrap_or(0.0)) as i32,
+                radius: finite(radius),
+            },
+        ))
+    }
+
+    /// A game setting's number: the last plugin's that has it.
+    fn setting(&mut self, editor_id: &'static str) -> Option<f32> {
+        if let Some(known) = self.settings.get(editor_id) {
+            return *known;
+        }
+        let index = self.index;
+        let found: Vec<Entry<'a>> = index
+            .entries()
+            .iter()
+            .filter(|e| e.sig() == sigs::GMST)
+            .filter(|e| {
+                index
+                    .summary(e.key)
+                    .and_then(|s| s.editor_id)
+                    .is_some_and(|id| id.eq_ignore_ascii_case(editor_id))
+            })
+            .copied()
+            .collect();
+        let value = found
+            .iter()
+            .filter_map(|entry| match self.decode(entry) {
+                Some(Record::GameSetting(setting)) => setting.value.and_then(|v| v.as_f32()),
+                _ => None,
+            })
+            .next_back()
+            .filter(|v| v.is_finite());
+        self.settings.insert(editor_id, value);
+        value
     }
 
     /// The cell a destination door stands in.
@@ -649,7 +780,7 @@ impl<'i, 'a> Builder<'i, 'a> {
                 if let Some(nav) = self.navmesh(&entry) {
                     doc.navmeshes.push(nav);
                 }
-            } else if let Some(Record::Placed(placed)) = self.decode(&entry) {
+            } else if let Some(placed) = self.placed(&entry) {
                 let group = match entry.child {
                     Some(CellChildKind::Persistent) => RefGroup::Persistent,
                     Some(CellChildKind::VisibleDistant) => RefGroup::VisibleDistant,
@@ -782,7 +913,7 @@ fn exteriors_in(
             if !is_placed(entry.sig()) {
                 continue;
             }
-            let Some(Record::Placed(placed)) = builder.decode(&entry) else {
+            let Some(placed) = builder.placed(&entry) else {
                 continue;
             };
             let Some(place) = placed.placement.filter(|p| finite::all(&p.position)) else {
@@ -982,10 +1113,10 @@ fn interior_cells_named(
 /// result's worldspace is the first window's.
 pub(crate) fn build_world(
     index: &Index<'_>,
-    windows: &[Slice],
-    interiors: &[String],
+    extract: &WorldWindows,
     default_land_texture: &str,
 ) -> Result<CellBuild, MirError> {
+    let windows = &extract.windows;
     let mut builder = Builder::new(index, default_land_texture);
     // The windows by worldspace (case folded), each worldspace read once.
     let mut by_world: BTreeMap<String, Vec<&Slice>> = BTreeMap::new();
@@ -1008,10 +1139,13 @@ pub(crate) fn build_world(
         let (docs, _) = exteriors_in(&mut builder, world, &contains);
         exteriors.extend(docs);
     }
-    let wanted: BTreeSet<String> = interiors
-        .iter()
-        .map(|i| i.trim().to_ascii_lowercase())
-        .collect();
+    let lower = |names: &[String]| -> BTreeSet<String> {
+        names
+            .iter()
+            .map(|i| i.trim().to_ascii_lowercase())
+            .collect()
+    };
+    let wanted = lower(&extract.interiors);
     let (seeds, matched) = interior_cells_named(&mut builder, &wanted);
     let missing: Vec<&String> = wanted.iter().filter(|w| !matched.contains(*w)).collect();
     if !missing.is_empty() {
@@ -1026,8 +1160,37 @@ pub(crate) fn build_world(
                 .join(", ")
         )));
     }
-    let interiors = interiors_from(&mut builder, Vec::new(), 0, &seeds);
+    let mut interiors = interiors_from(&mut builder, Vec::new(), 0, &seeds);
+    interiors.extend(people_of(&mut builder, &lower(&extract.people), &seeds));
     Ok(finish_build(builder, worldspace, exteriors, interiors))
+}
+
+/// The cells named that are not among `built`, each with its persistent
+/// people and nothing else; those without any left out. What such a cell
+/// holds beside them is no fault of the extract's: its issues and notes are
+/// dropped.
+fn people_of(
+    builder: &mut Builder<'_, '_>,
+    wanted: &BTreeSet<String>,
+    built: &[Key],
+) -> Vec<(InteriorEntry, CellDoc)> {
+    let (cells, _) = interior_cells_named(builder, wanted);
+    let cells: Vec<Key> = cells.into_iter().filter(|c| !built.contains(c)).collect();
+    let (issues, notes) = (builder.issues.len(), builder.notes.len());
+    let mut out = interiors_from(builder, Vec::new(), 0, &cells);
+    builder.issues.truncate(issues);
+    builder.notes.truncate(notes);
+    for (entry, doc) in &mut out {
+        entry.depth = 0;
+        doc.navmeshes.clear();
+        doc.references.retain(|r| {
+            r.flags.persistent
+                && !r.flags.deleted
+                && matches!(r.base_kind.as_deref(), Some("NPC_" | "CREA"))
+        });
+    }
+    out.retain(|(_, doc)| !doc.references.is_empty());
+    out
 }
 
 #[cfg(test)]

@@ -179,9 +179,11 @@ pub static TABLE: &[Signature] = &[
     co("MoveTo", &[Ref, Float, Float, Float], 1),
     // `MoveTo` of a marker; the fade is not shown.
     co("MoveToMarker", &[Ref, Float, Float, Float], 1),
-    co("MoveToMarkerWithFade", &[Ref, Float, Float, Float], 1),
+    co("MoveToMarkerWithFade", &[Ref, Float, Float, Float], 1).alias(&["MoveToFade"]),
     co("Kill", &[Ref, Int, Int], 0).alias(&["KillActor"]),
     c("GetDead", &[]).cond(46),
+    // Inside an `OnDeath` block only (`codegen::deaths`).
+    c("IsKiller", &[Ref]),
     c("GetDeadCount", &[Form]).cond(84),
     c("EvaluatePackage", &[]).alias(&["EVP"]),
     c("AddScriptPackage", &[Form]),
@@ -189,6 +191,14 @@ pub static TABLE: &[Signature] = &[
     c("ResetAI", &[]),
     c("GetCurrentAIPackage", &[]),
     co("StartCombat", &[Ref], 0),
+    co("SendAssaultAlarm", &[Ref, Form], 0),
+    co("ForceFlee", &[Ref], 0),
+    c("IsWeaponOut", &[]),
+    c("GetWeaponAnimType", &[]),
+    c("IsWeaponInList", &[Form]),
+    c("SetPCEnemyOfFaction", &[Form, Int]),
+    co("StopCombatAlarmOnActor", &[], 0).alias(&["SCAOnActor"]),
+    c("GetFactionRelation", &[Ref]),
     // The inactive state of a critter program (spec 5.9 lists it as
     // unsupported; `crate::actor_state` and `codegen` lower it as "stands
     // still and does nothing until woken": the engine has no script word
@@ -198,6 +208,7 @@ pub static TABLE: &[Signature] = &[
     c("SetActorValue", &[Av, Number]).alias(&["SetAV"]),
     c("ModActorValue", &[Av, Number]).alias(&["ModAV"]),
     c("RestoreActorValue", &[Av, Number]).alias(&["RestoreAV"]),
+    c("ResetHealth", &[]),
     c("GetActorValue", &[Av]).alias(&["GetAV"]).cond(14),
     c("GetBaseActorValue", &[Av])
         .alias(&["GetBaseAV"])
@@ -211,6 +222,9 @@ pub static TABLE: &[Signature] = &[
     // editor (contracts 11.20).
     c("GetPlayerName", &[]),
     c("ShowRaceMenu", &[]),
+    // The sex to be (none: the other one), then whether the face starts
+    // afresh, which has no counterpart (contracts 14.150).
+    co("SexChange", &[Keyword, Int], 0),
     co("ShowLoveTesterMenuParams", &[Number], 0),
     co("SetTagSkills", &[Int, Int], 0),
     c("ShowTraitMenu", &[]),
@@ -258,6 +272,7 @@ pub static TABLE: &[Signature] = &[
     c("GetInSameCell", &[Ref]).cond(32),
     c("GetIsReference", &[Ref]).cond(136),
     c("GetDetected", &[Ref]).cond(45),
+    c("GetLOS", &[Ref]).cond(27),
     // Static on the speaker (spec 4.2); at run time a comparison of the
     // base record's fields, which the dialogue compiler folds.
     c("GetIsVoiceType", &[Form]).cond(427),
@@ -285,6 +300,7 @@ pub static TABLE: &[Signature] = &[
     c("GetInCellParam", &[Form, Any]).cond(230),
     co("PlaceAtMe", &[Form, Int, Int, Int], 1),
     c("RemoveAllTypedItems", &[Ref, Int, Int, Int]),
+    c("FireWeapon", &[Form]),
     co("EquipItem", &[Form, Int, Int], 1),
     co("UnequipItem", &[Form, Int, Int], 1),
     co("AddItemHealthPercent", &[Form, Int, Float, Int], 3),
@@ -292,9 +308,24 @@ pub static TABLE: &[Signature] = &[
     d("IgnoreCrime", &[Int], 0),
     // Named condition functions with a documented fixed value: nothing
     // in Fallout 2 holds what they read (contracts 11.11).
-    d("PlayerInRegion", &[Form], 1).cond(612),
+    // By the region's areas and the cells' grid (`codegen::places`).
+    c("PlayerInRegion", &[Form])
+        .alias(&["IsPlayerInRegion"])
+        .cond(612),
+    // A script never runs while the player is on his way between two
+    // places: 0.
+    c("IsPlayerMovingIntoNewSpace", &[]),
+    // The player's race is that of his own base record.
+    c("GetPCIsRace", &[Form]),
     d("IsChild", &[], 0).cond(365),
-    d("GetDestructionStage", &[], 0).cond(471),
+    // Things that break (`crate::destruction`).
+    c("GetDestructionStage", &[]).alias(&["GDS"]).cond(471),
+    c("GetDestroyed", &[]).cond(203),
+    c("SetDestroyed", &[Int]),
+    c("DamageObject", &[Number]).alias(&["DO"]),
+    // A scripted shot (`crate::shooting`): weapon, from where, at
+    // whom, bursts, hold fire when blocked, crouch, always hit, no damage.
+    co("UseWeapon", &[Form, Ref, Ref, Int, Int, Int, Int, Int], 3),
     d("GetCasinoWinningStage", &[Form], 1).cond(610),
     d("GetFriendHit", &[Ref], 0).cond(288),
     c("GetSitting", &[]).cond(159),
@@ -303,6 +334,10 @@ pub static TABLE: &[Signature] = &[
     d("GetTrespassWarningLevel", &[], 0).cond(144),
     d("IsActorTalkingThroughActivator", &[], 0).cond(430),
     c("GetUnconscious", &[]).cond(242),
+    // The magnitude (14.151) and the player's tag skills (14.152).
+    c("IsPlayerTagSkill", &[Av]),
+    c("SetPlayerTagSkill", &[Av, Int]),
+    c("abs", &[Number]),
     // ---- folded by the front end
     f("GetSelf", &[]).alias(&["This"]),
     f("GetActionRef", &[]),
@@ -339,6 +374,8 @@ pub static TABLE: &[Signature] = &[
     d("ModPCMiscStat", &[Any, Int], 2),
     d("PlayIdle", &[Form], 1),
     c("SetPlayerTeammate", &[Int]),
+    c("GetPlayerTeammate", &[]).cond(454),
+    co("EnableFastTravel", &[Int, Int, Int], 1),
     d("SetCombatStyle", &[Form], 1),
     co("ShowMap", &[Form, Int], 1),
     d("MatchRace", &[Ref], 1),
@@ -359,12 +396,12 @@ pub static TABLE: &[Signature] = &[
     d("GetStartingPos", &[Keyword], 1),
     d("GetStartingAngle", &[Keyword], 1),
     co("StartConversation", &[Ref, Form, Ref, Ref, Int, Int], 1),
+    co("SetTalkingActivatorActor", &[Ref], 0),
     d("MessageBox", MESSAGE_BOX, 1),
     // Holds a patrolling actor at its point (`crate::actor_state`); no
     // effect on any other.
     c("SetRestrained", &[Int]),
     d("SetGhost", &[Int], 1),
-    d("SetDestroyed", &[Int], 1),
     d("SetAlert", &[Int], 1),
     co("SetAlly", &[Form, Form, Int, Int], 2),
     co("SetEnemy", &[Form, Form, Int, Int], 2),

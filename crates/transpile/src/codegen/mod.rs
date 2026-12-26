@@ -10,6 +10,7 @@
 //! - `calls`: the function lowering of spec 5.9 and 4.8.
 //! - `places`: `GetInCell`, `GetInWorldspace` and `GetDistance`'s spacing,
 //!   per map.
+//! - `barks`: the ambient lines, in shared programs.
 //! - `dialogue`, `world`, `quest`, `packages`, `programs`: the procedures
 //!   of each construct and each program kind.
 //!
@@ -21,21 +22,55 @@
 //! `start` is idempotent.
 
 mod activation;
+mod afterlife;
+mod aim;
 pub(crate) mod asm;
+pub(crate) mod barks;
+mod beds;
+mod blasts;
+mod bodies;
 mod calls;
+mod companions;
 mod conversation;
+mod deaths;
+mod destruction;
 mod dialogue;
+mod door_hours;
+pub(crate) mod drawn;
 mod endings;
+mod enemies;
+mod entry_goods;
+mod fights;
+mod gates;
 mod generator;
+mod guards;
+mod guns;
+mod health;
+mod helpers;
+mod hit_by_use;
+mod immobile;
 mod items;
+mod let_go;
+mod locks;
+mod long_ways;
+mod look_again;
+pub(crate) mod made;
+mod mines;
 mod package_bus;
 mod packages;
+mod patrol_legs;
+mod patrol_rounds;
 mod places;
 mod programs;
 mod quest;
 mod readers;
+mod relations;
 pub mod runtime;
+pub mod shooting;
+mod shots_near;
 pub mod travel;
+mod treads;
+mod voices;
 pub mod words;
 mod world;
 
@@ -46,7 +81,7 @@ use crate::lowered::Counts;
 use crate::numbering::{ProgramKey, ProgramNumber};
 
 pub(crate) use dialogue::DialoguePlan;
-pub(crate) use generator::Ctx;
+pub(crate) use generator::{Ctx, sets_in};
 pub(crate) use readers::message_book;
 
 /// The word set programs are assembled under: Fallout 2 with the manifest
@@ -56,6 +91,17 @@ pub const WORDS: emit::int::Words = emit::int::Words::FALLOUT2.with_mods(true);
 /// The most program variables (the global area, kept on the value stack
 /// for the program's life) a program may have.
 pub const MAX_PROGRAM_VARIABLES: usize = 100;
+
+pub use asm::{MAX_FRAME_VALUES, STACK_VALUES};
+pub(crate) use generator::var_ty;
+
+/// The instructions one call of a program's procedure by the engine may
+/// execute; at the next one the program has ended for good (vault-engine,
+/// SPEC-024a section 5.3 and Decision D-32, `WorldHost::run_vm`). The
+/// 100,000 of `vault_vm`'s `hard_instruction_limit` do not count here: the
+/// engine runs a call in slices of 1,000, and only a program whose critical
+/// bit is set runs on inside a slice. Ours clear it in their opening code.
+pub const MAX_INSTRUCTIONS: usize = 1_000_000;
 
 /// One generated program.
 #[derive(Debug, Clone)]
@@ -80,6 +126,8 @@ pub struct Program {
     pub procedures: Vec<String>,
     /// The `scripts.lst` comment.
     pub editor_id: String,
+    /// What it takes of the engine's limits.
+    pub size: crate::lowered::ProgramSize,
     /// What it counted.
     pub counts: Counts,
     /// What it found.
@@ -96,14 +144,19 @@ fn stack_fits(asm: &asm::ProgramAsm) -> bool {
             .is_ok_and(|(peak, _)| peak <= asm::STACK_VALUES)
 }
 
+/// The values a procedure of plain code may hold before its program is made
+/// compact although it fits: one more temporary per actor in a block (as a
+/// later rule may take) must not empty it.
+const ROOM_WANTED: usize = 140;
+
 /// Generates and assembles one program. A program whose plain code does
-/// not fit the engine's stack ([`stack_fits`]) is generated again as
-/// compact code ([`generator::Gen::compact`]); every other program is
-/// generated once, as before.
+/// not fit the engine's stack ([`stack_fits`]), or nearly does not
+/// ([`ROOM_WANTED`]), is generated again as compact code
+/// ([`generator::Gen::compact`]); every other program is generated once.
 pub(crate) fn program(ctx: &Ctx<'_>, number: &ProgramNumber) -> Result<Program, String> {
     let mut gw = generator::Gen::new(ctx, number.key.clone(), number.list());
     gw.generate();
-    if !stack_fits(&gw.asm) {
+    if !stack_fits(&gw.asm) || gw.asm.deepest().0 > ROOM_WANTED {
         gw = generator::Gen::new(ctx, number.key.clone(), number.list());
         gw.compact = true;
         gw.generate();
@@ -130,7 +183,8 @@ pub(crate) fn program(ctx: &Ctx<'_>, number: &ProgramNumber) -> Result<Program, 
             gw.asm.pvar_count()
         ));
     }
-    check_locals(&number.stem, &number.key, gw.local_count, &gw.asm)?;
+    let local_vars = gw.asm.reserved_locals() + gw.local_count;
+    check_locals(&number.stem, &number.key, local_vars, &gw.asm)?;
     let (peak, entry) = gw
         .asm
         .stack_peak()
@@ -146,15 +200,29 @@ pub(crate) fn program(ctx: &Ctx<'_>, number: &ProgramNumber) -> Result<Program, 
     let source = gw.asm.text(&title);
     let bytes = emit::int::assemble(&source, &WORDS)
         .map_err(|e| format!("{}: assembling: {e}", number.stem))?;
+    let run = gw.asm.longest_run();
+    let size = crate::lowered::ProgramSize {
+        held: deepest,
+        held_in: proc_name,
+        compact: gw.compact,
+        peak,
+        variables: gw.asm.pvar_count(),
+        bytes: bytes.len(),
+        longest_text: gw.asm.longest_text(),
+        instructions: run.steps,
+        run_from: run.entry,
+        loops: run.loops,
+    };
     Ok(Program {
         key: number.key.clone(),
         stem: number.stem.clone(),
         row: number.row,
         source,
         bytes,
+        size,
         messages: gw.msgs,
         book: gw.book,
-        local_vars: gw.local_count,
+        local_vars,
         procedures: gw.asm.procedure_names(),
         editor_id,
         counts: gw.counts,
@@ -207,6 +275,7 @@ pub(crate) fn fallback_program(number: &ProgramNumber, why: &str) -> Result<Prog
         row: number.row,
         source,
         bytes,
+        size: crate::lowered::ProgramSize::default(),
         messages: BTreeMap::new(),
         book: None,
         local_vars: 0,
@@ -232,15 +301,33 @@ pub(crate) fn trigger_reach(radius: u32) -> i32 {
 /// record).
 pub(crate) fn owned_locals(key: &ProgramKey, declared: u32) -> u32 {
     match key {
-        ProgramKey::Map(_) | ProgramKey::Dispatcher | ProgramKey::ItemWatch => 0,
+        ProgramKey::Map(_)
+        | ProgramKey::Dispatcher
+        | ProgramKey::ItemWatch
+        | ProgramKey::Hold
+        | ProgramKey::Shots
+        | ProgramKey::Help
+        | ProgramKey::Aim
+        | ProgramKey::Barks(_)
+        | ProgramKey::Mine(_) => 0,
         _ => declared,
+    }
+}
+
+/// The first instance locals of a program that belong to the engine: a
+/// critter's reaction to the player ([`generator::locals::ENGINE`]).
+pub(crate) fn engine_locals(key: &ProgramKey) -> u32 {
+    match key {
+        ProgramKey::Critter(_) => generator::locals::ENGINE,
+        _ => 0,
     }
 }
 
 /// Refuses a program that reads or writes an instance local outside the
 /// slice it owns ([`owned_locals`]), or one whose index is not a constant:
 /// the engine would read 0 and drop the write, with a world diagnostic
-/// ("LVAR read N outside the script's slice").
+/// ("LVAR read N outside the script's slice"). A critter program that
+/// touches one of the engine's ([`engine_locals`]) is refused as well.
 pub(crate) fn check_locals(
     stem: &str,
     key: &ProgramKey,
@@ -248,7 +335,9 @@ pub(crate) fn check_locals(
     asm: &asm::ProgramAsm,
 ) -> Result<(), String> {
     let owned = owned_locals(key, declared);
-    let Some((procedure, used)) = asm.local_offender(owned) else {
+    let engine = engine_locals(key);
+    let own = engine..owned;
+    let Some((procedure, used)) = asm.local_offender(&own) else {
         return Ok(());
     };
     if used.dynamic {
@@ -259,11 +348,12 @@ pub(crate) fn check_locals(
     let outside: Vec<String> = used
         .indices
         .iter()
-        .filter(|&&i| i < 0 || i as u32 >= owned)
+        .filter(|&&i| u32::try_from(i).map_or(true, |i| !own.contains(&i)))
         .map(|i| i.to_string())
         .collect();
     Err(format!(
-        "{stem}: procedure {procedure} uses instance local {} outside the {owned} the {} program owns",
+        "{stem}: procedure {procedure} uses instance local {} outside the {owned} the {} program owns \
+         (the first {engine} are the engine's)",
         outside.join(", "),
         key.kind()
     ))
@@ -339,7 +429,7 @@ mod tests {
     #[test]
     fn a_local_outside_the_slice_is_refused_with_its_procedure() {
         let base = crate::ir::FormKey::new("synthetic.esm", 0x10);
-        let key = ProgramKey::Critter(base);
+        let key = ProgramKey::Object { base, lock: None };
         let asm = program_with(|p| write(p, 1, 0));
         assert!(check_locals("mc000001", &key, 2, &asm).is_ok());
         let error = check_locals("mc000001", &key, 1, &asm).unwrap_err();
@@ -349,6 +439,54 @@ mod tests {
         );
         assert!(check_locals("mm000001", &ProgramKey::Map("m".into()), 13, &asm).is_err());
         assert!(check_locals("mfquest", &ProgramKey::Dispatcher, 0, &program_with(|_| {})).is_ok());
+    }
+
+    #[test]
+    fn a_critter_program_leaves_the_engines_locals_alone() {
+        let key = ProgramKey::Critter(crate::ir::FormKey::new("synthetic.esm", 0x10));
+        // Its own local 0 is the instance's local 4, in the code too.
+        let mut asm = ProgramAsm::default();
+        asm.reserve_locals(generator::locals::ENGINE);
+        let mut p = Proc::new("start");
+        write(&mut p, 1, 0);
+        // The same number as a value is not an index.
+        p.push_i(1);
+        p.pop();
+        asm.add(p);
+        let used: Vec<i32> = asm.locals().indices.iter().copied().collect();
+        assert_eq!(used, [4, 5]);
+        assert!(check_locals("md000001", &key, 6, &asm).is_ok());
+        assert!(check_locals("md000001", &key, 5, &asm).is_err());
+        let code = asm.text("t");
+        let pushed: Vec<&str> = code
+            .lines()
+            .skip_while(|l| *l != "start:")
+            .filter_map(|l| l.trim().strip_prefix("push.i "))
+            .collect();
+        assert_eq!(pushed, ["5", "4", "1", "1", "0"]);
+        // Code that cannot run moves as well.
+        let mut asm = ProgramAsm::default();
+        asm.reserve_locals(generator::locals::ENGINE);
+        let mut p = Proc::new("start");
+        p.ret();
+        let skip = p.label();
+        p.branch_false(&skip, |p| p.host(hw::GAME_TIME));
+        p.push_i(3);
+        p.push_i(3);
+        p.host(hw::LOCAL_VAR);
+        p.host(hw::SET_LOCAL_VAR);
+        p.place(&skip);
+        read(&mut p, 0);
+        asm.add(p);
+        let used: Vec<i32> = asm.locals().indices.iter().copied().collect();
+        assert_eq!(used, [4, 7]);
+        assert!(!asm.locals().dynamic);
+        // One that keeps the old numbers is refused, each of the four.
+        for i in 0..generator::locals::ENGINE as i32 {
+            let asm = program_with(|p| read(p, i));
+            let error = check_locals("md000001", &key, 20, &asm).unwrap_err();
+            assert!(error.contains("the engine's"), "{error}");
+        }
     }
 
     #[test]

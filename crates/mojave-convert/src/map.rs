@@ -25,7 +25,7 @@ use vault_formats::geometry::HexGrid;
 use crate::config::{ConvertError, Inputs};
 
 /// Bumped whenever the stage's output for the same inputs would change.
-const STAGE_VERSION: &str = "map-11";
+const STAGE_VERSION: &str = "map-15";
 /// Land textures are filtered one mip level finer than the pixel footprint
 /// asks for: crisper cracks and grain, judged on engine frames.
 pub(crate) const GROUND_LOD_BIAS: f32 = -1.0;
@@ -268,6 +268,7 @@ pub(crate) fn cache_key(
     // Target B likewise: the effective settings, only when not today's.
     if let Some(text) = crate::target_b::key_text(&inputs.target_b()?) {
         hasher.update(text.as_bytes());
+        hasher.update(b"pwat-water cell-water");
     }
     // Only a standalone run hashes its mode, so that every key made before
     // the mode existed stays valid.
@@ -281,6 +282,8 @@ pub(crate) fn cache_key(
         // Fallout 3's slicer profile leaves out shapes blended onto the scene.
         hasher.update(b"blend-shapes flat-fills");
     }
+    // Both games' profiles leave out helper shapes (contracts 14.224).
+    hasher.update(b"helper-shapes");
     // And the declutter profile, only when on: the slice's own tables are
     // in its TOML above; `--declutter` is not.
     let declutter = inputs.declutter_profile();
@@ -382,23 +385,24 @@ fn critter_inputs(
 /// `BuildOptions::creatures` they are added to.
 pub(crate) struct CreatureSink<'a> {
     pub(crate) mir: &'a Mir,
+    /// Whether creatures are drawn: one without figures is then left out
+    /// and named. A logic-only build places it as a plain critter.
+    pub(crate) drawn: bool,
     pub(crate) creatures: &'a mut BTreeMap<String, map_builder::Creature>,
 }
 
 /// A placed creature's fighting figures from its actor document
-/// (`CreatureFacts` and the skeleton's folder), `None` when the document
-/// has none.
-fn creature_stats(
-    mir: &Mir,
-    base: &mir::FormKey,
+/// (`CreatureFacts`, which follow its templates, and the skeleton's
+/// folder), `None` when the document has none (a person).
+pub(crate) fn creature_stats(
+    doc: &mir::ActorDoc,
     health: i32,
 ) -> Option<emit::critter::CreatureStats> {
-    let doc = mir.actor(base).ok().flatten()?;
     let facts = doc.creature?;
     let folder = doc
         .skeleton_path
         .as_deref()
-        .and_then(|p| p.rsplit('/').nth(1))
+        .and_then(|p| p.rsplit(['\\', '/']).nth(1))
         .unwrap_or("")
         .to_ascii_lowercase();
     Some(emit::critter::CreatureStats {
@@ -418,22 +422,81 @@ fn creature_stats(
 /// layer's `world_exit` exterior) or `lone_groups` does (enable groups on:
 /// such an actor is a group of one, as [`apply_enable_groups`] makes a
 /// usable object, so the script that enables it finds it and nothing shows
-/// it before; Wave N+9, `layer-18`). Under `lone_groups` alone, an actor
-/// some reference links to (`linked_target`) stays shown: a script may
-/// reach it through `GetLinkedRef` chains held in ref variables, a path
-/// the transpiler does not lower yet. Without either an interior's
+/// it before; Wave N+9, `layer-18`), one another reference links to as
+/// well (`layer-51`): the transpiler follows `GetLinkedRef` chains held in
+/// ref variables (contracts 14.42). Without either an interior's
 /// `place_disabled` places it shown (the Saloon demo).
 fn actor_starts_hidden(
     member: Option<&crate::placements::Member>,
     initially_disabled: bool,
     world_exterior: bool,
     lone_groups: bool,
-    linked_target: bool,
 ) -> bool {
     match member {
         Some(m) => m.starts_disabled,
-        None => initially_disabled && (world_exterior || (lone_groups && !linked_target)),
+        None => initially_disabled && (world_exterior || lone_groups),
     }
+}
+
+/// The flag of an NPC's base figures (`ACBS`) that has the game work its
+/// health out from its level: a stored health of 0 then says nothing.
+pub(crate) const AUTO_FIGURES: u32 = 0x10;
+
+/// Whether the source places an actor of no health (after its stats
+/// template) dead (contracts 14.88): the reference carries the pose of a
+/// body lying still (`XRGD`), or the 0 is a figure of its own and not one
+/// the game works out. A creature's figures are always its own.
+fn placed_dead(
+    inputs: &Inputs,
+    records: &mir::Records,
+    creatures: Option<&CreatureSink<'_>>,
+    reference: &mir::Reference,
+    creature: bool,
+) -> Result<bool, ConvertError> {
+    let error = |e: mir::MirError| ConvertError::stage("map", e);
+    if creature {
+        return Ok(true);
+    }
+    let posed = records
+        .raw_subrecords(&reference.form)
+        .map_err(error)?
+        .iter()
+        .any(|(sig, _)| sig == "XRGD");
+    if posed {
+        return Ok(true);
+    }
+    let doc = match creatures {
+        Some(sink) => sink.mir.actor(&reference.base),
+        None => Mir::open(&inputs.mir_dir()).and_then(|mir| mir.actor(&reference.base)),
+    }
+    .map_err(error)?;
+    Ok(figures_worked_out(records, doc.as_ref(), &reference.base)? == Some(false))
+}
+
+/// Whether the source works an NPC's figures (its hit points) out from its
+/// level instead of storing them: the flag at the actor its stats come from,
+/// the last of the stats template's chain. A creature's are always stored;
+/// `None` when the data does not say.
+pub(crate) fn figures_worked_out(
+    records: &mir::Records,
+    doc: Option<&mir::ActorDoc>,
+    base: &mir::FormKey,
+) -> Result<Option<bool>, ConvertError> {
+    if doc.is_some_and(|d| d.kind == mir::ActorKind::Creature) {
+        return Ok(Some(false));
+    }
+    let supplier = doc
+        .and_then(|d| d.template_chains.get("stats")?.last())
+        .unwrap_or(base);
+    let figures = records
+        .raw_subrecords(supplier)
+        .map_err(|e| ConvertError::stage("map", e))?;
+    let flags = figures
+        .iter()
+        .find(|(sig, _)| sig == "ACBS")
+        .and_then(|(_, data)| data.first_chunk::<4>())
+        .map(|b| u32::from_le_bytes(*b));
+    Ok(flags.map(|flags| flags & AUTO_FIGURES != 0))
 }
 
 /// [`critter_inputs`] into a layer's shared sprite sets: `sets` maps a set
@@ -487,16 +550,10 @@ pub(crate) fn critter_inputs_into(
             )
         })
         .collect();
-    // The references some reference of the cells links to.
-    let linked_targets: BTreeSet<String> = cells
-        .iter()
-        .flat_map(|cell| cell.references.iter())
-        .filter_map(|r| r.linked_ref.as_ref().map(|l| l.to_string()))
-        .collect();
     let mut placements = Vec::new();
     for reference in references {
         let creature = reference.base_kind.as_deref() == Some("CREA");
-        let with_creatures = creatures.is_some();
+        let with_creatures = creatures.as_ref().is_some_and(|sink| sink.drawn);
         let mut skip = |reason: String| {
             if interior || (creature && with_creatures) {
                 skipped.push(PersonSkip {
@@ -548,25 +605,42 @@ pub(crate) fn critter_inputs_into(
             ));
             continue;
         };
+        // Someone of no health the source places dead is a body (contracts
+        // 14.88); without records nothing tells, and they are left out.
+        let dead = entry.health < 1
+            && match records {
+                Some(records) => {
+                    placed_dead(inputs, records, creatures.as_ref(), reference, creature)?
+                }
+                None => false,
+            };
         // A creature of no health is a corpse in the data (a carcass the
-        // source places dead), wherever it lies.
-        if (interior || creature) && entry.health < 1 {
+        // source places dead), wherever it lies. The stored figure says
+        // so, whether or not the source works hit points out from it
+        // (contracts 14.97).
+        if !dead && (interior || creature) && entry.health < 1 {
             skip(format!("dead in the data ({} hit points)", entry.health));
             continue;
         }
         let name = person_name(entry);
         if creature && let Some(sink) = creatures.as_mut() {
-            let Some(stats) = creature_stats(sink.mir, &reference.base, entry.health) else {
-                skip("a creature without figures in its actor document".to_owned());
-                continue;
-            };
-            sink.creatures.insert(
-                reference.form.to_string(),
-                map_builder::Creature {
-                    fighter: emit::critter::creature_fighter(&stats, 0, 0),
-                    keep_ai: false,
-                },
-            );
+            let doc = sink.mir.actor(&reference.base).ok().flatten();
+            match doc.and_then(|doc| creature_stats(&doc, entry.health)) {
+                Some(stats) => {
+                    sink.creatures.insert(
+                        reference.form.to_string(),
+                        map_builder::Creature {
+                            fighter: emit::critter::creature_fighter(&stats, 0, 0),
+                            keep_ai: false,
+                        },
+                    );
+                }
+                None if sink.drawn => {
+                    skip("a creature without figures in its actor document".to_owned());
+                    continue;
+                }
+                None => {}
+            }
         }
         let set = match sets.get(key) {
             Some(set) => *set,
@@ -591,17 +665,18 @@ pub(crate) fn critter_inputs_into(
             name,
             position: [x, y],
             yaw: reference.transform.rotation[2],
-            hit_points: entry.health.max(1),
+            hit_points: entry.worked_health.unwrap_or(entry.health).max(1),
             female: entry.female,
             hidden: actor_starts_hidden(
                 member,
                 reference.flags.initially_disabled,
                 world_exterior,
                 inputs.enable_groups_on(),
-                linked_targets.contains(&reference.form.to_string()),
             ),
             presence_of: None,
+            with: None,
             z: None,
+            dead,
         });
     }
     if interior {
@@ -673,12 +748,92 @@ pub(crate) fn base_files(inputs: &Inputs) -> BTreeMap<String, Vec<u8>> {
             base.insert((*path).to_owned(), bytes);
         }
     }
+    base.extend(weapon_sounds(inputs));
+    base.extend(opening_sounds(inputs));
     base
+}
+
+/// The sounds of a weapon's second attack mode that Fallout 2 has no file
+/// for, each the bytes of its first mode's file, as they are
+/// (`map_builder::second_mode_sounds`; contracts 14.189), and under each
+/// letter that stands for another one all of that one's
+/// (`map_builder::weapon_sounds`; contracts 14.198).
+fn weapon_sounds(inputs: &Inputs) -> BTreeMap<String, Vec<u8>> {
+    // Rebalance tables that do not read stop the run where they are used.
+    let letters = inputs.rebalance().map(|r| r.table.copied_letters());
+    copied_sounds(&letters.unwrap_or_default(), |paths| {
+        inputs.f2_files(paths.iter().map(String::as_str))
+    })
+}
+
+/// The sounds of doors and containers under each letter that stands for
+/// another one: that one's files, as they are (contracts 14.218).
+fn opening_sounds(inputs: &Inputs) -> BTreeMap<String, Vec<u8>> {
+    let rules = inputs.rebalance().map(|r| r.table.openings);
+    copied_openings(&rules.unwrap_or_default(), |paths| {
+        inputs.f2_files(paths.iter().map(String::as_str))
+    })
+}
+
+/// [`opening_sounds`] by these rules.
+fn copied_openings(
+    rules: &emit::rebalance::OpeningRules,
+    read: impl Fn(&[String]) -> BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<String, Vec<u8>> {
+    let mut new = Vec::new();
+    let mut old = Vec::new();
+    for door in [true, false] {
+        for (own, classic) in rules.copied_letters(door) {
+            new.extend(map_builder::opening_sounds(door, own));
+            old.extend(map_builder::opening_sounds(door, classic));
+        }
+    }
+    let found = read(&old);
+    new.into_iter()
+        .zip(&old)
+        .filter_map(|(new, old)| Some((new, found.get(old)?.clone())))
+        .collect()
+}
+
+/// [`weapon_sounds`] for these letters, each with the one it stands for.
+fn copied_sounds(
+    letters: &BTreeMap<char, char>,
+    read: impl Fn(&[String]) -> BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<String, Vec<u8>> {
+    let all = |letter: char| {
+        let sounds = map_builder::weapon_sounds(letter);
+        sounds.into_iter().map(|(path, _)| path)
+    };
+    let native = ('0'..='9').chain('A'..='Z').chain("!#$@".chars());
+    let names: Vec<String> = native.clone().flat_map(all).collect();
+    let found = read(&names);
+    let mut copies = BTreeMap::new();
+    for (first, second) in native.flat_map(map_builder::second_mode_sounds) {
+        if !found.contains_key(&second)
+            && let Some(bytes) = found.get(&first)
+        {
+            copies.insert(second, bytes.clone());
+        }
+    }
+    let mut own = Vec::new();
+    for (letter, classic) in letters {
+        for (new, old) in all(*letter).zip(all(*classic)) {
+            let bytes = found.get(&old).or_else(|| copies.get(&old));
+            own.push((new, bytes.cloned()));
+        }
+    }
+    for (path, bytes) in own {
+        match bytes {
+            Some(bytes) => copies.insert(path, bytes),
+            None => copies.remove(&path),
+        };
+    }
+    copies
 }
 
 /// The slicer's starting configuration for a game: its pattern profile.
 ///
-/// New Vegas keeps `SlicerConfig::default()` exactly (the patterns were
+/// New Vegas keeps the patterns of `SlicerConfig::default()` (they were
 /// tuned on the Mojave: `nv` and `scol` name prefixes, desert flora, rock
 /// and canyon relief), so its maps keep their bytes. Fallout 3's
 /// profile is tuned on the Capital Wasteland: no `nv` prefix; rubble and
@@ -686,7 +841,12 @@ pub(crate) fn base_files(inputs: &Inputs) -> BTreeMap<String, Vec<u8>> {
 /// stumps as single sprites; elevated highways and overpasses kept upright
 /// (the `road` pattern would flatten them).
 pub fn slicer_defaults(game: mir::GameVariant) -> map_slicer::SlicerConfig {
-    let base = map_slicer::SlicerConfig::default();
+    let base = map_slicer::SlicerConfig {
+        // Bones of flags and trigger boxes of traps, drawn white otherwise
+        // (contracts 14.224).
+        skip_helper_shapes: true,
+        ..map_slicer::SlicerConfig::default()
+    };
     match game {
         mir::GameVariant::FalloutNewVegas => base,
         mir::GameVariant::Fallout3 => {
@@ -1488,6 +1648,33 @@ fn lone_member(starts_disabled: bool, has_parent: bool, usable: bool, named: boo
     starts_disabled && !has_parent && (usable || named)
 }
 
+/// The class of an object the height cut skips, as if the slice's floor lay
+/// under its lowest point; any other class as it is.
+fn class_on_own_floor(
+    class: map_slicer::Class,
+    reference: &mir::Reference,
+    facts: Option<&map_slicer::MeshFacts>,
+    tile_units: f32,
+    config: &map_slicer::SlicerConfig,
+) -> map_slicer::Class {
+    use map_slicer::{Class, SkipReason};
+    if !matches!(
+        class,
+        Class::Skip(SkipReason::AboveCut | SkipReason::Hanging | SkipReason::BelowFloor)
+    ) {
+        return class;
+    }
+    let (Some(cut), Some(bounds)) = (&config.interior, facts.and_then(|f| f.bounds)) else {
+        return class;
+    };
+    let mut own = config.clone();
+    own.interior = Some(map_slicer::InteriorSlice {
+        floor_z: map_slicer::Footprint::of(&reference.transform, bounds).z[0],
+        ..cut.clone()
+    });
+    map_slicer::classify(reference, facts, tile_units, &own)
+}
+
 /// `enable_groups = true` (spec 8.3): for every non-actor member of an
 /// enable group of the scene's cells, the references handed to the slicer
 /// follow the group's initial state instead of their own flag and parent:
@@ -1497,13 +1684,22 @@ fn lone_member(starts_disabled: bool, has_parent: bool, usable: bool, named: boo
 /// as an object (a sprite, strips or a landmark). A member the slicer
 /// would bake into the ground, or skip (a marker, a light), stays off and
 /// is listed. Actors are the critter pass's. Off, nothing changes.
+///
+/// With `storeys` each storey of the interior is sliced on its own, and the
+/// scene's single cut is no elevation's: a member it would skip by its
+/// height, or bake into its ground, is handed on, judged on its own floor
+/// ([`class_on_own_floor`]), and the storeys decide ([`settle_hidden`],
+/// contracts 14.32). Returned: the members handed on hidden, as they were,
+/// for that; empty without `storeys`.
 pub(crate) fn apply_enable_groups(
     inputs: &Inputs,
     mir: &Mir,
     scene: &mut Scene,
-) -> Result<(), ConvertError> {
+    storeys: bool,
+) -> Result<Vec<mir::Reference>, ConvertError> {
+    let mut given = Vec::new();
     if !inputs.enable_groups_on() {
-        return Ok(());
+        return Ok(given);
     }
     let records = mir.records().ok();
     let members = group_members_with_records(
@@ -1551,8 +1747,17 @@ pub(crate) fn apply_enable_groups(
                 .as_deref()
                 .and_then(|hash| mir.mesh(hash).ok())
                 .map(|mesh| map_slicer::MeshFacts::of(&mesh));
-            let class =
+            let mut class =
                 map_slicer::classify(&handed, facts.as_ref(), tile_units, &scene.slicer_config);
+            if storeys {
+                class = class_on_own_floor(
+                    class,
+                    &handed,
+                    facts.as_ref(),
+                    tile_units,
+                    &scene.slicer_config,
+                );
+            }
             match class {
                 map_slicer::Class::Sprite(_)
                 | map_slicer::Class::Sliced
@@ -1561,6 +1766,17 @@ pub(crate) fn apply_enable_groups(
                         .hidden
                         .push((key.clone(), class.kind().name().to_owned()));
                     hidden.insert(key.clone());
+                    if storeys {
+                        given.push(reference.clone());
+                    }
+                }
+                // Baked at the scene's floor, not at every storey's.
+                map_slicer::Class::GroundFlat | map_slicer::Class::GroundRelief if storeys => {
+                    report
+                        .hidden
+                        .push((key.clone(), class.kind().name().to_owned()));
+                    hidden.insert(key.clone());
+                    given.push(reference.clone());
                 }
                 map_slicer::Class::Skip(why) => {
                     report.left.push((
@@ -1590,7 +1806,77 @@ pub(crate) fn apply_enable_groups(
     }
     scene.build_options.hidden.extend(hidden);
     scene.groups = report;
-    Ok(())
+    Ok(given)
+}
+
+/// Lets an interior's storeys decide about the members
+/// [`apply_enable_groups`] handed on hidden (`given`, as they were): one
+/// stays hidden on each elevation (`runs`: its slicer's configuration and
+/// its references) that makes an object of it. An elevation that would bake
+/// it into the ground, where a script could not hide it, gets it back
+/// switched off; one that no elevation makes an object of is no hidden
+/// object, and is listed with each elevation's reason.
+pub(crate) fn settle_hidden(
+    given: &[mir::Reference],
+    groups: &mut GroupsReport,
+    hidden: &mut BTreeSet<String>,
+    references: &mut [mir::Reference],
+    runs: &mut [(&map_slicer::SlicerConfig, &mut Vec<mir::Reference>)],
+    tile_units: f32,
+    mut facts: impl FnMut(&map_slicer::SlicerConfig, &mir::Reference) -> Option<map_slicer::MeshFacts>,
+) {
+    use map_slicer::Class;
+    fn restore(references: &mut [mir::Reference], original: &mir::Reference) {
+        for r in references.iter_mut().filter(|r| r.form == original.form) {
+            *r = original.clone();
+        }
+    }
+    for original in given {
+        let key = original.form.to_string();
+        let mut drawn = None;
+        let mut reasons = Vec::new();
+        for (e, (config, own)) in runs.iter_mut().enumerate() {
+            let Some(r) = own.iter().find(|r| r.form == original.form) else {
+                reasons.push(format!("elevation {e}: outside its floors' height"));
+                continue;
+            };
+            let facts = facts(config, r);
+            match map_slicer::classify(r, facts.as_ref(), tile_units, config) {
+                class @ (Class::Sprite(_) | Class::Sliced | Class::Landmark) => {
+                    drawn.get_or_insert(class.kind().name());
+                }
+                Class::Skip(why) => reasons.push(format!("elevation {e}: {why}")),
+                ground => {
+                    reasons.push(format!(
+                        "elevation {e}: baked into the ground ({}), where a script could not \
+                         hide it",
+                        ground.kind().name()
+                    ));
+                    restore(own, original);
+                }
+            }
+        }
+        if let Some(class) = drawn {
+            for (_, name) in groups.hidden.iter_mut().filter(|(k, _)| *k == key) {
+                class.clone_into(name);
+            }
+            continue;
+        }
+        hidden.remove(&key);
+        groups.hidden.retain(|(k, _)| *k != key);
+        groups.originals.remove(&key);
+        restore(references, original);
+        for (_, own) in runs.iter_mut() {
+            restore(own, original);
+        }
+        groups.left.push((
+            key,
+            format!(
+                "starts disabled; no storey makes an object of it: {}",
+                reasons.join("; ")
+            ),
+        ));
+    }
 }
 
 /// `## Enable groups`: what the pass did and the hidden objects the
@@ -1870,11 +2156,12 @@ pub(crate) fn apply_backdrop(
             &scene.references,
             &scene.build_options.interactive,
             &crate::backdrop_stage::activation_named(mir),
+            inputs.sim_on(),
         )?;
         scene.build_options.interactive = all;
         scene.build_options.interaction = Some(map_builder::Interaction {
             usable,
-            talk: BTreeSet::new(),
+            ..map_builder::Interaction::default()
         });
         let interactive: BTreeSet<String> = scene
             .build_options
@@ -1885,6 +2172,15 @@ pub(crate) fn apply_backdrop(
             .collect();
         let floor_z = scene.interior.as_ref().map(|i| i.floor_z);
         let mut config = crate::backdrop_stage::slicer_config(settings, interactive, floor_z);
+        config.water_types = crate::backdrop_stage::water_types(mir, &scene.references)?;
+        config.cell_water = crate::backdrop_stage::cell_water(
+            mir,
+            scene
+                .interior
+                .is_none()
+                .then_some(scene.worldspace.as_str()),
+            &scene.cells,
+        )?;
         // The map's one elevation: indoors the triangles of the floor's
         // band, outdoors every triangle of the window's cells.
         let band = floor_z.map(|z| {
@@ -1922,6 +2218,7 @@ pub(crate) fn apply_backdrop(
             mir,
             &scene.references,
             &crate::backdrop_stage::activation_named(mir),
+            inputs.sim_on(),
         )?);
     }
     Ok(settings)
@@ -1940,7 +2237,7 @@ pub fn estimate(inputs: &Inputs) -> Result<EstimateSummary, ConvertError> {
     let budgets = budgets_with(&base, inputs.standalone, extended_art)?;
     let mut scene = scene(inputs, &mir)?;
     apply_declutter(inputs, &mir, &mut scene)?;
-    apply_enable_groups(inputs, &mir, &mut scene)?;
+    apply_enable_groups(inputs, &mir, &mut scene, false)?;
     apply_backdrop(inputs, &mir, &mut scene)?;
     let report = map_slicer::estimate(
         &mir,
@@ -2300,10 +2597,19 @@ pub fn rank_features(features: &mut [Feature]) {
     });
 }
 
+/// Verifies early that `<out>/mods/mojave` is safe to write (absent, empty, or
+/// carrying `id = "mojave"` in `vault-mod.toml`) without deleting anything, so
+/// `world`, `all` and `map` fail immediately instead of after planning.
+pub fn check_output_dir(out: &Path) -> Result<(), ConvertError> {
+    emit::ModLayer::check_output_dir(&out.join("mods").join(LAYER_ID), LAYER_ID)
+        .map_err(|e| stage(format!("write layer: {e}")))
+}
+
 /// Builds the slice's map and writes the mod layer.
 pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     let _stage = crate::timings::span("map");
     inputs.check_mode()?;
+    check_output_dir(&inputs.out)?;
     // Several maps, storeys or levels: the layer path (`crate::layer`).
     if let Some(layer) = inputs.layer_spec() {
         return crate::layer::map_layer(inputs, &layer);
@@ -2352,7 +2658,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
         scene.slicer_config.furniture = Some(map_slicer::FurnitureRule::default());
     }
     apply_slice_keys(&inputs.slice, &mut scene);
-    apply_enable_groups(inputs, &mir, &mut scene)?;
+    apply_enable_groups(inputs, &mir, &mut scene, false)?;
     let backdrop_settings = apply_backdrop(inputs, &mir, &mut scene)?;
     let ground_tone = terrain_tone(
         &inputs.slice,
@@ -2511,9 +2817,18 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
                     &terrain_options,
                 )
             } else {
-                map_terrain::build_ground_image(
-                    &mir,
-                    &worldspace,
+                let bcfg = slicer_config.backdrop.as_ref();
+                let paint = map_terrain::GroundPaint {
+                    route: None,
+                    flatten: bcfg.and_then(|c| c.floor_mode.reference()),
+                    floorplate: bcfg.and_then(|c| c.floorplate.as_ref()),
+                    water: bcfg.and_then(|c| c.cell_water.as_ref()),
+                };
+                map_terrain::build_ground_image_painted(
+                    &map_terrain::MirLand {
+                        mir: &mir,
+                        worldspace: &worldspace,
+                    },
                     &window,
                     &sampler,
                     &projection,
@@ -2521,6 +2836,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
                     &palette_map,
                     &overlays,
                     &terrain_options,
+                    &paint,
                 )
             }
             .map_err(stage)?,
@@ -2663,13 +2979,21 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     // Either target: the people the player can talk to (contracts 12.4).
     if let Some(interaction) = build_options.interaction.as_mut() {
         interaction.talk = crate::backdrop_stage::talkers(&mir, &critters)?;
+        interaction.barter = crate::backdrop_stage::traders(&mir, &interaction.talk)?;
     }
     // Items, loot, armed and sided people (`crate::catalogue`), when on.
     let catalogue = if inputs.loot_on() {
         let rebalance = inputs.rebalance()?;
         // Every person, hidden ones too: one a script enables later
         // carries its kit, side and inventory.
+        let homes = critters
+            .iter()
+            .map(|c| (c.reference.clone(), vec![inputs.slice.map_stem()]))
+            .collect();
         let built = crate::catalogue::build(&crate::catalogue::CatalogueInput {
+            stand_ins: &BTreeMap::new(),
+            homes: &homes,
+            by_confidence: false,
             inputs,
             mir: &mir,
             rebalance: &rebalance,
@@ -2692,6 +3016,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
     builder_cells.extend(interiors);
     let stem = inputs.slice.map_stem();
     let layer_name = format!("Mojave Foundry: {}", inputs.slice.name);
+    let items = build_options.catalogue.clone();
     let built = map_builder::build_map(&map_builder::BuildInput {
         map_name: &stem,
         map_number: None,
@@ -2968,6 +3293,11 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
             critters[skipped.index].name, skipped.reference, skipped.reason
         );
     }
+    let _ = writeln!(
+        text,
+        "- places off ground cuts: {} moved to keep walkable ground in one piece, {} kept where no free hex avoids a cut, {} spared",
+        built.places_off_cuts.moved, built.places_off_cuts.kept, built.places_off_cuts.spared
+    );
     let _ = writeln!(text, "\n## Notes\n");
     for note in &report.notes {
         let _ = writeln!(text, "- {note}");
@@ -3059,6 +3389,8 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
         }
         let frame = map_builder::walk::Frame::new(&window, &projection).map_err(stage)?;
         let stage_map = crate::placements::StageMap {
+            world_grids: Vec::new(),
+            made: Vec::new(),
             stem: &stem,
             references: &references,
             objects: &built.objects,
@@ -3070,7 +3402,9 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
                 .chain(groups.left.iter().cloned())
                 .collect(),
             copies: Vec::new(),
-            triggers: crate::placements::trigger_spots(&references, &frame, |_| 0),
+            triggers: crate::placements::trigger_spots(&references, &frame, |_| (0, Vec::new())),
+            mines: crate::placements::mines(&references, &frame, items.as_deref()),
+            from_outside: Vec::new(),
             hostile: crate::placements::hostile_of(catalogue.as_ref()),
             key_pids: crate::placements::key_pids_of(built.loot.as_ref()),
             originals: groups.originals.clone(),
@@ -3084,6 +3418,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
             interior: interior.is_some(),
             walkable: vec![(0, built.walkable.clone())],
             world_yaw_deg: yaw.degrees(),
+            stair_doors: Vec::new(),
             cells: Vec::new(),
             exits: report
                 .exits
@@ -3104,6 +3439,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
             district: None,
             pocket: None,
             hub: None,
+            shows: None,
         };
         let records = mir.records().ok();
         crate::placements::write_for_stage(
@@ -3113,6 +3449,7 @@ pub fn map(inputs: &Inputs) -> Result<MapSummary, ConvertError> {
             &[stage_map],
             &referenced,
             records.as_ref(),
+            &std::collections::BTreeSet::new(),
         )
         .map_err(stage)?;
     }
@@ -3902,6 +4239,14 @@ pub(crate) fn write_reach_sections(text: &mut String, report: &map_builder::Buil
         report.opened_hexes
     );
     for passage in &report.passages {
+        if passage.island_size == 0 {
+            let _ = writeln!(
+                text,
+                "- slope {} to {}: opened {:?}, the source walks it",
+                passage.from, passage.to, passage.opened
+            );
+            continue;
+        }
         let _ = writeln!(
             text,
             "- {} to {}: {} hexes ({} off the navmesh), {} opened; joins an island of {} at {} holding {}",
@@ -3977,23 +4322,87 @@ impl MapSummary {
 mod tests {
     use super::*;
 
+    /// A door's letter that stands for another one has that one's files; a
+    /// container's too, apart from the doors'.
+    #[test]
+    fn a_doors_own_letter_sounds_like_the_one_it_stands_for() {
+        let mut rules = emit::rebalance::OpeningRules::default();
+        let rows = |rows: &[(&str, &str)]| {
+            let rows = rows.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned()));
+            rows.collect()
+        };
+        rules.doors = rows(&[("iron", "Q("), ("oak", "EE"), ("reed", "-)")]);
+        rules.containers = rows(&[("box", "D(")]);
+        let read = |paths: &[String]| {
+            // Fallout 2 has no sound for a lock here.
+            let has = paths
+                .iter()
+                .filter(|p| !p.contains("/sl") && !p.contains("/sn"));
+            has.map(|p| (p.clone(), p.clone().into_bytes())).collect()
+        };
+        let made = super::copied_openings(&rules, read);
+        let made: Vec<(&str, &str)> = made
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), std::str::from_utf8(bytes).unwrap()))
+            .collect();
+        assert_eq!(
+            made,
+            [
+                ("sound/sfx/iccntnr(.acm", "sound/sfx/iccntnrd.acm"),
+                ("sound/sfx/ilcntnr(.acm", "sound/sfx/ilcntnrd.acm"),
+                ("sound/sfx/incntnr(.acm", "sound/sfx/incntnrd.acm"),
+                ("sound/sfx/iocntnr(.acm", "sound/sfx/iocntnrd.acm"),
+                ("sound/sfx/scdoors(.acm", "sound/sfx/scdoorsq.acm"),
+                ("sound/sfx/sodoors(.acm", "sound/sfx/sodoorsq.acm"),
+            ]
+        );
+    }
+
+    /// A letter that stands for another one has all of that one's sounds,
+    /// with the second mode's made from the first, and nothing else.
+    #[test]
+    fn a_letter_of_its_own_sounds_like_the_one_it_stands_for() {
+        let install: BTreeMap<String, Vec<u8>> = ["waa1xxx1", "wra1xxx1", "wax1xxx1", "wox1xxx1"]
+            .map(|name| (format!("sound/sfx/{name}.acm"), name.as_bytes().to_vec()))
+            .into();
+        let read = |paths: &[String]| {
+            let has = paths
+                .iter()
+                .filter_map(|p| Some((p.clone(), install.get(p)?.clone())));
+            has.collect::<BTreeMap<_, _>>()
+        };
+        let made = super::copied_sounds(&[('T', 'A'), ('(', 'A'), ('X', 'N')].into(), read);
+        let made: Vec<(&str, &str)> = made
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), std::str::from_utf8(bytes).unwrap()))
+            .collect();
+        assert_eq!(
+            made,
+            [
+                ("sound/sfx/wa(1xxx1.acm", "waa1xxx1"),
+                ("sound/sfx/wa(2xxx1.acm", "waa1xxx1"),
+                ("sound/sfx/waa2xxx1.acm", "waa1xxx1"),
+                ("sound/sfx/wat1xxx1.acm", "waa1xxx1"),
+                ("sound/sfx/wat2xxx1.acm", "waa1xxx1"),
+                ("sound/sfx/wr(1xxx1.acm", "wra1xxx1"),
+                ("sound/sfx/wrt1xxx1.acm", "wra1xxx1"),
+            ]
+        );
+    }
+
     #[test]
     fn an_actor_that_starts_disabled_in_no_group_is_hidden_with_enable_groups_on() {
-        // Arguments: member, own flag, world exterior, enable groups on,
-        // linked target.
+        // Arguments: member, own flag, world exterior, enable groups on.
         // No enable group, the actor's own flag set: hidden with enable
         // groups on, shown without (the Saloon's `place_disabled`).
-        assert!(actor_starts_hidden(None, true, false, true, false));
-        assert!(!actor_starts_hidden(None, true, false, false, false));
+        assert!(actor_starts_hidden(None, true, false, true));
+        assert!(!actor_starts_hidden(None, true, false, false));
         // A world exterior hides it whatever else holds.
-        assert!(actor_starts_hidden(None, true, true, false, false));
-        assert!(actor_starts_hidden(None, true, true, true, true));
-        // An actor some reference links to stays shown under enable groups
-        // alone (a `GetLinkedRef` chain may enable it).
-        assert!(!actor_starts_hidden(None, true, false, true, true));
+        assert!(actor_starts_hidden(None, true, true, false));
+        assert!(actor_starts_hidden(None, true, true, true));
         // Starts enabled: never hidden by the rule.
-        assert!(!actor_starts_hidden(None, false, true, true, false));
-        assert!(!actor_starts_hidden(None, false, false, false, false));
+        assert!(!actor_starts_hidden(None, false, true, true));
+        assert!(!actor_starts_hidden(None, false, false, false));
         // A group's member follows its group whatever its own flag says.
         let member = |starts_disabled| crate::placements::Member {
             root: "synthetic.esm:000900".to_owned(),
@@ -4005,16 +4414,9 @@ mod tests {
             Some(&member(true)),
             false,
             false,
-            false,
             false
         ));
-        assert!(!actor_starts_hidden(
-            Some(&member(false)),
-            true,
-            true,
-            true,
-            true
-        ));
+        assert!(!actor_starts_hidden(Some(&member(false)), true, true, true));
     }
 
     /// A synthetic art list of `n` entries.
@@ -4315,5 +4717,111 @@ mod tests {
             "its parent's group"
         );
         assert!(!super::lone_member(false, false, true, true));
+    }
+
+    #[test]
+    fn the_storeys_decide_about_a_switched_off_object() {
+        // Two storeys, at 0 and at 300; every mesh is a post of 40 by 40.
+        let config = |floor: f32| map_slicer::SlicerConfig {
+            interior: Some(map_slicer::InteriorSlice::at(floor)),
+            ..map_slicer::SlicerConfig::default()
+        };
+        let at = |id: u32, z: f32| {
+            let mut r = placed(id, "STAT", false);
+            r.model = Some("clutter\\testpost.nif".to_owned());
+            r.mesh = Some("mesh".to_owned());
+            r.transform.position[2] = z;
+            r.flags.initially_disabled = true;
+            r
+        };
+        let height = |r: &mir::Reference| if r.form.local_id == 0x22 { 2.0 } else { 90.0 };
+        // Up on the second storey; high over it, on no storey; and a mat
+        // that lies on the second floor.
+        let given = [at(0x20, 300.0), at(0x21, 900.0), at(0x22, 300.0)];
+        let mut scene: Vec<mir::Reference> = given.to_vec();
+        let mut groups = super::GroupsReport::default();
+        let mut hidden = BTreeSet::new();
+        for r in &mut scene {
+            r.flags.initially_disabled = false;
+            let key = r.form.to_string();
+            hidden.insert(key.clone());
+            groups.hidden.push((key.clone(), "handed on".to_owned()));
+            groups.originals.insert(
+                key,
+                crate::placements::Original {
+                    initially_disabled: true,
+                    enable_parent: None,
+                },
+            );
+        }
+        let configs = [config(0.0), config(300.0)];
+        let mut own = [scene.clone(), scene.clone()];
+        let mut runs: Vec<_> = configs.iter().zip(own.iter_mut()).collect();
+        super::settle_hidden(
+            &given,
+            &mut groups,
+            &mut hidden,
+            &mut scene,
+            &mut runs,
+            70.0,
+            |_, r| {
+                Some(map_slicer::MeshFacts {
+                    bounds: Some([[-20.0, -20.0, 0.0], [20.0, 20.0, height(r)]]),
+                    surface_area: None,
+                    triangles: 12,
+                })
+            },
+        );
+        let key = |n: usize| given[n].form.to_string();
+        assert_eq!(hidden, BTreeSet::from([key(0)]));
+        assert_eq!(groups.hidden, [(key(0), "sprite".to_owned())]);
+        assert_eq!(groups.originals.keys().collect::<Vec<_>>(), [&key(0)]);
+        let left: Vec<&String> = groups.left.iter().map(|(k, _)| k).collect();
+        assert_eq!(left, [&key(1), &key(2)], "{:?}", groups.left);
+        assert!(groups.left[0].1.contains("elevation 1: "));
+        assert!(groups.left[1].1.contains("baked into the ground"));
+        // What no storey takes is switched off again everywhere.
+        for list in [&scene, &own[0], &own[1]] {
+            let off: Vec<bool> = list.iter().map(|r| r.flags.initially_disabled).collect();
+            assert_eq!(off, [false, true, true]);
+        }
+    }
+
+    #[test]
+    fn check_output_dir_refuses_non_empty_foreign_mod_dir_without_touching_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path();
+        // Absent mods/mojave is allowed.
+        super::check_output_dir(out).unwrap();
+        // Empty mods/mojave is allowed.
+        let mod_dir = out.join("mods").join(super::LAYER_ID);
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        super::check_output_dir(out).unwrap();
+        // Non-empty without vault-mod.toml is refused, and its file stays intact.
+        let stray = mod_dir.join("stray.txt");
+        std::fs::write(&stray, b"keep").unwrap();
+        let err = super::check_output_dir(out).unwrap_err().to_string();
+        assert!(
+            err.contains("it is not empty and holds no vault-mod.toml"),
+            "{err}"
+        );
+        assert!(stray.is_file());
+        // Foreign id in vault-mod.toml is refused.
+        let manifest = mod_dir.join("vault-mod.toml");
+        let other = emit::ModLayer::new("other", "Other", "0.1.0")
+            .unwrap()
+            .manifest_text()
+            .unwrap();
+        std::fs::write(&manifest, other).unwrap();
+        let err = super::check_output_dir(out).unwrap_err().to_string();
+        assert!(err.contains("other"), "{err}");
+        // Matching id = "mojave" passes without deleting anything.
+        let mine = emit::ModLayer::new("mojave", "Mojave", "0.1.0")
+            .unwrap()
+            .manifest_text()
+            .unwrap();
+        std::fs::write(&manifest, mine).unwrap();
+        super::check_output_dir(out).unwrap();
+        assert!(stray.is_file());
     }
 }

@@ -16,6 +16,9 @@
 //! [`spliced_topic`] is a second, smaller load order of its own: a base
 //! master with one topic of two infos, and an add-on that adds infos to
 //! that topic, each naming its previous info.
+//!
+//! [`talking_console`] is one master with a talking activator (`TACT`) that
+//! speaks, and no actor at all.
 
 use std::fs;
 use std::path::Path;
@@ -23,8 +26,8 @@ use std::path::Path;
 use fnv_esm::fixture::{CellSpec, PluginBuilder, WorldSpec};
 use fnv_esm::{
     Cell, Comparison, Condition, FormId, Global, GlobalType, Info, MiscItem, PlacedKind, PlacedRef,
-    Quest, QuestLogEntry, QuestStage, Response, Script, ScriptBody, ScriptReference, Static, Topic,
-    World,
+    Quest, QuestLogEntry, QuestStage, RawRecord, Response, Script, ScriptBody, ScriptReference,
+    Static, Topic, World,
 };
 
 use super::{MiniTown, PLUGIN, WORLDSPACE};
@@ -45,6 +48,7 @@ const TOWN_WORLD: u32 = 0x800;
 const TOWN_CELL_00: u32 = 0x814;
 const TOWN_SIGN: u32 = 0x853;
 const TOWN_TIN_CAN: u32 = 0x85A;
+const TOWN_DEPUTY: u32 = 0x887;
 
 /// The condition function `GetItemCount`.
 const GET_ITEM_COUNT: u32 = 47;
@@ -59,6 +63,7 @@ const A_SCRIPT: u32 = 0xA01;
 const A_VAULT: u32 = 0xA10;
 const A_COIN_REF: u32 = 0xA11;
 const A_SIGN_REF: u32 = 0xA12;
+const A_GUARD_REF: u32 = 0xA13;
 const B_COIN_REF: u32 = 0xB00;
 const B_QUEST: u32 = 0xB01;
 const B_GLOBAL: u32 = 0xB02;
@@ -85,6 +90,8 @@ pub struct TownAddOns {
     pub coin_a_ref: FormKey,
     /// A's reference to the town's sign, in its vault.
     pub sign_a_ref: FormKey,
+    /// A's persistent reference to the town's deputy, in its vault.
+    pub guard_a_ref: FormKey,
     /// B's reference to its coin, in the town's cell (0, 0).
     pub coin_b_ref: FormKey,
     /// B's quest.
@@ -115,6 +122,7 @@ pub fn town_add_ons(town: &MiniTown) -> TownAddOns {
         script_a: a(A_SCRIPT),
         vault_a: a(A_VAULT),
         coin_a_ref: a(A_COIN_REF),
+        guard_a_ref: a(A_GUARD_REF),
         sign_a_ref: a(A_SIGN_REF),
         coin_b_ref: b(B_COIN_REF),
         quest_b: b(B_QUEST),
@@ -154,6 +162,16 @@ fn add_on_a() -> Vec<u8> {
     plugin.add(script);
     plugin.interior(
         CellSpec::new(Cell::interior(own(A_VAULT), DLC_A_INTERIOR))
+            .with_persistent(
+                PlacedRef::new(
+                    PlacedKind::Npc,
+                    own(A_GUARD_REF),
+                    TOWN_DEPUTY,
+                    [40.0, 40.0, 0.0],
+                    [0.0; 3],
+                )
+                .persistent(),
+            )
             .with_temporary(PlacedRef::new(
                 PlacedKind::Object,
                 own(A_COIN_REF),
@@ -362,5 +380,127 @@ pub fn spliced_topic(dir: &Path, out: &Path) -> SplicedTopic {
             a(CYCLE_2),
         ],
         expected_base: vec![b(T_FIRST), b(T_SECOND)],
+    }
+}
+
+/// [`talking_console`]'s master.
+pub const CONSOLE_PLUGIN: &str = "TalkingConsole.esm";
+
+const C_WORLD: u32 = 0x800;
+const C_CELL: u32 = 0x801;
+const C_ROOM: u32 = 0x802;
+const C_QUEST: u32 = 0x810;
+const C_GREETING: u32 = 0x811;
+const C_TOPIC: u32 = 0x812;
+const C_HELLO: u32 = 0x813;
+const C_ANSWER: u32 = 0x814;
+const C_OTHER_HELLO: u32 = 0x815;
+const C_CONSOLE: u32 = 0x820;
+const C_CONSOLE_REF: u32 = 0x821;
+const C_OTHER: u32 = 0x822;
+
+/// What [`talking_console`] wrote.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TalkingConsole {
+    /// Extract options for the one plugin.
+    pub options: ExtractOptions,
+    /// The talking activator, and its one reference, in an interior.
+    pub console: FormKey,
+    /// See [`Self::console`].
+    pub console_ref: FormKey,
+    /// Its greeting (`GetIsID` console), which offers a topic.
+    pub hello: FormKey,
+    /// Its line in that topic.
+    pub answer: FormKey,
+    /// The greeting of a second talking activator, which is never placed.
+    pub other_hello: FormKey,
+}
+
+/// Writes [`CONSOLE_PLUGIN`] into `dir/Data`: a console that speaks, in a
+/// room with no actor.
+///
+/// # Panics
+///
+/// When a file cannot be written.
+pub fn talking_console(dir: &Path, out: &Path) -> TalkingConsole {
+    /// The condition function `GetIsID`.
+    const GET_IS_ID: u32 = 72;
+    let data = dir.join("Data");
+    fs::create_dir_all(&data).expect("create the data directory");
+    let line = |id: u32, topic: u32, speaker: u32, text: &str| {
+        let mut info = Info::new(id, C_QUEST, vec![Response::new(1, text)]);
+        info.topic = Some(FormId(topic));
+        info.conditions =
+            vec![Condition::float(GET_IS_ID, Comparison::Equal, 1.0).with_params(speaker, 0)];
+        info
+    };
+    let mut hello = line(C_HELLO, C_GREETING, C_CONSOLE, "Console ready.");
+    hello.choices = vec![FormId(C_TOPIC)];
+
+    let mut plugin = PluginBuilder::new();
+    plugin.master_file(true).author("mojave-foundry fixture");
+    for (id, name) in [
+        (C_CONSOLE, &b"TCConsole\0"[..]),
+        (C_OTHER, &b"TCOtherConsole\0"[..]),
+    ] {
+        plugin.add(
+            RawRecord::new(b"TACT", id)
+                .with(b"EDID", name)
+                .with(b"MODL", &b"minitown\\fence.nif\0"[..]),
+        );
+    }
+    let mut quest = Quest::new(C_QUEST, "TCQuest", "Console");
+    quest.data = Some(fnv_esm::QuestData {
+        flags: 1,
+        ..fnv_esm::QuestData::default()
+    });
+    plugin.add(quest);
+    plugin.topic(
+        Topic::new(C_GREETING, "GREETING", "GREETING", C_QUEST),
+        vec![
+            hello,
+            line(C_OTHER_HELLO, C_GREETING, C_OTHER, "Not placed."),
+        ],
+    );
+    plugin.topic(
+        Topic::new(C_TOPIC, "TCStatus", "Status?", C_QUEST),
+        vec![line(C_ANSWER, C_TOPIC, C_CONSOLE, "All systems idle.")],
+    );
+    plugin.world(
+        WorldSpec::new(World::new(C_WORLD, "ConsoleWorld"))
+            .with_cell(CellSpec::new(Cell::exterior(C_CELL, 0, 0))),
+    );
+    plugin.interior(
+        CellSpec::new(Cell::interior(C_ROOM, "TCRoom")).with_temporary(PlacedRef::new(
+            PlacedKind::Object,
+            C_CONSOLE_REF,
+            C_CONSOLE,
+            [0.0; 3],
+            [0.0; 3],
+        )),
+    );
+    write(&data, CONSOLE_PLUGIN, &plugin.build());
+
+    let key = |id: u32| FormKey::new(CONSOLE_PLUGIN, id);
+    TalkingConsole {
+        options: ExtractOptions {
+            data_dir: data,
+            plugins: vec![CONSOLE_PLUGIN.to_owned()],
+            out: out.to_path_buf(),
+            slice: Slice {
+                name: "talking console".to_owned(),
+                worldspace: "ConsoleWorld".to_owned(),
+                x: 0..=0,
+                y: 0..=0,
+                interior_depth: 0,
+            },
+            jobs: 1,
+            raw_store: RawStore::All,
+        },
+        console: key(C_CONSOLE),
+        console_ref: key(C_CONSOLE_REF),
+        hello: key(C_HELLO),
+        answer: key(C_ANSWER),
+        other_hello: key(C_OTHER_HELLO),
     }
 }

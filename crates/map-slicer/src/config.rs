@@ -1,6 +1,6 @@
 //! What the slicer is told: the free art entries and the thresholds.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Free entries in each art list: what the base game leaves of the 4,096
 /// a FID can address (contracts section 9).
@@ -268,6 +268,11 @@ pub struct SlicerConfig {
     /// (`trigger volume` or `no mesh`) too (no mesh is drawn). Empty (the
     /// default), nothing changes.
     pub holder_references: BTreeSet<String>,
+    /// The ground points (source `x`, `y`) some sprites stand at (form keys),
+    /// instead of under their origins: a usable object whose mesh is modelled
+    /// far from its origin stands where it is seen. Only its hex goes by it;
+    /// it is drawn where it was. Empty (the default), nothing changes.
+    pub stands: BTreeMap<String, [f32; 2]>,
     /// Leave out every shape whose alpha property blends it onto the scene
     /// instead of over it ([`blends_onto_scene`]): an untextured multiply
     /// (the vertex coloured shade planes under Fallout 3's Megaton houses)
@@ -281,6 +286,12 @@ pub struct SlicerConfig {
     /// holds one of 69 triangles), which the key light draws as a blank
     /// white plane. Default `false`: every shape drawn, as before.
     pub skip_flat_fills: bool,
+    /// Leave out every helper shape ([`is_helper_shape`]) of a mesh that has
+    /// a shape to show too: a cloth's bones, a trap's trigger box, a
+    /// collision outline. The source never draws them; drawn, they are blank
+    /// white boxes (the flag in Goodsprings). Default `false`: every shape
+    /// drawn, as before.
+    pub skip_helper_shapes: bool,
     /// Readability dial `wall_z_scale`: the height of every sliced
     /// reference whose base kind is in [`SlicerConfig::wall_kinds`] (walls
     /// and building shells; never a landmark, a sprite, a door, an item or
@@ -426,6 +437,18 @@ pub struct BackdropConfig {
     /// opens is drawn solid with a light lip at the cut, never a jagged
     /// dark strip of inner faces. Off (the default): nothing changes.
     pub cut_caps: bool,
+    /// Placed water surfaces (`PWAT` -> `WATR`, contracts 14.227): base form
+    /// key (as printed) to its decoded `WATR` visual look. References whose
+    /// base is listed here are painted as flat translucent water rather than
+    /// blank white helper meshes, keeping depth 0 on open water so actors
+    /// standing in it stay visible. Empty (the default): nothing changes.
+    pub water_types: BTreeMap<String, foundry_render::WaterLook>,
+    /// Cell water (`CELL` `HAS_WATER` + `XCLW`/`XCWT` or worldspace water
+    /// defaults, contracts 14.227): tints painted static surfaces strictly
+    /// below the cell's water plane (indoors only when the water plane lies
+    /// below the storey's ceiling cut, never painting void outside walls).
+    /// `None` (the default): nothing changes.
+    pub cell_water: Option<foundry_render::CellWaterMap>,
 }
 
 /// A local archway cut over a corridor (the `backdrop` module, "Arrival
@@ -467,6 +490,15 @@ pub fn is_bare_shape(primitive: &nif::Primitive) -> bool {
         && primitive.colors.is_some()
 }
 
+/// A shape [`SlicerConfig::skip_helper_shapes`] leaves out: every texture
+/// slot empty, no shader property and no alpha property, so the source has
+/// nothing to draw it with. A water surface is one too, but the only shape of
+/// its mesh.
+pub fn is_helper_shape(primitive: &nif::Primitive) -> bool {
+    let m = &primitive.material;
+    m.textures.iter().all(String::is_empty) && m.shader.is_none() && m.alpha_flags.is_none()
+}
+
 impl Default for BackdropConfig {
     fn default() -> Self {
         BackdropConfig {
@@ -492,6 +524,8 @@ impl Default for BackdropConfig {
             pocket: None,
             exit_door_twins: false,
             cut_caps: false,
+            water_types: BTreeMap::new(),
+            cell_water: None,
         }
     }
 }
@@ -782,8 +816,10 @@ impl Default for SlicerConfig {
             flat_references: BTreeSet::new(),
             object_references: BTreeSet::new(),
             holder_references: BTreeSet::new(),
+            stands: BTreeMap::new(),
             skip_blend_shapes: false,
             skip_flat_fills: false,
+            skip_helper_shapes: false,
             wall_z_scale: 1.0,
             wall_kinds: strings(&["STAT", "SCOL"]),
             item_scale: 1.0,
@@ -793,6 +829,24 @@ impl Default for SlicerConfig {
 }
 
 impl SlicerConfig {
+    /// Drops the primitives this configuration does not draw
+    /// ([`SlicerConfig::skip_blend_shapes`], [`SlicerConfig::skip_flat_fills`],
+    /// [`SlicerConfig::skip_helper_shapes`])
+    /// and measures what is left: the facts every reference of the mesh is
+    /// classified by.
+    pub fn mesh_facts(&self, mesh: &mut nif::StaticMesh) -> crate::MeshFacts {
+        if self.skip_blend_shapes {
+            mesh.primitives.retain(|p| !blends_onto_scene(&p.material));
+        }
+        if self.skip_flat_fills {
+            mesh.primitives.retain(|p| !fills_flat(p));
+        }
+        if self.skip_helper_shapes && !mesh.primitives.iter().all(is_helper_shape) {
+            mesh.primitives.retain(|p| !is_helper_shape(p));
+        }
+        crate::MeshFacts::of(mesh)
+    }
+
     pub(crate) fn validate(&self) -> Result<(), crate::SliceError> {
         let bad = |what: &str| Err(crate::SliceError::Config(what.to_owned()));
         if !(self.flat_height.is_finite() && self.flat_height >= 0.0) {

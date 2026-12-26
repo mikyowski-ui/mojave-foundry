@@ -13,7 +13,7 @@
 //! Fallout 3 armour is resistance-based (a damage-resistance percentage,
 //! no threshold), New Vegas armour is threshold-based (a damage threshold
 //! subtracted per hit, with resistance rare). So the Fallout 3 table
-//! derives DR mostly from DR and a small DT from it, and the New Vegas
+//! takes DR as it is and gives no DT (contracts 14.191), and the New Vegas
 //! table derives DT from DT and DR from DT. New Vegas folds Small Guns and
 //! Big Guns into one Guns skill.
 //!
@@ -26,6 +26,7 @@
 //! into it.
 
 use crate::animation::{AttackMode, WeaponCode};
+use crate::critter::{CreatureStats, creature_fighter};
 use crate::fighter::FighterSpec;
 use crate::items::{
     AmmoSpec, ArmorSpec, DamageType, DrugSpec, DrugStat, Skill, WeaponSpec, armor_perk, drug_stat,
@@ -110,10 +111,14 @@ pub enum SourceDamage {
 pub struct SourceWeapon {
     pub name: String,
     pub class: Option<WeaponClass>,
-    /// Damage per projectile per shot.
+    /// Damage of a whole shot, all its pellets together, as the record
+    /// gives it.
     pub damage: f32,
-    /// Projectiles per shot (shotgun pellets); 0 counts as 1.
-    pub projectiles: u32,
+    /// Damage of the explosion the shot or throw ends in, on top of
+    /// `damage`, in the source's units; 0 without one.
+    pub blast: f32,
+    /// The source's projectile explodes.
+    pub explodes: bool,
     pub damage_kind: SourceDamage,
     /// Rounds per magazine.
     pub clip: u32,
@@ -129,11 +134,14 @@ pub struct SourceWeapon {
     pub min_spread: f32,
     /// Effective range in source units; 0 when not given.
     pub range: f32,
-    /// Required strength; 0 when none.
+    /// Required strength; 0 when not given: then the class's.
     pub strength: i32,
     /// The ammunition's calibre key ([`normalize_key`] is applied).
     pub caliber: Option<String>,
     pub two_handed: bool,
+    /// What the weapon sounds like in the source: the folder of its shot or
+    /// swing ([`Rebalance::voices`]); `None` without a sound.
+    pub voice: Option<String>,
 }
 
 /// A source armour's figures.
@@ -270,8 +278,10 @@ pub struct SourceActor {
 pub struct ClassRule {
     /// The art's weapon code.
     pub code: WeaponCode,
-    /// Primary and secondary modes; an automatic source weapon whose
-    /// class has a single-fire primary and no secondary gets burst.
+    /// Primary and secondary modes, as far as the source weapon allows: an
+    /// automatic one whose class has a single-fire primary and no secondary
+    /// gets burst; one that is not automatic loses a burst secondary, and a
+    /// burst primary (the only attack its art has) fires one round.
     pub modes: [AttackMode; 2],
     pub big_gun: bool,
     pub two_handed: bool,
@@ -285,6 +295,9 @@ pub struct ClassRule {
     /// Rounds per burst without a source fire rate.
     pub burst: i32,
     pub critical_failure: i32,
+    /// The weapon sound letter without a row in [`Rebalance::sounds`]: the
+    /// one Fallout 2 gives its own weapons of the kind (SPEC-010 §3.8).
+    pub sound: char,
 }
 
 impl Default for ClassRule {
@@ -300,13 +313,20 @@ impl Default for ClassRule {
     }
 }
 
-/// Damage scaling: a source shot's damage D (per projectile × projectiles)
+/// Damage scaling: a source shot's damage D (all its pellets together)
 /// becomes the range `[round(D × scale × spread[0]), round(D × scale ×
 /// spread[1])]`, at least `min`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DamageRule {
     pub scale: f32,
+    /// The scale of the part of a weapon's damage that is its explosion's
+    /// (contracts 14.99); the weapon's own damage takes `scale`.
+    pub blast_scale: f32,
+    /// The scale of an explosion a quest's script sets off, to anybody but
+    /// the player, who takes `blast_scale` (contracts 14.205). 1.0 is what the
+    /// source does to them: the owner's decision of 2026-12-25.
+    pub quest_blast_scale: f32,
     pub spread: [f32; 2],
     pub min: i32,
 }
@@ -314,11 +334,260 @@ pub struct DamageRule {
 impl Default for DamageRule {
     fn default() -> Self {
         Self {
-            scale: 1.0,
+            scale: 0.6,
+            blast_scale: 0.3,
+            quest_blast_scale: 1.0,
             spread: [0.6, 1.4],
             min: 1,
         }
     }
+}
+
+/// What a thrown weapon or a launcher sends flying (SPEC-007 3.9): a
+/// miscellaneous prototype of the player's own Fallout 2 files, by its
+/// number, and the weapon sound letter all its sounds are named from
+/// (SPEC-010).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectileRule {
+    pub misc: u32,
+    pub sound: char,
+}
+
+/// The key of a damage type in `[projectiles.<class>]`.
+fn damage_key(kind: DamageType) -> &'static str {
+    match kind {
+        DamageType::Normal => "normal",
+        DamageType::Laser => "laser",
+        DamageType::Fire => "fire",
+        DamageType::Plasma => "plasma",
+        DamageType::Electrical => "electrical",
+        DamageType::Emp => "emp",
+        DamageType::Explosion => "explosion",
+    }
+}
+
+/// The key of a class's automatic weapons in `[sounds.<class>]`.
+const AUTOMATIC: &str = "automatic";
+
+/// The default weapon sound letters that differ from their class's
+/// ([`ClassRule::sound`]), by class, then by [`AUTOMATIC`], calibre key or
+/// damage type, for both games.
+fn default_sounds() -> BTreeMap<WeaponClass, BTreeMap<String, char>> {
+    use WeaponClass as C;
+    const SHELLS: (&[&str], char) = (&["12gauge", "20gauge"], 'R');
+    type Rows = &'static [(&'static [&'static str], char)];
+    let rows: [(C, Rows); 9] = [
+        (
+            C::Pistol,
+            &[
+                (&[AUTOMATIC], 'D'),
+                (&["9mm", "45", "22lr"], 'B'),
+                (&["32", "357", "44", "4570", "556mm", "127mm"], 'E'),
+                SHELLS,
+            ],
+        ),
+        (C::Smg, &[SHELLS]),
+        (C::Rifle, &[(&[AUTOMATIC], 'H'), (&["bb"], 'U'), SHELLS]),
+        (
+            C::Minigun,
+            &[(&["electronchargepack"], 'M'), (&["flamerfuel"], 'I')],
+        ),
+        (C::Launcher, &[(&["flamerfuel"], 'I')]),
+        (C::AssaultRifle, &[SHELLS]),
+        (
+            C::EnergyPistol,
+            &[
+                (&["plasma"], 'F'),
+                (&["emp"], '#'),
+                (&["electrical", "alienpowercell"], 'S'),
+            ],
+        ),
+        (
+            C::EnergyRifle,
+            &[
+                (&["plasma"], 'K'),
+                (&["electrical", "emp"], 'X'),
+                (&["2mmec"], 'W'),
+                (&["alienpowercell"], 'S'),
+            ],
+        ),
+        (C::EnergyHeavy, &[(&["plasma"], 'K')]),
+    ];
+    rows.into_iter()
+        .map(|(class, rows)| {
+            let letters = rows
+                .iter()
+                .flat_map(|(keys, letter)| keys.iter().map(|key| ((*key).to_owned(), *letter)))
+                .collect();
+            (class, letters)
+        })
+        .collect()
+}
+
+/// What doors and containers sound like (contracts 14.218). A kind is the
+/// sound a door of the source opens with ([`crate::openings::kind`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OpeningRules {
+    /// The two letters of a door of no kind that has a row.
+    pub plain_door: String,
+    /// The same of a container.
+    pub plain_container: String,
+    /// The kinds of doors, each with two letters: the one of Fallout 2's
+    /// doors whose files it sounds like (`-`: none), and its own.
+    pub doors: BTreeMap<String, String>,
+    pub containers: BTreeMap<String, String>,
+    /// For records without a sound: the start of the mesh's file name and
+    /// the kind it stands for. The longest start wins.
+    pub door_meshes: BTreeMap<String, String>,
+    pub container_meshes: BTreeMap<String, String>,
+}
+
+impl Default for OpeningRules {
+    fn default() -> Self {
+        use crate::openings::{CONTAINER_MESHES, CONTAINERS, DOOR_MESHES, DOORS, Kind};
+        let kinds = |rows: &[Kind]| {
+            rows.iter()
+                .map(|(kind, classic, own)| ((*kind).to_owned(), format!("{classic}{own}")))
+                .collect()
+        };
+        let meshes = |rows: &[(&str, &str)]| {
+            rows.iter()
+                .map(|(start, kind)| ((*start).to_owned(), (*kind).to_owned()))
+                .collect()
+        };
+        Self {
+            plain_door: "CC".to_owned(),
+            plain_container: "CC".to_owned(),
+            doors: kinds(DOORS),
+            containers: kinds(CONTAINERS),
+            door_meshes: meshes(DOOR_MESHES),
+            container_meshes: meshes(CONTAINER_MESHES),
+        }
+    }
+}
+
+/// A sound letter of a door or container, and how it was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpeningSound {
+    pub letter: char,
+    /// Whether a kind gave it, not the plain rule.
+    pub known: bool,
+}
+
+impl OpeningRules {
+    /// The sound letter of a door (else a container) that opens with this
+    /// sound file and has this mesh.
+    pub fn sound(&self, door: bool, file: Option<&str>, mesh: Option<&str>) -> OpeningSound {
+        let (kinds, meshes, plain) = if door {
+            (&self.doors, &self.door_meshes, &self.plain_door)
+        } else {
+            (
+                &self.containers,
+                &self.container_meshes,
+                &self.plain_container,
+            )
+        };
+        let by_file = || kinds.get(&crate::openings::kind(file?));
+        let by_mesh = || {
+            let mesh = mesh?.to_ascii_lowercase();
+            let name = mesh.rsplit(['/', '\\']).next()?;
+            let rows = meshes.iter().filter(|(start, _)| name.starts_with(*start));
+            kinds.get(rows.max_by_key(|(start, _)| start.len())?.1)
+        };
+        let row = by_file().or_else(by_mesh);
+        OpeningSound {
+            letter: letters(row.unwrap_or(plain)).map_or('C', |(_, own)| own),
+            known: row.is_some(),
+        }
+    }
+
+    /// The letters of doors (else containers) that stand for another one,
+    /// with the letter whose files of Fallout 2 they take.
+    pub fn copied_letters(&self, door: bool) -> BTreeMap<char, char> {
+        let (kinds, plain) = if door {
+            (&self.doors, &self.plain_door)
+        } else {
+            (&self.containers, &self.plain_container)
+        };
+        let rows = kinds.values().chain([plain]);
+        rows.filter_map(|row| letters(row))
+            .filter(|(classic, own)| classic != own && *classic != '-')
+            .map(|(classic, own)| (own, classic))
+            .collect()
+    }
+
+    /// What of these rows is no pair of letters, or gives one letter two
+    /// meanings.
+    pub fn problem(&self) -> Option<String> {
+        for (kinds, plain) in [
+            (&self.doors, &self.plain_door),
+            (&self.containers, &self.plain_container),
+        ] {
+            let mut meant: BTreeMap<char, char> = BTreeMap::new();
+            for row in kinds.values().chain([plain]) {
+                let Some((classic, own)) = letters(row) else {
+                    return Some(format!(
+                        "openings: {row:?} is not two letters a file name may hold"
+                    ));
+                };
+                if *meant.entry(own).or_insert(classic) != classic {
+                    return Some(format!(
+                        "openings: the letter {own:?} stands for two others"
+                    ));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The two letters of a row: Fallout 2's and its own.
+fn letters(row: &str) -> Option<(char, char)> {
+    let mut letters = row.chars();
+    let pair = (letters.next()?, letters.next()?);
+    let may = |c: char| c.is_ascii_graphic() && !"<>:\"/\\|?*".contains(c);
+    (letters.next().is_none() && may(pair.0) && may(pair.1)).then_some(pair)
+}
+
+/// The key of a voice in [`Rebalance::voices`]: the source's folder and the
+/// letter of Fallout 2's own set.
+pub fn voice_key(voice: &str, classic: char) -> String {
+    format!("{voice}:{classic}")
+}
+
+fn default_voices(rows: &[crate::voices::Voice]) -> BTreeMap<String, char> {
+    rows.iter()
+        .map(|(voice, classic, letter)| (voice_key(voice, *classic), *letter))
+        .collect()
+}
+
+/// The default projectiles, by class and damage type, for both games. A
+/// class and type without a row throws and shoots nothing visible.
+fn default_projectiles() -> BTreeMap<WeaponClass, BTreeMap<String, ProjectileRule>> {
+    use DamageType as D;
+    use WeaponClass as C;
+    let rows: [(C, D, u32, char); 11] = [
+        (C::Grenade, D::Explosion, 25, 'O'),
+        (C::Grenade, D::Plasma, 25, 'P'),
+        (C::Grenade, D::Emp, 25, 'Q'),
+        (C::Grenade, D::Normal, 26, '2'),
+        (C::Thrown, D::Normal, 6, '4'),
+        (C::Spear, D::Normal, 7, '8'),
+        (C::Launcher, D::Explosion, 1, 'N'),
+        (C::Launcher, D::Electrical, 13, 'S'),
+        (C::Rifle, D::Explosion, 25, 'N'),
+        (C::Minigun, D::Explosion, 1, 'N'),
+        (C::Flamer, D::Fire, 30, 'I'),
+    ];
+    let mut map: BTreeMap<C, BTreeMap<String, ProjectileRule>> = BTreeMap::new();
+    for (class, kind, misc, sound) in rows {
+        map.entry(class)
+            .or_default()
+            .insert(damage_key(kind).to_owned(), ProjectileRule { misc, sound });
+    }
+    map
 }
 
 /// One AP figure per attack mode.
@@ -386,7 +655,7 @@ impl Default for ApRule {
     fn default() -> Self {
         Self {
             base: ModeCosts::default(),
-            source_divisor: 4.0,
+            source_divisor: 6.0,
             extra: ModeCosts {
                 punch: 0,
                 kick: 0,
@@ -397,8 +666,8 @@ impl Default for ApRule {
                 burst: 1,
                 continuous: 1,
             },
-            min: 1,
-            max: 9,
+            min: 3,
+            max: 6,
         }
     }
 }
@@ -435,7 +704,7 @@ impl Default for BurstRule {
         Self {
             seconds: 1.0,
             min: 3,
-            max: 40,
+            max: 10,
         }
     }
 }
@@ -508,12 +777,12 @@ impl Default for ArmorRule {
     /// The Fallout 3 (resistance-based) rule.
     fn default() -> Self {
         Self {
-            dr_scale: 2.0,
+            dr_scale: 1.0,
             dr_per_dt: 0.0,
             dt_scale: 0.0,
-            dt_per_dr: 0.15,
+            dt_per_dr: 0.0,
             ac_base: 0.0,
-            ac_per_dr: 1.0,
+            ac_per_dr: 0.5,
             ac_per_dt: 0.0,
             emp_dr: 100,
             size: 10,
@@ -629,6 +898,20 @@ pub struct Rebalance {
     pub aid: AidRule,
     pub critter: CritterRule,
     pub classes: BTreeMap<WeaponClass, ClassRule>,
+    /// Thrown weapons and launchers: the class, then the damage type.
+    pub projectiles: BTreeMap<WeaponClass, BTreeMap<String, ProjectileRule>>,
+    /// Weapon sound letters: the class, then `automatic`, a calibre key or a
+    /// damage type. A weapon takes the first it has of: `automatic` (when
+    /// the source weapon is), its calibre's, its projectile's
+    /// ([`ProjectileRule::sound`]), its damage type's, its class's
+    /// ([`ClassRule::sound`]).
+    pub sounds: BTreeMap<WeaponClass, BTreeMap<String, char>>,
+    /// The voices with a sound letter of their own ([`voice_key`] of
+    /// [`SourceWeapon::voice`] and the letter `sounds` gives), and that
+    /// letter. A voice without a row keeps the letter of `sounds`.
+    pub voices: BTreeMap<String, char>,
+    /// The sounds of doors and containers.
+    pub openings: OpeningRules,
     /// Calibre keys ([`normalize_key`]) to numbers. Keys are normalised
     /// when looked up, so a file may write them as it likes.
     pub calibers: BTreeMap<String, i32>,
@@ -645,6 +928,14 @@ impl Default for Rebalance {
 }
 
 overlay_leaf!(SourceGame, WeaponClass, WeaponCode, [AttackMode; 2]);
+overlay_struct!(OpeningRules {
+    plain_door,
+    plain_container,
+    doors,
+    containers,
+    door_meshes,
+    container_meshes,
+});
 overlay_struct!(ClassRule {
     code,
     modes,
@@ -656,8 +947,16 @@ overlay_struct!(ClassRule {
     size,
     burst,
     critical_failure,
+    sound,
 });
-overlay_struct!(DamageRule { scale, spread, min });
+overlay_struct!(DamageRule {
+    scale,
+    blast_scale,
+    quest_blast_scale,
+    spread,
+    min,
+});
+overlay_leaf!(ProjectileRule);
 overlay_struct!(ModeCosts {
     punch,
     kick,
@@ -733,6 +1032,10 @@ overlay_struct!(Rebalance {
     aid,
     critter,
     classes,
+    projectiles,
+    sounds,
+    voices,
+    openings,
     calibers,
     skills,
 });
@@ -770,6 +1073,7 @@ fn rule(
         size,
         burst: 0,
         critical_failure: 0,
+        sound: 'A',
     }
 }
 
@@ -890,6 +1194,30 @@ fn default_classes() -> BTreeMap<WeaponClass, ClassRule> {
         C::Grenade,
         rule(W::Unarmed, [M::Throw, none], [15, 0], 3, 1),
     );
+    for (class, sound) in [
+        (C::Pistol, 'A'),
+        (C::Smg, 'D'),
+        (C::Rifle, 'G'),
+        (C::AssaultRifle, 'H'),
+        (C::Shotgun, 'R'),
+        (C::Minigun, 'L'),
+        (C::Flamer, 'I'),
+        (C::Launcher, 'N'),
+        (C::EnergyPistol, 'C'),
+        (C::EnergyRifle, 'J'),
+        (C::EnergyHeavy, 'M'),
+        (C::Blade, '3'),
+        (C::Blunt, '5'),
+        (C::HeavyMelee, '7'),
+        (C::Spear, '8'),
+        (C::Unarmed, '1'),
+        (C::Thrown, '4'),
+        (C::Grenade, 'O'),
+    ] {
+        if let Some(rule) = map.get_mut(&class) {
+            rule.sound = sound;
+        }
+    }
     map
 }
 
@@ -974,8 +1302,9 @@ fn default_skills(game: SourceGame) -> BTreeMap<SourceSkill, Vec<Skill>> {
 }
 
 impl Rebalance {
-    /// Fallout 3: damage × 1.0 spread 0.6 to 1.4; VATS AP / 4; 64 units
-    /// to a hex; armour DR × 2, DT 0.15 × DR, AC = DR; HP × 0.5 + level;
+    /// Fallout 3: damage × 0.6, explosions × 0.3, spread 0.6 to 1.4; VATS AP / 4; 64 units
+    /// to a hex; armour DR × 1, no DT, AC = half the DR (the owner's choice
+    /// of 2026-12-25, contracts 14.191); HP × 0.5 + level;
     /// costs and weights × 1.
     pub fn fallout3_default() -> Self {
         Self {
@@ -994,12 +1323,16 @@ impl Rebalance {
             aid: AidRule::default(),
             critter: CritterRule::default(),
             classes: default_classes(),
+            projectiles: default_projectiles(),
+            sounds: default_sounds(),
+            voices: default_voices(crate::voices::FALLOUT_3),
+            openings: OpeningRules::default(),
             calibers: default_calibers(),
             skills: default_skills(SourceGame::Fallout3),
         }
     }
 
-    /// New Vegas: damage × 0.6; armour DT × 0.3, DR 2.5 × DT plus DR, AC
+    /// New Vegas: explosions × 0.25; armour DT × 0.3, DR 2.5 × DT plus DR, AC
     /// 1.2 × DT plus half the DR; HP × 0.4 + level; Guns sets Small and
     /// Big Guns; otherwise as Fallout 3.
     pub fn new_vegas_default() -> Self {
@@ -1007,7 +1340,7 @@ impl Rebalance {
         Self {
             game: SourceGame::NewVegas,
             damage: DamageRule {
-                scale: 0.6,
+                blast_scale: 0.25,
                 ..base.damage
             },
             armor: ArmorRule {
@@ -1024,6 +1357,8 @@ impl Rebalance {
                 hp_scale: 0.4,
                 ..base.critter
             },
+            voices: default_voices(crate::voices::NEW_VEGAS),
+            openings: OpeningRules::default(),
             skills: default_skills(SourceGame::NewVegas),
             ..base
         }
@@ -1071,6 +1406,57 @@ impl Rebalance {
     fn caliber_or_unknown(&self, key: Option<&str>) -> i32 {
         key.and_then(|key| self.caliber(key))
             .unwrap_or(self.unknown_caliber)
+    }
+
+    /// The letters of [`Rebalance::voices`] that stand for another one, with
+    /// the letter whose files of Fallout 2 they take.
+    pub fn copied_letters(&self) -> BTreeMap<char, char> {
+        let rows = self.voices.iter();
+        rows.filter_map(|(key, letter)| Some((*letter, key.chars().next_back()?)))
+            .filter(|(letter, classic)| letter != classic)
+            .collect()
+    }
+
+    /// Whether `letter` is the own letter of the weapon's voice, not one it
+    /// shares ([`Rebalance::voices`]).
+    pub fn has_own_sound(&self, weapon: &SourceWeapon, letter: char) -> bool {
+        weapon.voice.as_deref().is_some_and(|voice| {
+            let mut rows = self.voices.iter();
+            rows.any(|(key, own)| {
+                *own == letter && key.rsplit_once(':').is_some_and(|(v, _)| v == voice)
+            })
+        })
+    }
+
+    /// The sound letter of a weapon: its voice's own, else Fallout 2's.
+    fn sound(&self, weapon: &SourceWeapon, spec: &WeaponSpec, flies: Option<char>) -> char {
+        let classic = self.classic_sound(weapon, spec, flies);
+        let voice = weapon.voice.as_deref();
+        voice
+            .and_then(|voice| self.voices.get(&voice_key(voice, classic)))
+            .copied()
+            .unwrap_or(classic)
+    }
+
+    /// The letter in Fallout 2's own set ([`Rebalance::sounds`] has the
+    /// order).
+    fn classic_sound(&self, weapon: &SourceWeapon, spec: &WeaponSpec, flies: Option<char>) -> char {
+        let class = weapon.class.unwrap_or(self.default_class);
+        let rows = self.sounds.get(&class);
+        let row = |key: &str| rows.and_then(|rows| rows.get(key)).copied();
+        let by_caliber = || {
+            let mut rows = rows?.iter();
+            rows.find(|(key, _)| self.caliber(key) == Some(spec.caliber))
+                .map(|(_, letter)| *letter)
+        };
+        weapon
+            .automatic
+            .then(|| row(AUTOMATIC))
+            .flatten()
+            .or_else(by_caliber)
+            .or(flies)
+            .or_else(|| row(damage_key(spec.damage_type)))
+            .unwrap_or_else(|| self.class(Some(class)).sound)
     }
 
     fn class(&self, class: Option<WeaponClass>) -> ClassRule {
@@ -1125,16 +1511,20 @@ fn damage_type(kind: SourceDamage, energy: bool) -> DamageType {
 /// A [`WeaponSpec`] for `source` under `rebalance` (see the rule types for
 /// each formula). The result passes [`crate::items::weapon`]'s checks.
 /// Left for the caller: the inventory art, the default ammunition PID
-/// (`ammo`), a projectile PID, the sound bytes.
+/// (`ammo`).
 pub fn weapon_spec(source: &SourceWeapon, rebalance: &Rebalance) -> WeaponSpec {
     let class = rebalance.class(source.class);
     let mut modes = class.modes;
     if source.automatic && modes[0] == AttackMode::Single && modes[1] == AttackMode::None {
         modes[1] = AttackMode::Burst;
     }
+    if !source.automatic && modes[1] == AttackMode::Burst {
+        modes[1] = AttackMode::None;
+    }
     let ranged = modes.iter().any(|mode| mode.is_ranged_fire());
     let damage_type = damage_type(source.damage_kind, class.energy && ranged);
-    let shot = source.damage.max(0.0) * source.projectiles.max(1) as f32 * rebalance.damage.scale;
+    let shot = source.damage.max(0.0) * rebalance.damage.scale
+        + source.blast.max(0.0) * rebalance.damage.blast_scale;
     let low = round(shot * rebalance.damage.spread[0])
         .max(rebalance.damage.min)
         .max(0);
@@ -1159,7 +1549,11 @@ pub fn weapon_spec(source: &SourceWeapon, rebalance: &Rebalance) -> WeaponSpec {
     let mut ranges = [0; 2];
     for (slot, mode) in modes.iter().enumerate() {
         if *mode != AttackMode::None {
-            ap_cost[slot] = ap(*mode);
+            // A burst of one round costs what a single shot costs.
+            ap_cost[slot] = ap(match mode {
+                AttackMode::Burst if !source.automatic => AttackMode::Single,
+                other => *other,
+            });
             ranges[slot] = range(slot, *mode);
         }
     }
@@ -1172,7 +1566,9 @@ pub fn weapon_spec(source: &SourceWeapon, rebalance: &Rebalance) -> WeaponSpec {
         0
     };
     let mut burst = 0;
-    if bursts {
+    if bursts && !source.automatic {
+        burst = 1;
+    } else if bursts {
         burst = if source.fire_rate > 0.0 {
             round(source.fire_rate * rebalance.burst.seconds)
                 .clamp(rebalance.burst.min, rebalance.burst.max)
@@ -1187,7 +1583,21 @@ pub fn weapon_spec(source: &SourceWeapon, rebalance: &Rebalance) -> WeaponSpec {
         (ranged && source.min_spread > 0.0 && source.min_spread < limit)
             .then_some(weapon_perk::ACCURATE)
     });
-    WeaponSpec {
+    // Thrown, or a shot whose source projectile explodes: only such a shot
+    // of explosion damage explodes here too.
+    let thrown = modes.contains(&AttackMode::Throw);
+    let projectile = rebalance
+        .projectiles
+        .get(&source.class.unwrap_or(rebalance.default_class))
+        .and_then(|rows| rows.get(damage_key(damage_type)))
+        .filter(|_| thrown || source.explodes || damage_type != DamageType::Explosion)
+        .copied();
+    let caliber = if capacity > 0 {
+        rebalance.caliber_or_unknown(source.caliber.as_deref())
+    } else {
+        0
+    };
+    let mut spec = WeaponSpec {
         stats: rebalance.stats(class.size, source.weight, source.value as f32),
         code: class.code,
         damage: [low, high],
@@ -1200,12 +1610,8 @@ pub fn weapon_spec(source: &SourceWeapon, rebalance: &Rebalance) -> WeaponSpec {
         } else {
             class.min_strength.clamp(0, 10)
         },
-        projectile: None,
-        caliber: if capacity > 0 {
-            rebalance.caliber_or_unknown(source.caliber.as_deref())
-        } else {
-            0
-        },
+        projectile: projectile.map(|p| (vault_formats::pro::Category::Misc as u32) << 24 | p.misc),
+        caliber,
         ammo: None,
         capacity,
         burst,
@@ -1214,7 +1620,10 @@ pub fn weapon_spec(source: &SourceWeapon, rebalance: &Rebalance) -> WeaponSpec {
         big_gun: class.big_gun,
         two_handed: class.two_handed || source.two_handed,
         sound: 0,
-    }
+    };
+    let sound = rebalance.sound(source, &spec, projectile.map(|p| p.sound));
+    spec.sound = u8::try_from(sound).unwrap_or(0);
+    spec
 }
 
 /// An [`ArmorSpec`] for `source` ([`ArmorRule`]). Left for the caller: the
@@ -1341,6 +1750,16 @@ pub fn aid_spec(source: &SourceAid, rebalance: &Rebalance) -> DrugSpec {
     spec
 }
 
+/// Hit points by [`CritterRule`].
+fn hit_points(rule: &CritterRule, health: i32, level: i32) -> i32 {
+    round(health.max(0) as f32 * rule.hp_scale + level.max(0) as f32 * rule.hp_per_level).max(1)
+}
+
+/// Experience by [`CritterRule`].
+fn experience(rule: &CritterRule, level: i32) -> i32 {
+    (rule.xp_base + level.max(0) * rule.xp_per_level).max(0)
+}
+
 /// A [`FighterSpec`] for `source` ([`CritterRule`]) with `ai_packet` and
 /// `team`; `worn` is the converted armour the actor wears, whose AC, DR
 /// and DT go into the prototype (module notes).
@@ -1353,16 +1772,12 @@ pub fn fighter_spec(
 ) -> FighterSpec {
     let rule = &rebalance.critter;
     let special = source.special.map(|value| value.clamp(1, 10));
-    let hit_points = round(
-        source.health.max(0) as f32 * rule.hp_scale
-            + source.level.max(0) as f32 * rule.hp_per_level,
-    )
-    .max(1);
+    let hit_points = hit_points(rule, source.health, source.level);
     let mut critter = CritterSpec::human(hit_points, ai_packet.max(0), team.max(0));
     critter.special = special;
     critter.female = source.female;
     critter.age = rule.age.clamp(16, 35);
-    critter.experience = (rule.xp_base + source.level.max(0) * rule.xp_per_level).max(0);
+    critter.experience = experience(rule, source.level);
     let mut spec = FighterSpec::new(critter);
     if rule.ap_divisor > 0.0 && source.action_points > 0 {
         spec.action_points =
@@ -1375,10 +1790,42 @@ pub fn fighter_spec(
             *slot = Some(slot.map_or(value, |kept| kept.max(value)));
         }
     }
+    wear(&mut spec, worn);
+    spec
+}
+
+/// Folds the worn armour into a fighter's figures.
+fn wear(spec: &mut FighterSpec, worn: Option<&ArmorSpec>) {
     if let Some(armor) = worn {
-        spec.armor_class = Some(special[5] + armor.armor_class);
+        spec.armor_class = Some(spec.critter.special[5] + armor.armor_class);
         spec.resistances = armor.resistances;
         spec.thresholds = armor.thresholds;
     }
+}
+
+/// [`creature_fighter`] by the table (contracts 14.58): its hit points and
+/// experience by the people's rule ([`CritterRule`]), its blow by the weapons'
+/// ([`DamageRule`] `scale`), its combat skill times `skill_scale`; its
+/// attributes, body, kill category and flags as they are.
+/// `worn` as for [`fighter_spec`].
+pub fn creature_spec(
+    source: &CreatureStats,
+    female: bool,
+    worn: Option<&ArmorSpec>,
+    rebalance: &Rebalance,
+    ai_packet: i32,
+    team: i32,
+) -> FighterSpec {
+    let rule = &rebalance.critter;
+    let stats = CreatureStats {
+        health: hit_points(rule, source.health, source.level),
+        damage: round(source.damage.max(0) as f32 * rebalance.damage.scale),
+        combat_skill: round(f32::from(source.combat_skill) * rule.skill_scale).clamp(0, 200) as u8,
+        ..source.clone()
+    };
+    let mut spec = creature_fighter(&stats, ai_packet.max(0), team.max(0));
+    spec.critter.female = female;
+    spec.critter.experience = experience(rule, source.level);
+    wear(&mut spec, worn);
     spec
 }

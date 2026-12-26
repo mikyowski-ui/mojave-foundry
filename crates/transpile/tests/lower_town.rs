@@ -203,8 +203,10 @@ fn the_plan_attaches_scripts_and_registers_the_dispatcher() {
     assert!(map.map_script.is_some());
     // Mayor, guard, raider, door, terminal, note.
     assert_eq!(map.attachments.len(), 6, "{:?}", map.attachments);
-    assert_eq!(plan.global_scripts.len(), 1);
+    assert_eq!(plan.global_scripts.len(), 2);
     assert_eq!(plan.global_scripts[0].file, "mfquest.int");
+    // The item watcher, for the note (contracts 14.111).
+    assert!(plan.global_scripts[1].file.starts_with("mxitems"));
     assert_eq!(plan.hooks[0].procedure, "mode_changed");
     assert!(plan.counts.dialogue.compiled > 0);
     assert!(plan.counts.quests.compiled > 0);
@@ -320,6 +322,7 @@ fn locals_in_source(source: &str) -> Result<Vec<(String, i32)>, String> {
                 let host = ALL
                     .iter()
                     .chain(transpile::codegen::words::MOD)
+                    .chain(transpile::codegen::words::HOOK)
                     .find(|w| w.name == other)
                     .ok_or_else(|| format!("{procedure}: word {other} not in the model"))?;
                 (usize::from(host.args), usize::from(host.push))
@@ -417,6 +420,7 @@ end
     facts.base_scripts.insert(target_base.clone(), script_id);
     facts.pids.insert(gun_form, 0x0000_0777);
     facts.placement.objects.push(PlacedObject {
+        body: false,
         reference: Some(target_ref),
         base: Some(target_base.clone()),
         kind: PlacedKind::Scenery,
@@ -434,6 +438,15 @@ end
         presence: false,
         marker: false,
         trigger: None,
+        trigger_box: None,
+        trigger_outside: Vec::new(),
+        parts: Vec::new(),
+        opens: false,
+        played: false,
+        trigger_passed: Vec::new(),
+        trigger_storeys: Vec::new(),
+        mine: None,
+        goods: Vec::new(),
     });
 
     let out = lower_layer(&module, &facts, &base_files(), &SimConfig::default())
@@ -532,6 +545,7 @@ end
     module.scripts.insert(script_id.clone(), compiled.script);
     facts.base_scripts.insert(trig_base.clone(), script_id);
     facts.placement.objects.push(PlacedObject {
+        body: false,
         reference: Some(actor_ref.clone()),
         base: Some(actor_base),
         kind: PlacedKind::Critter,
@@ -553,8 +567,18 @@ end
         presence: false,
         marker: false,
         trigger: None,
+        trigger_box: None,
+        trigger_outside: Vec::new(),
+        parts: Vec::new(),
+        opens: false,
+        played: false,
+        trigger_passed: Vec::new(),
+        trigger_storeys: Vec::new(),
+        mine: None,
+        goods: Vec::new(),
     });
     facts.placement.objects.push(PlacedObject {
+        body: false,
         reference: Some(trig_ref.clone()),
         base: Some(trig_base),
         kind: PlacedKind::Scenery,
@@ -572,6 +596,15 @@ end
         presence: false,
         marker: false,
         trigger: Some(3),
+        trigger_box: None,
+        trigger_outside: Vec::new(),
+        parts: Vec::new(),
+        opens: false,
+        played: false,
+        trigger_passed: Vec::new(),
+        trigger_storeys: Vec::new(),
+        mine: None,
+        goods: Vec::new(),
     });
 
     let out = lower_layer(&module, &facts, &base_files(), &SimConfig::default())

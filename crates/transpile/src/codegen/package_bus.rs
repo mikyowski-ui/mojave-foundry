@@ -214,7 +214,10 @@ impl Gen<'_, '_> {
     /// Writes a package call to the running actor's locals.
     fn write_locals(&mut self, p: &mut Proc, name: &str, ordinal: Option<i32>) {
         match name {
-            "AddScriptPackage" => self.set_local(p, locals::SCRIPTPKG, ordinal.unwrap_or(0)),
+            "AddScriptPackage" => {
+                self.set_local(p, locals::SCRIPTPKG, ordinal.unwrap_or(0));
+                self.given_again(p);
+            }
             "RemoveScriptPackage" => self.set_local(p, locals::SCRIPTPKG, 0),
             "ResetAI" => {
                 self.set_local(p, locals::PHASE, 0);
@@ -349,6 +352,8 @@ impl Gen<'_, '_> {
                     p.binary("eq");
                 });
             }
+            // One of several people: what it takes is given back (14.72).
+            let mark = p.mark_all();
             let v = p.temp();
             self.get_global(&mut p, g);
             p.store_local(v);
@@ -374,6 +379,7 @@ impl Gen<'_, '_> {
             self.set_local(&mut p, locals::PHASE, 0);
             self.set_local(&mut p, locals::STUCK, 0);
             p.place(&evaluate);
+            self.given_again(&mut p);
             self.set_local(&mut p, locals::EVP, 1);
             self.set_global_with(&mut p, g, |_, p| {
                 p.fetch_local(v);
@@ -383,6 +389,7 @@ impl Gen<'_, '_> {
             p.place(&done);
             p.jump(&end);
             p.place(&next);
+            self.free_alternative(&mut p, mark);
         }
         p.place(&end);
         self.count_in(Section::Packages, Outcome::Compiled, "");
@@ -424,7 +431,7 @@ impl Gen<'_, '_> {
     }
 
     /// Pushes the selected slot ordinal another actor published (0 none).
-    fn push_current(p: &mut Proc, g: u32) {
+    pub(crate) fn push_current(p: &mut Proc, g: u32) {
         p.push_i(g as i32);
         p.host(hw::GLOBAL_VAR);
         p.push_i(bits::CURRENT_UNIT);

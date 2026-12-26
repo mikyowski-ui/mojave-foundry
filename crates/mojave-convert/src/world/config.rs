@@ -15,6 +15,7 @@
 //! skip_interiors = []                 # interior editor id globs
 //! start = "Vault101Marker"            # area filter: where the new game starts
 //! start_known = ["Vault101Marker"]    # area filters known at a new game
+//! city_spacing = "off"                # off, small_to_medium or large (`spacing`)
 //!
 //! [classify]                          # the hub or open measure's thresholds
 //! hub_min_covered_share = 0.08
@@ -132,6 +133,31 @@ impl Masters {
     }
 }
 
+/// The room the world map's areas are given (`super::spacing`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CitySpacing {
+    /// Each at its place on the source's map, circles as large as that
+    /// allows.
+    #[default]
+    Off,
+    /// Areas with a Small circle move as far as a Medium one needs.
+    SmallToMedium,
+    /// Areas move until every circle is Large.
+    Large,
+}
+
+impl CitySpacing {
+    /// The name the world file uses.
+    pub fn name(self) -> &'static str {
+        match self {
+            CitySpacing::Off => "off",
+            CitySpacing::SmallToMedium => "small_to_medium",
+            CitySpacing::Large => "large",
+        }
+    }
+}
+
 /// The environment variable that overrides a world file's `masters` for
 /// one run.
 pub const MASTERS_ENV: &str = "MF_MASTERS";
@@ -151,6 +177,13 @@ pub struct Override {
     pub kind: Option<Kind>,
     #[serde(default)]
     pub name: Option<String>,
+    /// Points of its worldspace (source units) the area's window must hold,
+    /// clear of its edges by the marker margin: ground a story road needs
+    /// that lies past the window's own edge. The window moves by the least
+    /// that takes them, before any window is placed; its marker stays
+    /// inside.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hold: Vec<[f32; 2]>,
 }
 
 /// The world file.
@@ -205,6 +238,10 @@ pub struct WorldConfig {
     /// The most quest windows of the world (both kinds). Default 96.
     #[serde(default = "ninety_six")]
     pub max_quest_windows: usize,
+    /// Whether crowded areas are moved apart on the world map for larger
+    /// circles. Default off.
+    #[serde(default)]
+    pub city_spacing: CitySpacing,
     #[serde(default)]
     pub classify: Classify,
     /// Top-level keys of the written layer file (`presence_copies`, `sim`,
@@ -260,6 +297,18 @@ impl WorldConfig {
         }
         if config.main_worldspace.trim().is_empty() {
             return Err("main_worldspace is empty".to_owned());
+        }
+        for over in &config.overrides {
+            if over.hold.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(format!("override {}: hold is not a number", over.area));
+            }
+            if over.layer.is_some() && !over.hold.is_empty() {
+                return Err(format!(
+                    "override {}: hold moves a computed window; the windows of layer {} are fixed",
+                    over.area,
+                    over.layer.as_deref().unwrap_or_default()
+                ));
+            }
         }
         for key in config.layer.keys() {
             if !["presence_copies", "sim", "close_unreached"].contains(&key.as_str()) {
@@ -335,6 +384,16 @@ mod tests {
         assert!(WorldConfig::from_toml(&format!("{ok}[layer]\nhub = true\n")).is_err());
         assert_eq!(c.masters, Masters::Base);
         assert!(c.dlc_plugins.is_empty());
+        assert_eq!(c.city_spacing, CitySpacing::Off);
+        for want in [
+            CitySpacing::Off,
+            CitySpacing::SmallToMedium,
+            CitySpacing::Large,
+        ] {
+            let text = format!("{ok}city_spacing = \"{}\"\n", want.name());
+            assert_eq!(WorldConfig::from_toml(&text).unwrap().city_spacing, want);
+        }
+        assert!(WorldConfig::from_toml(&format!("{ok}city_spacing = \"wide\"\n")).is_err());
     }
 
     #[test]

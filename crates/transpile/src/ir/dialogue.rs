@@ -119,6 +119,10 @@ pub struct InfoFlags {
     pub run_immediately: bool,
     /// Said, and the player stays in the same choice list.
     pub info_refusal: bool,
+    /// In a conversation of two actors the same party says the next line
+    /// too (`DATA`, who speaks next: 1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub same_speaker: bool,
 }
 
 /// One response line.
@@ -360,6 +364,16 @@ impl ActorValue {
             .map(|&(_, name)| name)
     }
 
+    /// Whether the lowering answers a script that reads it, for some
+    /// subject. A condition on it then stays a run-time read
+    /// ([`crate::cond`]) and is never folded to 0 (contracts 14.102);
+    /// part 26, always 100, is folded by itself.
+    pub fn is_read(self) -> bool {
+        self.stat().is_some()
+            || self.is_state()
+            || matches!(self.0, 0..=4 | 16 | 21..=23 | 25 | 27..=30 | 54 | 57)
+    }
+
     /// The Fallout 2 skill or SPECIAL attribute it maps to (spec 4.7), or
     /// `None` when it has no such read.
     pub fn stat(self) -> Option<Stat> {
@@ -378,6 +392,8 @@ impl ActorValue {
             41 => Stat::Skill(SmallGuns),
             42 => Stat::Skill(Sneak),
             43 => Stat::Skill(Speech),
+            // Survival, which the layer's skill table gives to Outdoorsman.
+            44 => Stat::Skill(Outdoorsman),
             45 => Stat::Skill(Unarmed),
             _ => return None,
         })
@@ -419,6 +435,27 @@ pub struct Dialogue {
     pub hub: Vec<HubEntry>,
     /// What folding did, for the report.
     pub counts: DialogueCounts,
+}
+
+/// A person whose voice a talking activator has.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Voice {
+    /// The person's placed reference, as the scripts name it.
+    pub reference: FormKey,
+    /// The person's base.
+    pub base: FormKey,
+}
+
+/// What scripts make of a talking activator ([`crate::voices`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Talker {
+    /// Whose voices it may have, sorted; empty for one with lines of its
+    /// own.
+    pub voices: Vec<Voice>,
+    /// Its placed references that some script asks to talk with the player.
+    pub asked: std::collections::BTreeSet<FormKey>,
+    /// The topics, other than the greeting, such a request opens on.
+    pub topics: Vec<SimId>,
 }
 
 /// One topic of a speaker's dialogue.
@@ -491,7 +528,7 @@ pub struct DialogueCounts {
     /// Of those, the ones whose folded condition is false (dropped).
     pub folded_away: u32,
     /// Bark INFOs not lowered (hello, combat, detection, conversation
-    /// topics; owner decision 14).
+    /// topics), less those said as ambient lines ([`crate::barks`]).
     pub barks: u32,
     /// Passing INFOs of topic-type topics nothing leads to (not lowered).
     pub unreached: u32,

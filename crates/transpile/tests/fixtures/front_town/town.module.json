@@ -181,6 +181,11 @@
       "role": "label"
     },
     {
+      "owner": "text/mojave-foundry:000000/37",
+      "source": "It is locked.",
+      "role": "label"
+    },
+    {
       "owner": "info/testtown.esm:000891/0",
       "source": "Welcome to town.",
       "role": "response"
@@ -414,7 +419,7 @@
       "id": "topic/testtown.esm:000892/0",
       "editor_id": "TSJobTopic",
       "kind": "topic",
-      "name": 66,
+      "name": 67,
       "priority": 0.0,
       "top_level": true,
       "infos": [
@@ -425,7 +430,7 @@
       "id": "topic/testtown.esm:000896/0",
       "editor_id": "TSBribeTopic",
       "kind": "topic",
-      "name": 67,
+      "name": 68,
       "priority": 0.0,
       "top_level": true,
       "infos": [
@@ -447,7 +452,7 @@
       "id": "topic/testtown.esm:00089b/0",
       "editor_id": "TSDetailsTopic",
       "kind": "topic",
-      "name": 68,
+      "name": 69,
       "priority": 0.0,
       "top_level": false,
       "infos": [
@@ -458,7 +463,7 @@
       "id": "topic/testtown.esm:00089d/0",
       "editor_id": "TSRumorTopic",
       "kind": "topic",
-      "name": 69,
+      "name": 70,
       "priority": 0.0,
       "top_level": false,
       "infos": [
@@ -469,7 +474,7 @@
       "id": "topic/testtown.esm:0008c0/0",
       "editor_id": "TSFixTopic",
       "kind": "topic",
-      "name": 70,
+      "name": 71,
       "priority": 0.0,
       "top_level": true,
       "infos": [
@@ -521,7 +526,7 @@
       "responses": [
         {
           "number": 1,
-          "text": 36,
+          "text": 37,
           "emotion": [
             0,
             0
@@ -529,7 +534,7 @@
         },
         {
           "number": 2,
-          "text": 37,
+          "text": 38,
           "emotion": [
             0,
             0
@@ -703,7 +708,7 @@
       "responses": [
         {
           "number": 1,
-          "text": 38,
+          "text": 39,
           "emotion": [
             0,
             0
@@ -798,7 +803,7 @@
       "responses": [
         {
           "number": 1,
-          "text": 39,
+          "text": 40,
           "emotion": [
             0,
             0
@@ -855,14 +860,14 @@
       "responses": [
         {
           "number": 1,
-          "text": 40,
+          "text": 41,
           "emotion": [
             0,
             0
           ]
         }
       ],
-      "prompt": 41,
+      "prompt": 42,
       "choices": [
         "topic/testtown.esm:00089b/0"
       ],
@@ -914,14 +919,14 @@
       "responses": [
         {
           "number": 1,
-          "text": 42,
+          "text": 43,
           "emotion": [
             0,
             0
           ]
         }
       ],
-      "prompt": 43,
+      "prompt": 44,
       "choices": [],
       "link_from": [],
       "add_topics": [],
@@ -1001,7 +1006,7 @@
       "responses": [
         {
           "number": 1,
-          "text": 44,
+          "text": 45,
           "emotion": [
             0,
             0
@@ -1060,7 +1065,7 @@
       "responses": [
         {
           "number": 1,
-          "text": 45,
+          "text": 46,
           "emotion": [
             0,
             0
@@ -1160,7 +1165,7 @@
       "responses": [
         {
           "number": 1,
-          "text": 46,
+          "text": 47,
           "emotion": [
             0,
             0
@@ -1242,14 +1247,14 @@
       "responses": [
         {
           "number": 1,
-          "text": 47,
+          "text": 48,
           "emotion": [
             0,
             0
           ]
         }
       ],
-      "prompt": 48,
+      "prompt": 49,
       "choices": [],
       "link_from": [],
       "add_topics": [],
@@ -1335,14 +1340,14 @@
       "responses": [
         {
           "number": 1,
-          "text": 49,
+          "text": 50,
           "emotion": [
             0,
             0
           ]
         }
       ],
-      "prompt": 50,
+      "prompt": 51,
       "choices": [],
       "link_from": [],
       "add_topics": [],
@@ -1999,7 +2004,7 @@
     "quest/testtown.esm:000870/0": {
       "id": "quest/testtown.esm:000870/0",
       "editor_id": "TSQuest",
-      "name": 59,
+      "name": 60,
       "start_enabled": true,
       "priority": 0,
       "delay_seconds": 0.0,
@@ -2025,7 +2030,7 @@
               "complete": false,
               "fail": false,
               "condition": "true",
-              "text": 61,
+              "text": 62,
               "script": "script/testtown.esm:000870/16779776",
               "next_quest": null
             }
@@ -2080,7 +2085,7 @@
                   }
                 ]
               },
-              "text": 62,
+              "text": 63,
               "script": null,
               "next_quest": null
             }
@@ -2094,7 +2099,7 @@
               "complete": true,
               "fail": false,
               "condition": "true",
-              "text": 60,
+              "text": 61,
               "script": "script/testtown.esm:000870/16784896",
               "next_quest": null
             }
@@ -2105,7 +2110,7 @@
         {
           "id": "objective/testtown.esm:000870/10",
           "index": 10,
-          "text": 63,
+          "text": 64,
           "targets": [
             [
               "testtown.esm:000c01",
@@ -2116,7 +2121,7 @@
         {
           "id": "objective/testtown.esm:000870/20",
           "index": 20,
-          "text": 64,
+          "text": 65,
           "targets": []
         }
       ],
@@ -2125,7 +2130,7 @@
     "quest/testtown.esm:000871/0": {
       "id": "quest/testtown.esm:000871/0",
       "editor_id": "TSOtherQuest",
-      "name": 65,
+      "name": 66,
       "start_enabled": false,
       "priority": 0,
       "delay_seconds": 0.0,
@@ -2253,6 +2258,13 @@
       "id": "global/mojave-foundry:000000/4",
       "purpose": "actor",
       "name": "BUTTON_OWNER",
+      "ty": "int",
+      "initial": 0
+    },
+    "global/mojave-foundry:000000/132096": {
+      "id": "global/mojave-foundry:000000/132096",
+      "purpose": "item",
+      "name": "NOTE_USED",
       "ty": "int",
       "initial": 0
     },
@@ -2429,7 +2441,7 @@
   "terminals": {
     "terminal/testtown.esm:000803/0": {
       "id": "terminal/testtown.esm:000803/0",
-      "header": 51,
+      "header": 52,
       "difficulty": 1,
       "flags": 0,
       "server": 0,
@@ -2437,7 +2449,7 @@
       "items": [
         {
           "id": "menu_item/testtown.esm:000803/0",
-          "text": 52,
+          "text": 53,
           "result": null,
           "add_note": true,
           "show_note": "note/testtown.esm:000802/0",
@@ -2447,8 +2459,8 @@
         },
         {
           "id": "menu_item/testtown.esm:000803/1",
-          "text": 53,
-          "result": 54,
+          "text": 54,
+          "result": 55,
           "add_note": false,
           "show_note": null,
           "submenu": null,
@@ -2477,7 +2489,7 @@
         },
         {
           "id": "menu_item/testtown.esm:000803/2",
-          "text": 55,
+          "text": 56,
           "result": null,
           "add_note": false,
           "show_note": null,
@@ -2489,7 +2501,7 @@
     },
     "terminal/testtown.esm:000804/0": {
       "id": "terminal/testtown.esm:000804/0",
-      "header": 56,
+      "header": 57,
       "difficulty": 0,
       "flags": 2,
       "server": 0,
@@ -2497,8 +2509,8 @@
       "items": [
         {
           "id": "menu_item/testtown.esm:000804/0",
-          "text": 57,
-          "result": 58,
+          "text": 58,
+          "result": 59,
           "add_note": false,
           "show_note": null,
           "submenu": null,
@@ -2511,9 +2523,9 @@
   "notes": {
     "note/testtown.esm:000802/0": {
       "id": "note/testtown.esm:000802/0",
-      "title": 71,
+      "title": 72,
       "body": {
-        "text": 72
+        "text": 73
       }
     }
   },
@@ -2689,6 +2701,26 @@
       ]
     }
   },
+  "record_stats": {
+    "testtown.esm:000810": {
+      "fatigue": 0,
+      "speed": 0
+    },
+    "testtown.esm:000811": {
+      "fatigue": 0,
+      "speed": 0
+    },
+    "testtown.esm:000812": {
+      "fatigue": 0,
+      "speed": 0
+    }
+  },
+  "cell_grids": {
+    "testtown.esm:000901": [
+      0,
+      0
+    ]
+  },
   "diagnostics": [
     {
       "severity": "warning",
@@ -2729,6 +2761,13 @@
       "owner": "message/testtown.esm:0008b0/0",
       "subject": "TSWelcomeMsg",
       "message": "the message text has format codes, kept as written"
+    },
+    {
+      "severity": "note",
+      "category": "exit_place",
+      "owner": "actor/testtown.esm:000811/0",
+      "subject": "TSGuard",
+      "message": "tstown, elevation 0: a goal on the door's hex 10006 is moved to 9806, 1 hexes off"
     }
   ],
   "dialogues": {
@@ -2783,7 +2822,7 @@
           "info": "info/testtown.esm:000895/0",
           "topic": "topic/testtown.esm:000892/0",
           "condition": "true",
-          "prompt": 41,
+          "prompt": 42,
           "choices": [
             "topic/testtown.esm:00089b/0"
           ],
@@ -2794,7 +2833,7 @@
           "info": "info/testtown.esm:000897/0",
           "topic": "topic/testtown.esm:000896/0",
           "condition": "true",
-          "prompt": 43,
+          "prompt": 44,
           "choices": [],
           "failure": "topic/testtown.esm:000898/0"
         },
@@ -2812,7 +2851,7 @@
           "info": "info/testtown.esm:00089c/0",
           "topic": "topic/testtown.esm:00089b/0",
           "condition": "true",
-          "prompt": 68,
+          "prompt": 69,
           "choices": [],
           "failure": null
         },
@@ -2821,7 +2860,7 @@
           "info": "info/testtown.esm:00089e/0",
           "topic": "topic/testtown.esm:00089d/0",
           "condition": "true",
-          "prompt": 69,
+          "prompt": 70,
           "choices": [],
           "failure": null
         }
@@ -2990,7 +3029,7 @@
           "info": "info/testtown.esm:00089e/0",
           "topic": "topic/testtown.esm:00089d/0",
           "condition": "true",
-          "prompt": 69,
+          "prompt": 70,
           "choices": [],
           "failure": null
         },
@@ -3019,7 +3058,7 @@
               }
             }
           },
-          "prompt": 48,
+          "prompt": 49,
           "choices": [],
           "failure": null
         },
@@ -3048,7 +3087,7 @@
               }
             }
           },
-          "prompt": 50,
+          "prompt": 51,
           "choices": [],
           "failure": null
         }
@@ -3143,16 +3182,16 @@
     "message/testtown.esm:0008b0/0": {
       "id": "message/testtown.esm:0008b0/0",
       "editor_id": "TSWelcomeMsg",
-      "title": 75,
-      "text": 76,
+      "title": 76,
+      "text": 77,
       "message_box": true,
       "buttons": [
         [
-          77,
+          78,
           "true"
         ],
         [
-          78,
+          79,
           {
             "cmp": {
               "lhs": {
@@ -3181,18 +3220,18 @@
   "journal": {
     "quest/testtown.esm:000870/0": {
       "quest": "quest/testtown.esm:000870/0",
-      "heading": 59,
+      "heading": 60,
       "rows": [
         {
           "objective": "objective/testtown.esm:000870/10",
-          "text": 63,
+          "text": 64,
           "global": "objective/testtown.esm:000870/10",
           "display_at": 1,
           "completed_at": 2
         },
         {
           "objective": "objective/testtown.esm:000870/20",
-          "text": 64,
+          "text": 65,
           "global": "objective/testtown.esm:000870/20",
           "display_at": 1,
           "completed_at": 2
@@ -3272,10 +3311,10 @@
     "note/testtown.esm:000802/0": {
       "note": "note/testtown.esm:000802/0",
       "global": "note/testtown.esm:000802/0",
-      "title": 71,
+      "title": 72,
       "paragraphs": [
-        73,
-        74
+        74,
+        75
       ],
       "source": "text"
     }
@@ -3428,7 +3467,10 @@
             {
               "map": "tstown",
               "anchor": {
-                "ref": "testtown.esm:000c04"
+                "hex": {
+                  "elevation": 0,
+                  "hex": 9806
+                }
               },
               "radius": 0,
               "candidates": []

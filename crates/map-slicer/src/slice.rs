@@ -193,6 +193,7 @@ impl RenderKey {
             two_sided: self.look & LOOK_TWO_SIDED != 0,
             alpha_cutoff: (self.look & LOOK_WIRE != 0)
                 .then(|| config.wire.as_ref().map_or(0.1, |w| w.cutoff)),
+            alpha_threshold: None,
         }
     }
 
@@ -225,10 +226,15 @@ impl RenderKey {
     }
 }
 
+/// How much larger than life a mine the world laid is drawn (contracts
+/// 14.112): about half a hex wide.
+const LAID_MINE_SCALE: f32 = 4.0;
+
 /// The readability stretch of reference `r` of class `class`: a wall or
 /// building shell (a sliced reference of a wall kind) compressed by
 /// [`SlicerConfig::wall_z_scale`]; an item kept at its size by
-/// [`SlicerConfig::item_scale`]. `(1, 1)` for everything else.
+/// [`SlicerConfig::item_scale`]; a mine the world laid larger by
+/// [`LAID_MINE_SCALE`]. `(1, 1)` for everything else.
 pub(crate) fn stretch_of(r: &Reference, class: &Class, config: &SlicerConfig) -> (f32, f32) {
     match class {
         Class::Sliced
@@ -238,6 +244,11 @@ pub(crate) fn stretch_of(r: &Reference, class: &Class, config: &SlicerConfig) ->
                     .is_some_and(|k| config.wall_kinds.iter().any(|w| w == k)) =>
         {
             (1.0, config.wall_z_scale)
+        }
+        // At its own size it is five pixels of dark metal: nobody would see
+        // it before stepping on it.
+        Class::Sprite(Role::Item) if r.armed.is_some() => {
+            (config.item_scale * LAID_MINE_SCALE, LAID_MINE_SCALE)
         }
         Class::Sprite(Role::Item) if config.item_scale != 1.0 => (config.item_scale, 1.0),
         _ => (1.0, 1.0),
@@ -331,14 +342,7 @@ fn prepare<'r>(
         {
             let slot = meshes.entry(hash.clone()).or_insert_with(|| {
                 assets.mesh(hash).map(|mut mesh| {
-                    if config.skip_blend_shapes {
-                        mesh.primitives
-                            .retain(|p| !crate::config::blends_onto_scene(&p.material));
-                    }
-                    if config.skip_flat_fills {
-                        mesh.primitives.retain(|p| !crate::config::fills_flat(p));
-                    }
-                    let facts = MeshFacts::of(&mesh);
+                    let facts = config.mesh_facts(&mut mesh);
                     (mesh, facts)
                 })
             });
@@ -1292,15 +1296,23 @@ fn run_once(
             };
             let first_kind = classes[members[0]].kind();
             // Indoors: the floor leaves for the bake, the rest is cut at the
-            // ceiling, and only that is rendered upright.
+            // ceiling, and only that is rendered upright. In Target B,
+            // triangles wholly below the floor band belong to the storey
+            // underneath and are dropped (contracts 14.209).
+            let below = if config.backdrop.is_some() {
+                interior.map_or(f32::NEG_INFINITY, |i| i.floor_band[0])
+            } else {
+                f32::NEG_INFINITY
+            };
             let mut split = match (key.lift(), interior) {
-                (Some(lift), Some(indoors)) => Some(interior::split_at(
+                (Some(lift), Some(indoors)) => Some(interior::split_between(
                     mesh,
                     &key.base_matrix(config),
                     lift,
                     indoors,
                     config.floor_min_up,
                     key.cut().unwrap_or(indoors.cut_height),
+                    below,
                 )),
                 _ => None,
             };
@@ -1421,7 +1433,44 @@ fn run_once(
             if let Some((profile, _)) = decision {
                 profile.tones.props.apply(&mut canvas.rgba);
             }
-            if !(0..canvas.width as usize * canvas.height as usize).any(|i| canvas.opaque(i)) {
+            let has_opaque =
+                |c: &render::Canvas| (0..c.width as usize * c.height as usize).any(|i| c.opaque(i));
+            if !has_opaque(&canvas)
+                && config.backdrop.is_some()
+                && floor_index.is_none()
+                && matches!(
+                    classes[members[0]],
+                    Class::Sprite(Role::Item | Role::Container)
+                )
+            {
+                // A sub-pixel thin prop (cutlery, surgical tools, pencils) or an
+                // open-backed wall prop facing away from the camera may leave
+                // zero pixels at half-pixel coverage one-sided; retry once
+                // two-sided at single-subsample coverage (contracts 14.209).
+                let fallback = render::Look {
+                    two_sided: true,
+                    alpha_cutoff: key.look(config).alpha_cutoff,
+                    alpha_threshold: Some(0.0),
+                };
+                if let Ok(Some(mut retry)) = render::render_canonical_with(
+                    renderer,
+                    projection,
+                    mesh,
+                    key.matrix(config),
+                    textures,
+                    config.render_tile,
+                    config.max_canvas_pixels,
+                    fallback,
+                ) {
+                    if let Some((profile, _)) = decision {
+                        profile.tones.props.apply(&mut retry.rgba);
+                    }
+                    if has_opaque(&retry) {
+                        canvas = retry;
+                    }
+                }
+            }
+            if !has_opaque(&canvas) {
                 if floor_index.is_some() {
                     floor_only(&mut skipped, &mut report, &mut indoor, &mut floor_bake);
                     continue;
@@ -1472,7 +1521,16 @@ fn run_once(
                 };
                 match class {
                     Class::Sprite(role) => {
-                        let Some(h) = hex::pick([ground[0] as f64, ground[1] as f64]) else {
+                        let at = match config.stands.get(&r.form.to_string()) {
+                            Some([x, y]) => {
+                                let anchor = [window.x_west, window.y_north, ground_z];
+                                projection
+                                    .screen(projection.tile_from_source(anchor, [*x, *y, ground_z]))
+                                    .map(|v| f64::from(v.round()))
+                            }
+                            None => [ground[0] as f64, ground[1] as f64],
+                        };
+                        let Some(h) = hex::pick(at) else {
                             skip(&mut skipped, r, SkipReason::OutsideMap);
                             demote(&mut report, class.kind());
                             continue;
@@ -2392,6 +2450,7 @@ impl WireTest<'_> {
                 render::Look {
                     two_sided: false,
                     alpha_cutoff: cutoff,
+                    alpha_threshold: None,
                 },
             )
             .ok()

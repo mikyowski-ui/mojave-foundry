@@ -15,7 +15,14 @@
 # hit points, skills and experience of fighters; [classes.<class>] the
 # weapon code (art letter), attack modes and ranges of each class;
 # [convert.weapons] which class a weapon record takes; [convert.hostility]
-# the hostile team and AI packet; [convert.loot] the leveled-list level.
+# the hostile team and AI packet; [convert.loot] the leveled-list level of
+# containers and shops; [[convert.levels]] the level an area's people and
+# creatures are met at (none here: the lowest entry of every list):
+#   [[convert.levels]]
+#   area = "Vault 3"  # an area's name or a map's stem, "*" for any run
+#   level = 1         # statistics: attributes, skills, hit points
+#   goods = false     # outfit, items and weapon at that level too
+#   zone_up_to = 0    # raise level to the encounter zone's, up to this
 
 game = "new_vegas"
 default_class = "pistol"
@@ -25,13 +32,19 @@ cost_scale = 1.0
 
 [damage]
 scale = 0.6
+# The scale of the part of a weapon's damage that is its explosion's.
+blast_scale = 0.25
+# The scale of an explosion a quest's script sets off, to anybody but the
+# player, who takes blast_scale (contracts 14.205). 1.0 is the source's own:
+# the owner's decision of 2026-12-25.
+quest_blast_scale = 1.0
 spread = [0.6, 1.4]
 min = 1
 
 [ap]
-source_divisor = 4.0
-min = 1
-max = 9
+source_divisor = 6.0
+min = 3
+max = 6
 
 [ap.base]
 punch = 3
@@ -60,7 +73,7 @@ max = 50
 [burst]
 seconds = 1.0
 min = 3
-max = 40
+max = 10
 
 [armor]
 dr_scale = 1.0
@@ -122,6 +135,7 @@ min_strength = 3
 size = 2
 burst = 0
 critical_failure = 0
+sound = "A"
 
 [classes.smg]
 code = "smg"
@@ -134,6 +148,7 @@ min_strength = 4
 size = 3
 burst = 10
 critical_failure = 0
+sound = "D"
 
 [classes.rifle]
 code = "shotgun"
@@ -146,6 +161,7 @@ min_strength = 5
 size = 5
 burst = 0
 critical_failure = 0
+sound = "G"
 
 [classes.assault_rifle]
 code = "smg"
@@ -158,6 +174,7 @@ min_strength = 5
 size = 5
 burst = 8
 critical_failure = 0
+sound = "H"
 
 [classes.shotgun]
 code = "shotgun"
@@ -170,6 +187,7 @@ min_strength = 4
 size = 4
 burst = 0
 critical_failure = 2
+sound = "R"
 
 [classes.minigun]
 code = "minigun"
@@ -182,6 +200,7 @@ min_strength = 7
 size = 8
 burst = 30
 critical_failure = 2
+sound = "L"
 
 [classes.flamer]
 code = "minigun"
@@ -194,6 +213,7 @@ min_strength = 6
 size = 7
 burst = 5
 critical_failure = 4
+sound = "I"
 
 [classes.launcher]
 code = "launcher"
@@ -206,6 +226,7 @@ min_strength = 6
 size = 8
 burst = 0
 critical_failure = 4
+sound = "N"
 
 [classes.energy_pistol]
 code = "pistol"
@@ -218,6 +239,7 @@ min_strength = 3
 size = 2
 burst = 0
 critical_failure = 0
+sound = "C"
 
 [classes.energy_rifle]
 code = "laser_rifle"
@@ -230,6 +252,7 @@ min_strength = 6
 size = 6
 burst = 0
 critical_failure = 0
+sound = "J"
 
 [classes.energy_heavy]
 code = "minigun"
@@ -242,6 +265,7 @@ min_strength = 7
 size = 8
 burst = 20
 critical_failure = 0
+sound = "M"
 
 [classes.blade]
 code = "knife"
@@ -254,6 +278,7 @@ min_strength = 2
 size = 1
 burst = 0
 critical_failure = 0
+sound = "3"
 
 [classes.blunt]
 code = "club"
@@ -266,6 +291,7 @@ min_strength = 3
 size = 3
 burst = 0
 critical_failure = 0
+sound = "5"
 
 [classes.heavy_melee]
 code = "hammer"
@@ -278,6 +304,7 @@ min_strength = 6
 size = 5
 burst = 0
 critical_failure = 0
+sound = "7"
 
 [classes.spear]
 code = "spear"
@@ -290,6 +317,7 @@ min_strength = 4
 size = 4
 burst = 0
 critical_failure = 0
+sound = "8"
 
 [classes.unarmed]
 code = "unarmed"
@@ -302,6 +330,7 @@ min_strength = 1
 size = 1
 burst = 0
 critical_failure = 0
+sound = "1"
 
 [classes.thrown]
 code = "unarmed"
@@ -314,6 +343,7 @@ min_strength = 2
 size = 1
 burst = 0
 critical_failure = 0
+sound = "4"
 
 [classes.grenade]
 code = "unarmed"
@@ -326,6 +356,342 @@ min_strength = 3
 size = 1
 burst = 0
 critical_failure = 0
+sound = "O"
+
+# Thrown weapons and launchers (contracts 14.99), by class and damage type: what
+# flies, as the number of a miscellaneous prototype in the player's own Fallout 2
+# files, and the weapon sound letter. A thrown weapon with a projectile is used up.
+[projectiles.rifle.explosion]
+misc = 25
+sound = "N"
+
+[projectiles.minigun.explosion]
+misc = 1
+sound = "N"
+
+[projectiles.flamer.fire]
+misc = 30
+sound = "I"
+
+[projectiles.launcher.electrical]
+misc = 13
+sound = "S"
+
+[projectiles.launcher.explosion]
+misc = 1
+sound = "N"
+
+[projectiles.spear.normal]
+misc = 7
+sound = "8"
+
+[projectiles.thrown.normal]
+misc = 6
+sound = "4"
+
+[projectiles.grenade.emp]
+misc = 25
+sound = "Q"
+
+[projectiles.grenade.explosion]
+misc = 25
+sound = "O"
+
+[projectiles.grenade.normal]
+misc = 26
+sound = "2"
+
+[projectiles.grenade.plasma]
+misc = 25
+sound = "P"
+
+# Weapon sound letters (SPEC-010): every sound of a weapon is a file of the
+# player's own Fallout 2 named by its letter. A weapon takes the first it has of:
+# `automatic` here (when the source weapon is), its calibre's row here, its
+# projectile's letter, its damage type's row here, the `sound` of its class.
+[sounds.pistol]
+127mm = "E"
+12gauge = "R"
+20gauge = "R"
+22lr = "B"
+32 = "E"
+357 = "E"
+44 = "E"
+45 = "B"
+4570 = "E"
+556mm = "E"
+9mm = "B"
+automatic = "D"
+
+[sounds.smg]
+12gauge = "R"
+20gauge = "R"
+
+[sounds.rifle]
+12gauge = "R"
+20gauge = "R"
+automatic = "H"
+bb = "U"
+
+[sounds.assault_rifle]
+12gauge = "R"
+20gauge = "R"
+
+[sounds.minigun]
+electronchargepack = "M"
+flamerfuel = "I"
+
+[sounds.launcher]
+flamerfuel = "I"
+
+[sounds.energy_pistol]
+alienpowercell = "S"
+electrical = "S"
+emp = "#"
+plasma = "F"
+
+[sounds.energy_rifle]
+2mmec = "W"
+alienpowercell = "S"
+electrical = "X"
+emp = "X"
+plasma = "K"
+
+[sounds.energy_heavy]
+plasma = "K"
+
+# Voices with a sound letter of their own (contracts 14.198): the folder of the
+# shot (or swing) in the source, the letter Fallout 2's sounds give the weapon,
+# and its own letter. The build puts the first letter's Fallout 2 files under the
+# second; the layer `mojave-source-sounds` has the source's sounds under it. A
+# letter is a sign a file name may hold: no small letter, no space, none of
+# < > : " / \ | ? *, and used once.
+[voices]
+"10mm_pistol:A" = "A"
+"357revolver:E" = "E"
+"9mm_smg:D" = "["
+"bbgun:U" = "U"
+"chainsaw:7" = "V"
+"flamer:I" = "I"
+"fx/swing/medium:7" = "}"
+"grenadelauncher:N" = "N"
+"incinerator:I" = "8"
+"laser_defender:C" = "Z"
+"laser_rcw:J" = "{"
+"minigun:L" = "L"
+"missilelauncher:N" = "@"
+"pistol44magnum:E" = ";"
+"pistol_10mm:D" = "D"
+"pistol_10mm:H" = "9"
+"pistol_9mm:B" = "B"
+"pistolhowdah:E" = "&"
+"pistolhunting:E" = "."
+"pistollaser:C" = "C"
+"pistollaser:M" = "M"
+"pistolplasma:F" = "X"
+"plasmadefender:F" = "F"
+"powerfist:1" = "1"
+"pulsegun:#" = "#"
+"rifleantimaterial:G" = "6"
+"rifleassaultcarbine:H" = "'"
+"riflebrushgun:G" = "0"
+"riflecowboy:G" = "_"
+"riflegauss:J" = "W"
+"riflehunting:G" = "G"
+"riflehunting:H" = "%"
+"riflelaser:J" = "J"
+"riflemarksmancarbine:H" = "H"
+"rifleplasma:K" = "K"
+"rifletrailcarbine:G" = ")"
+"riflevarmint:G" = "^"
+"riflevarmint:H" = "T"
+"ripper:3" = "!"
+"shotguncaravan:R" = "+"
+"shotgunhunting:R" = "R"
+"shotgunleveraction:R" = "-"
+"shotgunriot:R" = ","
+"shotgunsawed:R" = "$"
+"shotgunsingle:R" = "="
+"smg_22_silenced:B" = "`"
+"smg_22_silenced:D" = "Y"
+"swing/fists:1" = "("
+"swing/one hand:3" = "3"
+"swing/one hand:5" = "5"
+"swing/two hands:3" = "~"
+"swing/two hands:7" = "7"
+"teslacannon:S" = "S"
+"thermiclance:7" = "]"
+"throw:4" = "4"
+"throw:O" = "O"
+"throw:P" = "P"
+"throw:Q" = "Q"
+"trp:2" = "2"
+
+# Doors and containers (contracts 14.218). A kind is the sound a door of the
+# source opens with; it has two letters: the one of Fallout 2's own doors (or
+# containers) whose files it sounds like ("-": none), and its own, under which
+# the build puts those files. Without a sound in its record a door has the kind
+# of its mesh, by the start of the file's name. What nothing tells is a plain one.
+[openings]
+plain_door = "CC"
+plain_container = "CC"
+
+[openings.doors]
+antmound = "NN"
+bathroomstall = "LL"
+burialmound = "NN"
+cave = "SS"
+clothtent = "PP"
+deathclawcage = "Q."
+elevatorhotel = "K3"
+enclave_large = "J'"
+enclave_ravenrock = "O}"
+enclave_small = "JJ"
+fencepicket = "L8"
+gate_tenpenny = "TT"
+gateaccordion = "FF"
+gatechainlink_01 = "L9"
+gatechainlink_02 = "L1"
+gateoasis_01 = "LL"
+gateoasis_02 = "L["
+geckcontainer = "J~"
+jailcell = "Q("
+lamplightback = "TT"
+lamplightfront = "TT"
+lucky38 = "GG"
+manholesewer = "I5"
+mechanist = "KK"
+mechanist_initial = "K]"
+megatonmaingateload = "T="
+metalgarage_01 = "TT"
+metalheavysingle_01 = "HH"
+metalindustrialsingle = "QX"
+metallight_01 = "QU"
+metallight_02 = "Q%"
+metalofficedouble_01 = "QQ"
+metalofficesingle_01 = "QW"
+metalsheet_01 = "D2"
+metalsheet_02 = "D7"
+metalutilitylarge = "K!"
+metalutilitysmall = "KK"
+monorail = "KK"
+paradisefalls = "T^"
+pipegate = "Q,"
+pittentrance = "T;"
+playpen = "AA"
+podprotectron = "J@"
+projpuritybulkhead = "B`"
+rivetcity_large = "RR"
+rivetcity_small_01 = "Q4"
+rivetcity_small_anim_01 = "Q$"
+rotundasecret_load = "MM"
+sewergrate = "I&"
+sewerladderexit = "II"
+sewerladdersolidexit = "I-"
+shoppingcartcage = "Q+"
+slide_gate = "QQ"
+underworldentrance = "G{"
+vault_blast_01 = "BB"
+vaultcaveentrance = "S)"
+vaultcg04secret = "M_"
+vaultgear = "OO"
+vaultvertical_01 = "AV"
+vaultverticalrusty_01 = "AA"
+vegasdoor = "GG"
+woodlight_01 = "CC"
+woodlight_02 = "CZ"
+woodofficedouble_01 = "EE"
+woodofficesingle_01 = "EY"
+woodofficesinglebroken_01 = "DD"
+woodsingleheavyold = "D6"
+woodsinglelight_01 = "C#"
+woodsinglelightold_01 = "D0"
+
+[openings.containers]
+ammobox = "DF"
+antmound = "E4"
+bodygeneric = "E6"
+burialmound = "E0"
+cabinetfile = "BB"
+cardboardbox = "C5"
+cashregister = "CU"
+clothing = "-S"
+deskdrawer = "CC"
+deskschool = "CT"
+dresser = "CN"
+dumpster = "BQ"
+firstaidkit = "DM"
+footlocker = "DG"
+footlockerenclave = "DW"
+footlockermetal = "DZ"
+gorebag = "EE"
+guncase = "BJ"
+locker01 = "BL"
+locker02 = "BH"
+lockerenclave = "BY"
+mailbox = "DK"
+maildropbox = "BX"
+metalbox = "DD"
+metalsheet_02 = "D1"
+nukacolamachine = "AO"
+ovenrange = "AV"
+refrigerator = "AA"
+rockdrawer = "C2"
+safe = "CP"
+trashcan = "BI"
+woodlight_01 = "C3"
+woodsinglelight_01 = "CR"
+
+[openings.door_meshes]
+cavedoor = "cave"
+dlcpittentrancegate = "pittentrance"
+dundoor = "woodsingleheavyold"
+offdoorhotel = "metalofficesingle_01"
+offdoorsml = "woodofficesingle_01"
+suburbanranchdoor = "woodlight_02"
+vault22geardoor = "vaultgear"
+vdoorsliding = "vaultvertical_01"
+vgeardoor = "vaultgear"
+vplaypendoor = "playpen"
+
+[openings.container_meshes]
+ammobox = "ammobox"
+anteggclutch = "gorebag"
+antrefusepile = "gorebag"
+cabinet = "cabinetfile"
+desk = "deskdrawer"
+dlc03woodencrate = "woodsinglelight_01"
+dlcanchmilitartycrate = "footlocker"
+dufflebag = "clothing"
+dumpster = "dumpster"
+enclavecrate = "footlockerenclave"
+exteriorhiddenchest = "footlocker"
+filingcabinet = "cabinetfile"
+firehosereel = "ammobox"
+firstaidkit = "firstaidkit"
+footlocker = "footlocker"
+fridge = "refrigerator"
+genericsafe = "safe"
+guncabinet = "guncase"
+locker = "locker01"
+lockercabinet = "locker02"
+lockerenclave = "lockerenclave"
+lockervault = "locker02"
+maildropbox = "maildropbox"
+metalbox = "metalbox"
+mirelurkegg = "gorebag"
+nukafridge = "refrigerator"
+nv_gscrate = "woodsinglelight_01"
+nv_mojave-express_dropbox = "maildropbox"
+nvnelliscrate = "woodsinglelight_01"
+range = "locker01"
+refrigerator = "refrigerator"
+schooldesk = "deskschool"
+sscrate = "woodsinglelight_01"
+steamertrunk = "footlocker"
+toolbox = "mailbox"
+vdresser = "dresser"
+vendortrunk = "footlockermetal"
 
 [calibers]
 10mm = 101
@@ -415,6 +781,7 @@ unarmed = ["unarmed"]
 [convert.hostility]
 enemy_aggression = 1
 friendly_packet = ""
+confidence_packets = ["", "Peasants", "Caravan Guard", "Vault Guard", "Merc Raider"]
 friendly_patterns = []
 friendly_team = 0
 hostile_aggression = 2

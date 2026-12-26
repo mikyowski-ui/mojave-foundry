@@ -16,11 +16,12 @@
 //! | `PERK_<perk>` | `SimId(Global, perk, sub::PERK)` | the player's rank of the perk, 0 none |
 //! | `MEMBER_<faction>` | `SimId(Global, faction, sub::PLAYER_MEMBER)` | the player's rank + 1, 0 not a member |
 //! | `<actor>_IN_<faction>` | `SimId(Actor, base, sub::ACTOR_MEMBER + ordinal)` | the actor base's rank + 1, 0 not a member; initially its record's |
-//! | `HOSTILE_<faction>` | `SimId(Global, faction, sub::HOSTILITY)` | 0 as the records say, 1 enemy of the player, 2 ally of the player, 3 neutral |
+//! | `HOSTILE_<faction>` | `SimId(Global, faction, sub::HOSTILITY)` | 0 as the records say, 1 enemy of the player, 2 ally of the player, 3 neutral, 4 friend of the player |
 //! | `MARKER_<marker>` | `SimId(Global, marker, sub::MARKER)` | 0 hidden, 1 visible, 2 visible and travel (initially its `FNAM` flags) |
 //! | `<actor>_BARTER` | `SimId(Actor, base, sub::BARTER)` | 1 while a barter opened outside dialogue waits for the next talk |
 //! | `<actor>_SAY` | `SimId(Actor, base, sub::SAY)` | a line another program asked the actor to say (request ordinal + 1), 0 none |
 //! | `<actor>_AGGRESSION` | `SimId(Actor, base, sub::AGGRESSION)` | the aggression a script sets, initially the record's (`AIDT`) |
+//! | `<actor>_ASSISTANCE` | `SimId(Actor, base, sub::ASSISTANCE)` | the assistance a script sets, initially the record's (`AIDT`) |
 //! | `OPEN_<ref>` | `SimId(Global, ref, sub::OPEN_STATE)` | 1 open, 3 closed (initially): the open state `SetOpenState` and `GetOpenState` keep for a reference the build placed no object of (an activator painted into the floor, such as a desk a terminal opens) |
 //!
 //! The ordinal of a faction is its rank among the factions whose
@@ -66,6 +67,12 @@ pub mod sub {
     /// Under a placed reference's id: the lock state a script last gave
     /// it (`Lock` 1, `Unlock` 0; -1 none yet), applied when its map loads.
     pub const LOCK_STATE: u32 = 0x0001_0900;
+    /// Under a door's id, and the numbers after it: the last look at the day
+    /// of each person who locks and unlocks it.
+    pub const DOOR_HOURS: u32 = 0x0001_0B00;
+    /// Under an actor base's id: its assistance, when a script sets it
+    /// (`0x0001_0A00` on are the days of [`crate::ir::actor_sub::ONCE_A_DAY`]).
+    pub const ASSISTANCE: u32 = 0x0001_0601;
 }
 
 /// The open state's values ([`sub::OPEN_STATE`]), the source's
@@ -75,6 +82,13 @@ pub mod open_state {
     pub const OPEN: i32 = 1;
     /// Closed (a reference's state at the start).
     pub const CLOSED: i32 = 3;
+
+    /// Whether `SetOpenState` with a value opens: 1, and the state "opening"
+    /// (2). 0 closes, and so do "closed" (3) and "closing" (4): the scripts
+    /// that pass them say so in their comments.
+    pub fn opens(value: i32) -> bool {
+        !matches!(value, 0 | CLOSED | 4)
+    }
 }
 
 /// Hostility values ([`sub::HOSTILITY`]).
@@ -89,7 +103,14 @@ pub mod hostility {
     /// flag: it makes peace. From [`ALLY`] on a member does not attack, but
     /// a very aggressive one (aggression 2 and up) attacks neutrals too.
     pub const NEUTRAL: i32 = 3;
+    /// `SetAlly` with the player's faction and the other faction's friend
+    /// flag: at peace as an ally is, but only who helps friends too
+    /// (assistance 2) helps him ([`crate::helpers`]).
+    pub const FRIEND: i32 = 4;
 }
+
+/// The actor value "Assistance".
+pub const AV_ASSISTANCE: i32 = 57;
 
 /// A perk's global.
 pub fn perk_global(perk: &FormKey) -> SimId {
@@ -116,6 +137,12 @@ pub fn open_state_global(reference: &FormKey) -> SimId {
 /// The lock state a script gave a placed object ([`sub::LOCK_STATE`]).
 pub fn lock_state_global(reference: &FormKey) -> SimId {
     SimId::new(SimKind::Global, reference.clone(), sub::LOCK_STATE)
+}
+
+/// What the `n`-th person who locks and unlocks a door by the hour did last
+/// ([`crate::door_hours`]).
+pub fn door_hours_global(door: &FormKey, n: u32) -> SimId {
+    SimId::new(SimKind::Global, door.clone(), sub::DOOR_HOURS + n)
 }
 
 /// The player's membership of a faction.
@@ -147,6 +174,11 @@ pub fn aggression_global(base: &FormKey) -> SimId {
     SimId::new(SimKind::Actor, base.clone(), sub::AGGRESSION)
 }
 
+/// An actor base's assistance global.
+pub fn assistance_global(base: &FormKey) -> SimId {
+    SimId::new(SimKind::Actor, base.clone(), sub::ASSISTANCE)
+}
+
 /// An actor base's say mailbox.
 pub fn say_global(base: &FormKey) -> SimId {
     SimId::new(SimKind::Actor, base.clone(), sub::SAY)
@@ -155,6 +187,10 @@ pub fn say_global(base: &FormKey) -> SimId {
 /// What the lowering needs beyond the globals (`Module::runtime`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct RuntimeState {
+    /// The pairs of factions, neither the player's, a `SetEnemy` or
+    /// `SetAlly` names ([`crate::enemies`]), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faction_pairs: Vec<crate::enemies::Pair>,
     /// Each reputation the code names: its scale (`REPU` `DATA`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reputations: BTreeMap<FormKey, f32>,
@@ -168,6 +204,9 @@ pub struct RuntimeState {
     /// ([`crate::items::resolve_leveled`]'s rule) to actor bases and counts.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub spawns: BTreeMap<FormKey, Vec<(FormKey, i32)>>,
+    /// The people and animals scripts make (`PlaceAtMe`), by base.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub people: BTreeSet<FormKey>,
     /// Each form list a `GetEquipped` names: its members, nested lists
     /// flattened (each once), in order.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -177,11 +216,84 @@ pub struct RuntimeState {
     /// the base's say mailbox ([`say_global`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub says: BTreeMap<FormKey, Vec<FormKey>>,
+    /// The topics each speaker base says to somebody other than the player
+    /// (`SayTo`) whose lines ask who is spoken to: said with the listener's
+    /// own terms (contracts 14.45). A request's value in the say mailbox is
+    /// its ordinal + 1 after the topics of `says`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub heard: BTreeMap<FormKey, Vec<Heard>>,
     /// Each form type code a `RemoveAllTypedItems` names (a literal of
     /// [`TYPED_ITEM_SIGS`]): every item base of that record type, sorted;
     /// the lowering keeps those the layer has a prototype for.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub typed_items: BTreeMap<i32, Vec<FormKey>>,
+    /// The containers a `RemoveAll*Items` both fills and empties again, in
+    /// form order: the things a script takes and gives back. They stand on
+    /// one map and are asked from others, so their contents travel with the
+    /// party (contracts 14.101).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stores: Vec<FormKey>,
+    /// The containers a `RemoveAll*Items` fills and none takes from again,
+    /// in form order: the player empties them by hand. What is sent to one
+    /// from another map waits in the party and is put into it when the
+    /// player is on its map (contracts 14.101).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parcels: Vec<FormKey>,
+    /// Each form list a `RemoveAllTypedItems` names as the items to spare,
+    /// flattened.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub spared: BTreeMap<FormKey, Vec<FormKey>>,
+    /// Every weapon with its animation type, when some script has an
+    /// `OnHit` or `OnHitWith` block: what a use with a weapon in hand asks
+    /// (contracts 14.118). A list an `OnHitWith` names is in `lists`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hit_weapons: BTreeMap<FormKey, u32>,
+    /// The members of the lists `IsWeaponInList` names.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub weapon_lists: BTreeMap<FormKey, Vec<FormKey>>,
+    /// Every faction's record relation with the player's (0 neutral, 1
+    /// enemy, 2 ally, 3 friend), when some code asks `GetFactionRelation`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub player_relations: BTreeMap<FormKey, u32>,
+    /// The guns scripts fire (`X.FireWeapon W`), by weapon (contracts
+    /// 14.184).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub guns: BTreeMap<FormKey, BTreeMap<FormKey, Gun>>,
+}
+
+/// Which way a gun points that a script fires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gun {
+    /// About the vertical and up or down, in thousandths of a radian.
+    pub turn: [i32; 2],
+    /// What sets it off (its activation parent), on the gun's own map, and
+    /// how far the gun is from that, in game units (contracts 14.229).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_off_by: Option<(FormKey, [i32; 3])>,
+}
+
+/// A topic said to one listener who is not the player.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Heard {
+    /// The topic.
+    pub topic: FormKey,
+    /// The reference spoken to.
+    pub listener: FormKey,
+    /// Another program asks for it, through the say mailbox.
+    pub asked: bool,
+    /// The conditions the listener changes, by INFO.
+    pub conditions: Vec<(SimId, crate::ir::Cond)>,
+}
+
+/// The reference a `SayTo` addresses.
+pub(crate) fn addressed(call: &Call) -> Option<&FormKey> {
+    if !matches!(&call.func, Func::Known(id) if id.name() == "SayTo") {
+        return None;
+    }
+    match call.args.first() {
+        Some(Expr::Form(r) | Expr::Ref(RefExpr::Placed(r))) => Some(r),
+        _ => None,
+    }
 }
 
 /// `RemoveAllTypedItems`' form type codes (the source's record type
@@ -330,14 +442,25 @@ struct Named {
     markers: BTreeSet<FormKey>,
     members: BTreeSet<(FormKey, Who)>,
     hostile: BTreeSet<FormKey>,
+    /// The pairs of other factions `SetEnemy` and `SetAlly` name.
+    pairs: BTreeSet<crate::enemies::Pair>,
     barter: BTreeSet<FormKey>,
     spawns: BTreeSet<FormKey>,
+    /// Forms spawned that are no list.
+    spawned: BTreeSet<FormKey>,
     lists: BTreeSet<FormKey>,
     aggression: BTreeSet<FormKey>,
+    assistance: BTreeSet<FormKey>,
     says: BTreeSet<(FormKey, FormKey)>,
+    /// Speaker base, topic, listener, and whether another program asks.
+    said_to: BTreeSet<(FormKey, FormKey, FormKey, bool)>,
     open_states: BTreeSet<FormKey>,
     locks: BTreeSet<FormKey>,
     typed_items: BTreeSet<i32>,
+    /// The references a `RemoveAll*Items` takes from, and gives to.
+    emptied: BTreeSet<FormKey>,
+    filled: BTreeSet<FormKey>,
+    spare_lists: BTreeSet<FormKey>,
     player_factions: bool,
 }
 
@@ -353,18 +476,20 @@ fn has_object(pass: &Pass<'_>, reference: &FormKey) -> bool {
 /// (`obj_open`, `obj_is_open`), or a critter (as before). An
 /// activator, a terminal or other scenery (a desk that slides aside, a
 /// switch) has no open state in Fallout 2, so its source state is kept in
-/// its open state global as for a reference with no object.
+/// its open state global as for a reference with no object. One that opens a
+/// way (`PlacedObject::opens`) keeps its state as a door does.
 fn has_openable_object(pass: &Pass<'_>, reference: &FormKey) -> bool {
     pass.placed.get(reference).is_some_and(|all| {
         all.iter().any(|o| {
             !o.marker
                 && o.object_id.is_some()
-                && matches!(
-                    o.kind,
-                    crate::ir::PlacedKind::Door
-                        | crate::ir::PlacedKind::Container
-                        | crate::ir::PlacedKind::Critter
-                )
+                && (o.opens
+                    || matches!(
+                        o.kind,
+                        crate::ir::PlacedKind::Door
+                            | crate::ir::PlacedKind::Container
+                            | crate::ir::PlacedKind::Critter
+                    ))
         })
     })
 }
@@ -377,6 +502,21 @@ impl Named {
             && TYPED_ITEM_SIGS.iter().any(|(c, _)| c == code)
         {
             self.typed_items.insert(*code);
+        }
+        if matches!(name, "RemoveAllItems" | "RemoveAllTypedItems") {
+            if let Some(Expr::Ref(RefExpr::Placed(to))) = call.args.first() {
+                self.filled.insert(to.clone());
+            }
+            match &call.on {
+                Some(RefExpr::Placed(from)) => {
+                    self.emptied.insert(from.clone());
+                }
+                None | Some(RefExpr::SelfRef) => self.emptied.extend(selves.iter().cloned()),
+                _ => {}
+            }
+            if let Some(Expr::Form(list) | Expr::Ref(RefExpr::Placed(list))) = call.args.get(4) {
+                self.spare_lists.insert(list.clone());
+            }
         }
         if REPUTATION_FUNCTIONS.contains(&name) {
             if let Some(rep) = first_form(call)
@@ -439,6 +579,14 @@ impl Named {
             }
             "SetEnemy" | "SetAlly" => {
                 let player = player_faction(pass);
+                if let (Some(a), Some(b)) = (first_form(call), second_form(call))
+                    && a != b
+                    && [a, b]
+                        .iter()
+                        .all(|f| Some(*f) != player.as_ref() && pass.names.sig(f) == Some("FACT"))
+                {
+                    self.pairs.insert(crate::enemies::pair(a, b));
+                }
                 if let (Some(a), Some(b), Some(player)) =
                     (first_form(call), second_form(call), player.as_ref())
                 {
@@ -464,26 +612,45 @@ impl Named {
                     }
                 }
             }
+            "SetActorValue" | "ModActorValue" if matches!(call.args.first(), Some(Expr::Int(av)) if *av == AV_ASSISTANCE) => {
+                for who in whom(pass, &call.on, selves) {
+                    if let Who::Base(base) = who {
+                        self.assistance.insert(base);
+                    }
+                }
+            }
             "Say" | "SayTo" => {
                 let topic = match (name, call.args.as_slice()) {
                     ("Say", [Expr::Form(t), ..]) | ("SayTo", [_, Expr::Form(t), ..]) => t,
                     _ => return,
                 };
-                let Some(RefExpr::Placed(r)) = &call.on else {
-                    return;
-                };
-                if pass.names.is_player(r) {
-                    return;
-                }
+                let listener = addressed(call).filter(|r| !pass.names.is_player(r));
                 let topic_id = SimId::of(SimKind::Topic, topic);
-                if let Some(base) = base_of(pass, r)
-                    && pass
+                let asked = match &call.on {
+                    Some(RefExpr::Placed(_)) => true,
+                    None | Some(RefExpr::SelfRef) if listener.is_some() => false,
+                    _ => return,
+                };
+                for who in whom(pass, &call.on, selves) {
+                    let Who::Base(base) = who else {
+                        continue;
+                    };
+                    if !pass
                         .module
                         .dialogues
                         .get(&base)
                         .is_some_and(|d| d.topics.contains_key(&topic_id))
-                {
-                    self.says.insert((base, topic.clone()));
+                    {
+                        continue;
+                    }
+                    match listener {
+                        Some(r) => {
+                            self.said_to.insert((base, topic.clone(), r.clone(), asked));
+                        }
+                        None => {
+                            self.says.insert((base, topic.clone()));
+                        }
+                    }
                 }
             }
             "GetEquipped" => {
@@ -494,10 +661,12 @@ impl Named {
                 }
             }
             "PlaceLeveledActorAtMe" | "PlaceAtMe" => {
-                if let Some(list) = first_form(call)
-                    && pass.source.leveled_actors.contains_key(list)
-                {
-                    self.spawns.insert(list.clone());
+                if let Some(form) = first_form(call) {
+                    if pass.source.leveled_actors.contains_key(form) {
+                        self.spawns.insert(form.clone());
+                    } else {
+                        self.spawned.insert(form.clone());
+                    }
                 }
             }
             _ => {}
@@ -506,12 +675,24 @@ impl Named {
 }
 
 /// The player's faction: the `FACT` named `PlayerFaction`.
-fn player_faction(pass: &Pass<'_>) -> Option<FormKey> {
+/// The player's own faction (`PlayerFaction`), when the plugins have it.
+pub(crate) fn player_faction(pass: &Pass<'_>) -> Option<FormKey> {
     pass.source
         .names
         .iter()
         .find(|n| n.sig == "FACT" && n.editor_id.eq_ignore_ascii_case("PlayerFaction"))
         .map(|n| n.form.clone())
+}
+
+/// Whether some code asks what weapon somebody has out.
+fn asks_drawn_weapon(pass: &Pass<'_>) -> bool {
+    crate::ir::visit::module_bodies(pass.module)
+        .iter()
+        .flat_map(|(_, body)| crate::ir::visit::calls_in_stmts(body))
+        .any(|c| {
+            matches!(&c.func, Func::Known(id)
+                if matches!(id.name(), "IsWeaponOut" | "GetWeaponAnimType" | "IsWeaponInList"))
+        })
 }
 
 fn editor_id(pass: &Pass<'_>, form: &FormKey) -> String {
@@ -589,6 +770,7 @@ pub fn compile(pass: &mut Pass<'_>) {
         } else {
             player_faction(pass)
         },
+        faction_pairs: named.pairs.iter().cloned().collect(),
         ..RuntimeState::default()
     };
     for rep in &named.reputations {
@@ -639,7 +821,12 @@ pub fn compile(pass: &mut Pass<'_>) {
             open_state::CLOSED,
         );
     }
-    for reference in &named.locks {
+    let locked: BTreeSet<FormKey> = named
+        .locks
+        .iter()
+        .map(|r| pass.module.lock_pairs.get(r).unwrap_or(r).clone())
+        .collect();
+    for reference in &locked {
         let edid = editor_id(pass, reference);
         add(
             pass,
@@ -715,9 +902,57 @@ pub fn compile(pass: &mut Pass<'_>) {
             initial,
         );
     }
+    for base in &named.assistance {
+        let Some(actor) = pass.module.actors.get(base) else {
+            continue;
+        };
+        let initial = actor.ai.map_or(0, |ai| i32::from(ai.assistance));
+        let aname = editor_id(pass, base);
+        add(
+            pass,
+            assistance_global(base),
+            format!("{aname}_ASSISTANCE"),
+            initial,
+        );
+    }
     for list in &named.spawns {
         if let Some(resolved) = crate::items::resolve_leveled(&pass.source.leveled_actors, list) {
             state.spawns.insert(list.clone(), resolved);
+        }
+    }
+    let listed = state.spawns.values().flatten().map(|(base, _)| base);
+    let spawned: BTreeSet<&FormKey> = listed.chain(&named.spawned).collect();
+    let names = pass.source.names.iter();
+    let people = names.filter(|n| matches!(n.sig.as_str(), "NPC_" | "CREA"));
+    state.people = people
+        .filter(|n| spawned.contains(&n.form))
+        .map(|n| n.form.clone())
+        .collect();
+    // A topic said to somebody else than the player: with the listener's own
+    // terms where its lines ask for them, else as any other request.
+    if !named.said_to.is_empty() {
+        let dynamic = crate::dialogue::dynamic_factions(pass);
+        for (base, topic, listener, asked) in std::mem::take(&mut named.said_to) {
+            let conditions = heard_conditions(pass, &base, &topic, &listener, &dynamic);
+            if conditions.is_empty() {
+                if asked {
+                    named.says.insert((base, topic));
+                }
+                continue;
+            }
+            let list = state.heard.entry(base).or_default();
+            match list
+                .iter_mut()
+                .find(|h| h.topic == topic && h.listener == listener)
+            {
+                Some(h) => h.asked |= asked,
+                None => list.push(Heard {
+                    topic,
+                    listener,
+                    asked,
+                    conditions,
+                }),
+            }
         }
     }
     for (base, topic) in &named.says {
@@ -727,12 +962,78 @@ pub fn compile(pass: &mut Pass<'_>) {
             .or_default()
             .push(topic.clone());
     }
-    for base in state.says.keys() {
+    let asked: BTreeSet<&FormKey> = state
+        .says
+        .keys()
+        .chain(
+            state
+                .heard
+                .iter()
+                .filter(|(_, list)| list.iter().any(|h| h.asked))
+                .map(|(base, _)| base),
+        )
+        .collect();
+    for base in asked {
         let aname = editor_id(pass, base);
         add(pass, say_global(base), format!("{aname}_SAY"), 0);
     }
     for list in &named.lists {
         state.lists.insert(list.clone(), flatten(pass, list));
+    }
+    let events: Vec<crate::ir::Event> = pass
+        .module
+        .scripts
+        .values()
+        .flat_map(|s| s.blocks.iter().map(|b| b.event.clone()))
+        .collect();
+    for event in &events {
+        if let crate::ir::Event::OnHitWith { weapon: Some(w) } = event
+            && pass.names.form_list(w).is_some()
+        {
+            state.lists.insert(w.clone(), flatten(pass, w));
+        }
+    }
+    if events.iter().any(|e| {
+        matches!(
+            e,
+            crate::ir::Event::OnHit { .. } | crate::ir::Event::OnHitWith { .. }
+        )
+    }) || asks_drawn_weapon(pass)
+    {
+        state.hit_weapons = pass
+            .source
+            .weapons
+            .iter()
+            .map(|(form, w)| (form.clone(), w.animation_type))
+            .collect();
+    }
+    let asked: Vec<FormKey> = crate::ir::visit::module_bodies(pass.module)
+        .iter()
+        .flat_map(|(_, body)| crate::ir::visit::calls_in_stmts(body))
+        .filter(|c| matches!(&c.func, Func::Known(id) if id.name() == "IsWeaponInList"))
+        .filter_map(|c| match c.args.first() {
+            Some(Expr::Form(list) | Expr::Ref(RefExpr::Placed(list))) => Some(list.clone()),
+            _ => None,
+        })
+        .collect();
+    for list in asked {
+        state
+            .weapon_lists
+            .insert(list.clone(), flatten(pass, &list));
+    }
+    let asked = crate::ir::visit::module_bodies(pass.module)
+        .iter()
+        .flat_map(|(_, body)| crate::ir::visit::calls_in_stmts(body))
+        .any(|c| matches!(&c.func, Func::Known(id) if id.name() == "GetFactionRelation"));
+    if asked && let Some(player) = player_faction(pass) {
+        for (faction, row) in &pass.source.factions {
+            // Either side's word.
+            let own = row.relations.iter().find(|r| r.other == player);
+            let theirs = pass.source.factions.get(&player);
+            let theirs = theirs.and_then(|p| p.relations.iter().find(|r| &r.other == faction));
+            let says = own.or(theirs).and_then(|r| r.reaction).unwrap_or(0);
+            state.player_relations.insert(faction.clone(), says);
+        }
     }
     for code in &named.typed_items {
         if let Some((_, sig)) = TYPED_ITEM_SIGS.iter().find(|(c, _)| c == code) {
@@ -741,7 +1042,56 @@ pub fn compile(pass: &mut Pass<'_>) {
                 .insert(*code, pass.names.forms_with_sig(sig));
         }
     }
+    let person = |r: &FormKey| {
+        crate::actor_state::is_critter(pass, r)
+            || pass
+                .module
+                .actors
+                .values()
+                .any(|a| a.placements.contains(r))
+    };
+    state.stores = named
+        .filled
+        .intersection(&named.emptied)
+        .filter(|r| !person(r))
+        .cloned()
+        .collect();
+    state.parcels = named
+        .filled
+        .difference(&named.emptied)
+        .filter(|r| !person(r))
+        .cloned()
+        .collect();
+    for list in &named.spare_lists {
+        state.spared.insert(list.clone(), flatten(pass, list));
+    }
+    state.guns = crate::actor_state::guns(pass);
     pass.module.runtime = state;
+}
+
+/// The conditions of `topic`'s lines, as `speaker` says them, that differ
+/// when `listener` hears them instead of the player.
+fn heard_conditions(
+    pass: &Pass<'_>,
+    speaker: &FormKey,
+    topic: &FormKey,
+    listener: &FormKey,
+    dynamic: &BTreeMap<FormKey, BTreeSet<FormKey>>,
+) -> Vec<(SimId, crate::ir::Cond)> {
+    let Some(dialogue) = pass.module.dialogues.get(speaker) else {
+        return Vec::new();
+    };
+    let topic = SimId::of(SimKind::Topic, topic);
+    let facts = crate::conversation::listener_facts(pass, listener, dynamic);
+    dialogue
+        .nodes
+        .iter()
+        .filter(|n| n.topic == topic)
+        .filter_map(|n| {
+            let heard = crate::conversation::heard_by(&n.condition, &facts);
+            (heard != crate::cond::simplify(&n.condition)).then(|| (n.info.clone(), heard))
+        })
+        .collect()
 }
 
 /// The members of a form list, nested lists flattened (each list once),
@@ -793,6 +1143,31 @@ pub fn threshold(kind: i32, f: i32, i: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every global kept under an actor base's id has its own number: the
+    /// codes stand in three modules, each with a run of its own length.
+    #[test]
+    fn the_globals_of_a_person_have_their_own_numbers() {
+        use crate::ir::actor_sub;
+        let mut runs = [
+            ("kills", actor_sub::KILLS, 1),
+            ("faction", actor_sub::FACTION, 0x100),
+            ("once a day", actor_sub::ONCE_A_DAY, 0x100),
+            ("member", sub::ACTOR_MEMBER, 0x100),
+            ("barter", sub::BARTER, 1),
+            ("aggression", sub::AGGRESSION, 1),
+            ("assistance", sub::ASSISTANCE, 1),
+            ("say", sub::SAY, 1),
+            ("mailbox", crate::conversation::MAILBOX_SUB, 1),
+        ];
+        runs.sort_by_key(|&(_, first, _)| first);
+        for pair in runs.windows(2) {
+            let [(a, first, length), (b, next, _)] = pair else {
+                unreachable!()
+            };
+            assert!(first + length <= *next, "{a} and {b} share {next:#x}");
+        }
+    }
 
     #[test]
     fn levels_and_thresholds() {

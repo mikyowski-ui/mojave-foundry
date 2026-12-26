@@ -408,15 +408,22 @@
 //! [`BuildOptions::knocked_out`] starts a critter knocked out (the
 //! engine's [`KNOCKED_OUT`] result bit in its map record), such as a
 //! switched-off robot; it is still drawn with its stand frame.
+//! [`CritterPlacement::dead`] lays a critter down as a body (contracts
+//! 14.88): dead, without health, in a lying picture, flat and in nobody's
+//! way, placed after the living; its map keeps bodies (`dead_bodies_age=No`).
 
+pub mod arrival_exits;
 mod assemble;
 mod budget;
 pub mod clearance;
+pub mod closers;
 pub mod context;
 pub mod cover;
 pub mod critters;
+pub mod cut_off;
 pub mod districts;
 pub mod drawn;
+pub mod edge;
 mod error;
 pub mod exits;
 pub mod furniture;
@@ -432,13 +439,17 @@ pub mod marks;
 mod names;
 mod passages;
 mod plan;
+mod raised;
 pub mod reach;
 mod readability;
+pub mod route;
 pub mod routes;
+mod slopes;
 pub mod storeys;
 pub mod under_cap;
 mod verify;
 pub mod walk;
+mod ways;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -456,6 +467,245 @@ pub use verify::{
     verify_clearance, verify_layer, verify_links, verify_loot,
 };
 pub use walk::{dominant_floor_z, navmesh_centre};
+
+/// Whether something standing on `hexes` would part the walkable ground
+/// around it (the rule of the exit grids, `exits::splits`): the walkable
+/// neighbours outside it are then joined through it only.
+pub fn parts_ground(walkable: &[bool], hexes: &[i32]) -> bool {
+    exits::splits(walkable, hexes)
+}
+
+/// Counts of people's places that would have cut a floor's walkable ground
+/// in two: how many moved to the nearest hex that does not cut it, how many
+/// stayed because no free hex avoids a cut, and how many were spared because
+/// fewer than two pieces held anything needed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlaceCutCounts {
+    pub moved: usize,
+    pub kept: usize,
+    pub spared: usize,
+}
+
+impl PlaceCutCounts {
+    /// Add another set of counts into `self`.
+    pub fn add(&mut self, other: Self) {
+        self.moved += other.moved;
+        self.kept += other.kept;
+        self.spared += other.spared;
+    }
+}
+
+/// Result of checking whether occupying a hex cuts a floor's walkable ground.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutVerdict {
+    /// Occupying `hex` does not split its free walkable neighbours.
+    None,
+    /// Occupying `hex` splits off ground, but fewer than two pieces hold a needed hex.
+    Spared,
+    /// Occupying `hex` splits the ground so at least two pieces each hold a needed hex.
+    Cuts,
+}
+
+/// Classifies whether occupying `hex` on top of `walkable` with `taken` hexes
+/// already occupied splits `hex`'s free walkable neighbours into two or more
+/// connected components of the remaining free walkable ground, and whether at
+/// least two of those pieces hold something from `needed`.
+///
+/// Tests `hex`'s immediate neighbours locally on the stack first, and searches
+/// the floor only when they are not joined locally (using a thread-local
+/// generation-stamped buffer).
+pub fn classify_ground_cut(
+    walkable: &[bool],
+    taken: &BTreeSet<i32>,
+    needed: &BTreeSet<i32>,
+    hex: i32,
+) -> CutVerdict {
+    const OUTSIDE_BIT: u32 = 1u32 << 31;
+    const COMP_MASK: u32 = !OUTSIDE_BIT;
+    let free = |h: i32| {
+        (0..walk::HEXES as i32).contains(&h)
+            && walkable.get(h as usize).copied().unwrap_or(false)
+            && !taken.contains(&h)
+    };
+    if !free(hex) {
+        return CutVerdict::None;
+    }
+    let mut seeds = [0i32; 32];
+    let mut len = 0usize;
+    let mut push_seed = |h: i32| {
+        if h != hex && len < seeds.len() && !seeds[..len].contains(&h) {
+            seeds[len] = h;
+            len += 1;
+        }
+    };
+    for n in walk::neighbours(hex) {
+        if free(n) {
+            push_seed(n);
+        } else if taken.contains(&n) && needed.contains(&n) {
+            for w in walk::neighbours(n) {
+                if free(w) {
+                    push_seed(w);
+                }
+            }
+        }
+    }
+    if len < 2 {
+        return CutVerdict::None;
+    }
+
+    // Local 2-ring check on the stack: zero heap allocations on open floors.
+    let mut rings = [([0i32; 6], 0usize); 32];
+    for i in 0..len {
+        let mut rlen = 0usize;
+        for w in walk::neighbours(seeds[i]) {
+            if w != hex && free(w) && rlen < 6 {
+                rings[i].0[rlen] = w;
+                rlen += 1;
+            }
+        }
+        rings[i].1 = rlen;
+    }
+    let all_mask = if len == 32 {
+        u32::MAX
+    } else {
+        (1u32 << len) - 1
+    };
+    let mut visited = 1u32;
+    let mut frontier = 1u32;
+    while frontier != 0 {
+        let i = frontier.trailing_zeros() as usize;
+        frontier &= frontier - 1;
+        let (ri, rli) = rings[i];
+        for j in 0..len {
+            if (visited & (1u32 << j)) != 0 {
+                continue;
+            }
+            let target = seeds[j];
+            let (rj, rlj) = rings[j];
+            let mut joined = false;
+            for &a in &ri[..rli] {
+                if a == target || rj[..rlj].contains(&a) {
+                    joined = true;
+                    break;
+                }
+            }
+            if joined {
+                visited |= 1u32 << j;
+                frontier |= 1u32 << j;
+            }
+        }
+    }
+    if visited == all_mask {
+        return CutVerdict::None;
+    }
+
+    // Floor search with a reused generation-stamped buffer.
+    struct CutScratch {
+        generation: u32,
+        comp_of: Vec<(u32, u8)>,
+        queue: std::collections::VecDeque<i32>,
+        masks: Vec<u32>,
+    }
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<CutScratch> = std::cell::RefCell::new(CutScratch {
+            generation: 0,
+            comp_of: vec![(0, 0); walk::HEXES],
+            queue: std::collections::VecDeque::new(),
+            masks: Vec::new(),
+        });
+    }
+    SCRATCH.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let CutScratch {
+            generation,
+            comp_of,
+            queue,
+            masks,
+        } = &mut *guard;
+        if *generation == u32::MAX {
+            comp_of.fill((0, 0));
+            *generation = 1;
+        } else {
+            *generation += 1;
+        }
+        let gen_id = *generation;
+        let mut num_comps = 0u8;
+        let mut seen_seed_mask = 0u32;
+        for idx in 0..len {
+            let start = seeds[idx];
+            if comp_of[start as usize].0 == gen_id {
+                continue;
+            }
+            if num_comps >= 31 {
+                return CutVerdict::Spared;
+            }
+            let comp = num_comps;
+            num_comps += 1;
+            queue.clear();
+            comp_of[start as usize] = (gen_id, comp);
+            seen_seed_mask |= 1u32 << idx;
+            queue.push_back(start);
+            while let Some(cur) = queue.pop_front() {
+                if num_comps == 1 && seen_seed_mask == all_mask {
+                    queue.clear();
+                    return CutVerdict::None;
+                }
+                for next in walk::neighbours(cur) {
+                    if next != hex && free(next) && comp_of[next as usize].0 != gen_id {
+                        comp_of[next as usize] = (gen_id, comp);
+                        for (k, &seed) in seeds[..len].iter().enumerate() {
+                            if seed == next {
+                                seen_seed_mask |= 1u32 << k;
+                            }
+                        }
+                        queue.push_back(next);
+                    }
+                }
+            }
+        }
+        if num_comps < 2 {
+            return CutVerdict::None;
+        }
+        masks.clear();
+        for &u in needed {
+            if u == hex || !(0..walk::HEXES as i32).contains(&u) {
+                continue;
+            }
+            let mask = if free(u) {
+                let (g, c) = comp_of[u as usize];
+                if g == gen_id { 1u32 << c } else { OUTSIDE_BIT }
+            } else {
+                let mut m = 0u32;
+                for n in walk::neighbours(u) {
+                    if n != hex && free(n) {
+                        let (g, c) = comp_of[n as usize];
+                        m |= if g == gen_id { 1u32 << c } else { OUTSIDE_BIT };
+                    }
+                }
+                m
+            };
+            if (mask & COMP_MASK) != 0 && !masks.contains(&mask) {
+                if masks.iter().any(|&prev| (mask & prev) == 0) {
+                    return CutVerdict::Cuts;
+                }
+                masks.push(mask);
+            }
+        }
+        CutVerdict::Spared
+    })
+}
+
+/// Whether occupying `hex` on top of `walkable` with `taken` hexes already
+/// occupied would split `hex`'s free walkable neighbours so at least two
+/// resulting pieces each hold a hex from `needed`.
+pub fn cuts_ground(
+    walkable: &[bool],
+    taken: &BTreeSet<i32>,
+    needed: &BTreeSet<i32>,
+    hex: i32,
+) -> bool {
+    classify_ground_cut(walkable, taken, needed, hex) == CutVerdict::Cuts
+}
 
 /// The language folder of the prototype message files this crate reads
 /// and writes.
@@ -513,6 +763,64 @@ pub(crate) const LOOT_BASE_FROM: usize = 17;
 /// never reads it.
 pub fn base_file_paths() -> &'static [&'static str] {
     &BASE_FILE_PATHS
+}
+
+/// The sounds of a weapon whose sound letter is `letter` that differ
+/// between its two attack modes (SPEC-010 §3.8: attack, flight, and hit by
+/// material): the first mode's path and the second's.
+///
+/// Fallout 2 has the second only for letters whose own weapons have two
+/// such modes. Where the install has the first and lacks the second, the
+/// caller puts the first's bytes into [`BuildInput::base_files`] under the
+/// second's path; a build ships the entry when one of its weapons has that
+/// letter and a second mode (contracts 14.189). Every other entry of the
+/// kind is the caller's mistake and does nothing.
+pub fn second_mode_sounds(letter: char) -> [(String, String); 7] {
+    let path = |effect: &str, digit: char, material: &str| {
+        let name = format!("sound/sfx/w{effect}{letter}{digit}{material}xx1.acm");
+        name.to_ascii_lowercase()
+    };
+    [
+        ("a", "x"),
+        ("f", "x"),
+        ("h", "x"),
+        ("h", "f"),
+        ("h", "m"),
+        ("h", "s"),
+        ("h", "w"),
+    ]
+    .map(|(effect, material)| (path(effect, '1', material), path(effect, '2', material)))
+}
+
+/// Every sound of a weapon whose sound letter is `letter` (SPEC-010 §3.8):
+/// ready and out of ammo, then attack, flight and hit in both modes; and
+/// whether only a second mode asks for it.
+///
+/// Under a letter that Fallout 2 has no files for, the caller puts those of
+/// another letter into [`BuildInput::base_files`]; a build ships them with a
+/// weapon of that letter (contracts 14.198).
+pub fn weapon_sounds(letter: char) -> Vec<(String, bool)> {
+    let once = ["r", "o"].map(|effect| {
+        let name = format!("sound/sfx/w{effect}{letter}1xxx1.acm");
+        (name.to_ascii_lowercase(), false)
+    });
+    let modes = second_mode_sounds(letter);
+    let modes = modes.map(|(first, second)| [(first, false), (second, true)]);
+    once.into_iter()
+        .chain(modes.into_iter().flatten())
+        .collect()
+}
+
+/// The sounds of a door (else a container) whose sound letter is `letter`
+/// (SPEC-010 §3.8): open, close, lock and unlock. As with
+/// [`weapon_sounds`], a build ships those of them that are in
+/// [`BuildInput::base_files`] (contracts 14.218).
+pub fn opening_sounds(door: bool, letter: char) -> [String; 4] {
+    let (kind, name) = if door { ("s", "doors") } else { ("i", "cntnr") };
+    ["o", "c", "l", "n"].map(|action| {
+        let path = format!("sound/sfx/{kind}{action}{name}{letter}.acm");
+        path.to_ascii_lowercase()
+    })
 }
 
 /// The art list an [`ArtImage`] goes to (contracts 9.2).
@@ -689,6 +997,9 @@ pub struct BuildOptions {
     /// floor pieces never), and a passage never opens it. Default empty:
     /// nothing changes.
     pub footprints: BTreeMap<String, Vec<[f32; 2]>>,
+    /// The things that can close a way, by reference form key, with their
+    /// placed bodies ([`closers`]). Default empty: nothing changes.
+    pub closers: BTreeMap<String, closers::Closer>,
     /// An exterior map's entrance target (crate notes, "Entrance"): a
     /// source point `(x, y)` such as the arrival point of the teleport that
     /// leads into the worldspace (the town gate). The entrance is then
@@ -819,6 +1130,10 @@ pub struct BuildOptions {
     /// Default `false`: such a critter is skipped, as before (a whole-world
     /// layer sets it: a person a quest names must stand somewhere).
     pub place_every_critter: bool,
+    /// Those of the critters who stand beyond the window in the source, in
+    /// the order they are placed at its edge, after everybody else
+    /// ([`edge`]). Default none.
+    pub edge_people: Vec<edge::EdgePerson>,
     /// Hexes scripts send the player to, `(elevation, hex)` (a marker a
     /// `player.MoveTo` names). Where the placed critters leave one no free
     /// neighbour, one of them moves aside ([`critters::place`]). Default
@@ -832,6 +1147,11 @@ pub struct BuildOptions {
     /// before (a whole-world layer names every scripted or script-named
     /// door).
     pub door_stands: BTreeSet<String>,
+    /// Doors (form keys) whose open state a script reads. Their art gets a
+    /// second frame equal to the first: the engine tells an open door by a
+    /// frame number other than 0 (`obj_is_open`), which art of one frame
+    /// never reaches. Default empty: one frame, as before.
+    pub state_doors: BTreeSet<String>,
     /// Usable objects never close a way ([`plan`], "pinch objects"): an
     /// interactive scenery object (a chair, a console) whose blocking hex
     /// is the only way between walkable ground on either side of it, with
@@ -861,6 +1181,11 @@ pub struct BuildOptions {
     /// off-navmesh doorway gaps, steep exterior banks or non-door scenery.
     /// Default `false` (a whole-world layer sets it).
     pub bridge_link_islands: bool,
+    /// A door's exit grid never stands on the only way between two parts of
+    /// a floor: once every passage is open, the hexes that part the ground
+    /// are given back and the door keeps the rest (contracts 14.29).
+    /// Default `false` (a whole-world layer sets it).
+    pub exits_keep_ways: bool,
     /// Only these hexes may walk (a hub's plaza vignette): walkable ground
     /// elsewhere is closed as [`BuildOptions::view_box_only`] closes it
     /// (off the grid, never opened, no blocker; what stands there is still
@@ -883,6 +1208,10 @@ pub struct BuildOptions {
     /// the town map and from there the world map. Needs
     /// [`LayerOptions::link_doors`]. Default `false`: nothing changes.
     pub world_exit: bool,
+    /// With [`BuildOptions::world_exit`]: the source lets nobody travel
+    /// away from here (a worldspace marked "can't fast travel"), so the map
+    /// gets no town-map exit and is left by its doors. Default `false`.
+    pub world_exit_barred: bool,
     /// Allow non-tile, non-critter art lists (`items`, `scenery`, `walls`,
     /// `misc`, `inven`) to spill past 4,096 rows into manifest `[[art]]`
     /// registrations with extended FIDs ([`emit::ArtList::with_spill`]).
@@ -1015,6 +1344,9 @@ pub struct SeamlessBorder {
 /// ([`BuildOptions::knocked_out`]).
 pub const KNOCKED_OUT: u32 = 0x1;
 
+/// The engine's dead bit of the same word ([`CritterPlacement::dead`]).
+pub const DEAD: u32 = 0x80;
+
 /// A non-human critter ([`BuildOptions::creatures`]): what its prototype
 /// is made from. `emit::critter::creature_fighter` builds the spec from a
 /// source creature record (body type, kill category, flags, SPECIAL,
@@ -1047,6 +1379,9 @@ pub struct Interaction {
     /// Critter references ([`CritterPlacement::reference`]) whose
     /// prototype gets the talk flag (people).
     pub talk: BTreeSet<String>,
+    /// Critter references whose prototype gets the barter flag (people the
+    /// source says buy and sell).
+    pub barter: BTreeSet<String>,
 }
 
 /// Target B for one elevation (contracts 12.2): the floor, static
@@ -1340,6 +1675,7 @@ impl Default for BuildOptions {
             interactive: BTreeSet::new(),
             catalogue: None,
             footprints: BTreeMap::new(),
+            closers: BTreeMap::new(),
             entrance_near: None,
             entrance_sight: cover::SightRule::AnyPixel,
             readability_sight: cover::SightRule::AnyPixel,
@@ -1361,16 +1697,20 @@ impl Default for BuildOptions {
             routes: None,
             view_box_only: false,
             place_every_critter: false,
+            edge_people: Vec::new(),
             arrival_markers: BTreeSet::new(),
             door_stands: BTreeSet::new(),
+            state_doors: BTreeSet::new(),
             open_pinch_objects: false,
             keep_used_pockets: false,
             open_object_approaches: false,
             bridge_link_islands: false,
+            exits_keep_ways: false,
             walk_only: None,
             entrance_in_main: false,
             hub: None,
             world_exit: false,
+            world_exit_barred: false,
             extended_art: false,
             seamless_borders: Vec::new(),
         }
@@ -1417,11 +1757,21 @@ pub struct CritterPlacement {
     /// critter copies; it is carried into [`HiddenCritter::presence_of`]
     /// and the placement index. Only meaningful with `hidden`.
     pub presence_of: Option<String>,
+    /// The `reference` of the critter this copy follows, when it stands here
+    /// only for that one (contracts 14.127): it leaves the hexes next to
+    /// whoever is followed free and cuts none of their ground off.
+    pub with: Option<String>,
     /// The source height the critter's elevation is chosen by when its
     /// `reference` is not one of the map's cells' (a presence copy: its
     /// location's height, so that it stands on that location's storey).
     /// `None`: the reference's own height, else the entrance elevation.
     pub z: Option<f32>,
+    /// Dead from the start (contracts 14.88): written as a body, that is with
+    /// the engine's dead bit ([`DEAD`]), no hit points, lying art
+    /// ([`critters::BODY_ART`]), flat and not blocking, with its whole
+    /// inventory. It takes its hex after the living and closes no way.
+    /// Together with `hidden` it is a body that shows later.
+    pub dead: bool,
 }
 
 /// Everything one map is built from. The lead fills it from
@@ -1451,8 +1801,8 @@ pub struct BuildInput<'a> {
     /// cells their doors lead to (return positions). Order does not matter.
     pub cells: &'a [mir::CellDoc],
     /// Base-game files by VFS path (lowercase, `/`): those of
-    /// [`base_file_paths`] that the install has. Empty for a synthetic
-    /// build.
+    /// [`base_file_paths`] that the install has, and the sounds
+    /// [`second_mode_sounds`] speaks of. Empty for a synthetic build.
     pub base_files: &'a BTreeMap<String, Vec<u8>>,
     /// The sprite sets [`BuildInput::critters`] index; empty for none.
     pub critter_art: &'a [CritterArt],
@@ -1481,6 +1831,8 @@ pub struct Built {
     pub backdrop: Option<BackdropReport>,
     /// What the build made of [`BuildOptions::routes`] ([`BuiltMap::routes`]).
     pub routes: Option<routes::RouteBuildReport>,
+    /// Counts of people's places moved or kept with respect to floor cuts.
+    pub places_off_cuts: PlaceCutCounts,
 }
 
 /// One door that became an exit.
@@ -1702,12 +2054,21 @@ pub struct PassageReport {
     pub off_navmesh: usize,
     /// Every hex opened (the path and its rings), sorted.
     pub opened: Vec<i32>,
-    /// The island's size and lowest hex before it was joined.
+    /// The island's size and lowest hex before it was joined; 0 for a slope
+    /// the source walks (contracts 14.125), which joins ground to ground.
     pub island_size: usize,
     pub island_hex: i32,
     /// What the island held: `exit <door>`, `return of <door>`,
     /// `critter <reference>`.
     pub holds: Vec<String>,
+}
+
+impl PassageReport {
+    /// Whether it is raised ground the source walks (contracts 14.146): the
+    /// height over the terrain alone had shut it.
+    pub fn is_raised(&self) -> bool {
+        self.holds.first().is_some_and(|h| h == raised::HOLDS)
+    }
 }
 
 /// An island that holds something a walker needs and was not joined.
@@ -2246,6 +2607,56 @@ pub struct LayerOptions {
     /// registrations with extended FIDs ([`emit::ArtList::with_spill`]).
     /// Default `false`: every list stays capped at 4,096 plain rows.
     pub extended_art: bool,
+    /// People no map places and a script makes at run time: each gets the
+    /// prototype it would have if it stood somewhere, and no object
+    /// ([`BuiltLayer::moulds`]). Default none.
+    pub moulds: Vec<Mould>,
+    /// Containers no map places and a script makes at run time
+    /// ([`BuiltLayer::chests`]). Default none.
+    pub chests: Vec<Chest>,
+}
+
+/// A container only a script makes ([`LayerOptions::chests`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chest {
+    /// The catalogue names it and its contents by this
+    /// ([`loot::Catalogue::placed`]), as for a placed one.
+    pub reference: String,
+    /// A placed container that looks the same: its picture, and whether one
+    /// can walk through it.
+    pub like: String,
+}
+
+/// Somebody only a script makes ([`LayerOptions::moulds`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mould {
+    /// The figure, as if placed; position and orientation do not count. The
+    /// catalogue names its goods by `reference`, as for a placed critter.
+    pub critter: CritterPlacement,
+    /// A creature's own figures ([`BuildOptions::creatures`]).
+    pub creature: Option<Creature>,
+    /// The player can talk to it.
+    pub talk: bool,
+}
+
+/// Where a made person has a thing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KitPlace {
+    /// In the right hand, the one a critter fights with.
+    Hand,
+    Worn,
+    Carried,
+}
+
+/// What a mould became.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MouldReport {
+    /// The mould's `reference`.
+    pub reference: String,
+    pub pid: u32,
+    /// Its goods: item PID, how many, where. A prototype holds none, so the
+    /// script that makes the person hands them over.
+    pub kit: Vec<(u32, u32, KitPlace)>,
 }
 
 /// Object ids each map of [`LayerOptions::object_id_base`] may use.
@@ -2268,6 +2679,8 @@ impl Default for LayerOptions {
             object_id_base: None,
             arrivals_in_view: false,
             extended_art: false,
+            moulds: Vec::new(),
+            chests: Vec::new(),
         }
     }
 }
@@ -2303,6 +2716,11 @@ pub struct LayerInput<'a> {
     /// One or more maps, numbered and written in this order.
     pub maps: Vec<MapInput<'a>>,
     pub stairs: Vec<StairLink>,
+    /// A whole-world layer: where the world map puts the player down on a
+    /// map (one far from its way out gets a second one, [`arrival_exits`]),
+    /// and what the source has beyond a window ([`cut_off`]). `None`:
+    /// nothing changes.
+    pub landing: Option<cut_off::WorldRules<'a>>,
     pub options: LayerOptions,
 }
 
@@ -2395,6 +2813,8 @@ pub struct ElevationReport {
     /// Ground items and containers moved off the exit grids, arrival hexes
     /// and stair surroundings of links ([`clearance`]).
     pub moved_off_links: usize,
+    /// Counts of people's places moved or kept with respect to floor cuts.
+    pub places_off_cuts: PlaceCutCounts,
 }
 
 /// One object a placement or critter became, as written to its map.
@@ -2409,6 +2829,9 @@ pub struct ObjectRef {
     pub pid: u32,
     /// The object carries the hidden flag.
     pub hidden: bool,
+    /// A hex its reference closes ([`closers`]), after the reference's own
+    /// objects.
+    pub closes: Option<closers::Closes>,
 }
 
 /// One map of a built layer.
@@ -2420,6 +2843,8 @@ pub struct BuiltMap {
     pub entrance_elevation: u8,
     /// Per elevation, 40,000 entries by hex; passages included.
     pub walkable: Vec<Vec<bool>>,
+    /// The elevation and hex of each exit grid that opens the world map.
+    pub world_grids: Vec<(u8, i32)>,
     pub elevations: Vec<ElevationReport>,
     /// Links whose grids are on this map, by elevation then door order.
     pub links: Vec<LinkReport>,
@@ -2459,6 +2884,11 @@ pub struct BuiltMap {
     /// the entrance, what other levels' placements were left off and the
     /// reach of the hub's content; `None` without it.
     pub hub: Option<hub::HubBuilt>,
+    /// The ground its window cuts off, with the entrances the world map
+    /// gets there ([`cut_off`]).
+    pub cut_off: Vec<cut_off::CutOffReport>,
+    /// Counts of people's places moved or kept with respect to floor cuts.
+    pub places_off_cuts: PlaceCutCounts,
 }
 
 impl BuiltMap {
@@ -2524,10 +2954,66 @@ pub struct BuiltLayer {
     /// What the catalogue ([`LayerOptions::catalogue`]) made, with its
     /// check ([`verify_loot`]); `None` without one.
     pub loot: Option<LootReport>,
+    /// The prototypes of [`LayerOptions::moulds`], in its order.
+    pub moulds: Vec<MouldReport>,
+    /// The prototypes of [`LayerOptions::chests`], in its order; `None` for
+    /// one whose `like` stands on no map.
+    pub chests: Vec<Option<MouldReport>>,
 }
 
 /// Build one layer of several maps, each of one to three elevations, with
 /// doors and stairs linked (crate notes, "Layers").
 pub fn build_layer(input: &LayerInput) -> Result<BuiltLayer, BuildError> {
     assemble::build_layer(input)
+}
+
+#[cfg(test)]
+mod ground_cut_tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_occupied_needed_hex_cuts_when_sealed_and_spares_when_both_reach_main() {
+        // Horizontal strip r=100, c=99..105 with bypass r=101, c=102..105.
+        // Because col 100 is even, its southeast neighbour is (101, 101), so
+        // starting the bypass at col 102 ensures `test_hex` (100, 101) is the
+        // sole bridge between `target` (100, 100) and `other_needed` (100, 105).
+        let mut walk = vec![false; walk::HEXES];
+        for c in 99..=105 {
+            walk[100 * 200 + c] = true;
+        }
+        for c in 102..=105 {
+            walk[101 * 200 + c] = true;
+        }
+        let target = 100 * 200 + 100;
+        let test_hex = 100 * 200 + 101;
+        let other_needed = 100 * 200 + 105;
+        let taken_sealed = BTreeSet::from([target]);
+        let needed = BTreeSet::from([target, other_needed]);
+        assert_eq!(
+            classify_ground_cut(&walk, &taken_sealed, &needed, test_hex),
+            CutVerdict::Cuts
+        );
+
+        // Two occupied needed hexes sit on either side of `test_hex` between
+        // a small north pocket (r=99, c=100..102) and the open south floor
+        // (r=101, c=99..103). Occupying `test_hex` splits the north pocket
+        // from the south floor, yet both occupied hexes still touch both
+        // pieces -> Spared.
+        let mut walk2 = vec![false; walk::HEXES];
+        for c in 100..=102 {
+            walk2[99 * 200 + c] = true;
+            walk2[100 * 200 + c] = true;
+        }
+        for c in 99..=103 {
+            walk2[101 * 200 + c] = true;
+        }
+        let left_occ = 100 * 200 + 100;
+        let right_occ = 100 * 200 + 102;
+        let taken_bypass = BTreeSet::from([left_occ, right_occ]);
+        let needed2 = BTreeSet::from([left_occ, right_occ]);
+        assert_eq!(
+            classify_ground_cut(&walk2, &taken_bypass, &needed2, test_hex),
+            CutVerdict::Spared
+        );
+    }
 }

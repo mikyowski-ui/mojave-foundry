@@ -226,6 +226,9 @@ fn placed_object() -> PlacedRef {
             [0.0, 0.0, std::f32::consts::PI],
         )
         .with_enable_parent(0x0100_0F31, true)
+        .with_activate_parent(0x0100_0F32, 1.5)
+        .with_activate_parent(0x0100_0F33, 0.0)
+        .parent_activate_only()
         .persistent()
         .initially_disabled()
     };
@@ -665,7 +668,18 @@ fn topic() -> Topic {
             topic_type: 0,
             flags: Some(0x01),
         }),
-        unknown: vec![sub(b"INFC", &0x0100_1A01u32.to_le_bytes())],
+        shared: vec![
+            SharedLine {
+                quest: None,
+                info: FormId(0x0100_1A01),
+                place: None,
+            },
+            SharedLine {
+                quest: Some(0),
+                info: FormId(0x0100_1A02),
+                place: Some(3),
+            },
+        ],
         ..Topic::new(
             0x0100_1A00,
             "TestCupsTopic",

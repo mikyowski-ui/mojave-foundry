@@ -571,6 +571,10 @@ fn references() -> Vec<PlacedRef> {
 /// The town plugin's bytes; `reversed` adds every record group and
 /// reference in the opposite order.
 pub fn plugin(reversed: bool) -> Vec<u8> {
+    plugin_with(reversed, &|_| {})
+}
+
+fn plugin_with(reversed: bool, more: &dyn Fn(&mut PluginBuilder)) -> Vec<u8> {
     let mut plugin = PluginBuilder::new();
     plugin
         .version(FALLOUT3_PLUGIN_VERSION)
@@ -585,6 +589,7 @@ pub fn plugin(reversed: bool) -> Vec<u8> {
     for add in &adders {
         add(&mut plugin);
     }
+    more(&mut plugin);
     let mut cell = CellSpec::new(Cell::exterior(CELL, 0, 0));
     cell.temporary = refs;
     plugin.world(WorldSpec::new(World::new(WORLD, "TSWorld")).with_cell(cell));
@@ -671,8 +676,7 @@ pub fn slice(reversed: bool) -> SimSlice {
         )]
         .into_iter()
         .collect(),
-        exits: Default::default(),
-        door_grids: Default::default(),
+        ..SimSlice::default()
     }
 }
 
@@ -684,9 +688,19 @@ pub fn slice(reversed: bool) -> SimSlice {
 /// When the directory cannot be written or the extraction fails: the
 /// testkit is for tests.
 pub fn extract(dir: &Path, reversed: bool) -> mir::Mir {
+    extract_with(dir, reversed, &|_| {})
+}
+
+/// [`extract`] of the town with the records `more` adds.
+///
+/// # Panics
+///
+/// As [`extract`].
+pub fn extract_with(dir: &Path, reversed: bool, more: &dyn Fn(&mut PluginBuilder)) -> mir::Mir {
     let data = dir.join("Data");
     std::fs::create_dir_all(&data).expect("testkit: create Data");
-    std::fs::write(data.join(PLUGIN), plugin(reversed)).expect("testkit: write the plugin");
+    std::fs::write(data.join(PLUGIN), plugin_with(reversed, more))
+        .expect("testkit: write the plugin");
     let out = dir.join("mir");
     mir::extract(&mir::ExtractOptions {
         data_dir: data,

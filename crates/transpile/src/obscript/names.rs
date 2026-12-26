@@ -41,12 +41,26 @@ pub struct NameTable {
     form_lists: BTreeMap<FormKey, Vec<FormKey>>,
     dynamic_form_lists: BTreeMap<FormKey, Vec<(FormKey, SimId)>>,
     plugins: Vec<String>,
+    /// What gives a way free when a script plays its animation
+    /// ([`Self::set_played`]).
+    played: std::collections::BTreeSet<FormKey>,
 }
 
 impl NameTable {
     /// An empty table.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The placed things that open and shut by `X.PlayGroup` (contracts
+    /// 14.82, `PlacedObject::played`): such a call is one of `SetOpenState`.
+    pub fn set_played(&mut self, played: std::collections::BTreeSet<FormKey>) {
+        self.played = played;
+    }
+
+    /// Whether `reference` opens and shuts by `X.PlayGroup`.
+    pub fn is_played(&self, reference: &FormKey) -> bool {
+        self.played.contains(reference)
     }
 
     /// Adds a form under its editor id.

@@ -60,6 +60,7 @@ pub fn parse(source: &str, mode: Mode, diags: &mut Vec<Diag>) -> ScriptAst {
         ast: ScriptAst::default(),
         block: None,
         ifs: Vec::new(),
+        closed: None,
         diags,
         seen_code: false,
     };
@@ -126,6 +127,10 @@ struct Parser<'d> {
     ast: ScriptAst,
     block: Option<(Span, BlockAst)>,
     ifs: Vec<IfFrame>,
+    /// The `if` the last line closed, not yet in its statement list: an
+    /// `elseif` or `else` that finds no other open continues it (contracts
+    /// 14.161). Only blank lines and comments may lie between.
+    closed: Option<IfFrame>,
     diags: &'d mut Vec<Diag>,
     seen_code: bool,
 }
@@ -148,6 +153,9 @@ impl Parser<'_> {
             Tok::Ident(word) => word.to_ascii_lowercase(),
             _ => String::new(),
         };
+        if self.closed.is_some() {
+            self.reopen_or_close(&keyword, span);
+        }
         // Outside any block of a record only the header, declarations and
         // `begin` mean anything; the source compiler never compiles the
         // rest, so one warning stands for the line and its lexical errors.
@@ -183,7 +191,18 @@ impl Parser<'_> {
                 match self.ifs.last_mut() {
                     Some(frame) if frame.otherwise.is_none() => frame.arms.push((cond, Vec::new())),
                     Some(_) => self.err(Category::StrayElse, span, "elseif after else"),
-                    None => self.err(Category::StrayElse, span, "elseif without if"),
+                    None => {
+                        self.err(
+                            Category::StrayElse,
+                            span,
+                            "elseif without if and no block to continue: a new if",
+                        );
+                        self.ifs.push(IfFrame {
+                            span,
+                            arms: vec![(cond, Vec::new())],
+                            otherwise: None,
+                        });
+                    }
                 }
             }
             "else" => {
@@ -196,11 +215,15 @@ impl Parser<'_> {
                 match self.ifs.last_mut() {
                     Some(frame) if frame.otherwise.is_none() => frame.otherwise = Some(Vec::new()),
                     Some(_) => self.err(Category::StrayElse, span, "a second else"),
-                    None => self.err(Category::StrayElse, span, "else without if"),
+                    None => self.err(
+                        Category::StrayElse,
+                        span,
+                        "else without if and no block to continue: its body always runs",
+                    ),
                 }
             }
             "endif" => match self.ifs.pop() {
-                Some(frame) => self.close_if(frame),
+                Some(frame) => self.closed = Some(frame),
                 None => self.err(Category::StrayElse, span, "endif without if"),
             },
             word if decl_type(word).is_some() => self.declaration(span, &keyword, rest),
@@ -208,6 +231,33 @@ impl Parser<'_> {
                 let kind = self.statement(&line.tokens);
                 self.push_stmt(StmtAst { kind, span });
             }
+        }
+    }
+
+    /// The line after an `endif`: a stray `elseif` or `else` takes the
+    /// block open again (that `endif` was one too many); any other line
+    /// closes it for good.
+    fn reopen_or_close(&mut self, keyword: &str, span: Span) {
+        let Some(frame) = self.closed.take() else {
+            return;
+        };
+        // No `if` here can take it: none is open, or the open one has had
+        // its `else`.
+        let stray = matches!(keyword, "elseif" | "else")
+            && self
+                .ifs
+                .last()
+                .is_none_or(|outer| outer.otherwise.is_some())
+            && frame.otherwise.is_none();
+        if stray {
+            self.err(
+                Category::StrayElse,
+                span,
+                format!("{keyword} after an endif too many: continues the block before it"),
+            );
+            self.ifs.push(frame);
+        } else {
+            self.close_if(frame);
         }
     }
 
@@ -411,6 +461,9 @@ impl Parser<'_> {
     }
 
     fn finish(&mut self) {
+        if let Some(frame) = self.closed.take() {
+            self.close_if(frame);
+        }
         if let Some((span, _)) = &self.block {
             let span = *span;
             self.err(Category::MissingEnd, span, "block without end");

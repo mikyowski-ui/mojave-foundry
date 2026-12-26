@@ -15,8 +15,8 @@ mod world;
 
 pub use dialogue::{
     ActorValue, CheckSettings, Dialogue, DialogueCounts, FailureRoute, HubEntry, Info, InfoFlags,
-    Node, Pick, Remember, Response, Skill, SkillCheck, SpeakerSet, SpeakerTopic, Stat, Topic,
-    TopicKind,
+    Node, Pick, Remember, Response, Skill, SkillCheck, SpeakerSet, SpeakerTopic, Stat, Talker,
+    Topic, TopicKind, Voice,
 };
 pub use expr::{BinOp, Call, CmpOp, Cond, Expr, Func, FuncId, RefExpr, UnOp, VarRef, VarTy};
 pub use id::{
@@ -24,13 +24,15 @@ pub use id::{
     script_sub,
 };
 pub use module::{
-    BaseFiles, Lowered, Module, PlacedGroup, PlacedKind, PlacedLock, PlacedObject, Placement,
-    SimConfig, SimSlice, WalkMask,
+    BaseFiles, DamageAid, LimbUse, Lowered, Module, PlacedGroup, PlacedKind, PlacedLock,
+    PlacedMine, PlacedObject, PlacedPart, Placement, SimConfig, SimSlice, TriggerBox, UseGift,
+    WalkMask,
 };
 pub use package::{
-    ActorRun, Anchor, Beat, BeatLine, Combat, Conversation, HexAt, Location, Package, PackageEvent,
-    PackageKind, PatrolEnd, PatrolPoint, Place, RunSlot, RunTarget, Runner, Schedule, SlotPresence,
-    Target,
+    ActorRun, Aim, Anchor, Beat, BeatLine, Combat, Company, Conversation, DoorHours, HexAt, Leg,
+    Location, LockEvents, LongWay, OwnPlaces, Package, PackageEvent, PackageKind, PatrolEnd,
+    PatrolPoint, Place, ReferencePresence, Round, RoundWalker, RunSlot, RunTarget, Runner,
+    Schedule, ScriptedShot, Shift, ShiftPlace, Shooting, SlotPresence, Strike, Target, WayIn,
 };
 pub use quest::{
     Journal, JournalRow, LogEntry, Objective, Quest, Stage, objective_state, quest_flags,
@@ -38,6 +40,6 @@ pub use quest::{
 pub use script::{Block, Event, ResultOwner, Script, ScriptKind, Stmt, VarDecl};
 pub use world::{
     Actor, ActorKind, AiData, EnableGroup, Global, GlobalPurpose, Hack, Holodisk, HolodiskSource,
-    Lock, MenuItem, MessageBox, Note, NoteBody, RefEntry, RefUses, StateChild, Terminal,
-    TerminalProgram, fixed_point, global_name,
+    Lock, MenuItem, MessageBox, Note, NoteBody, RecordStats, RefEntry, RefUses, Region, StateChild,
+    Terminal, TerminalProgram, fixed_point, global_name,
 };

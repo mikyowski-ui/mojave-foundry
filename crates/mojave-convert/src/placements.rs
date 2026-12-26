@@ -324,6 +324,17 @@ pub struct PlacedRef {
     /// first included, in write order; left out for one object.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub piece_ids: Vec<u32>,
+    /// The further objects of a thing that is no item, container or person,
+    /// where they stand: its other pieces, and the hexes it closes
+    /// (contracts 14.82). A script shows and hides them with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<transpile::ir::PlacedPart>,
+    /// It closes a way, and opens and shuts when it is activated.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub opens: bool,
+    /// Only a script moves it, by its animation.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub played: bool,
     /// The reference's form key, as the MIR names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
@@ -367,10 +378,20 @@ pub struct PlacedRef {
     /// packet).
     #[serde(default, skip_serializing_if = "is_false")]
     pub hostile: bool,
+    /// A critter written dead from the start, a body (contracts 14.88).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub body: bool,
     /// A presence copy (spec 7.6): the reference of the actor it copies.
     /// Its `reference` is that one, `@`, and the map's stem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence_of: Option<String>,
+    /// A mine the world laid: what it does (contracts 14.112).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mine: Option<transpile::ir::PlacedMine>,
+    /// What a merchant on a round from town to town carries: the PIDs that
+    /// each of his copies shares with the others (contracts 14.182).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goods: Vec<u32>,
 }
 
 /// Why a reference of a map's cells is not on the map.
@@ -387,15 +408,22 @@ pub enum UnplacedReason {
     /// declutter pass, off the level, outside the window's budget, or not
     /// a thing the stage places (items with loot off).
     NotPlaced,
+    /// A person or creature of a cell or worldspace that has a map, past the
+    /// edge of every window: `detail` names the nearest and how far it is.
+    OutsideWindow,
+    /// A person or creature whose cell or worldspace has no map.
+    NoMap,
 }
 
 impl UnplacedReason {
     /// Every reason, in report order.
-    pub const ALL: [UnplacedReason; 4] = [
+    pub const ALL: [UnplacedReason; 6] = [
         UnplacedReason::Disabled,
         UnplacedReason::Deleted,
         UnplacedReason::Skipped,
         UnplacedReason::NotPlaced,
+        UnplacedReason::OutsideWindow,
+        UnplacedReason::NoMap,
     ];
 
     /// The word used in reports and in the JSON.
@@ -405,6 +433,8 @@ impl UnplacedReason {
             UnplacedReason::Deleted => "deleted",
             UnplacedReason::Skipped => "skipped",
             UnplacedReason::NotPlaced => "not_placed",
+            UnplacedReason::OutsideWindow => "outside_window",
+            UnplacedReason::NoMap => "no_map",
         }
     }
 }
@@ -412,7 +442,8 @@ impl UnplacedReason {
 /// A reference of a map's cells that is not on the map.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnplacedRef {
-    /// The map whose cells hold it (file stem).
+    /// The map whose cells hold it (file stem); empty for a person no map's
+    /// window reaches ([`missing_people`]).
     pub map: String,
     /// The reference's form key.
     pub reference: String,
@@ -473,6 +504,23 @@ pub struct TriggerRef {
     /// absent without a box or sphere primitive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<u32>,
+    /// A box's sides over the hexes ([`transpile::ir::TriggerBox`]): the
+    /// hexes within `radius` the box itself covers.
+    #[serde(default, rename = "box", skip_serializing_if = "Option::is_none")]
+    pub sides: Option<transpile::ir::TriggerBox>,
+    /// The people placed on a hex the box covers who stand outside it in the
+    /// source (contracts 14.54), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outside: Vec<String>,
+    /// The arrival hexes, on its elevation, whose traveller passes the volume
+    /// in the source and not here (contracts 14.109), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passed: Vec<i32>,
+    /// The elevations people stand in it on in the source, each with its
+    /// hexes, when there are several: it fires on `elevation` alone
+    /// (contracts 14.192).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub storeys: Vec<(u8, u32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -790,6 +838,8 @@ pub struct SourceRef {
     pub lock: Option<(u8, Option<String>)>,
     /// The linked reference (`XLKR`).
     pub linked_ref: Option<String>,
+    /// A mine the world laid: what it does.
+    pub mine: Option<transpile::ir::PlacedMine>,
 }
 
 /// One object a reference became, as the builder reports it
@@ -805,6 +855,8 @@ pub struct ObjectSpot {
     /// The hex and PID the builder wrote it with.
     pub hex: i32,
     pub pid: u32,
+    /// A hex the reference closes (contracts 14.82).
+    pub closes: Option<map_builder::closers::Closes>,
 }
 
 /// A trigger volume of a map, placed by the stage.
@@ -819,6 +871,28 @@ pub struct TriggerSpot {
     pub shape: Option<String>,
     /// The hex radius that covers its footprint, when known.
     pub radius: Option<u32>,
+    /// A box's sides over the hexes ([`project_box`]).
+    pub sides: Option<transpile::ir::TriggerBox>,
+    /// The references near a box that stand outside it in the source,
+    /// sorted; the index keeps the people among them it covers.
+    pub outside: Vec<String>,
+    /// The arrival hexes of its elevation whose traveller passes it in the
+    /// source (contracts 14.109), sorted.
+    pub passed: Vec<i32>,
+    /// The elevations people stand in it on, each with its hexes, when there
+    /// are several (contracts 14.192).
+    pub storeys: Vec<(u8, u32)>,
+}
+
+impl TriggerSpot {
+    /// Whether it covers `hex` of its elevation.
+    pub fn covers(&self, hex: i32) -> bool {
+        vault_formats::HexGrid::lattice_distance(self.hex, hex).is_ok_and(|d| {
+            d <= self
+                .radius
+                .map_or(0, |r| i32::try_from(r).unwrap_or(i32::MAX))
+        }) && self.sides.as_ref().is_none_or(|sides| sides.covers(hex))
+    }
 }
 
 /// One top-level object of a written map.
@@ -848,6 +922,10 @@ pub struct WrittenObject {
     pub team: Option<i32>,
     /// A critter's AI packet.
     pub ai_packet: Option<i32>,
+    /// A critter with the engine's dead bit.
+    pub body: bool,
+    /// The PIDs of what a critter carries, each once.
+    pub goods: Vec<u32>,
 }
 
 /// Everything [`build`] needs about one map.
@@ -1046,7 +1124,8 @@ pub fn build_with_ancestors(
             let critter = source.is_some_and(|s| s.critter) || object.is_some_and(|w| w.critter);
             let kind = kind_of(base_kind, critter, object);
             placed_refs.insert(reference);
-            if original.is_none() && !relevant(kind, source, reference) {
+            let closes = list.iter().any(|s| s.closes.is_some());
+            if original.is_none() && !closes && !relevant(kind, source, reference) {
                 continue;
             }
             // A copy is its original's twin, without the original's
@@ -1067,6 +1146,23 @@ pub fn build_with_ancestors(
                 } else {
                     Vec::new()
                 },
+                parts: if matches!(
+                    kind,
+                    PlacedKind::Critter | PlacedKind::Item | PlacedKind::Container
+                ) && !closes
+                {
+                    Vec::new()
+                } else {
+                    let part = |s: &&ObjectSpot| transpile::ir::PlacedPart {
+                        elevation: s.elevation,
+                        hex: s.hex.max(0) as u32,
+                        pid: s.pid,
+                        out: s.closes.and_then(|c| c.out).map(|out| out.max(0) as u32),
+                    };
+                    list.iter().skip(1).map(part).collect()
+                },
+                opens: list.iter().any(|s| s.closes.is_some_and(|c| c.opens)),
+                played: list.iter().any(|s| s.closes.is_some_and(|c| c.played)),
                 reference: Some(reference.to_owned()),
                 editor_id: source.and_then(|s| s.editor_id.clone()),
                 base: source.and_then(|s| s.base.clone()),
@@ -1084,7 +1180,10 @@ pub fn build_with_ancestors(
                 team: object.and_then(|o| o.team),
                 ai_packet: object.and_then(|o| o.ai_packet),
                 hostile: map.hostile.contains(reference),
+                body: object.is_some_and(|o| o.body),
                 presence_of: original.map(str::to_owned),
+                mine: source.and_then(|s| s.mine.clone()),
+                goods: Vec::new(),
             });
         }
         let keys_missing = index
@@ -1159,6 +1258,10 @@ pub fn build_with_ancestors(
                 reference: trigger.reference.clone(),
                 shape: trigger.shape.clone(),
                 radius: trigger.radius,
+                sides: trigger.sides,
+                outside: counted_in(trigger, &index.placed, map.stem),
+                passed: trigger.passed.clone(),
+                storeys: trigger.storeys.clone(),
                 editor_id: source.and_then(|s| s.editor_id.clone()),
                 base: source.and_then(|s| s.base.clone()),
                 base_kind: source.and_then(|s| s.base_kind.clone()),
@@ -1269,6 +1372,15 @@ pub fn read_written_maps(layer_dir: &Path) -> Result<(String, Vec<WrittenMap>), 
                     locked,
                     team,
                     ai_packet,
+                    body: matches!(&object.state, ObjectState::Critter(state)
+                        if state.results.0 & map_builder::DEAD != 0),
+                    goods: match object.pid >> 24 {
+                        1 => {
+                            let held = object.inventory.iter().map(|e| e.object.pid);
+                            held.collect::<BTreeSet<u32>>().into_iter().collect()
+                        }
+                        _ => Vec::new(),
+                    },
                 });
             }
         }
@@ -1324,6 +1436,11 @@ pub struct StageMap<'a> {
     pub copies: Vec<(String, String)>,
     /// The map's trigger volumes ([`trigger_spots`]).
     pub triggers: Vec<TriggerSpot>,
+    /// The mines the world laid, by reference ([`mines`]).
+    pub mines: BTreeMap<String, transpile::ir::PlacedMine>,
+    /// The trigger volumes whose centre no window holds ([`reaching_box`]):
+    /// their references, which `references` does not have.
+    pub from_outside: Vec<&'a mir::Reference>,
     /// Critter references the catalogue marks hostile.
     pub hostile: BTreeSet<String>,
     /// The PID of each key item the layer holds ([`key_pids_of`]).
@@ -1346,11 +1463,19 @@ pub struct StageMap<'a> {
     pub walkable: Vec<(u8, Vec<bool>)>,
     /// The map's doors that lead to another map ([`ExitFact`]).
     pub exits: Vec<ExitFact>,
+    /// The elevation and hex of each world-map exit grid
+    /// (`BuiltMap::world_grids`).
+    pub world_grids: Vec<(u8, i32)>,
+    /// The doors that lie flat over a stair between two elevations of the
+    /// map (contracts 14.77), with the grids of its ends.
+    pub stair_doors: Vec<ExitFact>,
     /// An exterior map's hexes by source cell ([`cell_runs`]).
     pub cells: Vec<CellRuns>,
     /// The PID of every item prototype the items catalogue made, by the
     /// item's base form key ([`item_pids_of`]).
     pub items: BTreeMap<String, u32>,
+    /// The people scripts make, on the layer's first map alone.
+    pub made: Vec<MadeKind>,
     /// The readability dial `world_yaw_deg` the map was built with
     /// (`mir::WorldYaw::degrees`): its hexes are those of the turned
     /// world. 0 for none.
@@ -1360,6 +1485,107 @@ pub struct StageMap<'a> {
     /// The hub pocket this map is, or the hub an interior belongs to.
     pub pocket: Option<PocketTag>,
     pub hub: Option<String>,
+    /// What the map shows of the source, in a whole-world layer: whoever
+    /// stands in no map's window is listed too ([`missing_people`]).
+    /// With the form key of its cell or worldspace.
+    pub shows: Option<(String, Shows)>,
+}
+
+/// The part of the source a map shows.
+#[derive(Debug, Clone, Copy)]
+pub struct Shows {
+    /// Its window, in the map's (turned) space.
+    pub window: mir::MapWindow,
+    /// The map's turn.
+    pub yaw: mir::WorldYaw,
+}
+
+/// Hexes along one side of a map.
+const MAP_SIDE_HEXES: f64 = 200.0;
+
+impl Shows {
+    /// How many hexes past the window's edge a source point lies: 0 inside.
+    pub fn hexes_outside(&self, position: [f64; 2]) -> f64 {
+        let [x, y] = self.yaw.apply_xy64(position[0], position[1]);
+        let size = f64::from(self.window.size);
+        let (west, north) = (
+            f64::from(self.window.x_west),
+            f64::from(self.window.y_north),
+        );
+        let past = [west - x, x - west - size, y - north, north - size - y];
+        past.into_iter().fold(0.0, f64::max) * MAP_SIDE_HEXES / size
+    }
+}
+
+/// Lists in `unplaced` every person and creature of the source the index does
+/// not name yet, so that nobody is missing without a word: `sources` are the
+/// maps that show a part of the source, each with the form key of its cell
+/// or worldspace.
+pub fn missing_people(
+    index: &mut PlacementIndex,
+    people: &[mir::PlacedPerson],
+    sources: &[(&str, String, Shows)],
+) {
+    let known: BTreeSet<String> = index
+        .placed
+        .iter()
+        .filter_map(|p| p.reference.clone())
+        .chain(index.unplaced.iter().map(|u| u.reference.clone()))
+        .collect();
+    for person in people {
+        let reference = person.form.to_string();
+        if known.contains(&reference) {
+            continue;
+        }
+        let place = |key: &Option<mir::FormKey>| key.as_ref().map(ToString::to_string);
+        let cell = place(&person.cell);
+        let home = place(&person.worldspace).or_else(|| cell.clone());
+        let nearest = person.position.and_then(|p| {
+            sources
+                .iter()
+                .filter(|(_, source, _)| Some(source) == home.as_ref())
+                .map(|(stem, _, shows)| (shows.hexes_outside(p), *stem))
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)))
+        });
+        let (reason, detail) = if person.deleted {
+            (UnplacedReason::Deleted, None)
+        } else if person.base_sig.is_none() {
+            let base = place(&person.base).unwrap_or_else(|| "none".to_owned());
+            (
+                UnplacedReason::Skipped,
+                Some(format!("its base {base} is not in the data")),
+            )
+        } else if let Some((hexes, stem)) = nearest {
+            let detail = format!(
+                "{:.0} hexes outside {stem}, the nearest window",
+                hexes.ceil()
+            );
+            (UnplacedReason::OutsideWindow, Some(detail))
+        } else {
+            let what = match &person.worldspace {
+                Some(w) => format!("worldspace {w} has no map"),
+                None => format!("cell {} has no map", cell.as_deref().unwrap_or("none")),
+            };
+            (UnplacedReason::NoMap, Some(what))
+        };
+        index.unplaced.push(UnplacedRef {
+            map: String::new(),
+            reference,
+            kind: PlacedKind::Critter,
+            editor_id: person.editor_id.clone(),
+            base: place(&person.base),
+            base_kind: person.base_sig.clone(),
+            base_editor_id: person.base_editor_id.clone(),
+            enable_parent: None,
+            group: None,
+            initially_disabled: person.initially_disabled,
+            lock: None,
+            linked_ref: None,
+            reason,
+            detail,
+        });
+    }
+    index.sort();
 }
 
 /// A slicer run's skips as [`StageMap::skipped`] takes them.
@@ -1434,11 +1660,34 @@ pub fn marker_spots(
     out
 }
 
+/// Moves the spots on the map's rim further in, each on its own elevation
+/// ([`map_builder::walk::inward`]): whoever walked there would never get
+/// away. A marker of the map (`own`) stays on the part of the ground it
+/// stands on, an island too; any other, and one from outside the window,
+/// goes to `reached`, the ground people come to from where the player
+/// enters.
+pub fn off_the_rim<'a>(
+    spots: impl Iterator<Item = &'a mut MarkerSpot>,
+    own: bool,
+    walkable: &[Vec<bool>],
+    reached: &[Vec<bool>],
+) {
+    use map_builder::walk::{inward, own_ground};
+    for spot in spots.filter(|s| map_builder::islands::on_border(s.hex)) {
+        let e = usize::from(spot.elevation);
+        let (Some(mask), Some(reached)) = (walkable.get(e), reached.get(e)) else {
+            continue;
+        };
+        let part = own.then(|| own_ground(mask, spot.hex)).flatten();
+        spot.hex = inward(spot.hex, part.as_deref().unwrap_or(reached));
+    }
+}
+
 /// The references a package names (its location or target,
 /// `mir::Records::ref_referrals`) that are not among `known` (the
 /// references of the layer's maps) and that stand in the worldspace
 /// `worldspace` at a position the frame puts on the map: each with its
-/// hex on elevation 0. Empty when the MIR cannot say (an extract older
+/// hex on the elevation `elevation_at` gives its (turned) position. Empty when the MIR cannot say (an extract older
 /// than records revision 1). Sorted by reference.
 ///
 /// The records hold source positions: each is turned by `yaw`, the map's
@@ -1449,6 +1698,7 @@ pub fn outside_markers(
     frame: &map_builder::walk::Frame,
     known: &BTreeSet<String>,
     yaw: &mir::WorldYaw,
+    elevation_at: impl Fn([f32; 3]) -> u8,
 ) -> Vec<OutsideSpot> {
     let Ok(referrals) = records.ref_referrals() else {
         return Vec::new();
@@ -1472,7 +1722,7 @@ pub fn outside_markers(
         if row.worldspace.as_ref() != Some(worldspace) {
             continue;
         }
-        let Some([x, y, _]) = row.position else {
+        let Some([x, y, z]) = row.position else {
             continue;
         };
         if !(x.is_finite() && y.is_finite()) {
@@ -1485,7 +1735,7 @@ pub fn outside_markers(
         out.push(OutsideSpot {
             spot: MarkerSpot {
                 reference: reference.to_string(),
-                elevation: 0,
+                elevation: elevation_at([x as f32, y as f32, z as f32]),
                 hex,
             },
             base: row.base.map(|b| b.to_string()),
@@ -1667,6 +1917,14 @@ pub struct MapFacts {
     /// Doors to other maps, sorted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exits: Vec<ExitFact>,
+    /// The elevation and hex of each world-map exit grid (contracts
+    /// 14.115). Optional (serde default), schema 1 unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub world_grids: Vec<(u8, i32)>,
+    /// Doors flat over a stair, one entry for the grids of each of its ends
+    /// (contracts 14.77); left out when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stair_doors: Vec<ExitFact>,
     /// An exterior map's hexes by source cell ([`cell_runs`]); empty for an
     /// interior, and on maps built before it was written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1686,6 +1944,53 @@ pub struct StageFacts {
     /// Item base form key to its prototype's PID.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub items: BTreeMap<String, u32>,
+    /// The people scripts make: prototypes nobody was placed with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<MadeKind>,
+}
+
+/// Somebody a script makes at run time (contracts 14.163).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadeKind {
+    /// The base form key.
+    pub base: String,
+    pub pid: u32,
+    /// The references it is made at.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub at: Vec<String>,
+    /// The goods it comes with, which no prototype holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kit: Vec<KitItem>,
+}
+
+/// One kind of goods of a [`MadeKind`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitItem {
+    pub pid: u32,
+    pub count: u32,
+    /// In the hand or worn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub put_on: bool,
+}
+
+impl MadeKind {
+    pub fn new(
+        base: &mir::FormKey,
+        at: &BTreeSet<mir::FormKey>,
+        mould: &map_builder::MouldReport,
+    ) -> Self {
+        let kit = mould.kit.iter().map(|&(pid, count, place)| KitItem {
+            pid,
+            count,
+            put_on: place != map_builder::KitPlace::Carried,
+        });
+        Self {
+            base: base.to_string(),
+            pid: mould.pid,
+            at: at.iter().map(ToString::to_string).collect(),
+            kit: kit.collect(),
+        }
+    }
 }
 
 impl StageFacts {
@@ -1733,11 +2038,19 @@ fn is_marker_skip(detail: Option<&str>) -> bool {
 
 /// Adds the markers of `maps` to an index [`build`] made: every unplaced
 /// entry of a map that is scenery, not deleted, in no enable group (unless it
-/// was skipped as a pure marker), and has a position ([`StageMap::positions`]),
+/// is a marker: skipped as one, or of a base skipped as one), and has a position ([`StageMap::positions`]),
 /// then each outside reference the index does not name yet. Non-marker group
 /// members are left out (the state tables would take a marker for an object)
 /// and counted in a note.
 fn add_markers(index: &mut PlacementIndex, maps: &[StageMap<'_>]) {
+    // A base the slicer's pattern skipped as a marker is a marker also where
+    // the reference was skipped for being disabled (contracts 14.222).
+    let marker_bases: BTreeSet<String> = index
+        .unplaced
+        .iter()
+        .filter(|u| is_marker_skip(u.detail.as_deref()))
+        .filter_map(|u| u.base.clone())
+        .collect();
     let mut known: BTreeSet<String> = index
         .placed
         .iter()
@@ -1763,7 +2076,12 @@ fn add_markers(index: &mut PlacementIndex, maps: &[StageMap<'_>]) {
             let Some(spot) = positions.get(entry.reference.as_str()) else {
                 continue;
             };
-            if entry.group.is_some() && !is_marker_skip(entry.detail.as_deref()) {
+            let marker = is_marker_skip(entry.detail.as_deref())
+                || entry
+                    .base
+                    .as_ref()
+                    .is_some_and(|b| marker_bases.contains(b));
+            if entry.group.is_some() && !marker {
                 grouped += 1;
                 continue;
             }
@@ -1820,6 +2138,8 @@ fn stage_facts(maps: &[StageMap<'_>]) -> StageFacts {
         let mut exits = map.exits.clone();
         exits.sort();
         exits.dedup();
+        let mut stair_doors = map.stair_doors.clone();
+        stair_doors.sort();
         let mut walkable: Vec<WalkRuns> = map
             .walkable
             .iter()
@@ -1831,11 +2151,14 @@ fn stage_facts(maps: &[StageMap<'_>]) -> StageFacts {
             interior: map.interior,
             walkable,
             exits,
+            world_grids: map.world_grids.clone(),
+            stair_doors,
             cells: map.cells.clone(),
         });
         facts
             .items
             .extend(map.items.iter().map(|(k, v)| (k.clone(), *v)));
+        facts.made.extend(map.made.iter().cloned());
     }
     facts.maps.sort_by(|a, b| a.stem.cmp(&b.stem));
     facts
@@ -1895,8 +2218,10 @@ pub fn project_trigger(
     for [dx, dy] in corners {
         let at = |t: f64| {
             let (dx, dy) = (dx * t, dy * t);
-            let x = f64::from(centre[0]) + dx * cos - dy * sin;
-            let y = f64::from(centre[1]) + dx * sin + dy * cos;
+            // Positive yaw turns clockwise seen from above (contracts
+            // section 1).
+            let x = f64::from(centre[0]) + dx * cos + dy * sin;
+            let y = f64::from(centre[1]) - dx * sin + dy * cos;
             frame.hex_of_source(x, y)
         };
         let to = match at(1.0) {
@@ -1920,6 +2245,202 @@ pub fn project_trigger(
     u32::try_from(radius).ok()
 }
 
+/// A box's two pairs of sides as inequalities over a hex's lattice
+/// coordinates ([`transpile::ir::TriggerBox`]), read from the frame's own
+/// hex centres. Each pair is widened by half the largest step between
+/// neighbouring hexes across it, which is the least that lets no walker
+/// step over the box, however thin it is. `None` for a sphere, a box
+/// without a finite size or a centre off the map.
+pub fn project_box(
+    frame: &map_builder::walk::Frame,
+    centre: [f32; 2],
+    yaw: f32,
+    scale: f32,
+    bounds: TriggerBounds,
+) -> Option<transpile::ir::TriggerBox> {
+    let from = frame.hex_of_source(f64::from(centre[0]), f64::from(centre[1]))?;
+    box_sides(frame, centre, yaw, scale, bounds, Some(from))
+}
+
+/// [`project_box`]'s sides, for a centre off the map too (`from`, the hex
+/// under it, is `None`).
+fn box_sides(
+    frame: &map_builder::walk::Frame,
+    centre: [f32; 2],
+    yaw: f32,
+    scale: f32,
+    bounds: TriggerBounds,
+    from: Option<i32>,
+) -> Option<transpile::ir::TriggerBox> {
+    use transpile::ir::TriggerBox;
+    if bounds.shape != "box" {
+        return None;
+    }
+    let source = |hex: i32| Some(frame.source_of_tile(frame.hex_centre_tile(hex)?));
+    // The lattice is affine: one origin and two steps give every centre.
+    const ORIGIN: i32 = 100 * 200 + 100;
+    let origin = source(ORIGIN)?;
+    let step = |hex: i32, over: f64| {
+        let at = source(hex)?;
+        Some([(at[0] - origin[0]) / over, (at[1] - origin[1]) / over])
+    };
+    let column = step(ORIGIN + 2, 2.0)?;
+    let half_row = step(ORIGIN + 200, 2.0)?;
+    let [u0, v0] = TriggerBox::lattice(ORIGIN).map(f64::from);
+    let (sin, cos) = (f64::from(yaw).sin(), f64::from(yaw).cos());
+    let axes = [([cos, -sin], bounds.half[0]), ([sin, cos], bounds.half[1])];
+    let mut sides = [[0_i32; 4]; 2];
+    for (side, (axis, half)) in sides.iter_mut().zip(axes) {
+        let along = |v: [f64; 2]| v[0] * axis[0] + v[1] * axis[1];
+        let (a, b) = (along(column), along(half_row));
+        let c = along([
+            origin[0] - f64::from(centre[0]),
+            origin[1] - f64::from(centre[1]),
+        ]) - a * u0
+            - b * v0;
+        // The three directions of a hex's neighbours: a row, and a column
+        // up or down by half a row.
+        let widest = [2.0 * b, a + b, a - b]
+            .into_iter()
+            .fold(0.0_f64, |w, s| w.max(s.abs()));
+        // The hex under the centre is always covered.
+        let under = from.map_or(0.0, |hex| {
+            let [u, v] = TriggerBox::lattice(hex).map(f64::from);
+            (a * u + b * v + c).abs()
+        });
+        let limit = (f64::from(half * scale).abs() + widest / 2.0).max(under);
+        if !(widest > 0.0 && limit.is_finite() && c.is_finite()) {
+            return None;
+        }
+        // Whole numbers, fine enough that the map's far corner is off by
+        // well under a hundredth of a hex.
+        let unit = f64::from(1 << 16) / widest;
+        // What rounding the other three can cost, a hundredth of a hex.
+        let slack = 650.0 / unit;
+        for (slot, value) in side.iter_mut().zip([a, b, c, limit + slack]) {
+            let value = (value * unit).round();
+            if value.abs() > f64::from(1 << 29) {
+                return None;
+            }
+            *slot = value as i32;
+        }
+    }
+    Some(TriggerBox { sides })
+}
+
+/// How far outside a box a person can stand and still be on a hex it covers,
+/// in source units: a hex's width and the half step the box is widened by,
+/// on the widest hexes a map is written with, rounded up.
+const BESIDE_BOX: f64 = 1_000.0;
+
+/// The people among `references` who stand outside the box `volume` in the
+/// source, but near it, sorted. Heights do not count, as for the hexes.
+/// Empty for a sphere.
+fn beside_box<'a>(
+    references: impl IntoIterator<Item = &'a mir::Reference>,
+    volume: &mir::Reference,
+    bounds: TriggerBounds,
+) -> Vec<String> {
+    if bounds.shape != "box" {
+        return Vec::new();
+    }
+    let [cx, cy, _] = volume.transform.position.map(f64::from);
+    let yaw = f64::from(volume.transform.rotation[2]);
+    let (sin, cos) = (yaw.sin(), yaw.cos());
+    let half = bounds
+        .half
+        .map(|h| (f64::from(h) * f64::from(volume.transform.scale)).abs());
+    let mut out: Vec<String> = references
+        .into_iter()
+        .filter(|r| {
+            matches!(r.base_kind.as_deref(), Some("NPC_" | "CREA")) && r.transform.is_finite()
+        })
+        .filter(|r| {
+            let [x, y, _] = r.transform.position.map(f64::from);
+            let (dx, dy) = (x - cx, y - cy);
+            // Along the box's own axes ([`project_box`]).
+            let along = [(dx * cos - dy * sin).abs(), (dx * sin + dy * cos).abs()];
+            let inside = along[0] <= half[0] && along[1] <= half[1];
+            !inside && along[0] <= half[0] + BESIDE_BOX && along[1] <= half[1] + BESIDE_BOX
+        })
+        .map(|r| r.form.to_string())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Those of a box's [`TriggerSpot::outside`] who are placed on a hex it
+/// covers: on the grid they stand in it, in the source beside it.
+fn counted_in(trigger: &TriggerSpot, placed: &[PlacedRef], stem: &str) -> Vec<String> {
+    let (Some(sides), Some(radius)) = (&trigger.sides, trigger.radius) else {
+        return Vec::new();
+    };
+    placed
+        .iter()
+        .filter(|p| {
+            p.map == stem
+                && (p.elevation == trigger.elevation
+                    || trigger.storeys.iter().any(|(e, _)| *e == p.elevation))
+                && p.reference
+                    .as_ref()
+                    .is_some_and(|r| trigger.outside.binary_search(r).is_ok())
+                && sides.covers(p.hex)
+                && vault_formats::HexGrid::lattice_distance(trigger.hex, p.hex)
+                    .is_ok_and(|d| d <= radius as i32)
+        })
+        .filter_map(|p| p.reference.clone())
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect()
+}
+
+/// The part of a trigger box on the map when its centre lies off it
+/// (contracts 14.108): the covered hex in the middle of it, the radius from
+/// there that holds the rest, and the box's own sides; with it how many
+/// hexes it covers. `people` are the references the box may stand beside.
+/// `None` when it reaches no hex, or is no box, or its centre is on the map.
+pub fn reaching_box<'a>(
+    frame: &map_builder::walk::Frame,
+    volume: &mir::Reference,
+    people: impl Iterator<Item = &'a mir::Reference>,
+) -> Option<(TriggerSpot, usize)> {
+    use transpile::ir::TriggerBox;
+    let [x, y, _] = volume.transform.position;
+    if frame.hex_of_source(f64::from(x), f64::from(y)).is_some() {
+        return None;
+    }
+    let bounds = trigger_bounds(volume)?;
+    let (yaw, scale) = (volume.transform.rotation[2], volume.transform.scale);
+    let sides = box_sides(frame, [x, y], yaw, scale, bounds, None)?;
+    let covered: Vec<i32> = (0..40_000).filter(|hex| sides.covers(*hex)).collect();
+    let n = i32::try_from(covered.len()).ok().filter(|n| *n > 0)?;
+    let sum = covered.iter().fold([0_i32; 2], |[u, v], hex| {
+        let [a, b] = TriggerBox::lattice(*hex);
+        [u + a, v + b]
+    });
+    let hex = *covered.iter().min_by_key(|hex| {
+        let [a, b] = TriggerBox::lattice(**hex);
+        ((a - sum[0] / n).abs() + (b - sum[1] / n).abs(), **hex)
+    })?;
+    let radius = covered
+        .iter()
+        .filter_map(|to| vault_formats::HexGrid::lattice_distance(hex, *to).ok())
+        .max()?;
+    let spot = TriggerSpot {
+        reference: volume.form.to_string(),
+        elevation: 0,
+        hex,
+        shape: Some(bounds.shape.to_owned()),
+        radius: u32::try_from(radius).ok(),
+        sides: Some(sides),
+        outside: beside_box(people, volume, bounds),
+        passed: Vec::new(),
+        storeys: Vec::new(),
+    };
+    Some((spot, covered.len()))
+}
+
 /// The trigger volumes among `references` as the index lists them: the
 /// hex under each one's centre, on the elevation `elevation_of` names,
 /// with the radius and shape when [`trigger_bounds`] knows them. A deleted
@@ -1927,7 +2448,7 @@ pub fn project_trigger(
 pub fn trigger_spots(
     references: &[mir::Reference],
     frame: &map_builder::walk::Frame,
-    elevation_of: impl Fn(&mir::Reference) -> u8,
+    elevation_of: impl Fn(&mir::Reference) -> (u8, Vec<(u8, u32)>),
 ) -> Vec<TriggerSpot> {
     let mut out: Vec<TriggerSpot> = references
         .iter()
@@ -1936,19 +2457,77 @@ pub fn trigger_spots(
             let [x, y, _] = r.transform.position;
             let hex = frame.hex_of_source(f64::from(x), f64::from(y))?;
             let bounds = trigger_bounds(r);
+            let (elevation, storeys) = elevation_of(r);
             Some(TriggerSpot {
                 reference: r.form.to_string(),
-                elevation: elevation_of(r),
+                elevation,
                 hex,
                 shape: bounds.map(|b| b.shape.to_owned()),
                 radius: bounds.and_then(|b| {
                     project_trigger(frame, [x, y], r.transform.rotation[2], r.transform.scale, b)
                 }),
+                sides: bounds.and_then(|b| {
+                    project_box(frame, [x, y], r.transform.rotation[2], r.transform.scale, b)
+                }),
+                outside: bounds.map_or_else(Vec::new, |b| beside_box(references, r, b)),
+                passed: Vec::new(),
+                storeys,
             })
         })
         .collect();
     out.sort_by(|a, b| a.reference.cmp(&b.reference));
     out.dedup_by(|a, b| a.reference == b.reference);
+    out
+}
+
+/// The mines the world laid among `references` (`mir::Reference::armed`), by
+/// reference: distances as the hexes a circle of that radius reaches on this
+/// map, the damage of the weapon the catalogue made of the mine.
+pub fn mines(
+    references: &[mir::Reference],
+    frame: &map_builder::walk::Frame,
+    catalogue: Option<&map_builder::Catalogue>,
+) -> BTreeMap<String, transpile::ir::PlacedMine> {
+    let ticks = |seconds: f32| (f64::from(seconds) * 10.0).round().clamp(0.0, 600.0) as u32;
+    let mut out = BTreeMap::new();
+    for r in references {
+        let Some(armed) = r
+            .armed
+            .filter(|_| !r.flags.deleted && r.transform.is_finite())
+        else {
+            continue;
+        };
+        let weapon = catalogue.and_then(|c| c.items.get(&r.base.to_string()));
+        let Some(map_builder::ItemKind::Weapon(weapon)) = weapon.map(|w| &w.kind) else {
+            continue;
+        };
+        let [x, y, _] = r.transform.position;
+        let hexes = |radius: f32| {
+            let circle = TriggerBounds {
+                shape: "sphere",
+                half: [radius; 3],
+            };
+            project_trigger(frame, [x, y], 0.0, 1.0, circle)
+        };
+        let (Some(reach), Some(blast)) = (hexes(armed.proximity), hexes(armed.radius)) else {
+            continue;
+        };
+        out.insert(
+            r.form.to_string(),
+            transpile::ir::PlacedMine {
+                reach,
+                delay: [ticks(armed.shortest.min(armed.timer)), ticks(armed.timer)],
+                blast,
+                damage: weapon.damage,
+                kind: weapon.damage_type as i32,
+                experience: armed.experience,
+                owner: r
+                    .owner
+                    .as_ref()
+                    .map(|o| transpile::ir::FormKey(o.to_string())),
+            },
+        );
+    }
     out
 }
 
@@ -1968,6 +2547,8 @@ impl<'a> StageMap<'a> {
             skipped,
             copies: Vec::new(),
             triggers: Vec::new(),
+            mines: BTreeMap::new(),
+            from_outside: Vec::new(),
             hostile: BTreeSet::new(),
             key_pids: BTreeMap::new(),
             originals: BTreeMap::new(),
@@ -1976,12 +2557,16 @@ impl<'a> StageMap<'a> {
             interior: false,
             walkable: Vec::new(),
             exits: Vec::new(),
+            world_grids: Vec::new(),
+            stair_doors: Vec::new(),
             cells: Vec::new(),
             items: BTreeMap::new(),
+            made: Vec::new(),
             world_yaw_deg: 0.0,
             district: None,
             pocket: None,
             hub: None,
+            shows: None,
         }
     }
 }
@@ -2013,6 +2598,7 @@ fn source_of(reference: &mir::Reference, originals: &BTreeMap<String, Original>)
             .as_ref()
             .map(|l| (l.level, l.key.as_ref().map(ToString::to_string))),
         linked_ref: reference.linked_ref.as_ref().map(ToString::to_string),
+        mine: None,
     }
 }
 
@@ -2036,7 +2622,8 @@ struct Owned {
 /// `<out>/map-placements.json`.
 ///
 /// `referenced` is `mir::Records::referenced_refs()` (references that a
-/// script, quest or package points at); an empty set is fine.
+/// script, quest or package points at); an empty set is fine. `rounds` are
+/// the people who go from town to town (contracts 14.182).
 pub fn write_for_stage(
     out: &Path,
     layer_dir: &Path,
@@ -2044,6 +2631,7 @@ pub fn write_for_stage(
     maps: &[StageMap<'_>],
     referenced: &BTreeSet<mir::FormKey>,
     records: Option<&mir::Records>,
+    rounds: &BTreeSet<String>,
 ) -> Result<PathBuf, PlacementError> {
     let (layer_name, written) = {
         let _t = crate::timings::span("read the written maps");
@@ -2069,7 +2657,12 @@ pub fn write_for_stage(
             references: map
                 .references
                 .iter()
-                .map(|r| source_of(r, &map.originals))
+                .chain(map.from_outside.iter().copied())
+                .map(|r| {
+                    let mut source = source_of(r, &map.originals);
+                    source.mine = map.mines.get(&source.reference).cloned();
+                    source
+                })
                 .collect(),
             objects: map
                 .objects
@@ -2080,6 +2673,7 @@ pub fn write_for_stage(
                     id: o.id,
                     hex: o.hex,
                     pid: o.pid,
+                    closes: o.closes,
                 })
                 .collect(),
             skipped,
@@ -2201,10 +2795,76 @@ pub fn write_for_stage(
         index.sort();
     }
     add_markers(&mut index, maps);
+    name_the_goods(&mut index, &written, rounds);
+    if let Some(records) = records.filter(|_| index.placed.iter().any(copy_of_nobody)) {
+        let people = records.placed_people().map_err(|e| fail(FILE_NAME, e))?;
+        name_the_homeless(&mut index, &people);
+    }
+    // Last, so that nothing above takes a line of it for a thing of a map.
+    let sources: Vec<(&str, String, Shows)> = maps
+        .iter()
+        .filter_map(|m| {
+            m.shows
+                .clone()
+                .map(|(source, shows)| (m.stem, source, shows))
+        })
+        .collect();
+    if let Some(records) = records.filter(|_| !sources.is_empty()) {
+        let people = records.placed_people().map_err(|e| fail(FILE_NAME, e))?;
+        missing_people(&mut index, &people, &sources);
+    }
     let facts = stage_facts(maps);
     let facts_path = out.join(FACTS_FILE);
     std::fs::write(&facts_path, facts.to_text()).map_err(|e| fail(FACTS_FILE, e))?;
     write(out, &index)
+}
+
+/// Names what the merchants on a round carry ([`PlacedRef::goods`]): each has
+/// one stock, whichever of his copies the player trades with.
+fn name_the_goods(index: &mut PlacementIndex, written: &[WrittenMap], rounds: &BTreeSet<String>) {
+    for person in &mut index.placed {
+        let who = person.presence_of.as_ref().or(person.reference.as_ref());
+        if !person.critter || !who.is_some_and(|w| rounds.contains(w)) {
+            continue;
+        }
+        let map = written.iter().find(|m| m.stem == person.map);
+        let object = map.and_then(|m| m.objects.iter().find(|o| Some(o.id) == person.object_id));
+        if let Some(object) = object {
+            person.goods.clone_from(&object.goods);
+        }
+    }
+}
+
+/// A presence copy of which no built map says what it is a copy of.
+fn copy_of_nobody(p: &PlacedRef) -> bool {
+    p.presence_of.is_some() && p.base.is_none()
+}
+
+/// The presence copies of people whose own cell no map builds (contracts
+/// 14.95): who they are is in the records alone. Without its base a copy
+/// runs its person's program and never learns whom it stands for, so it
+/// stays hidden for good. Copies the records do not know either are counted
+/// in a note.
+pub fn name_the_homeless(index: &mut PlacementIndex, people: &[mir::PlacedPerson]) {
+    let known: BTreeMap<String, &mir::PlacedPerson> =
+        people.iter().map(|p| (p.form.to_string(), p)).collect();
+    let mut unknown = 0usize;
+    for copy in index.placed.iter_mut().filter(|p| copy_of_nobody(p)) {
+        let person = copy.presence_of.as_ref().and_then(|of| known.get(of));
+        let Some((person, base)) = person.and_then(|p| Some((p, p.base.as_ref()?))) else {
+            unknown += 1;
+            continue;
+        };
+        copy.editor_id = person.editor_id.clone();
+        copy.base = Some(base.to_string());
+        copy.base_kind = person.base_sig.clone();
+        copy.base_editor_id = person.base_editor_id.clone();
+    }
+    if unknown > 0 {
+        index.notes.push(format!(
+            "{unknown} presence copies of people no record names: they stay hidden"
+        ));
+    }
 }
 
 /// The references a script, quest or package points at
@@ -2311,6 +2971,7 @@ pub fn reconstruct(
                 hidden: object.hidden,
                 team: object.team,
                 ai_packet: object.ai_packet,
+                body: object.body,
                 ..PlacedRef::default()
             });
         }
@@ -2349,6 +3010,128 @@ fn people_of(out: &Path, stem: &str) -> Vec<(i32, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A marker on the rim goes to the nearest hex further in that people
+    /// come to, on its own elevation; one of the map's own on an island
+    /// stays on the island; every other marker stays where it is.
+    /// A facts file written before the hatches were found is read as one
+    /// with none, and a map without one is written as before.
+    #[test]
+    fn facts_without_stair_doors_are_read() {
+        let old = r#"{"schema_version":1,"maps":[{"stem":"a","interior":true,"walkable":[]}]}"#;
+        let mut facts = StageFacts::from_text(old).unwrap();
+        assert!(facts.maps[0].stair_doors.is_empty());
+        assert!(!facts.to_text().contains("stair_doors"));
+        facts.maps[0].stair_doors.push(ExitFact {
+            door: "test.esm:000001".to_owned(),
+            elevation: 1,
+            hex: 20_100,
+            to: "a".to_owned(),
+            grids: vec![20_102],
+        });
+        assert_eq!(StageFacts::from_text(&facts.to_text()).unwrap(), facts);
+    }
+
+    #[test]
+    fn a_marker_on_the_rim_moves_in_and_no_other_does() {
+        let row = 50 * 200;
+        let spot = |elevation: u8, column: i32| MarkerSpot {
+            reference: format!("t.esm:{column:06x}"),
+            elevation,
+            hex: row + column,
+        };
+        // The entrance's ground ends at column 190; an island of three hexes
+        // reaches the rim. The rim's hex on elevation 1 hangs on nothing.
+        let mask = |columns: &[i32]| {
+            let mut mask = vec![false; 40_000];
+            for column in (150..=190).chain(columns.iter().copied()) {
+                mask[(row + column) as usize] = true;
+            }
+            mask
+        };
+        let walkable = [mask(&[196, 197, 198, 199]), mask(&[]), vec![false; 40_000]];
+        let reached: Vec<Vec<bool>> = walkable
+            .iter()
+            .map(|mask| map_builder::walk::reached_ground(mask, &[row + 160]))
+            .collect();
+        let moved = |own: bool| -> Vec<i32> {
+            let mut spots = [
+                spot(0, 199),
+                spot(1, 199),
+                // No ground on this elevation: it stays.
+                spot(2, 199),
+                // One column in is no rim, walkable or not.
+                spot(0, 198),
+                spot(1, 195),
+            ];
+            off_the_rim(spots.iter_mut(), own, &walkable, &reached);
+            spots.iter().map(|s| s.hex - row).collect()
+        };
+        assert_eq!(moved(true), [198, 190, 199, 198, 195]);
+        assert_eq!(moved(false), [190, 190, 199, 198, 195]);
+    }
+
+    /// A box covers the hexes its own footprint touches, turned clockwise
+    /// by its yaw, and no walker steps over it, however thin it is.
+    #[test]
+    fn a_box_covers_its_footprint_and_nothing_steps_over_it() {
+        use map_builder::walk::{Frame, neighbours};
+        let projection =
+            foundry_render::Projection::new(&foundry_render::Calibration::default()).unwrap();
+        let window = mir::MapWindow::from_center([0.0, 0.0], projection.tile_units());
+        let frame = Frame::new(&window, &projection).unwrap();
+        let at = |hex: i32| frame.source_of_tile(frame.hex_centre_tile(hex).unwrap());
+        let one = {
+            let (a, b) = (at(20100), at(20300));
+            (a[0] - b[0]).hypot(a[1] - b[1])
+        };
+        let middle = at(20100).map(|v| v as f32);
+        for step in 0..12 {
+            let yaw = step as f32 * std::f32::consts::PI / 12.0;
+            for half in [[600.0_f32, 5.0], [300.0, 200.0], [1.0, 1.0]] {
+                let bounds = TriggerBounds {
+                    shape: "box",
+                    half: [half[0], half[1], 100.0],
+                };
+                let sides = project_box(&frame, middle, yaw, 1.0, bounds).unwrap();
+                let radius = project_trigger(&frame, middle, yaw, 1.0, bounds).unwrap() as i32;
+                let (sin, cos) = f64::from(yaw).sin_cos();
+                let local = |hex: i32| {
+                    let p = at(hex);
+                    let (dx, dy) = (p[0] - f64::from(middle[0]), p[1] - f64::from(middle[1]));
+                    [dx * cos - dy * sin, dx * sin + dy * cos]
+                };
+                let mut covered = BTreeSet::new();
+                for hex in 0..40_000 {
+                    let [x, y] = local(hex);
+                    let (ox, oy) = (x.abs() - f64::from(half[0]), y.abs() - f64::from(half[1]));
+                    if sides.covers(hex) {
+                        covered.insert(hex);
+                        assert!(ox.max(oy) < one * 0.8, "{hex} is off the box, yaw {yaw}");
+                    } else {
+                        assert!(ox.max(oy) > 0.0, "{hex} lies in the box, yaw {yaw}");
+                    }
+                }
+                assert!(covered.contains(&20100));
+                // From one long side to the other, within the box's length:
+                // no two neighbouring hexes free of it.
+                for hex in 0..40_000 {
+                    let [x, y] = local(hex);
+                    if covered.contains(&hex) || x.abs() > f64::from(half[0]) || y > 0.0 {
+                        continue;
+                    }
+                    for next in neighbours(hex) {
+                        let [nx, ny] = local(next);
+                        assert!(
+                            covered.contains(&next) || nx.abs() > f64::from(half[0]) || ny < 0.0,
+                            "a step from {hex} to {next} passes the box, yaw {yaw}"
+                        );
+                    }
+                }
+                assert!(radius >= 0);
+            }
+        }
+    }
 
     #[test]
     fn grouped_pure_marker_skip_is_emitted_while_grouped_scenery_is_left_out() {
@@ -2407,6 +3190,27 @@ mod tests {
                     reason: UnplacedReason::Skipped,
                     detail: Some("slicer: no mesh".to_owned()),
                 },
+                // The same base, skipped for being disabled (contracts 14.222).
+                UnplacedRef {
+                    map: "harbor".to_owned(),
+                    reference: "p.esm:000003".to_owned(),
+                    kind: PlacedKind::Scenery,
+                    editor_id: Some("DisabledMarker".to_owned()),
+                    base: Some("b.esm:00003b".to_owned()),
+                    base_kind: Some("STAT".to_owned()),
+                    base_editor_id: Some("XMarkerHeading".to_owned()),
+                    enable_parent: None,
+                    group: Some(GroupInfo {
+                        root: "p.esm:000003".to_owned(),
+                        opposite: false,
+                        initially_enabled: false,
+                    }),
+                    initially_disabled: true,
+                    lock: None,
+                    linked_ref: None,
+                    reason: UnplacedReason::Skipped,
+                    detail: Some("slicer: initially disabled".to_owned()),
+                },
             ],
             ..PlacementIndex::default()
         };
@@ -2419,6 +3223,8 @@ mod tests {
             skipped: Vec::new(),
             copies: Vec::new(),
             triggers: Vec::new(),
+            mines: BTreeMap::new(),
+            from_outside: Vec::new(),
             hostile: BTreeSet::new(),
             key_pids: BTreeMap::new(),
             originals: BTreeMap::new(),
@@ -2433,22 +3239,32 @@ mod tests {
                     elevation: 0,
                     hex: 12_346,
                 },
+                MarkerSpot {
+                    reference: "p.esm:000003".to_owned(),
+                    elevation: 0,
+                    hex: 12_347,
+                },
             ],
             outside: Vec::new(),
             interior: false,
             walkable: Vec::new(),
             exits: Vec::new(),
+            world_grids: Vec::new(),
+            stair_doors: Vec::new(),
             cells: Vec::new(),
             items: BTreeMap::new(),
+            made: Vec::new(),
             world_yaw_deg: 0.0,
             district: None,
             pocket: None,
             hub: None,
+            shows: None,
         };
 
         add_markers(&mut index, &[stage]);
 
-        assert_eq!(index.markers.len(), 1, "{:?}", index.markers);
+        assert_eq!(index.markers.len(), 2, "{:?}", index.markers);
+        assert_eq!(index.markers[1].reference, "p.esm:000003");
         assert_eq!(index.markers[0].reference, "p.esm:000001");
         assert_eq!(index.markers[0].hex, 12_345);
         assert_eq!(index.markers[0].source, MarkerSource::Cell);
@@ -2456,7 +3272,7 @@ mod tests {
             index
                 .notes
                 .iter()
-                .any(|n| n.contains("1 markers") && n.contains("1 unplaced group members left out")),
+                .any(|n| n.contains("2 markers") && n.contains("1 unplaced group members left out")),
             "{:?}",
             index.notes
         );
@@ -2494,6 +3310,7 @@ mod tests {
                 id: 1,
                 hex: 20_000,
                 pid: 0x0200_0001,
+                closes: None,
             },
             ObjectSpot {
                 reference: "dlc.esm:000020".to_owned(),
@@ -2501,6 +3318,7 @@ mod tests {
                 id: 2,
                 hex: 20_000,
                 pid: 0x0200_0001,
+                closes: None,
             },
         ];
         let written = vec![
@@ -2517,6 +3335,8 @@ mod tests {
                 locked: false,
                 team: None,
                 ai_packet: None,
+                body: false,
+                goods: Vec::new(),
             },
             WrittenObject {
                 elevation: 0,
@@ -2531,6 +3351,8 @@ mod tests {
                 locked: false,
                 team: None,
                 ai_packet: None,
+                body: false,
+                goods: Vec::new(),
             },
         ];
         let map = MapInput {

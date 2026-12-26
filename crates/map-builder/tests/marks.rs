@@ -221,6 +221,7 @@ fn layer<'a>(
     art: &'a [map_builder::CritterArt],
 ) -> LayerInput<'a> {
     LayerInput {
+        landing: None,
         layer_id: "synthetic-layer",
         layer_name: "Synthetic layer",
         base_files: base,
@@ -1062,4 +1063,135 @@ fn context_fills_the_upper_storeys_blank_floor_and_nothing_else_changes() {
     // Two builds: identical.
     let again = tower_layer_with(&t, &[lower, (tiles, squares)]);
     assert_eq!(again.layer.files(), on.layer.files());
+}
+
+#[test]
+fn a_stair_s_exit_stays_off_the_way_to_what_lies_behind_it() {
+    use map_builder::route::walk_to;
+    // Who comes down the stair, the exit beside him, the floor.
+    let floor = |built: &BuiltLayer| {
+        let map = &built.maps[0];
+        let down = map.links.iter().find(|l| l.to_elevation == 0).unwrap();
+        let up = map.links.iter().find(|l| l.elevation == 0).unwrap();
+        let grid: BTreeSet<i32> = up.grid_hexes.iter().copied().collect();
+        (down.to_hex, grid, map.walkable[0].clone())
+    };
+    let options = |ways: bool| map_builder::BuildOptions {
+        exits_keep_ways: ways,
+        ..map_builder::BuildOptions::default()
+    };
+    let mut tower = tower();
+    let (arrival, grid, ground) = floor(&tower_layer_options(&tower, options(false), false));
+    assert!(grid.len() > 1);
+    let over = |goal: i32, grid: &BTreeSet<i32>, ground: &[bool]| {
+        let way = walk_to(arrival, goal, |h| ground[h as usize]).unwrap_or_default();
+        way.iter().any(|h| grid.contains(h))
+    };
+    // A box on the first hex the engine's way to which leads over the exit,
+    // well away from it.
+    let far = |h: i32| {
+        let steps = |g: &i32| vault_formats::HexGrid::lattice_distance(*g, h).unwrap();
+        grid.iter().all(|g| steps(g) == 3)
+            || grid
+                .iter()
+                .map(steps)
+                .min()
+                .is_some_and(|s| (3..6).contains(&s))
+    };
+    let behind = (0..ground.len() as i32)
+        .find(|h| ground[*h as usize] && far(*h) && over(*h, &grid, &ground))
+        .expect("something lies behind the exit");
+    let key = "synthetic.esm:008400";
+    tower.placements[0].push(placement(0, behind, Role::Scenery, false, key));
+    tower.placements[0].sort_by_key(|p| p.hex);
+    let built = |ways: bool| {
+        let mut options = options(ways);
+        options.interactive = [key.to_owned()].into();
+        tower_layer_options(&tower, options, false)
+    };
+    let (before, after) = (built(false), built(true));
+    let (to, wide, ground) = floor(&before);
+    assert_eq!(to, arrival);
+    assert!(over(behind, &wide, &ground), "sent up the stair again");
+    let (to, narrow, ground) = floor(&after);
+    assert_eq!(to, arrival);
+    assert!(!over(behind, &narrow, &ground));
+    assert!(!narrow.is_empty() && narrow.is_subset(&wide));
+    let notes = &after.maps[0].report.notes;
+    let ways = |n: &&String| n.contains("kept off the ways to other things");
+    assert_eq!(notes.iter().filter(ways).count(), 1, "{notes:?}");
+}
+
+#[test]
+fn a_stair_that_steps_aside_keeps_clear_of_what_lies_loose() {
+    use map_builder::route::walk_to;
+    let mut tower = tower();
+    let options = |key: &[String]| map_builder::BuildOptions {
+        exits_keep_ways: true,
+        interactive: key.iter().cloned().collect(),
+        ..map_builder::BuildOptions::default()
+    };
+    let up = |built: &BuiltLayer| {
+        let map = &built.maps[0];
+        let link = map.links.iter().find(|l| l.elevation == 0).unwrap();
+        link.grid_hexes.iter().copied().collect::<BTreeSet<i32>>()
+    };
+    // Two switches the way between which runs over every hex of the stair's
+    // exit, so that it steps aside.
+    let plain = tower_layer_options(&tower, options(&[]), false);
+    let wide = up(&plain);
+    let ground = plain.maps[0].walkable[0].clone();
+    let steps = |a: i32, b: i32| vault_formats::HexGrid::lattice_distance(a, b).unwrap();
+    let spots: Vec<i32> = (0..ground.len() as i32)
+        .filter(|h| ground[*h as usize])
+        .filter(|h| (3..7).contains(&wide.iter().map(|g| steps(*g, *h)).min().unwrap()))
+        .collect();
+    let keys = ["synthetic.esm:008500", "synthetic.esm:008501"].map(str::to_owned);
+    let bare = tower.placements[0].clone();
+    let ends = spots
+        .iter()
+        .flat_map(|a| spots.iter().map(move |b| [*a, *b]))
+        .filter(|[a, b]| {
+            let way = walk_to(*a, *b, |h| ground[h as usize]).unwrap_or_default();
+            wide.iter().all(|h| way.contains(h))
+        });
+    let mut aside = wide.clone();
+    for ends in ends {
+        tower.placements[0].clone_from(&bare);
+        for (hex, key) in ends.into_iter().zip(&keys) {
+            tower.placements[0].push(placement(0, hex, Role::Scenery, false, key));
+        }
+        tower.placements[0].sort_by_key(|p| p.hex);
+        aside = up(&tower_layer_options(&tower, options(&keys), false));
+        if aside.is_disjoint(&wide) {
+            break;
+        }
+    }
+    assert!(aside.is_disjoint(&wide), "{aside:?} of {wide:?}");
+    tower
+        .art
+        .push(image(ArtCategory::Items, 10, 10, 40, "a book"));
+    let art = tower.art.len() - 1;
+    // A thing dropped anywhere around the place it steps to: wherever the
+    // exit stands then, the thing lies beside no stair.
+    let around: Vec<i32> = (0..ground.len() as i32)
+        .filter(|h| ground[*h as usize] && !aside.contains(h) && !wide.contains(h))
+        .filter(|h| aside.iter().any(|a| steps(*a, *h) == 1))
+        .collect();
+    assert!(!around.is_empty());
+    for hex in around {
+        let kept = tower.placements[0].clone();
+        tower.placements[0].push(placement(
+            art,
+            hex,
+            Role::Item,
+            false,
+            "synthetic.esm:008600",
+        ));
+        tower.placements[0].sort_by_key(|p| p.hex);
+        let built = tower_layer_options(&tower, options(&keys), false);
+        let checked = map_builder::verify_clearance(&built.layer, &tower.base, &built.maps);
+        assert!(checked.is_ok(), "item on {hex}: {checked:?}");
+        tower.placements[0] = kept;
+    }
 }

@@ -21,7 +21,8 @@
 //! tables, actor globals), [`crate::terminals`] (terminal programs, locks,
 //! holodisks, messages), [`crate::dialogue`] (per-speaker dialogues, checks,
 //! once-flags), [`crate::packages`] (runners, teams, presence),
-//! [`crate::actor_state`] (linked references, actor values used as state)
+//! [`crate::actor_state`] (linked references, actor values used as state),
+//! [`crate::barks`] (the ambient lines, shared between speakers)
 //! and [`crate::package_bus`] (package bus, presence and arrival globals),
 //! [`crate::runtime_state`] and [`crate::item_events`] (the item watcher's
 //! globals).
@@ -60,7 +61,8 @@ pub fn build(
 ///
 /// # Errors
 ///
-/// When the slice is inconsistent: one reference placed twice on one map.
+/// When the slice is inconsistent: one reference placed twice on one map;
+/// a door whose exit grids must move on a map with no place for them.
 pub fn build_module(
     source: &SimSource,
     slice: &SimSlice,
@@ -93,6 +95,8 @@ pub fn build_module(
     }
     let mut names = source.name_table();
     crate::list_injection::seed_dynamic_form_lists(source, &mut names);
+    let played = placement.objects.iter().filter(|o| o.played);
+    names.set_played(played.filter_map(|o| o.reference.clone()).collect());
     let mut builder = Builder {
         source,
         config,
@@ -103,6 +107,12 @@ pub fn build_module(
         uses: Uses::default(),
     };
     builder.run();
+    builder.module.player_race = source.player_race.clone();
+    builder.module.record_stats = source.record_stats.clone();
+    builder.module.immobile = source.immobile.clone();
+    builder.module.turrets = source.turrets.clone();
+    builder.module.regions = source.regions.clone();
+    builder.module.cell_grids = source.cell_grids.clone();
     let Builder {
         names,
         mut texts,
@@ -125,19 +135,34 @@ pub fn build_module(
     pass.module.settings =
         crate::dialogue::checks::read_settings(&source.settings, &mut setting_diags);
     pass.module.diagnostics.extend(setting_diags);
+    crate::bodies::compile(&mut pass);
+    crate::immobile::compile(&mut pass);
+    crate::shots_near::compile(&mut pass);
+    crate::assault_alarm::compile(&mut pass);
+    crate::afterlife::compile(&mut pass);
     crate::quest::compile(&mut pass);
     crate::state::compile(&mut pass);
     crate::terminals::compile(&mut pass);
     crate::list_injection::compile(&mut pass);
+    crate::voices::compile(&mut pass);
     crate::dialogue::compile(&mut pass);
     crate::packages::compile(&mut pass);
     crate::conversation::compile(&mut pass);
+    crate::lock_pairs::compile(&mut pass);
+    crate::door_hours::compile(&mut pass);
     crate::actor_state::compile(&mut pass);
+    crate::gates::compile(&mut pass)?;
+    crate::barks::compile(&mut pass);
     crate::package_bus::compile(&mut pass);
     crate::runtime_state::compile(&mut pass);
+    crate::helpers::compile(&mut pass);
+    crate::enemies::compile(&mut pass);
+    crate::companions::compile(&mut pass);
     crate::item_events::compile(&mut pass);
+    crate::recordings::compile(&mut pass);
     crate::ending::compile(&mut pass);
     crate::chargen::compile(&mut pass);
+    crate::fast_travel::compile(&mut pass);
     module.leveled = crate::items::leveled_of(&module, &source.leveled);
     module.texts = texts.into_texts();
     module.diagnostics.sort();

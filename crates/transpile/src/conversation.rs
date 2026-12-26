@@ -20,7 +20,8 @@
 //! [`Beat`]s, each the lines one party may say in turn, the first whose
 //! condition passes being said: the first beat is the opening topic's
 //! INFOs said by the speaker; an INFO's next beat is said by the other
-//! party: its follow-up INFOs (`TCFU`) when it has them, else the INFOs of
+//! party, or by the same one when the INFO says so
+//! ([`crate::ir::InfoFlags::same_speaker`]): its follow-up INFOs (`TCFU`) when it has them, else the INFOs of
 //! its choice topics (`TCLT`), in order; a goodbye INFO, or one with
 //! neither, ends the conversation. A beat's lines are checked as the
 //! player's dialogue checks a topic's (spec 4.1): quest by quest, higher
@@ -57,9 +58,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::build::Pass;
 use crate::cond::fold::{Facts, fold, simplify};
 use crate::diag::{Category, Diag};
+use crate::ir::once_sub;
 use crate::ir::{
-    Beat, BeatLine, Call, Cond, Conversation, Expr, FormKey, Func, Global, GlobalPurpose,
-    PackageKind, RefExpr, RunTarget, Runner, SimId, SimKind, Stmt, VarTy, global_name,
+    ActorKind, Beat, BeatLine, Call, Cond, Conversation, Expr, FormKey, Func, Global,
+    GlobalPurpose, PackageKind, RefExpr, RunTarget, Runner, SimId, SimKind, Stmt, VarTy,
+    global_name,
 };
 
 /// The most beats one conversation compiles to.
@@ -109,7 +112,7 @@ fn swap_on(on: &Option<RefExpr>) -> Option<RefExpr> {
 }
 
 /// The calls of a condition with their `on` mapped.
-fn map_on(cond: &Cond, f: &dyn Fn(&Option<RefExpr>) -> Option<RefExpr>) -> Cond {
+pub(crate) fn map_on(cond: &Cond, f: &dyn Fn(&Option<RefExpr>) -> Option<RefExpr>) -> Cond {
     let call = |e: &Expr| -> Expr {
         match e {
             Expr::Call(c) => Expr::Call(Box::new(Call {
@@ -130,6 +133,73 @@ fn map_on(cond: &Cond, f: &dyn Fn(&Option<RefExpr>) -> Option<RefExpr>) -> Cond 
             rhs: call(rhs),
         },
         other => other.clone(),
+    }
+}
+
+/// The identity terms of the person spoken to that [`heard_by`] decides.
+/// Not `GetIsSex`: lines name the player's own sex by reference
+/// (`PlayerRef.GetIsSex`) whoever listens, and a condition no longer tells
+/// that from the listener's.
+const LISTENER_TERMS: [&str; 7] = [
+    "GetIsID",
+    "GetIsVoiceType",
+    "GetIsRace",
+    "GetIsClass",
+    "GetIsCreature",
+    "GetInFaction",
+    "GetIsReference",
+];
+
+/// The condition of a line said to `listener` instead of the player
+/// (`SayTo`; contracts 14.45): the terms on the target that say who it is
+/// ([`LISTENER_TERMS`]) are decided from the listener's facts. A term the
+/// facts do not decide stays as it was.
+pub fn heard_by(cond: &Cond, listener: &Facts) -> Cond {
+    fn terms(cond: &Cond, listener: &Facts) -> Cond {
+        match cond {
+            Cond::Not(inner) => Cond::Not(Box::new(terms(inner, listener))),
+            Cond::All(items) => Cond::All(items.iter().map(|c| terms(c, listener)).collect()),
+            Cond::Any(items) => Cond::Any(items.iter().map(|c| terms(c, listener)).collect()),
+            Cond::Cmp {
+                lhs: Expr::Call(call),
+                ..
+            } if call.on == Some(RefExpr::Player)
+                && matches!(&call.func, Func::Known(id) if LISTENER_TERMS.contains(&id.name())) =>
+            {
+                match fold(&map_on(cond, &swap_on), listener) {
+                    decided @ (Cond::True | Cond::False) => decided,
+                    _ => cond.clone(),
+                }
+            }
+            other => other.clone(),
+        }
+    }
+    simplify(&terms(cond, listener))
+}
+
+/// What is known of the actor or talking activator at `reference`.
+pub(crate) fn listener_facts(
+    pass: &Pass<'_>,
+    reference: &FormKey,
+    dynamic: &BTreeMap<FormKey, BTreeSet<FormKey>>,
+) -> Facts {
+    let own = base_of(pass, reference);
+    let actor = own.as_ref().and_then(|b| pass.module.actors.get(b));
+    if actor.is_none_or(|a| a.kind == ActorKind::Talking) {
+        // A talking activator answers as the actor scripts give it.
+        if let Some(b) = talking_actor(pass, reference)
+            && pass.module.actors.contains_key(&b)
+        {
+            let mut facts = crate::dialogue::facts(pass, &b, dynamic);
+            if let Some(subject) = &mut facts.subject {
+                subject.activator = own;
+            }
+            return facts;
+        }
+    }
+    match own {
+        Some(b) if pass.module.actors.contains_key(&b) => crate::dialogue::facts(pass, &b, dynamic),
+        _ => Facts::default(),
     }
 }
 
@@ -206,16 +276,24 @@ fn beats(
             } else if !info.follow_ups.is_empty() {
                 info.follow_ups.clone()
             } else {
+                // Two topics can hold the same line: it is asked once.
+                let mut asked = BTreeSet::new();
                 info.choices
                     .iter()
                     .filter_map(|t| module.topics.get(t))
                     .flat_map(|t| t.infos.iter().cloned())
+                    .filter(|line| asked.insert(line.clone()))
                     .collect()
             };
             let next = if follow.is_empty() {
                 None
             } else {
-                let key = (follow, 1 - side);
+                let next_side = if info.flags.same_speaker {
+                    side
+                } else {
+                    1 - side
+                };
+                let key = (follow, next_side);
                 match index.get(&key) {
                     Some(n) => Some(*n),
                     None if out.len() < MAX_BEATS => {
@@ -238,6 +316,7 @@ fn beats(
                 info: id.clone(),
                 cond,
                 next,
+                again: false,
             });
         }
         out[at].lines = lines;
@@ -321,16 +400,7 @@ fn build(
     } else {
         Facts::default()
     };
-    let target_facts = match base_of(pass, target) {
-        Some(b) if pass.module.actors.contains_key(&b) => crate::dialogue::facts(pass, &b, dynamic),
-        // A talking activator answers as the actor scripts give it.
-        _ => match talking_actor(pass, target) {
-            Some(b) if pass.module.actors.contains_key(&b) => {
-                crate::dialogue::facts(pass, &b, dynamic)
-            }
-            _ => Facts::default(),
-        },
-    };
+    let target_facts = listener_facts(pass, target, dynamic);
     let start = opening(pass, topic.as_ref());
     let beats = beats(
         pass,
@@ -438,7 +508,7 @@ pub fn speakers_of(pass: &Pass<'_>, script: &SimId, on: &Option<RefExpr>) -> Vec
     }
 }
 
-fn calls_named<'a>(stmts: &'a [Stmt], name: &str) -> Vec<&'a Call> {
+pub(crate) fn calls_named<'a>(stmts: &'a [Stmt], name: &str) -> Vec<&'a Call> {
     crate::ir::visit::calls_in_stmts(stmts)
         .into_iter()
         .filter(|c| matches!(&c.func, Func::Known(id) if id.name() == name))
@@ -536,8 +606,9 @@ pub fn compile(pass: &mut Pass<'_>) {
                 if fallback.is_some() {
                     run.slots[i].fallback = fallback;
                 }
-                if runner == Runner::Converse && run.slots[i].places.is_empty() {
-                    for row in &mut run.slots[i].presence {
+                if runner == Runner::Converse && run.slots[i].all_places().next().is_none() {
+                    let own = run.references.iter_mut().map(|r| &mut r.slots[i]);
+                    for row in own.chain([&mut run.slots[i].presence]).flatten() {
                         if maps[i].contains(&row.map) {
                             row.here = true;
                             row.enter = None;
@@ -577,6 +648,10 @@ pub fn compile(pass: &mut Pass<'_>) {
                     );
                     continue;
                 };
+                // A talking activator opens its talk itself (`crate::voices`).
+                if is_player(pass, &target) && pass.module.talkers.contains_key(speaker) {
+                    continue;
+                }
                 let topic = topic
                     .filter(|t| {
                         pass.module
@@ -658,6 +733,67 @@ pub fn compile(pass: &mut Pass<'_>) {
         pass.diag(d);
     }
     pass.module.conversations = out;
+    once_marks(pass);
+    holds(pass);
+}
+
+/// Gives everybody spoken to in a talk between two people, who has packages
+/// of his own, the global that keeps him at the one he has until the talk
+/// ends (contracts 14.231).
+fn holds(pass: &mut Pass<'_>) {
+    let mut held: BTreeSet<FormKey> = BTreeSet::new();
+    for c in pass.module.conversations.values().flatten() {
+        if let RunTarget::Ref(r) = &c.target
+            && let Some(base) = base_of(pass, r)
+            && pass
+                .module
+                .runs
+                .get(&base)
+                .is_some_and(|run| !run.slots.is_empty())
+        {
+            held.insert(r.clone());
+        }
+    }
+    for reference in held {
+        crate::package_bus::need_ref(pass, &reference);
+        let id = crate::package_bus::talk_global(&reference);
+        let label = crate::package_bus::label(pass, &reference);
+        pass.module.globals.entry(id.clone()).or_insert(Global {
+            id,
+            purpose: GlobalPurpose::Actor,
+            name: global_name(&format!("{label}_TALK")),
+            ty: VarTy::Int,
+            initial: 0,
+        });
+    }
+}
+
+/// Gives a line said once, or once a day, its mark when it is said only
+/// between two people (contracts 14.154): a line the player hears has one.
+/// An answer so marked gives way to the others and comes again when none is
+/// left: nobody falls silent in the middle of a talk because of the mark.
+fn once_marks(pass: &mut Pass<'_>) {
+    let mut once: BTreeSet<SimId> = BTreeSet::new();
+    let mut conversations = std::mem::take(&mut pass.module.conversations);
+    for c in conversations.values_mut().flatten() {
+        if c.target == RunTarget::Player {
+            continue;
+        }
+        for beat in &mut c.beats {
+            for line in &mut beat.lines {
+                let info = &pass.module.infos[&line.info];
+                let marked = |sub| pass.module.globals.contains_key(&line.info.with_sub(sub));
+                let new = info.flags.say_once && !marked(once_sub::SAY_ONCE)
+                    || info.flags.say_once_a_day && !marked(once_sub::SAY_DAY);
+                if new {
+                    line.again = beat.side == 1;
+                    once.insert(line.info.clone());
+                }
+            }
+        }
+    }
+    pass.module.conversations = conversations;
+    crate::dialogue::once_globals(pass, &once);
 }
 
 /// A summary of the module's conversations for the report: the dialogue
@@ -763,6 +899,27 @@ mod tests {
                 ..SubjectFacts::default()
             }),
             interior: None,
+        }
+    }
+
+    #[test]
+    fn a_listener_decides_who_is_spoken_to_and_nothing_else() {
+        let term = |name: &str, on: Option<RefExpr>, value: i32| Cond::Cmp {
+            lhs: Expr::Call(Box::new(Call {
+                func: Func::Known(FuncId::named(name).unwrap()),
+                on,
+                args: vec![Expr::Int(1)],
+            })),
+            op: CmpOp::Eq,
+            rhs: Expr::Int(value),
+        };
+        let to = is_id(Some(RefExpr::Player), 2);
+        assert_eq!(heard_by(&to, &facts(2)), Cond::True);
+        assert_eq!(heard_by(&to, &facts(3)), Cond::False);
+        // The speaker's own terms, and the sex, which may be the player's
+        // own (`PlayerRef.GetIsSex`), stay as they are.
+        for kept in [is_id(None, 2), term("GetIsSex", Some(RefExpr::Player), 1)] {
+            assert_eq!(heard_by(&kept, &facts(2)), kept);
         }
     }
 

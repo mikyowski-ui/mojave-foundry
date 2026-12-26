@@ -424,6 +424,7 @@ pub fn teleport_door(
         linked_ref: None,
         owner: None,
         trigger_volume: false,
+        armed: None,
         primitive: None,
     }
 }
@@ -532,6 +533,8 @@ pub fn critter(
         female: false,
         hidden: false,
         presence_of: None,
+        with: None,
         z: None,
+        dead: false,
     }
 }

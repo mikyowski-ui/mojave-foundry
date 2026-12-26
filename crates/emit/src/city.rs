@@ -47,6 +47,11 @@ pub const DEFAULT_WORLD: [i32; 2] = [1400, 1500];
 /// The clear distance, in world pixels, between the hub's circle and every
 /// base area's circle when the position is chosen.
 pub const CIRCLE_GAP: i32 = 40;
+/// The largest offset, in world pixels on each axis, of the point the world
+/// map heads for when a city is taken from its town list (SPEC-019
+/// §3.12.3: on each axis a magnitude from 0 to this and a sign, each value
+/// equally likely).
+pub const TRAVEL_JITTER: i32 = 16;
 /// The highest entry hex (SPEC-018 §4.3 item 6).
 pub const MAX_HEX: i32 = 39_999;
 /// The highest marker coordinate (items 2 and 3).
@@ -164,6 +169,18 @@ pub fn choose_world_pos(
         y += 25;
     }
     best.map(|(_, at)| at)
+}
+
+/// The share of town-list journeys to a city that end inside its circle of
+/// `radius`, from where the next click enters it; the others end beside it
+/// ([`TRAVEL_JITTER`]).
+pub fn arrival_share(radius: i32) -> f64 {
+    let axis = || (0..=TRAVEL_JITTER).flat_map(|m| [m, -m]);
+    let inside = axis()
+        .flat_map(|x| axis().map(move |y| x * x + y * y))
+        .filter(|d| *d <= radius * radius)
+        .count();
+    inside as f64 / f64::from(2 * (TRAVEL_JITTER + 1)).powi(2)
 }
 
 /// Whether a circle of `size` at `at` keeps [`CIRCLE_GAP`] clear of every
@@ -1293,5 +1310,22 @@ mod tests {
         let size = world_size(worldmap.as_bytes(), MAPS.as_bytes());
         // Two tiles a row, three tiles: 700 by 600.
         assert_eq!(size.unwrap(), [700, 600]);
+    }
+
+    /// The share a journey from the town list ends inside the circle, by the
+    /// three sizes, as measured over 400,000 journeys of the engine's draws
+    /// (0.1554, 0.5060 and 0.9652).
+    #[test]
+    fn a_circle_holds_its_share_of_the_town_list_journeys() {
+        for (size, want) in [
+            (AreaSize::Small, 0.1557),
+            (AreaSize::Medium, 0.5052),
+            (AreaSize::Large, 0.9654),
+        ] {
+            let share = arrival_share(size.radius());
+            assert!((share - want).abs() < 1e-4, "{size:?} {share}");
+        }
+        assert_eq!(arrival_share(0), 4.0 / 1156.0);
+        assert_eq!(arrival_share(23), 1.0);
     }
 }

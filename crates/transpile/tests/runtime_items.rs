@@ -316,3 +316,85 @@ fn on_add_fires_for_an_item_a_script_gives() {
     poll(&mut world, &mut watcher);
     assert_eq!(world.globals[built.result(1)], 1, "OnAdd once");
 }
+
+/// The merchant's `GameMode` body with the misc item as ammunition of 12
+/// rounds a pack (or of no pack size known), the player holding `packs` of
+/// it, after one tick; the world and the two results.
+fn rounds(script: &str, known: bool, packs: usize) -> (World, i32, i32) {
+    // Both result globals exist whatever the script names.
+    let script = format!("set RtResult to RtResult + 0\nset RtResult2 to RtResult2 + 0\n{script}");
+    let built = build_with(&script, |_, facts| {
+        if known {
+            facts.packs.insert(rt_support::pid(f::MISC), 12);
+        }
+    });
+    let (mut world, mut merchant) = built.run_merchant();
+    for _ in 0..packs {
+        world.give(DUDE, f::MISC);
+    }
+    built.tick(&mut world, &mut merchant);
+    let results = (
+        world.globals[built.result(1)],
+        world.globals[built.result(2)],
+    );
+    (world, results.0, results.1)
+}
+
+/// The quantity operand of each call of `word`, in order.
+fn quantities(world: &World, word: &str) -> Vec<i32> {
+    world.calls_of(word).iter().map(|ops| ops[2]).collect()
+}
+
+#[test]
+fn scripts_give_the_packs_that_hold_the_rounds() {
+    let script = "set RtResult to 25\n\
+         player.AddItem RtMisc 36\n\
+         player.AddItem RtMisc 37\n\
+         player.AddItem RtMisc 1\n\
+         player.AddItem RtMisc RtResult\n\
+         player.AddItem RtArmor 3\n";
+    let (world, ..) = rounds(script, true, 0);
+    assert_eq!(
+        quantities(&world, "add_mult_objs_to_inven"),
+        [3, 4, 1, 3, 3],
+        "36, 37, 1 and 25 rounds of 12 a pack; armour one for one"
+    );
+    let (world, ..) = rounds(script, false, 0);
+    assert_eq!(
+        quantities(&world, "add_mult_objs_to_inven"),
+        [36, 37, 1, 25, 3],
+        "an item with no pack size is counted one for one"
+    );
+}
+
+#[test]
+fn a_count_reads_rounds_and_takes_back_what_it_read() {
+    let (world, held, few) = rounds(
+        "set RtResult to player.GetItemCount RtMisc\n\
+         if player.GetItemCount RtMisc < 24\n  set RtResult2 to 1\nendif\n\
+         player.RemoveItem RtMisc RtResult\n",
+        true,
+        2,
+    );
+    assert_eq!((held, few), (24, 0), "two packs of 12");
+    assert_eq!(
+        quantities(&world, "rm_mult_objs_from_inven"),
+        [2],
+        "the whole count is the two packs"
+    );
+    let (world, ..) = rounds("player.RemoveItem RtMisc 13\n", true, 2);
+    assert_eq!(quantities(&world, "rm_mult_objs_from_inven"), [2]);
+    let (_, none, few) = rounds(
+        "set RtResult to player.GetItemCount RtMisc\n\
+         if player.GetItemCount RtMisc < 24\n  set RtResult2 to 1\nendif\n",
+        true,
+        0,
+    );
+    assert_eq!((none, few), (0, 1));
+}
+
+#[test]
+fn placed_rounds_are_packs_too() {
+    let (world, ..) = rounds("PlaceAtMe RtMisc 13\n", true, 0);
+    assert_eq!(world.calls_of("create_object_sid").len(), 2);
+}

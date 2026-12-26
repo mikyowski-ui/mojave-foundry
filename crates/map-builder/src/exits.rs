@@ -471,6 +471,7 @@ pub(crate) fn splits(walkable: &[bool], grid: &[i32]) -> bool {
 pub(crate) fn door_grids(
     frame: &Frame,
     placements: &[Placement],
+    late: &[Placement],
     cells: &[CellDoc],
     verdicts: &[Verdict],
     reach: i32,
@@ -497,7 +498,8 @@ pub(crate) fn door_grids(
     // The hexes earlier doors' grids hold (`exclusive`).
     let mut taken: BTreeSet<i32> = BTreeSet::new();
     let inner = inner_doors(placements, cells);
-    for (index, placement) in placements.iter().enumerate() {
+    let shown = placements.iter().enumerate();
+    for (index, placement) in shown.chain(late.iter().enumerate()) {
         if placement.role != Role::Door {
             continue;
         }
@@ -771,6 +773,7 @@ pub fn plan(
     let (doors, mut skipped, unknown, _) = door_grids(
         frame,
         placements,
+        &[],
         cells,
         verdicts,
         reach,

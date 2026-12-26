@@ -49,7 +49,12 @@ fn sandbox_and_travel_slots() {
     let slot = &guard.slots[0];
     assert_eq!(slot.runner, Runner::Travel);
     assert!(slot.run, "always run");
-    assert_eq!(slot.places[0].anchor, Anchor::Ref(key(R_DOOR)));
+    // His place is the door (hex 10,006): he stands beside it (14.180).
+    let beside = HexAt {
+        elevation: 0,
+        hex: 9_806,
+    };
+    assert_eq!(slot.places[0].anchor, Anchor::Hex(beside));
     assert!(
         slot.places[0].candidates.is_empty(),
         "travel has no candidates"

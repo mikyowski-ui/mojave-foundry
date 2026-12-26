@@ -160,6 +160,19 @@ pub struct PackageTargetRow {
     pub count: i32,
 }
 
+/// A quest and the variables of its script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestVariables {
+    /// The quest record.
+    pub form: FormKey,
+    /// Editor id.
+    pub editor_id: Option<String>,
+    /// Whether it has a stage.
+    pub has_stages: bool,
+    /// The variables' names by their index.
+    pub variables: BTreeMap<u32, String>,
+}
+
 /// An AI package.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackageRow {
@@ -227,6 +240,24 @@ pub struct PatrolPointRow {
     pub script_source: Option<String>,
 }
 
+/// One activation parent of a placed reference (`XAPR`): when the parent
+/// does its default action, the reference is activated.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActivateParentRow {
+    /// The reference activated: the child.
+    pub reference: FormKey,
+    /// The parent's place in the child's list, from 0.
+    pub seq: u32,
+    /// The parent. Not always a placed reference of the plugin list (a
+    /// parent may be deleted, or absent).
+    pub parent: FormKey,
+    /// Seconds from the parent's activation to the child's; never negative.
+    pub delay: f64,
+    /// The child is activated by its parents only, not by hand (`XAPD`);
+    /// the same on every row of a child.
+    pub parent_only: bool,
+}
+
 impl PackageRow {
     /// The `PKDT` as `fnv_esm` reads it, for its named flag accessors
     /// (`must_reach_location`, `always_run`, `sandbox_flag_names`, ...).
@@ -267,6 +298,8 @@ pub enum RefReason {
     Condition,
     /// Another reference's linked reference.
     LinkedRef,
+    /// Another reference's activation parent (`XAPR`). Revision 5.
+    ActivateParent,
     /// Another reference's enable parent.
     EnableParent,
     /// It has an enable parent of its own.
@@ -287,11 +320,15 @@ pub enum RefReason {
 
 impl RefReason {
     /// The reasons [`Records::referenced_refs`] counts: every one but
-    /// those revision 2 added ([`RefReason::ConditionParam`] and
-    /// [`RefReason::TeleportDestination`]), so that a pass that keeps the
+    /// those later revisions added ([`RefReason::ConditionParam`],
+    /// [`RefReason::TeleportDestination`] and
+    /// [`RefReason::ActivateParent`]), so that a pass that keeps the
     /// referenced references (declutter) keeps the set it always kept.
     pub fn is_legacy(self) -> bool {
-        !matches!(self, Self::ConditionParam | Self::TeleportDestination)
+        !matches!(
+            self,
+            Self::ConditionParam | Self::TeleportDestination | Self::ActivateParent
+        )
     }
 }
 
@@ -395,6 +432,56 @@ impl Records {
         } else {
             "NULL".to_owned()
         })
+    }
+
+    /// Every quest with its script's variables, in form order.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors.
+    pub fn quest_variables(&self) -> Result<Vec<QuestVariables>, MirError> {
+        let mut names: BTreeMap<String, BTreeMap<u32, String>> = BTreeMap::new();
+        let mut statement = self
+            .connection()
+            .prepare("SELECT script, idx, name FROM script_variables WHERE name IS NOT NULL")?;
+        let rows = statement.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (script, idx, name) = row?;
+            names.entry(script).or_default().insert(idx, name);
+        }
+        let mut statement = self.connection().prepare(
+            "SELECT form, editor_id, script, \
+             EXISTS (SELECT 1 FROM quest_stages s WHERE s.quest = q.form) FROM quests q",
+        )?;
+        let rows = statement.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, bool>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (key, editor_id, script, has_stages) = row?;
+            let Ok(form) = key.parse() else { continue };
+            out.push(QuestVariables {
+                form,
+                editor_id,
+                has_stages,
+                variables: script
+                    .and_then(|s| names.get(&s).cloned())
+                    .unwrap_or_default(),
+            });
+        }
+        out.sort_by(|a, b| a.form.cmp(&b.form));
+        Ok(out)
     }
 
     /// The conditions of a record, in file order.
@@ -738,6 +825,45 @@ impl Records {
         })
     }
 
+    /// Every activation parent link (`XAPR`) of the plugin list, by child
+    /// and place in its list.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors, and [`MirError::MissingTable`] on a file written
+    /// before [`crate::RECORDS_REVISION`] 5.
+    pub fn activate_parents(&self) -> Result<Vec<ActivateParentRow>, MirError> {
+        self.require("activate_parents")?;
+        let mut statement = self.connection().prepare(
+            "SELECT reference, seq, parent, delay, parent_only FROM activate_parents \
+             ORDER BY reference, seq",
+        )?;
+        let rows = statement.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, f64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (child, seq, parent, delay, only) = row?;
+            if let (Some(reference), Some(parent)) = (form(Some(child)), form(Some(parent))) {
+                out.push(ActivateParentRow {
+                    reference,
+                    seq: seq as u32,
+                    parent,
+                    delay,
+                    parent_only: only != 0,
+                });
+            }
+        }
+        out.sort_by(|a, b| (&a.reference, a.seq).cmp(&(&b.reference, b.seq)));
+        Ok(out)
+    }
+
     /// The AI packages of an NPC or creature (`PKID`), in file order.
     ///
     /// # Errors
@@ -849,12 +975,14 @@ impl Records {
     /// list, sorted: quest objective targets, script reference lists,
     /// conditions run on a reference, linked references, enable parents
     /// (both sides), package targets and locations, condition parameters
-    /// that name a reference and teleport destinations. Only forms that are
-    /// placed references (`placed_refs`) are listed.
+    /// that name a reference, teleport destinations and activation
+    /// parents. Only forms that are placed references (`placed_refs`) are
+    /// listed.
     ///
-    /// Cost: thirteen SQL queries, each one pass over its source table
+    /// Cost: fourteen SQL queries, each one pass over its source table
     /// (`quest_targets`, `script_refs`, `conditions` three times,
-    /// `placed_refs` four times, `packages` four times, once per column)
+    /// `placed_refs` four times, `packages` four times, once per column,
+    /// `activate_parents` once)
     /// with a primary-key lookup in `placed_refs` per row, then a sort;
     /// memory is one
     /// [`Referral`] per row found. Measured on the retail masters: 0.25 s
@@ -870,7 +998,8 @@ impl Records {
             self.require(table)?;
         }
         let new_tables = self.has_column("conditions", "param1_ref")?;
-        let queries: [(RefReason, &str); 13] = [
+        let links = self.has_column("activate_parents", "parent")?;
+        let queries: [(RefReason, &str); 14] = [
             (
                 RefReason::QuestTarget,
                 "SELECT q.target, q.quest, 'objective ' || q.objective FROM quest_targets q \
@@ -936,12 +1065,21 @@ impl Records {
                 "SELECT r.teleport_door, r.form, 'teleport destination' FROM placed_refs r \
                  JOIN placed_refs p ON p.form = r.teleport_door",
             ),
+            (
+                RefReason::ActivateParent,
+                "SELECT a.parent, a.reference, 'activation parent' FROM activate_parents a \
+                 JOIN placed_refs p ON p.form = a.parent",
+            ),
         ];
         let mut out = Vec::new();
         for (reason, sql) in queries {
             // The two reasons of revision 2 need its columns; an older
             // file has no such references to find.
             if !new_tables && !reason.is_legacy() && sql.contains("param") {
+                continue;
+            }
+            // Nor does a file older than revision 5 have activation parents.
+            if !links && sql.contains("activate_parents") {
                 continue;
             }
             let mut statement = self.connection().prepare(sql)?;

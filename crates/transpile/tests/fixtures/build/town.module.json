@@ -181,6 +181,11 @@
       "role": "label"
     },
     {
+      "owner": "text/mojave-foundry:000000/37",
+      "source": "It is locked.",
+      "role": "label"
+    },
+    {
       "owner": "info/testtown.esm:000891/0",
       "source": "Welcome to town.",
       "role": "response"
@@ -319,7 +324,7 @@
       "id": "topic/testtown.esm:000892/0",
       "editor_id": "TSJobTopic",
       "kind": "topic",
-      "name": 57,
+      "name": 58,
       "priority": 0.0,
       "top_level": true,
       "infos": [
@@ -370,7 +375,7 @@
       "responses": [
         {
           "number": 1,
-          "text": 36,
+          "text": 37,
           "emotion": [
             0,
             0
@@ -378,7 +383,7 @@
         },
         {
           "number": 2,
-          "text": 37,
+          "text": 38,
           "emotion": [
             0,
             0
@@ -552,7 +557,7 @@
       "responses": [
         {
           "number": 1,
-          "text": 38,
+          "text": 39,
           "emotion": [
             0,
             0
@@ -647,7 +652,7 @@
       "responses": [
         {
           "number": 1,
-          "text": 39,
+          "text": 40,
           "emotion": [
             0,
             0
@@ -704,14 +709,14 @@
       "responses": [
         {
           "number": 1,
-          "text": 40,
+          "text": 41,
           "emotion": [
             0,
             0
           ]
         }
       ],
-      "prompt": 41,
+      "prompt": 42,
       "choices": [],
       "link_from": [],
       "add_topics": [],
@@ -1260,7 +1265,7 @@
     "quest/testtown.esm:000870/0": {
       "id": "quest/testtown.esm:000870/0",
       "editor_id": "TSQuest",
-      "name": 50,
+      "name": 51,
       "start_enabled": true,
       "priority": 0,
       "delay_seconds": 0.0,
@@ -1286,7 +1291,7 @@
               "complete": false,
               "fail": false,
               "condition": "true",
-              "text": 52,
+              "text": 53,
               "script": "script/testtown.esm:000870/16779776",
               "next_quest": null
             }
@@ -1341,7 +1346,7 @@
                   }
                 ]
               },
-              "text": 53,
+              "text": 54,
               "script": null,
               "next_quest": null
             }
@@ -1355,7 +1360,7 @@
               "complete": true,
               "fail": false,
               "condition": "true",
-              "text": 51,
+              "text": 52,
               "script": "script/testtown.esm:000870/16784896",
               "next_quest": null
             }
@@ -1366,7 +1371,7 @@
         {
           "id": "objective/testtown.esm:000870/10",
           "index": 10,
-          "text": 54,
+          "text": 55,
           "targets": [
             [
               "testtown.esm:000c01",
@@ -1377,7 +1382,7 @@
         {
           "id": "objective/testtown.esm:000870/20",
           "index": 20,
-          "text": 55,
+          "text": 56,
           "targets": []
         }
       ],
@@ -1386,7 +1391,7 @@
     "quest/testtown.esm:000871/0": {
       "id": "quest/testtown.esm:000871/0",
       "editor_id": "TSOtherQuest",
-      "name": 56,
+      "name": 57,
       "start_enabled": false,
       "priority": 0,
       "delay_seconds": 0.0,
@@ -1473,6 +1478,13 @@
       "purpose": "quest_var",
       "name": "TSQUEST_QRATE",
       "ty": "float",
+      "initial": 0
+    },
+    "global/mojave-foundry:000000/132096": {
+      "id": "global/mojave-foundry:000000/132096",
+      "purpose": "item",
+      "name": "NOTE_USED",
+      "ty": "int",
       "initial": 0
     },
     "global/testtown.esm:000880/0": {
@@ -1641,7 +1653,7 @@
   "terminals": {
     "terminal/testtown.esm:000803/0": {
       "id": "terminal/testtown.esm:000803/0",
-      "header": 42,
+      "header": 43,
       "difficulty": 0,
       "flags": 0,
       "server": 0,
@@ -1649,7 +1661,7 @@
       "items": [
         {
           "id": "menu_item/testtown.esm:000803/0",
-          "text": 43,
+          "text": 44,
           "result": null,
           "add_note": true,
           "show_note": "note/testtown.esm:000802/0",
@@ -1659,8 +1671,8 @@
         },
         {
           "id": "menu_item/testtown.esm:000803/1",
-          "text": 44,
-          "result": 45,
+          "text": 45,
+          "result": 46,
           "add_note": false,
           "show_note": null,
           "submenu": null,
@@ -1689,7 +1701,7 @@
         },
         {
           "id": "menu_item/testtown.esm:000803/2",
-          "text": 46,
+          "text": 47,
           "result": null,
           "add_note": false,
           "show_note": null,
@@ -1701,7 +1713,7 @@
     },
     "terminal/testtown.esm:000804/0": {
       "id": "terminal/testtown.esm:000804/0",
-      "header": 47,
+      "header": 48,
       "difficulty": 0,
       "flags": 0,
       "server": 0,
@@ -1709,8 +1721,8 @@
       "items": [
         {
           "id": "menu_item/testtown.esm:000804/0",
-          "text": 48,
-          "result": 49,
+          "text": 49,
+          "result": 50,
           "add_note": false,
           "show_note": null,
           "submenu": null,
@@ -1723,9 +1735,9 @@
   "notes": {
     "note/testtown.esm:000802/0": {
       "id": "note/testtown.esm:000802/0",
-      "title": 58,
+      "title": 59,
       "body": {
-        "text": 59
+        "text": 60
       }
     }
   },
@@ -1859,6 +1871,22 @@
       ]
     }
   },
+  "record_stats": {
+    "testtown.esm:000810": {
+      "fatigue": 0,
+      "speed": 0
+    },
+    "testtown.esm:000811": {
+      "fatigue": 0,
+      "speed": 0
+    }
+  },
+  "cell_grids": {
+    "testtown.esm:000901": [
+      0,
+      0
+    ]
+  },
   "diagnostics": [
     {
       "severity": "warning",
@@ -1872,6 +1900,13 @@
       "category": "no_walkable",
       "subject": "tstown",
       "message": "no walkable hex near a sandbox anchor on map tstown (or no walkable data): the anchor is its only candidate"
+    },
+    {
+      "severity": "warning",
+      "category": "exit_place",
+      "owner": "actor/testtown.esm:000811/0",
+      "subject": "TSGuard",
+      "message": "tstown, elevation 0: a goal on the door's hex 10006 stays: no hex to stand on within 10 steps"
     },
     {
       "severity": "note",
@@ -1952,7 +1987,7 @@
           "info": "info/testtown.esm:000895/0",
           "topic": "topic/testtown.esm:000892/0",
           "condition": "true",
-          "prompt": 41,
+          "prompt": 42,
           "choices": [],
           "failure": null
         }
@@ -2139,18 +2174,18 @@
   "journal": {
     "quest/testtown.esm:000870/0": {
       "quest": "quest/testtown.esm:000870/0",
-      "heading": 50,
+      "heading": 51,
       "rows": [
         {
           "objective": "objective/testtown.esm:000870/10",
-          "text": 54,
+          "text": 55,
           "global": "objective/testtown.esm:000870/10",
           "display_at": 1,
           "completed_at": 2
         },
         {
           "objective": "objective/testtown.esm:000870/20",
-          "text": 55,
+          "text": 56,
           "global": "objective/testtown.esm:000870/20",
           "display_at": 1,
           "completed_at": 2
@@ -2219,9 +2254,9 @@
     "note/testtown.esm:000802/0": {
       "note": "note/testtown.esm:000802/0",
       "global": "note/testtown.esm:000802/0",
-      "title": 58,
+      "title": 59,
       "paragraphs": [
-        59
+        60
       ],
       "source": "text"
     }

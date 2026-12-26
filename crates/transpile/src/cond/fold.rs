@@ -35,6 +35,9 @@ pub struct SubjectFacts {
     pub dynamic_factions: Vec<FormKey>,
     /// Its one placed reference, when it has exactly one.
     pub only_reference: Option<FormKey>,
+    /// The base of the talking activator it speaks through
+    /// (`crate::voices`): what is said then is said by both.
+    pub activator: Option<FormKey>,
 }
 
 /// What [`fold`] may use.
@@ -79,12 +82,16 @@ fn static_value(call: &Call, facts: &Facts) -> Option<f64> {
     }
     let subject = facts.subject.as_ref()?;
     match id.name() {
-        "GetIsID" => truth(first_form(call)? == &subject.base),
+        "GetIsID" => {
+            let base = first_form(call)?;
+            truth(base == &subject.base || Some(base) == subject.activator.as_ref())
+        }
         "GetIsVoiceType" => truth(Some(first_form(call)?) == subject.voice.as_ref()),
         "GetIsRace" => truth(Some(first_form(call)?) == subject.race.as_ref()),
         "GetIsClass" => truth(Some(first_form(call)?) == subject.class.as_ref()),
         "GetIsSex" => truth((first_int(call)? == 1) == subject.female),
         "GetIsCreature" => truth(subject.creature),
+        "IsActorTalkingThroughActivator" => truth(subject.activator.is_some()),
         "GetInFaction" => {
             let faction = first_form(call)?;
             if subject.dynamic_factions.contains(faction) {

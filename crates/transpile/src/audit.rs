@@ -1601,6 +1601,7 @@ fn probe_world(stages: &BTreeSet<i16>, objectives: &BTreeSet<i32>) -> (SimSource
             quest: Some(pk(p::QUEST)),
             order: (0, 0),
             info_type: 0,
+            next_speaker: 0,
             flags: 0,
             speaker: Some(pk(p::ACTOR)),
             prompt: None,

@@ -434,8 +434,8 @@ impl Weapon {
 /// lost; this reads the fields a converter can use. The block is 204 bytes
 /// in most New Vegas weapons and 136 in Fallout 3 (New Vegas appended
 /// fields, and both masters hold some shorter ones: 120 to 200 bytes).
-/// Every field here sits in the first 108 bytes, at the same offset in
-/// both games; checked against both retail masters, where the skill is
+/// Every field here but the strength sits in the first 108 bytes, at the
+/// same offset in both games; checked against both retail masters, where the skill is
 /// always a skill actor value (32 to 45), the reach and spreads are small
 /// non-negative numbers, and the ranges and AP costs are plausible.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -451,6 +451,9 @@ pub struct WeaponCombat {
     pub spread: f32,
     /// Base chance to hit in VATS, percent (offset 40).
     pub vats_to_hit: u8,
+    /// The projectile (offset 36); null when a shot or throw has none. The
+    /// ammunition may name another one.
+    pub projectile: FormId,
     /// Projectiles per shot (offset 42).
     pub projectile_count: u8,
     /// Minimum range, game units (offset 44).
@@ -468,10 +471,13 @@ pub struct WeaponCombat {
     /// weapons, 39 repair, 40 science, 41 guns (small guns), 42 sneak,
     /// 43 speech, 44 survival (throwing), 45 unarmed (offset 104).
     pub skill: u32,
+    /// The strength it asks of who uses it (offset 168, New Vegas only): 0
+    /// where the block ends before it or the record names none.
+    pub strength: u32,
 }
 
 impl WeaponCombat {
-    /// Shortest `DNAM` that holds every field.
+    /// Shortest `DNAM` that holds every field both games have.
     pub const MIN_LEN: usize = 108;
 
     /// Reads the fields from a `DNAM` payload of at least
@@ -492,6 +498,7 @@ impl WeaponCombat {
             min_spread: f32_at(16)?,
             spread: f32_at(20)?,
             vats_to_hit: *dnam.get(40)?,
+            projectile: FormId(u32_at(36)?),
             projectile_count: *dnam.get(42)?,
             min_range: f32_at(44)?,
             max_range: f32_at(48)?,
@@ -499,6 +506,7 @@ impl WeaponCombat {
             action_points: f32_at(68)?,
             reload_time: f32_at(92)?,
             skill: u32_at(104)?,
+            strength: u32_at(168).unwrap_or(0),
         })
     }
 }

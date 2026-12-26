@@ -8,9 +8,10 @@
 //!   its condition folded for the actor as the subject (spec 4.2's static
 //!   terms), "always run" (general flag [`ALWAYS_RUN`], checked against the
 //!   real packages: see the module's report) and its places. A type no
-//!   runner covers (flee, use weapon, unknown), a location the slice cannot
-//!   resolve, or a follow without a target is a counted fallback: the
-//!   actor waits where it is ([`Category::PackageFallback`]). Eat and Sleep
+//!   runner covers (flee, unknown, a weapon used at a person who may be
+//!   hurt: [`crate::shooting`]), a location the slice cannot resolve, or a
+//!   follow without a target is a counted fallback: the actor waits where it
+//!   is ([`Category::PackageFallback`]). Eat and Sleep
 //!   travel to their place and stand: their furniture action is gap F
 //!   ([`Category::FurnitureAction`]).
 //! - **Places** (spec 7.3, "Locations to hexes"): near a reference, on the
@@ -31,6 +32,11 @@
 //!   ([`SANDBOX_NO_WANDERING`]) has the anchor as its only candidate;
 //!   without the masks the anchor is the only candidate
 //!   ([`Category::NoWalkable`]).
+//! - **Several references** (contracts 14.50): each reference of a base
+//!   resolves its slots by itself. Where its editor location, its linked
+//!   reference, its patrol or the one it follows differs from the slot's,
+//!   on a map it stands on, it has its own ([`crate::ir::RunSlot::own`]).
+//!   The slot's own places are those of the first reference that has any.
 //! - **Patrols** (spec 7.3): a patrol follows the chain of linked
 //!   references from its start (its location's reference, else the
 //!   actor's own linked reference), each once, looping where the chain
@@ -52,7 +58,9 @@
 //! - **Presence** (spec 7.6, owner decision 5): the maps holding a named
 //!   actor, its presence copies included, when there is more than one, or
 //!   when its own reference stands on no map of the layer (only copies of
-//!   it do: its home is not built); a place on a map with no copy is
+//!   it do: its home is not built), and, of an actor with several placed
+//!   references, each reference the map stage gave a copy, with rows of its
+//!   own on [`crate::ir::ActorRun::references`] (contracts 14.30); a place on a map with no copy is
 //!   dropped with a note. Such an actor gets the shared dead global
 //!   ([`actor_sub::DEAD`]) and, per slot, one presence row per map
 //!   ([`crate::ir::SlotPresence`], [`presence_rows`]), with its idle rows
@@ -62,8 +70,11 @@
 //!   placed object), the same for a dialogue package with such a
 //!   location, on the maps its target stands on for a dialogue package
 //!   with no location aimed at another actor, on its home map for "near
-//!   the editor location", and on its home map alone otherwise (a follow, a wait, a fallback, "near
-//!   the current location", "near the player"; with no home, nowhere). A
+//!   the editor location", and on its home map alone otherwise (a wait, a
+//!   fallback, "near the current location", "near the player"; with no home,
+//!   nowhere). A follow ([`company`], contracts 14.38) puts it with the one
+//!   it follows: on the player's map, on the one map that one stands on, or,
+//!   when that one has copies, on the map where that one is shown. A
 //!   row on a map where the slot puts it is `here`, with the hex an
 //!   instance not yet shown takes at map entry (the place's first sandbox
 //!   candidate, fixed hex or first patrol point, else where the instance
@@ -106,9 +117,10 @@ use crate::build::Pass;
 use crate::cond;
 use crate::diag::{Category, Diag};
 use crate::ir::{
-    ActorRun, Anchor, Combat, FormKey, Global, GlobalPurpose, HexAt, Location, Package,
-    PackageKind, PatrolEnd, PatrolPoint, Place, PlacedKind, PlacedObject, RunSlot, RunTarget,
-    Runner, SimId, SimKind, SlotPresence, Target, VarTy, actor_sub, global_name,
+    ActorKind, ActorRun, Anchor, Combat, Company, FormKey, Func, Global, GlobalPurpose, HexAt,
+    Location, Module, OwnPlaces, Package, PackageEvent, PackageKind, PatrolEnd, PatrolPoint, Place,
+    PlacedKind, PlacedObject, RefExpr, ReferencePresence, RunSlot, RunTarget, Runner, SimId,
+    SimKind, SlotPresence, Target, VarTy, actor_sub, global_name,
 };
 
 /// `PKDT` general flag "always run": run rather than walk. Measured on the
@@ -146,6 +158,10 @@ pub const CANDIDATES: usize = 16;
 /// square of 140 units).
 pub const UNITS_PER_HEX: i32 = 70;
 
+/// Source units a floor lies above the one under it: the converter's storey
+/// (`foundry_render::Projection::storey_units`), 96 pixels on the screen.
+pub const UNITS_PER_STOREY: i32 = 210;
+
 /// The fewest hexes of a place that is a whole cell (`InCell`), on any
 /// map whatever its spacing.
 pub const WHOLE_CELL_HEXES: u32 = 10;
@@ -165,6 +181,13 @@ pub fn radius_hexes_at(radius: i32, units: f64) -> u32 {
             .div_ceil(UNITS_PER_HEX as u32);
     }
     (f64::from(radius.max(0)) / units).ceil() as u32
+}
+
+/// Whether a hex lies on the map's rim (rows and columns 0 and 199): the
+/// engine lets no critter step off it, so nobody is sent there (contracts
+/// 14.98).
+pub fn on_rim(hex: u32) -> bool {
+    [hex % 200, hex / 200].iter().any(|n| matches!(n, 0 | 199))
 }
 
 /// Samples up to [`CANDIDATES`] walkable hexes within `radius` of `anchor`
@@ -350,7 +373,9 @@ pub fn compile(pass: &mut Pass<'_>) {
         .module
         .actors
         .values()
-        .filter(|a| !a.placements.is_empty())
+        // A talking activator is an object: no run, team or copies.
+        .filter(|a| !a.placements.is_empty() || pass.slice.made.contains_key(&a.base))
+        .filter(|a| a.kind != ActorKind::Talking)
         .map(|a| a.base.clone())
         .collect();
     let walkable: BTreeMap<(String, u8), BTreeSet<u32>> = pass
@@ -369,120 +394,192 @@ pub fn compile(pass: &mut Pass<'_>) {
     let mut no_walk: BTreeSet<String> = BTreeSet::new();
     let mut teams: BTreeSet<FormKey> = BTreeSet::new();
     let script_packages = crate::package_bus::script_packages(pass);
+    let given_to_anyone = crate::package_bus::packages_given_to_anyone(pass.module);
+    let ways = Ways::of(pass.slice);
+    let grounds = crate::long_ways::grounds(pass);
+    let on_exits = crate::exit_places::Exits::of(pass.slice);
     for base in actors {
         let facts = crate::dialogue::facts(pass, &base, &dynamic);
         let actor = pass.module.actors[&base].clone();
-        // Where the actor stands: its placements, copies included.
+        // Where the actor stands: its placements, copies included; somebody
+        // only scripts make, where they are made.
+        let made_at = pass.slice.made.get(&base);
+        let made_at = made_at.filter(|_| actor.placements.is_empty());
         let mut objects: Vec<PlacedObject> = actor
             .placements
             .iter()
+            .chain(made_at.into_iter().flatten())
             .flat_map(|r| pass.placed.get(r).cloned().unwrap_or_default())
             .collect();
         objects.sort();
         let maps: BTreeSet<String> = objects.iter().map(|o| o.map.clone()).collect();
         let named = actor.placements.len() == 1;
-        let mut slots = Vec::new();
-        for package_id in &actor.packages {
-            let Some(package) = pass.module.packages.get(package_id).cloned() else {
-                continue;
-            };
-            let slot = slot(
-                pass,
-                &actor.base,
-                &package,
-                &objects,
-                &facts,
-                &walkable,
-                &mut no_walk,
-            );
-            slots.push(slot);
-        }
-        // The script packages other code gives the actor
-        // (`AddScriptPackage`, `crate::package_bus`) that are not in its own
-        // list: selected only while a script holds one.
-        for package_id in script_packages.get(&base).into_iter().flatten() {
-            if actor.packages.contains(package_id) {
-                continue;
-            }
-            let Some(package) = pass.module.packages.get(package_id).cloned() else {
-                continue;
-            };
-            let mut slot = slot(
-                pass,
-                &actor.base,
-                &package,
-                &objects,
-                &facts,
-                &walkable,
-                &mut no_walk,
-            );
-            slot.script_only = true;
-            slots.push(slot);
+        // Its own list, then the script packages other code gives it
+        // (`AddScriptPackage`, `crate::package_bus`) that are not in it:
+        // selected only while a script holds one.
+        let own_list = actor.packages.iter().map(|p| (p, false));
+        let scripted = script_packages.get(&base).into_iter().flatten();
+        // One held in a variable can be anybody.
+        let mut given = given_to_anyone.clone();
+        given.extend(script_packages.get(&base).into_iter().flatten().cloned());
+        let list: Vec<(Package, bool)> = own_list
+            .chain(
+                scripted
+                    .filter(|p| !actor.packages.contains(p))
+                    .map(|p| (p, true)),
+            )
+            .filter_map(|(id, held)| Some((pass.module.packages.get(id)?.clone(), held)))
+            .collect();
+        let mut slots = slots_of(
+            pass,
+            &list,
+            &actor.placements,
+            &objects,
+            &facts,
+            &walkable,
+            &mut no_walk,
+        );
+        mark_let_go(pass.module, &mut slots, &list, &given);
+        let immobile = pass.module.immobile.contains(&base);
+        if immobile {
+            stand_fast(&mut slots);
         }
         // A place on another pocket of a town-map hub ends at the exit
         // that crosses there (module notes, "Hubs"); an actor with copies
         // goes by its presence rows instead (module notes, "Presence").
         // Copied: a named actor on more than one map, or one whose own
         // reference stands on no map of the layer (only copies of it do).
-        let copied = named && (maps.len() > 1 || objects.iter().all(|o| o.presence));
-        for slot in slots.iter_mut().filter(|_| !copied) {
-            let added = hub_exit_places(&pass.slice.exits, &objects, slot);
-            if added > 0 {
-                pass.module.diagnostics.push(
-                    Diag::note(
-                        Category::LocationOutsideSlice,
-                        format!(
-                            "{added} place(s) on another pocket of the hub: the actor walks to \
-                             the exit that crosses there and vanishes until the package ends"
-                        ),
-                    )
-                    .owned_by(&slot.package)
-                    .about(actor.editor_id.clone().unwrap_or_default()),
+        let copied = !immobile && named && (maps.len() > 1 || objects.iter().all(|o| o.presence));
+        // With several placed references, each one the map stage gave a
+        // copy is copied on its own; the others stand where they are.
+        let own_copies = if named || immobile {
+            Vec::new()
+        } else {
+            references_with_copies(pass, &actor.placements)
+        };
+        let staying: Vec<PlacedObject> = objects
+            .iter()
+            .filter(|o| {
+                !own_copies
+                    .iter()
+                    .any(|(r, _)| o.reference.as_ref() == Some(r))
+            })
+            .cloned()
+            .collect();
+        let name = actor.editor_id.clone().unwrap_or_default();
+        settle(
+            pass,
+            &mut slots,
+            (!copied).then_some(&staying),
+            &maps,
+            &name,
+        );
+        // Each of several references by itself: what differs is its own.
+        let mut each: Vec<Alone> = actor
+            .placements
+            .iter()
+            .filter(|_| !named)
+            .filter_map(|r| {
+                let objects: Vec<PlacedObject> = objects
+                    .iter()
+                    .filter(|o| o.reference.as_ref() == Some(r))
+                    .cloned()
+                    .collect();
+                let maps: BTreeSet<String> = objects.iter().map(|o| o.map.clone()).collect();
+                // Said once, for the base.
+                let said = pass.module.diagnostics.len();
+                let mut slots = slots_of(
+                    pass,
+                    &list,
+                    std::slice::from_ref(r),
+                    &objects,
+                    &facts,
+                    &walkable,
+                    &mut no_walk,
                 );
-            }
-        }
-        // Places on a map with no copy of the actor.
-        for slot in &mut slots {
-            let before = slot.places.len();
-            slot.places.retain(|p| maps.contains(&p.map));
-            if slot.places.len() < before {
-                let dropped = before - slot.places.len();
-                pass.module.diagnostics.push(
-                    Diag::warning(
-                        Category::LocationOutsideSlice,
-                        format!("{dropped} place(s) on a map where the actor has no copy; dropped"),
-                    )
-                    .owned_by(&slot.package)
-                    .about(actor.editor_id.clone().unwrap_or_default()),
-                );
-                if slot.places.is_empty() && slot.fallback.is_none() && needs_place(slot.runner) {
-                    slot.fallback = Some("its place is on a map without a copy".into());
-                    slot.runner = Runner::Wait;
+                mark_let_go(pass.module, &mut slots, &list, &given);
+                if immobile {
+                    stand_fast(&mut slots);
                 }
+                let copied = own_copies.iter().any(|(own, _)| own == r);
+                settle(
+                    pass,
+                    &mut slots,
+                    (!copied).then_some(&objects),
+                    &maps,
+                    &name,
+                );
+                pass.module.diagnostics.truncate(said);
+                (!maps.is_empty()).then(|| Alone {
+                    reference: r.clone(),
+                    maps,
+                    slots,
+                })
+            })
+            .collect();
+        for (i, slot) in slots.iter_mut().enumerate() {
+            shared_legs(pass, slot, i, &mut each);
+            let first = slot.legs.first().map(|l| l.map.clone());
+            for leg in &mut slot.legs {
+                leg.back = first.as_ref().is_some_and(|f| ways.lead(&leg.map, f));
+            }
+            own_places(pass, slot, i, &each);
+            // A linked reference followed is named nowhere else.
+            if let (Runner::Follow, Some(RunTarget::Ref(r))) = (slot.runner, &slot.target) {
+                crate::package_bus::need_ref(pass, r);
             }
         }
         // Where each slot puts an actor with copies, map by map.
         let mut idle = Vec::new();
         if copied && !maps.is_empty() {
             for slot in &mut slots {
-                slot.presence = presence_rows(pass, Some(slot), &objects, &maps);
+                slot.presence = presence_rows(pass, &ways, Some(slot), &objects, &maps);
             }
-            // An actor no package takes from home is only ever there, and
-            // one with several placements has no one map it was seen on.
-            let home = objects.iter().find(|o| !o.presence).map(|o| &o.map);
-            let away = slots.iter().any(|slot| {
-                slot.presence
-                    .iter()
-                    .any(|row| row.here && !row.stays && Some(&row.map) != home)
-            });
-            if !away || actor.placements.len() != 1 {
-                for row in slots.iter_mut().flat_map(|slot| &mut slot.presence) {
-                    row.stays = false;
-                }
-            }
-            idle = presence_rows(pass, None, &objects, &maps);
+            only_ever_home(&objects, slots.iter_mut().map(|slot| &mut slot.presence));
+            idle = presence_rows(pass, &ways, None, &objects, &maps);
         }
-        let combat = combat(pass, &actor.base, &objects, player_faction.as_ref());
+        let mut references = Vec::new();
+        for (reference, objects) in own_copies {
+            let maps: BTreeSet<String> = objects.iter().map(|o| o.map.clone()).collect();
+            // By where each slot sends this reference, not its namesakes.
+            let own = each.iter().find(|a| a.reference == reference);
+            let mut rows: Vec<Vec<SlotPresence>> = own
+                .map_or(&slots, |a| &a.slots)
+                .iter()
+                .map(|slot| presence_rows(pass, &ways, Some(slot), &objects, &maps))
+                .collect();
+            only_ever_home(&objects, rows.iter_mut());
+            let label = crate::package_bus::label(pass, &reference);
+            pass.diag(
+                Diag::note(
+                    Category::PresenceCopy,
+                    format!(
+                        "reference {reference} of {} present on {} maps: {}",
+                        actor.placements.len(),
+                        maps.len(),
+                        maps.iter().cloned().collect::<Vec<_>>().join(", ")
+                    ),
+                )
+                .owned_by(&SimId::of(SimKind::Actor, &base))
+                .about(label.clone()),
+            );
+            // Its instances find out which reference they are by its slot,
+            // and share its death.
+            crate::package_bus::need_ref(pass, &reference);
+            dead_global(pass, &reference, &label);
+            references.push(ReferencePresence {
+                idle: presence_rows(pass, &ways, None, &objects, &maps),
+                presence: maps.into_iter().collect(),
+                slots: rows,
+                reference,
+            });
+        }
+        let mut combat = combat(pass, &actor.base, &objects, player_faction.as_ref());
+        if pass.module.bodies.bases.contains(&base) {
+            combat.hostile = false;
+            combat.team = None;
+            combat.reason = "dead from the start".to_owned();
+        }
         teams.extend(combat.team.clone());
         let presence: Vec<String> = if copied && !maps.is_empty() {
             maps.iter().cloned().collect()
@@ -503,15 +600,8 @@ pub fn compile(pass: &mut Pass<'_>) {
                 .owned_by(&SimId::of(SimKind::Actor, &base))
                 .about(name.clone()),
             );
-            if named && let Some(reference) = actor.placements.first() {
-                let id = SimId::new(SimKind::Ref, reference.clone(), actor_sub::DEAD);
-                pass.module.globals.entry(id.clone()).or_insert(Global {
-                    id,
-                    purpose: GlobalPurpose::Actor,
-                    name: global_name(&format!("{name}_DEAD")),
-                    ty: VarTy::Int,
-                    initial: 0,
-                });
+            if let Some(reference) = actor.placements.first() {
+                dead_global(pass, reference, &name);
             }
         }
         // The day a once-per-day slot last completed.
@@ -528,17 +618,36 @@ pub fn compile(pass: &mut Pass<'_>) {
                 });
             }
         }
-        pass.module.runs.insert(
-            base.clone(),
-            ActorRun {
-                base: base.clone(),
-                slots,
-                combat,
-                factions: actor.factions.iter().map(|(f, _)| f.clone()).collect(),
-                presence,
-                idle,
-            },
-        );
+        let mut run = ActorRun {
+            base: base.clone(),
+            slots,
+            combat,
+            factions: actor.factions.iter().map(|(f, _)| f.clone()).collect(),
+            presence,
+            idle,
+            references,
+            made_on: made_at.map_or_else(BTreeSet::new, |_| {
+                let at = objects.iter().map(|o| (o.map.clone(), o.elevation));
+                at.collect()
+            }),
+            ways: Vec::new(),
+            far: false,
+        };
+        let homes: Vec<(String, HexAt)> = objects
+            .iter()
+            .filter(|o| !o.presence)
+            .map(|o| {
+                let at = HexAt {
+                    elevation: o.elevation,
+                    hex: o.hex,
+                };
+                (o.map.clone(), at)
+            })
+            .collect();
+        crate::exit_places::clear(pass, &on_exits, &homes, &mut run);
+        crate::comes_in::find(pass, &grounds, &given, &mut run);
+        crate::long_ways::find(pass, &grounds, &mut run);
+        pass.module.runs.insert(base.clone(), run);
     }
     for map in no_walk {
         pass.diag(
@@ -571,6 +680,319 @@ pub fn compile(pass: &mut Pass<'_>) {
     }
 }
 
+/// One of an actor's several references judged by itself.
+struct Alone {
+    reference: FormKey,
+    /// The maps it stands on, its copies' included.
+    maps: BTreeSet<String>,
+    /// The base's slots, resolved for it alone.
+    slots: Vec<RunSlot>,
+}
+
+/// Whether a journey's place is where the actor is: it has no end, and a
+/// script that gives it means "stay" (contracts 14.81).
+fn goes_nowhere(package: &Package, runner: Runner) -> bool {
+    runner == Runner::Travel
+        && matches!(
+            package.location,
+            None | Some(Location::NearCurrent { .. } | Location::AtPackageLocation)
+        )
+}
+
+/// The packages of an actor that cannot move ([`crate::immobile`]).
+fn stand_fast(slots: &mut [RunSlot]) {
+    for slot in slots {
+        slot.runner = crate::immobile::runner(slot.runner);
+    }
+}
+
+/// Marks the slots a script's package is let go from at its completion:
+/// `slots` are those of `list`, `given` the packages some script gives him.
+fn mark_let_go(
+    module: &Module,
+    slots: &mut [RunSlot],
+    list: &[(Package, bool)],
+    given: &BTreeSet<SimId>,
+) {
+    for (slot, (package, _)) in slots.iter_mut().zip(list) {
+        slot.let_go = given.contains(&package.id) && !goes_nowhere(package, slot.runner);
+        let stays = slot.let_go
+            && slot.kind == PackageKind::Travel
+            && slot.runner == Runner::Travel
+            && package.schedule.duration_hours > 0
+            && !sends_on(module, package);
+        slot.stays = stays.then_some(package.schedule.duration_hours);
+    }
+}
+
+/// Whether the `End` event of a package moves the one who has it or starts
+/// him anew: he is not to stay where it took him (contracts 14.220).
+fn sends_on(module: &Module, package: &Package) -> bool {
+    const ON: [&str; 6] = [
+        "ResetAI",
+        "RemoveScriptPackage",
+        "AddScriptPackage",
+        "MoveTo",
+        "MoveToMarkerWithFade",
+        "MoveToMarker",
+    ];
+    let himself = |on: &Option<RefExpr>| on.as_ref().is_none_or(|r| *r == RefExpr::SelfRef);
+    let ends = package
+        .events
+        .iter()
+        .filter(|(e, _)| *e == PackageEvent::End);
+    ends.filter_map(|(_, script)| module.scripts.get(script.as_ref()?))
+        .flat_map(|script| &script.blocks)
+        .flat_map(|block| crate::ir::visit::calls_in_stmts(&block.body))
+        .any(|call| {
+            matches!(&call.func, Func::Known(id) if ON.contains(&id.name())) && himself(&call.on)
+        })
+}
+
+/// The slots of an actor's packages (`list`: each, and whether only a
+/// script holds it), resolved for `references`, which stand at `objects`.
+fn slots_of(
+    pass: &mut Pass<'_>,
+    list: &[(Package, bool)],
+    references: &[FormKey],
+    objects: &[PlacedObject],
+    facts: &cond::Facts,
+    walkable: &BTreeMap<(String, u8), BTreeSet<u32>>,
+    no_walk: &mut BTreeSet<String>,
+) -> Vec<RunSlot> {
+    list.iter()
+        .map(|(package, held)| {
+            let mut slot = slot(pass, references, package, objects, facts, walkable, no_walk);
+            slot.script_only = *held;
+            slot
+        })
+        .collect()
+}
+
+/// Fits an actor's slots to where it stands: a place on another pocket of a
+/// hub ends at the exit there (`hubs`: the objects that walk so, `None` for
+/// an actor with copies), and one on a map it does not stand on is dropped.
+fn settle(
+    pass: &mut Pass<'_>,
+    slots: &mut [RunSlot],
+    hubs: Option<&Vec<PlacedObject>>,
+    maps: &BTreeSet<String>,
+    name: &str,
+) {
+    for slot in slots.iter_mut().filter(|_| hubs.is_some()) {
+        let added = hub_exit_places(&pass.slice.exits, hubs.map_or(&[][..], Vec::as_slice), slot);
+        if added > 0 {
+            pass.module.diagnostics.push(
+                Diag::note(
+                    Category::LocationOutsideSlice,
+                    format!(
+                        "{added} place(s) on another pocket of the hub: the actor walks to \
+                             the exit that crosses there and vanishes until the package ends"
+                    ),
+                )
+                .owned_by(&slot.package)
+                .about(name.to_owned()),
+            );
+        }
+    }
+    // Places on a map with no copy of the actor.
+    for slot in slots.iter_mut() {
+        let before = slot.places.len();
+        slot.places.retain(|p| maps.contains(&p.map));
+        if slot.places.len() < before {
+            let dropped = before - slot.places.len();
+            pass.module.diagnostics.push(
+                Diag::warning(
+                    Category::LocationOutsideSlice,
+                    format!("{dropped} place(s) on a map where the actor has no copy; dropped"),
+                )
+                .owned_by(&slot.package)
+                .about(name.to_owned()),
+            );
+            if slot.places.is_empty() && slot.fallback.is_none() && needs_place(slot.runner) {
+                slot.fallback = Some("its place is on a map without a copy".into());
+                slot.runner = Runner::Wait;
+            }
+        }
+    }
+}
+
+/// The legs of a patrol of an actor with several references: those of the
+/// first that walks any, for all who walk the same ones
+/// ([`RunSlot::leg_walkers`]). Anyone else keeps to his own map.
+fn shared_legs(pass: &mut Pass<'_>, slot: &mut RunSlot, i: usize, each: &mut [Alone]) {
+    if each.is_empty() {
+        return;
+    }
+    let walks = |a: &&Alone| !a.slots[i].legs.is_empty();
+    let first = each.iter().find(walks).map(|a| a.slots[i].clone());
+    (slot.legs, slot.legs_loop) = first.map_or((Vec::new(), None), |f| (f.legs, f.legs_loop));
+    for one in each {
+        let theirs = &mut one.slots[i];
+        if theirs.legs.is_empty() {
+            continue;
+        }
+        if theirs.legs == slot.legs && theirs.legs_loop == slot.legs_loop {
+            slot.leg_walkers.push(one.reference.clone());
+        } else {
+            theirs.legs.clear();
+            pass.diag(
+                Diag::note(
+                    Category::PackageFallback,
+                    "its patrol goes over several maps, but not as another of its base \
+                     walks: it stays on its own map",
+                )
+                .owned_by(&slot.package)
+                .about(one.reference.to_string()),
+            );
+        }
+    }
+}
+
+/// Gives a slot of an actor with several references what each of them has
+/// for itself ([`RunSlot::own`]). `i`: the slot; `each`: the references.
+///
+/// The slot's own places are those of the first reference that has any: the
+/// base's first reference may have no link, and the slot would wait for all.
+fn own_places(pass: &mut Pass<'_>, slot: &mut RunSlot, i: usize, each: &[Alone]) {
+    if slot.fallback.is_some() {
+        let Some(first) = each.iter().find(|a| a.slots[i].fallback.is_none()) else {
+            return;
+        };
+        *slot = first.slots[i].clone();
+        name_places(pass, &mut slot.places, slot.target.as_ref());
+    }
+    // A guard goes with a person or stands at a thing, each as his own link
+    // or name has it: the slot is that of one who goes along.
+    if slot.guards.is_none()
+        && let Some(first) = each.iter().find(|a| a.slots[i].guards.is_some())
+    {
+        *slot = first.slots[i].clone();
+    }
+    let follows = slot.runner == Runner::Follow;
+    if !follows && !needs_place(slot.runner) && slot.kind != PackageKind::Dialogue {
+        return;
+    }
+    for one in each {
+        let theirs = &one.slots[i];
+        // Who guards a thing, or himself, where the slot goes with a person.
+        let stands = follows && theirs.runner != Runner::Follow;
+        let waits = theirs.fallback.is_some();
+        let target = theirs
+            .target
+            .clone()
+            .filter(|_| follows && !stands && !waits);
+        let places = if waits || (follows && !stands) {
+            Vec::new()
+        } else {
+            theirs.places.clone()
+        };
+        let on = |list: &[Place], map: &String| list.iter().find(|p| p.map == *map).cloned();
+        let same = if follows {
+            target == slot.target && !stands
+        } else {
+            one.maps
+                .iter()
+                .all(|m| on(&places, m) == on(&slot.places, m))
+        };
+        if same {
+            continue;
+        }
+        match slot
+            .own
+            .iter_mut()
+            .find(|o| o.places == places && o.target == target)
+        {
+            Some(own) => own.references.push(one.reference.clone()),
+            None => slot.own.push(OwnPlaces {
+                references: vec![one.reference.clone()],
+                places,
+                target,
+            }),
+        }
+    }
+    for own in &mut slot.own {
+        name_places(pass, &mut own.places, own.target.as_ref());
+    }
+}
+
+/// Makes places and a target found for one reference usable: an object
+/// that never moves needs no slot, its hex does; people do.
+fn name_places(pass: &mut Pass<'_>, places: &mut [Place], target: Option<&RunTarget>) {
+    for place in places {
+        let Anchor::Ref(r) = &place.anchor else {
+            continue;
+        };
+        let object = pass
+            .placed
+            .get(r)
+            .and_then(|list| list.iter().find(|o| o.map == place.map));
+        match object {
+            Some(o) if o.kind != PlacedKind::Critter => {
+                place.anchor = Anchor::Hex(HexAt {
+                    elevation: o.elevation,
+                    hex: o.hex,
+                });
+            }
+            _ => crate::package_bus::need_ref(pass, &r.clone()),
+        }
+    }
+    if let Some(RunTarget::Ref(r)) = target {
+        crate::package_bus::need_ref(pass, r);
+    }
+}
+
+/// The references of `placements` the map stage gave presence copies, each
+/// with the objects that are it: the copies in the placement index are the
+/// one definition of who has copies (contracts 14.30).
+fn references_with_copies(
+    pass: &Pass<'_>,
+    placements: &[FormKey],
+) -> Vec<(FormKey, Vec<PlacedObject>)> {
+    placements
+        .iter()
+        .filter_map(|r| {
+            let objects = pass.placed.get(r)?;
+            objects
+                .iter()
+                .any(|o| o.presence)
+                .then(|| (r.clone(), objects.clone()))
+        })
+        .collect()
+}
+
+/// An actor no package takes from home is only ever there: its rows never
+/// leave it where it was last seen. `slots`: its rows, per slot.
+fn only_ever_home<'a>(
+    objects: &[PlacedObject],
+    slots: impl Iterator<Item = &'a mut Vec<SlotPresence>>,
+) {
+    let home = objects.iter().find(|o| !o.presence).map(|o| &o.map);
+    let mut slots: Vec<&mut Vec<SlotPresence>> = slots.collect();
+    let away = slots
+        .iter()
+        .flat_map(|rows| rows.iter())
+        .any(|row| row.here && !row.stays && Some(&row.map) != home);
+    if !away {
+        for row in slots.iter_mut().flat_map(|rows| rows.iter_mut()) {
+            row.stays = false;
+        }
+    }
+}
+
+/// The dead global a reference's instances share (spec 7.6).
+fn dead_global(pass: &mut Pass<'_>, reference: &FormKey, name: &str) {
+    let id = SimId::new(SimKind::Ref, reference.clone(), actor_sub::DEAD);
+    let initial = pass.module.bodies.initial(reference);
+    pass.module.globals.entry(id.clone()).or_insert(Global {
+        id,
+        purpose: GlobalPurpose::Actor,
+        name: global_name(&format!("{name}_DEAD")),
+        ty: VarTy::Int,
+        initial,
+    });
+}
+
 /// The first team number (spec 7.5): the faction `module.teams[i]` is team
 /// `TEAM_BASE + i`, above the player's 0 and the map stage's hostile (66)
 /// and friendly (99) defaults.
@@ -585,12 +1007,15 @@ pub fn team_number(module: &crate::ir::Module, base: &FormKey) -> Option<i32> {
 }
 
 fn needs_place(runner: Runner) -> bool {
-    matches!(runner, Runner::Travel | Runner::Sandbox | Runner::Guard)
+    matches!(
+        runner,
+        Runner::Travel | Runner::Sandbox | Runner::Guard | Runner::Shoot
+    )
 }
 
 /// The player's reference (`PlayerRef`, local id `0x14` of the first
 /// plugin) or base (`Player`, `0x07`).
-fn is_player(pass: &Pass<'_>, form: &FormKey) -> bool {
+pub(crate) fn is_player(pass: &Pass<'_>, form: &FormKey) -> bool {
     let first = pass
         .source
         .plugins
@@ -609,7 +1034,7 @@ type Spot = (String, Anchor, Option<HexAt>);
 #[allow(clippy::too_many_arguments)]
 fn slot(
     pass: &mut Pass<'_>,
-    base: &FormKey,
+    references: &[FormKey],
     package: &Package,
     objects: &[PlacedObject],
     facts: &cond::Facts,
@@ -621,6 +1046,16 @@ fn slot(
     if runner == Runner::None {
         fallback = Some(format!("package type {:?} has no runner", package.kind));
         runner = Runner::Wait;
+    }
+    let mut aim = None;
+    if runner == Runner::Shoot {
+        match crate::shooting::aim(pass, references, package) {
+            Ok(found) => aim = Some(found),
+            Err(reason) => {
+                fallback = Some(reason.to_owned());
+                runner = Runner::Wait;
+            }
+        }
     }
     if matches!(package.kind, PackageKind::Eat | PackageKind::Sleep) {
         pass.diag(
@@ -668,13 +1103,87 @@ fn slot(
         .iter()
         .find_map(|o| o.linked_ref.clone())
         .or_else(|| {
-            pass.module.actors[base]
-                .placements
+            references
                 .iter()
                 .find_map(|r| pass.source.refs.get(r).and_then(|s| s.linked_ref.clone()))
         });
     let whole_cell = matches!(package.location, Some(Location::InCell { .. }));
+    // Target.
+    let target = match &package.target {
+        Some(Target::Ref(r) | Target::Object(r)) if is_player(pass, r) => Some(RunTarget::Player),
+        Some(Target::Ref(r)) => Some(RunTarget::Ref(r.clone())),
+        // A placed reference of that base, one on a map the actor stands
+        // on first (a source split into districts places the base on
+        // several maps).
+        Some(Target::Object(form)) => {
+            let of_base = |on_actor_maps: bool| {
+                pass.placed.iter().find(|(_, objs)| {
+                    objs.iter().any(|o| {
+                        o.base.as_ref() == Some(form)
+                            && (!on_actor_maps || actor_maps.contains(&o.map))
+                    })
+                })
+            };
+            of_base(true)
+                .or_else(|| of_base(false))
+                .map(|(r, _)| RunTarget::Ref(r.clone()))
+        }
+        Some(Target::LinkedRef) => linked.clone().map(RunTarget::Ref),
+        Some(Target::ObjectType(_)) | None => None,
+    };
+    // A guard with no place named stays with whom or what it guards
+    // (contracts 14.116): with a person it goes along, a thing is a place.
+    let whom = target
+        .as_ref()
+        .filter(|_| runner == Runner::Guard && package.location.is_none())
+        .filter(|t| !matches!(t, RunTarget::Ref(r) if references == [r.clone()]));
+    let mut guards = None;
+    let mut thing = Vec::new();
+    match whom {
+        Some(RunTarget::Player) => guards = Some(package.target_distance),
+        Some(RunTarget::Ref(r)) => {
+            let person = |o: &PlacedObject| o.kind == PlacedKind::Critter;
+            if pass
+                .placed
+                .get(r)
+                .is_some_and(|list| list.iter().any(person))
+            {
+                guards = Some(package.target_distance);
+            } else {
+                thing = near_ref(pass, r);
+            }
+        }
+        None => {}
+    }
+    if guards.is_some() {
+        runner = Runner::Follow;
+    }
     let resolved: Option<(Vec<Spot>, i32)> = match &package.location {
+        // A shooter with no place shoots from where it is.
+        None if runner == Runner::Shoot => Some((
+            actor_maps
+                .iter()
+                .map(|m| (m.clone(), Anchor::Current, None))
+                .collect(),
+            0,
+        )),
+        // Who guards himself, with no place named, keeps where he is
+        // (contracts 14.84).
+        None if runner == Runner::Guard
+            && matches!(&package.target, Some(Target::Ref(r)) if references == [r.clone()]) =>
+        {
+            Some((
+                actor_maps
+                    .iter()
+                    .map(|m| (m.clone(), Anchor::Current, None))
+                    .collect(),
+                0,
+            ))
+        }
+        None if !thing.is_empty() => Some((
+            thing.into_iter().map(|(m, a, h)| (m, a, Some(h))).collect(),
+            package.target_distance,
+        )),
         None => None,
         // Near the player: wherever the player stands, on each of the
         // actor's maps.
@@ -726,13 +1235,20 @@ fn slot(
                 .collect(),
             *radius,
         )),
-        Some(Location::NearCurrent { radius }) => Some((
-            actor_maps
-                .iter()
-                .map(|m| (m.clone(), Anchor::Current, None))
-                .collect(),
-            *radius,
-        )),
+        // Round where he stands when the package begins: whom nothing has
+        // moved, round his own hex, and the hexes for that are drawn here
+        // (contracts 14.183).
+        Some(Location::NearCurrent { radius }) => {
+            let wanders =
+                runner == Runner::Sandbox && *radius > 0 && sandbox_wanders(package.type_flags);
+            Some((
+                actor_maps
+                    .iter()
+                    .map(|m| (m.clone(), Anchor::Current, own_hex(m).filter(|_| wanders)))
+                    .collect(),
+                *radius,
+            ))
+        }
         Some(Location::AtPackageLocation) => Some((
             actor_maps
                 .iter()
@@ -788,6 +1304,7 @@ fn slot(
                         .map(|mask| sample(at.hex, hexes, mask))
                         .unwrap_or_default()
                         .into_iter()
+                        .filter(|hex| !on_rim(*hex))
                         .map(|hex| HexAt {
                             elevation: at.elevation,
                             hex,
@@ -818,13 +1335,21 @@ fn slot(
     }
     places.sort_by(|a, b| a.map.cmp(&b.map));
     places.dedup_by(|a, b| a.map == b.map);
+    let mut legs = crate::patrol_legs::Legs::default();
+    let mut round = None;
     if package.kind == PackageKind::Patrol {
         let start = match &package.location {
             Some(Location::NearRef { r, .. }) if !is_player(pass, r) => Some(r.clone()),
             _ => linked.clone(),
         };
         if let Some(start) = start {
-            patrol(pass, &start, &mut places, package);
+            let (chain, loop_at) = patrol_chain(&start, |r| linked_of(pass, r));
+            let ended = chain.last().is_some_and(|r| linked_of(pass, r).is_none());
+            legs = crate::patrol_legs::plan(pass, package, &chain, loop_at, ended, &actor_maps);
+            // Back at its first point: a chain that ends says 0 too.
+            let closed = loop_at == 0 && !ended;
+            round = crate::patrol_rounds::plan(pass, package, &chain, closed, objects);
+            patrol(pass, &start, &mut places, package, legs.list.is_empty());
         }
     }
     if needs_place(runner) && places.is_empty() && fallback.is_none() {
@@ -834,29 +1359,6 @@ fn slot(
         });
         runner = Runner::Wait;
     }
-    // Target.
-    let target = match &package.target {
-        Some(Target::Ref(r) | Target::Object(r)) if is_player(pass, r) => Some(RunTarget::Player),
-        Some(Target::Ref(r)) => Some(RunTarget::Ref(r.clone())),
-        // A placed reference of that base, one on a map the actor stands
-        // on first (a source split into districts places the base on
-        // several maps).
-        Some(Target::Object(form)) => {
-            let of_base = |on_actor_maps: bool| {
-                pass.placed.iter().find(|(_, objs)| {
-                    objs.iter().any(|o| {
-                        o.base.as_ref() == Some(form)
-                            && (!on_actor_maps || actor_maps.contains(&o.map))
-                    })
-                })
-            };
-            of_base(true)
-                .or_else(|| of_base(false))
-                .map(|(r, _)| RunTarget::Ref(r.clone()))
-        }
-        Some(Target::LinkedRef) => linked.map(RunTarget::Ref),
-        Some(Target::ObjectType(_)) | None => None,
-    };
     if runner == Runner::Follow && target.is_none() && fallback.is_none() {
         fallback = Some("a follow without a usable target".to_owned());
         runner = Runner::Wait;
@@ -880,10 +1382,19 @@ fn slot(
         schedule: package.schedule,
         places,
         target,
+        guards,
+        aim,
         fallback,
         script_only: false,
+        let_go: false,
+        stays: None,
         once_a_day: package.flags & ONCE_PER_DAY != 0,
         presence: Vec::new(),
+        own: Vec::new(),
+        legs: legs.list,
+        legs_loop: legs.loop_to,
+        leg_walkers: Vec::new(),
+        round,
     }
 }
 
@@ -951,36 +1462,144 @@ pub fn first_door(
         .map(|(_, at, _)| *at)
 }
 
+/// Which maps a way joins: by the exits' doors, and the exteriors with one
+/// another.
+struct Ways {
+    /// The group each map with an exit is in.
+    group: BTreeMap<String, usize>,
+    /// The groups with an exterior.
+    open: BTreeSet<usize>,
+    outdoors: BTreeSet<String>,
+}
+
+impl Ways {
+    fn of(slice: &crate::ir::SimSlice) -> Self {
+        let mut joined: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for (from, list) in &slice.exits {
+            for (_, _, to) in list {
+                joined.entry(from).or_default().insert(to);
+                joined.entry(to).or_default().insert(from);
+            }
+        }
+        let mut group: BTreeMap<String, usize> = BTreeMap::new();
+        for (n, first) in joined.keys().enumerate() {
+            let mut open = vec![*first];
+            while let Some(map) = open.pop() {
+                if group.contains_key(map) {
+                    continue;
+                }
+                group.insert(map.to_owned(), n);
+                open.extend(joined.get(map).into_iter().flatten());
+            }
+        }
+        let open = slice
+            .outdoors
+            .iter()
+            .filter_map(|m| group.get(m).copied())
+            .collect();
+        Self {
+            group,
+            open,
+            outdoors: slice.outdoors.clone(),
+        }
+    }
+
+    fn outside(&self, map: &str) -> bool {
+        self.outdoors.contains(map) || self.group.get(map).is_some_and(|g| self.open.contains(g))
+    }
+
+    /// Whether someone on `from` can walk to `to`: not out of or into a
+    /// closed room no door joins to the rest (the source keeps people it
+    /// has no use for in such rooms).
+    fn lead(&self, from: &str, to: &str) -> bool {
+        let same = self
+            .group
+            .get(from)
+            .is_some_and(|g| self.group.get(to) == Some(g));
+        from == to || same || (self.outside(from) && self.outside(to))
+    }
+}
+
+/// The maps a reference stands on, its copies' included.
+fn maps_of(pass: &Pass<'_>, reference: &FormKey) -> BTreeSet<String> {
+    pass.placed
+        .get(reference)
+        .into_iter()
+        .flatten()
+        .filter(|o| !o.marker)
+        .map(|o| o.map.clone())
+        .collect()
+}
+
+/// Whom a follow is with, when that one is on several maps in turn (module
+/// notes, "Presence"): the player, or someone with copies who can be on a
+/// map of `on` other than the follower's home.
+fn company(
+    pass: &Pass<'_>,
+    slot: &RunSlot,
+    home: Option<&str>,
+    on: &BTreeSet<String>,
+) -> Option<RunTarget> {
+    // Who guards somebody does not go through the doors with him.
+    if slot.runner != Runner::Follow || slot.guards.is_some() || slot.fallback.is_some() {
+        return None;
+    }
+    match slot.target.as_ref()? {
+        RunTarget::Ref(r) if !is_player(pass, r) => {
+            let maps = maps_of(pass, r);
+            (maps.len() > 1
+                && maps
+                    .iter()
+                    .any(|m| on.contains(m) && Some(m.as_str()) != home))
+            .then(|| RunTarget::Ref(r.clone()))
+        }
+        _ => Some(RunTarget::Player),
+    }
+}
+
 /// The maps a slot puts a presence actor on (module notes, "Presence"):
 /// those of its places when its location is a fixed spot (a reference
 /// other than the player, a cell, the linked reference, a placed object);
 /// home for "near the editor location"; for a dialogue package with no
-/// place, aimed at another actor, the maps that actor stands on; none
-/// (home, by the caller) for a follow, a wait, a fallback, "near the
-/// current location" and "near the player".
-fn pinned(pass: &Pass<'_>, slot: &RunSlot, home: Option<&str>) -> BTreeSet<String> {
+/// place, aimed at another actor, the maps that actor stands on; for a
+/// follow of someone who is on one map only, that map; none (home, by the
+/// caller) for any other follow ([`company`]), a wait, a fallback, "near
+/// the current location" and "near the player".
+///
+/// `on`: the maps the actor (or the one reference of it) stands on; a place
+/// on another map does not count, and with none left it is home.
+fn pinned(
+    pass: &Pass<'_>,
+    slot: &RunSlot,
+    home: Option<&str>,
+    on: &BTreeSet<String>,
+) -> BTreeSet<String> {
     // A dialogue package (a conversation or a force-greet, whatever runner
     // it has before `crate::conversation` gives it one) is where its
     // location is when it has one, else, aimed at another actor, where
     // that actor stands.
     let dialogue = slot.kind == PackageKind::Dialogue;
+    if slot.runner == Runner::Follow && slot.fallback.is_none() {
+        return match &slot.target {
+            Some(RunTarget::Ref(r)) if !is_player(pass, r) => Some(maps_of(pass, r))
+                .filter(|maps| maps.len() == 1 && maps.is_subset(on))
+                .unwrap_or_default(),
+            _ => BTreeSet::new(),
+        };
+    }
     if (!needs_place(slot.runner) && !dialogue) || slot.fallback.is_some() {
         return BTreeSet::new();
     }
     if dialogue && slot.places.is_empty() {
         return match &slot.target {
-            Some(RunTarget::Ref(r)) if !is_player(pass, r) => pass
-                .placed
-                .get(r)
-                .into_iter()
-                .flatten()
-                .filter(|o| !o.marker)
-                .map(|o| o.map.clone())
-                .collect(),
+            Some(RunTarget::Ref(r)) if !is_player(pass, r) => maps_of(pass, r),
             _ => BTreeSet::new(),
         };
     }
-    let maps = || slot.places.iter().map(|p| p.map.clone()).collect();
+    let maps = || {
+        let places = slot.places.iter().map(|p| &p.map);
+        places.filter(|m| on.contains(*m)).cloned().collect()
+    };
     match pass
         .module
         .packages
@@ -989,6 +1608,12 @@ fn pinned(pass: &Pass<'_>, slot: &RunSlot, home: Option<&str>) -> BTreeSet<Strin
     {
         Some(Location::NearRef { r, .. }) if !is_player(pass, r) => maps(),
         Some(Location::InCell { .. } | Location::NearLinkedRef { .. } | Location::ObjectId(_)) => {
+            maps()
+        }
+        // A thing it guards.
+        None if slot.kind == PackageKind::Guard
+            && slot.places.iter().any(|p| p.anchor != Anchor::Current) =>
+        {
             maps()
         }
         Some(Location::NearEditor { .. }) => home
@@ -1014,16 +1639,45 @@ fn stays(pass: &Pass<'_>, slot: &RunSlot) -> bool {
 
 /// One slot's presence rows (module notes, "Presence"), one per map of
 /// `maps`; `slot` `None` for the actor's idle rows (no slot selected).
+/// Of an actor with several references, `slot`, `objects` and `maps` are
+/// those of the one the rows are for.
 fn presence_rows(
     pass: &Pass<'_>,
+    ways: &Ways,
     slot: Option<&RunSlot>,
     objects: &[PlacedObject],
     maps: &BTreeSet<String>,
 ) -> Vec<SlotPresence> {
     let exits = &pass.slice.exits;
     let home = objects.iter().find(|o| !o.presence).map(|o| o.map.clone());
-    let mut targets = slot.map_or_else(BTreeSet::new, |s| pinned(pass, s, home.as_deref()));
+    let mut targets = slot.map_or_else(BTreeSet::new, |s| pinned(pass, s, home.as_deref(), maps));
     let stays = targets.is_empty() && slot.is_some_and(|s| stays(pass, s));
+    let with = slot.and_then(|s| company(pass, s, home.as_deref(), maps));
+    if let Some(target) = &with {
+        targets = match target {
+            RunTarget::Player => maps.clone(),
+            RunTarget::Ref(r) => maps_of(pass, r).intersection(maps).cloned().collect(),
+        };
+    }
+    // Where the slot itself puts the actor, not the home it falls back to.
+    let places = targets.clone();
+    // A patrol over several maps goes on where a move puts the actor, if it
+    // has a leg there (contracts 14.69).
+    // So does a round (14.182), whose posts are everybody's own.
+    let goes_round = |map: &str| {
+        let round = slot.and_then(|s| s.round.as_ref());
+        round.is_some_and(|r| {
+            let posts = r.walkers.iter().flat_map(|w| &w.posts);
+            posts.into_iter().any(|(m, _)| m == map)
+        })
+    };
+    let walks =
+        |map: &str| goes_round(map) || slot.is_some_and(|s| s.legs.iter().any(|l| l.map == map));
+    let leaves = |map: &str| {
+        !walks(map)
+            && (with.is_some() || !places.contains(map))
+            && places.iter().any(|to| to != map && ways.lead(map, to))
+    };
     if targets.is_empty() {
         targets.extend(home.clone());
     }
@@ -1032,6 +1686,10 @@ fn presence_rows(
     maps.iter()
         .map(|map| {
             let near = own(map).map(|o| o.hex);
+            let with = with.clone().map(|target| Company {
+                target,
+                home: Some(map) == home.as_ref(),
+            });
             if targets.contains(map) {
                 let place = slot.and_then(|s| s.places.iter().find(|p| p.map == *map));
                 let enter = place
@@ -1056,8 +1714,23 @@ fn presence_rows(
                     here: true,
                     enter,
                     arrive: first_door(exits, map, near, &homes),
-                    door: None,
+                    // Whom it follows may be on another map.
+                    door: match &with {
+                        Some(Company {
+                            target: RunTarget::Ref(_),
+                            ..
+                        }) => {
+                            let mut others = targets.clone();
+                            others.remove(map);
+                            first_door(exits, map, near, &others)
+                        }
+                        _ => None,
+                    },
                     stays,
+                    with,
+                    leaves: leaves(map),
+                    sent: false,
+                    ways_in: Vec::new(),
                 }
             } else {
                 SlotPresence {
@@ -1067,6 +1740,10 @@ fn presence_rows(
                     arrive: None,
                     door: first_door(exits, map, near, &targets),
                     stays,
+                    with,
+                    leaves: leaves(map),
+                    sent: false,
+                    ways_in: Vec::new(),
                 }
             }
         })
@@ -1090,11 +1767,11 @@ fn linked_of(pass: &Pass<'_>, reference: &FormKey) -> Option<FormKey> {
 
 /// The chain of linked references from `start`, each once, and the index
 /// it loops back to (0 when it ends instead).
-pub fn patrol_chain(
-    start: &FormKey,
-    linked: impl Fn(&FormKey) -> Option<FormKey>,
-) -> (Vec<FormKey>, u32) {
-    let mut chain: Vec<FormKey> = Vec::new();
+pub fn patrol_chain<K: Clone + PartialEq>(
+    start: &K,
+    linked: impl Fn(&K) -> Option<K>,
+) -> (Vec<K>, u32) {
+    let mut chain: Vec<K> = Vec::new();
     let mut at = Some(start.clone());
     while let Some(reference) = at {
         if let Some(i) = chain.iter().position(|r| *r == reference) {
@@ -1113,7 +1790,15 @@ pub fn patrol_chain(
 /// package's start, on each place's map and on the elevation of its first
 /// point there; a map with fewer than two points keeps the plain travel to
 /// its anchor, unless the one there runs a script.
-fn patrol(pass: &mut Pass<'_>, start: &FormKey, places: &mut [Place], package: &Package) {
+/// `alone`: no legs carry the chain over to other maps, so a script whose
+/// point no place walks to never runs.
+fn patrol(
+    pass: &mut Pass<'_>,
+    start: &FormKey,
+    places: &mut [Place],
+    package: &Package,
+    alone: bool,
+) {
     let (chain, loop_at) = patrol_chain(start, |r| linked_of(pass, r));
     let ended = chain.last().is_some_and(|r| linked_of(pass, r).is_none());
     let mut short = Vec::new();
@@ -1189,7 +1874,7 @@ fn patrol(pass: &mut Pass<'_>, start: &FormKey, places: &mut [Place], package: &
             .about("Patrol"),
         );
     }
-    if scripted && !unwalked.is_empty() && !places.is_empty() {
+    if alone && scripted && !unwalked.is_empty() && !places.is_empty() {
         pass.diag(
             Diag::warning(
                 Category::PackageFallback,
@@ -1213,8 +1898,13 @@ pub fn patrol_scripts(module: &crate::ir::Module, base: &FormKey) -> BTreeSet<Si
         Some(run) => run
             .slots
             .iter()
-            .flat_map(|s| s.places.iter())
+            .flat_map(RunSlot::all_places)
             .flat_map(|p| p.patrol_points.iter())
+            .chain(
+                run.slots
+                    .iter()
+                    .flat_map(|s| s.legs.iter().flat_map(|l| l.data.iter())),
+            )
             .filter_map(|p| p.script.clone())
             .collect(),
         None => module
@@ -1435,6 +2125,16 @@ mod tests {
         assert!(!b.is_empty() && !b.contains(&off));
         // Nothing walkable in range.
         assert!(sample(10, 2, &walkable).is_empty());
+    }
+
+    #[test]
+    fn the_rim_is_the_first_and_last_row_and_column() {
+        for hex in [0, 100, 199, 20_000, 20_199, 39_800, 39_999] {
+            assert!(on_rim(hex), "{hex}");
+        }
+        for hex in [201, 398, 20_001, 20_198, 39_601, 39_798] {
+            assert!(!on_rim(hex), "{hex}");
+        }
     }
 
     #[test]

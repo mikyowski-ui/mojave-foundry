@@ -11,6 +11,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+#[path = "critical.rs"]
+pub mod critical;
+
 use transpile::ir::{FormKey, SimId, SimKind};
 use transpile::lowered::LowerFacts;
 use transpile::testkit::{self, forms};
@@ -35,6 +38,7 @@ pub fn assert_program_ok(name: &str, bytes: &[u8]) -> IntProgram {
         "{name}: stack model findings: {}",
         stack_check::summary(&findings)
     );
+    assert_eq!(critical::critical_fault(&program), None, "{name}");
     program
 }
 
@@ -68,11 +72,21 @@ pub struct Obj {
     pub inventory: Vec<i32>,
     /// A dead critter: `critter_state` has bit 0.
     pub dead: bool,
+    /// Hit points taken by `critter_heal` with a negative amount.
+    pub hurt: i32,
 }
+
+/// The hit points a critter of the test world starts with.
+pub const HIT_POINTS: i32 = 50;
 
 /// The test world.
 #[derive(Debug, Default)]
 pub struct World {
+    /// Every door's picture has one frame, as the converter's have:
+    /// `obj_is_open`, which asks for the frame, answers no.
+    pub one_frame: bool,
+    /// A fight is running.
+    pub combat: bool,
     pub globals: Vec<i32>,
     pub locals: Vec<i32>,
     /// Message list number to id to text.
@@ -82,8 +96,13 @@ pub struct World {
     pub source_obj: u32,
     pub randoms: VecDeque<i32>,
     pub transcript: Vec<Event>,
+    /// Somebody set off since the procedure began (`anim_busy`): every walk
+    /// finds a route here.
+    pub set_off: bool,
     pub options: Vec<(String, u32)>,
     pub game_time: i32,
+    /// What a hook's procedure is told.
+    pub hook_args: Vec<i32>,
     pub map_index: i32,
     pub action: i32,
     pub fixed: i32,
@@ -94,6 +113,10 @@ pub struct World {
     pub skills: [i32; 18],
     pub stats: BTreeMap<i32, i32>,
     pub can_see: bool,
+    /// The objects in the player's party.
+    pub party: Vec<u32>,
+    /// What `critter_inven_obj` gives for 1 (right hand) and 2 (left).
+    pub hands: [u32; 2],
     /// What `tile_distance_objs` gives; `None`: 5.
     pub objs_distance: Option<i32>,
     pub timers: Vec<(u32, i32, i32)>,
@@ -115,6 +138,10 @@ pub struct World {
     pub reader_results: VecDeque<i32>,
     /// The reader ids `mod_reader_open` was asked for, with the object.
     pub readers_opened: Vec<(String, u32)>,
+    /// Whether the program had overridden the default action when it asked
+    /// for each reader: the engine halts it there and reads the override
+    /// before the player answers.
+    pub overridden_at_reader: Vec<bool>,
     /// Global writes each open makes before it closes, in order (a skill
     /// unlock, an attempt counted), as the engine's reader does.
     pub reader_effects: VecDeque<Vec<(usize, i32)>>,
@@ -123,12 +150,38 @@ pub struct World {
     pub reader_globals: Vec<Vec<i32>>,
     /// What `mod_reader_last` gives.
     pub reader_last: String,
+    /// No hex beside the player is free (`critter_attempt_placement`).
+    pub crowded: bool,
+    /// So many more calls of `critter_attempt_placement` find no free hex.
+    pub refusals: u32,
+    /// `add_mult_objs_to_inven`: who, the item's PID, how many.
+    pub given: Vec<(u32, i32, i32)>,
+    /// Items in an inventory: the owner and the PID.
+    pub carried: BTreeMap<u32, (u32, i32)>,
+    /// `wield_obj_critter` of a carried item: who and the item's PID.
+    pub put_on: Vec<(u32, i32)>,
+    /// The first number `create_object_sid` gives an object; `None`: it makes
+    /// none.
+    pub makes_from: Option<u32>,
+    /// What it made: (object, program).
+    pub made: Vec<(u32, i32)>,
     /// `mod_request_map_update` calls (each schedules one map update).
     pub map_update_requests: u32,
     /// A map loaded from its saved state is being restored: the engine
     /// ignores `set_obj_visibility` until the load ends.
     pub restoring: bool,
     in_dialogue: bool,
+    /// `kill_critter` calls: (object, animation).
+    pub killed: Vec<(u32, i32)>,
+    /// `critter_damage` calls. A lethal or armoured hit is the engine's; the
+    /// host only notes that one was asked for.
+    pub damaged: Vec<u32>,
+    /// The same calls whole: who, how much, what kind.
+    pub hits: Vec<(u32, i32, i32)>,
+    /// `play_sfx`: the names.
+    pub sounds: Vec<String>,
+    /// `explosion`: hex, elevation, damage.
+    pub explosions: Vec<(i32, i32, i32)>,
 }
 
 pub const DUDE: u32 = 1;
@@ -138,6 +191,7 @@ impl World {
         let mut world = Self {
             globals: vec![0; globals],
             locals: vec![0; locals],
+            hook_args: Vec::new(),
             map_index: 1,
             ..Self::default()
         };
@@ -228,6 +282,10 @@ impl VmHost for World {
             "get_critter_stat" => int(vm, *self.stats.get(&call.int(0)).unwrap_or(&5))?,
             "get_pc_stat" => int(vm, 0)?,
             "game_time" => int(vm, self.game_time)?,
+            "mod_get_hook_arg" => {
+                let told = self.hook_args.get(call.int(0) as usize);
+                int(vm, told.copied().unwrap_or(0))?;
+            }
             "game_time_hour" => int(vm, (self.game_time / 36_000 % 24) * 100)?,
             "get_month" | "get_day" => int(vm, 1)?,
             "cur_map_index" => int(vm, self.map_index)?,
@@ -238,6 +296,11 @@ impl VmHost for World {
             "has_trait" if (call.int(2), call.int(0)) == (1, 666) => {
                 let shown = obj(1) == DUDE || self.objects.get(&obj(1)).is_some_and(|o| !o.hidden);
                 int(vm, i32::from(shown))?;
+            }
+            // Selector 6: its team; the player's is 0, another's 99 as placed.
+            "has_trait" if (call.int(2), call.int(0)) == (1, 6) => {
+                let placed = if obj(1) == DUDE { 0 } else { 99 };
+                int(vm, *self.teams.get(&obj(1)).unwrap_or(&placed))?;
             }
             "message_str" => {
                 let text = self.text(call.int(1), call.int(0));
@@ -316,16 +379,31 @@ impl VmHost for World {
                     o.locked = name == "obj_lock";
                 }
             }
+            // A locked one is refused, as the engine refuses it.
             "obj_open" | "obj_close" => {
-                if let Some(o) = self.objects.get_mut(&obj(0)) {
+                if let Some(o) = self.objects.get_mut(&obj(0)).filter(|o| !o.locked) {
                     o.open = name == "obj_open";
                 }
             }
+            "obj_is_open" => int(
+                vm,
+                i32::from(!self.one_frame && self.objects.get(&obj(0)).is_some_and(|o| o.open)),
+            )?,
             "obj_is_carrying_obj_pid" => {
                 let n = self.objects.get(&obj(1)).map_or(0, |o| {
                     o.inventory.iter().filter(|p| **p == call.int(0)).count()
                 });
                 int(vm, n as i32)?;
+            }
+            "critter_inven_obj" => {
+                let hand = usize::try_from(call.int(0) - 1).ok();
+                let held = hand.and_then(|h| self.hands.get(h)).copied().unwrap_or(0);
+                int(vm, held as i32)?;
+            }
+            "party_member_obj" => {
+                let of_pid = |o: &&u32| self.objects.get(o).is_some_and(|x| x.pid == call.int(0));
+                let member = self.party.iter().find(of_pid).copied().unwrap_or(0);
+                int(vm, member as i32)?;
             }
             "obj_pid" => int(vm, self.objects.get(&obj(0)).map_or(-1, |o| o.pid))?,
             "tile_num" => int(vm, self.objects.get(&obj(0)).map_or(-1, |o| o.hex))?,
@@ -334,10 +412,14 @@ impl VmHost for World {
                 let dead = self.objects.get(&obj(0)).is_some_and(|o| o.dead);
                 int(vm, i32::from(dead))?;
             }
-            "anim_busy" => int(vm, 0)?,
-            "combat_is_initialized" => int(vm, 0)?,
+            "anim_busy" => int(vm, i32::from(self.set_off))?,
+            "combat_is_initialized" => int(vm, i32::from(self.combat))?,
             // As the engine: the hidden flag does not stop perception.
             "obj_can_see_obj" => int(vm, i32::from(self.can_see))?,
+            // The team: the player's 0, everybody else's the default.
+            "has_trait" if (call.int(2), call.int(0)) == (1, 6) => {
+                int(vm, if obj(1) == DUDE { 0 } else { 99 })?;
+            }
             "tile_distance_objs" => int(vm, self.objs_distance.unwrap_or(5))?,
             "tile_distance" => {
                 let d =
@@ -345,7 +427,12 @@ impl VmHost for World {
                         .unwrap_or(9999);
                 int(vm, d)?;
             }
-            "animate_move_obj_to_tile" => self.transcript.push(Event::Move(call.int(1))),
+            // The engine takes no attack while a talk window is open.
+            "attack_setup" if self.in_dialogue => {}
+            "animate_move_obj_to_tile" => {
+                self.set_off = true;
+                self.transcript.push(Event::Move(call.int(1)));
+            }
             "attack_setup" => {
                 self.attacks.push((obj(1), obj(0)));
                 self.transcript.push(Event::Attack);
@@ -386,6 +473,17 @@ impl VmHost for World {
                 }
                 int(vm, 0)?;
             }
+            // Beside the wanted hex; with none free, on hex 0 as the engine
+            // leaves it.
+            "critter_attempt_placement" => {
+                let crowded = self.crowded || self.refusals > 0;
+                self.refusals = self.refusals.saturating_sub(1);
+                if let Some(o) = self.objects.get_mut(&obj(2)) {
+                    o.hex = if crowded { 0 } else { call.int(1) + 1 };
+                    o.elevation = call.int(0);
+                }
+                int(vm, if crowded { -1 } else { 0 })?;
+            }
             "load_map" => self.map_loads.push((call.int(1), call.int(0))),
             "override_map_start" => {
                 let start = (call.int(3), call.int(2), call.int(1), call.int(0));
@@ -405,6 +503,8 @@ impl VmHost for World {
                 };
                 let id = String::from_utf8_lossy(&id).into_owned();
                 self.readers_opened.push((id, obj(0)));
+                let overridden = self.transcript.contains(&Event::Overrides);
+                self.overridden_at_reader.push(overridden);
                 self.reader_globals.push(self.globals.clone());
                 for (g, v) in self.reader_effects.pop_front().unwrap_or_default() {
                     self.globals[g] = v;
@@ -421,12 +521,103 @@ impl VmHost for World {
                 self.map_update_requests += 1;
                 int(vm, 1)?;
             }
-            "critter_heal" | "create_object_sid" => int(vm, 0)?,
-            "kill_critter"
-            | "destroy_object"
+            // Below 1 the engine only sets the dead state.
+            "critter_heal" => {
+                if let Some(o) = self.objects.get_mut(&obj(1)) {
+                    o.hurt = (o.hurt - call.int(0)).max(0);
+                    o.dead |= o.hurt >= HIT_POINTS;
+                }
+                int(vm, 0)?;
+            }
+            // Nothing is made unless the test asks for it.
+            "create_object_sid" => {
+                let mut made = 0;
+                // While a saved map loads the engine makes none.
+                if let Some(first) = self.makes_from.filter(|_| !self.restoring) {
+                    made = first + self.made.len() as u32;
+                    let object = Obj {
+                        pid: call.int(3),
+                        hex: call.int(2),
+                        elevation: call.int(1),
+                        ..Obj::default()
+                    };
+                    self.objects.insert(made, object);
+                    self.made.push((made, call.int(0)));
+                }
+                int(vm, made as i32)?;
+            }
+            "tile_num_in_direction" => {
+                let (from, steps) = (call.int(2), call.int(0));
+                let to = vault_formats::geometry::HexGrid::step(from, call.int(1) as u8, steps);
+                int(vm, to.unwrap_or(-1))?;
+            }
+            // The body; its queued events go (SPEC-007), its script stays.
+            // On the running object the program stops for good (SPEC-005
+            // section 3.2).
+            "kill_critter" => {
+                self.killed.push((obj(1), call.int(0)));
+                self.timers.retain(|t| t.0 != obj(1));
+                if let Some(o) = self.objects.get_mut(&obj(1)) {
+                    o.dead = true;
+                }
+                if obj(1) == self.self_obj {
+                    vm.stop_self();
+                }
+            }
+            "critter_damage" => {
+                self.damaged.push(obj(2));
+                self.hits.push((obj(2), call.int(1), call.int(0)));
+            }
+            "play_sfx" => {
+                let name = String::from_utf8_lossy(call.text(0).unwrap_or_default());
+                self.sounds.push(name.into_owned());
+            }
+            "explosion" => {
+                let at = (call.int(2), call.int(1), call.int(0));
+                self.explosions.push(at);
+            }
+            // The next critter on a hex: the player and whoever has a
+            // critter's PID.
+            "metarule3" if call.int(3) == 106 => {
+                let (hex, elevation, after) = (call.int(2), call.int(1), call.int(0));
+                let next = self.objects.iter().find(|(id, o)| {
+                    (**id == DUDE || o.pid >> 24 == 1)
+                        && (o.hex, o.elevation) == (hex, elevation)
+                        && **id as i32 > after
+                });
+                int(vm, next.map_or(0, |(id, _)| *id as i32))?;
+            }
+            // The way whose next hex is the nearest to the goal.
+            "rotation_to_tile" => {
+                use vault_formats::geometry::HexGrid;
+                let (from, to) = (call.int(1), call.int(0));
+                let far = |side: &u8| {
+                    let next = HexGrid::step(from, *side, 1).unwrap_or(-1);
+                    HexGrid::lattice_distance(next, to).unwrap_or(i32::MAX)
+                };
+                int(vm, (0..6u8).min_by_key(far).map_or(0, i32::from))?;
+            }
+            "party_remove" => self.party.retain(|o| *o != obj(0)),
+            "destroy_object" => {
+                self.objects.remove(&obj(0));
+            }
+            // The thing leaves the map.
+            "add_mult_objs_to_inven" => {
+                let item = self.objects.remove(&obj(1)).map_or(0, |o| o.pid);
+                self.given.push((obj(2), item, call.int(0)));
+                self.carried.insert(obj(1), (obj(2), item));
+            }
+            // Only what somebody carries.
+            "wield_obj_critter" => {
+                if let Some((who, item)) = self.carried.get(&obj(0))
+                    && *who == obj(1)
+                {
+                    self.put_on.push((*who, *item));
+                }
+            }
+            "debug_msg"
             | "game_ui_disable"
             | "game_ui_enable"
-            | "add_mult_objs_to_inven"
             | "move_obj_inven_to_obj"
             | "anim" => {}
             other => return Err(VmError::Host(format!("test host: {other} not implemented"))),
@@ -466,6 +657,7 @@ pub struct Instance {
 fn run(vm: &mut Vm, world: &mut World) -> RunOutcome {
     for _ in 0..10_000 {
         match vm.run(world, 1000) {
+            Ok(_) if vm.self_stopped() => return RunOutcome::Yielded,
             Ok(RunOutcome::Budget) => {}
             Ok(outcome) => return outcome,
             Err(error) => panic!("VM error: {error}"),
@@ -503,10 +695,25 @@ impl Instance {
     /// A host call of a procedure by name (index 1 when it is missing).
     pub fn call(&mut self, world: &mut World, name: &str) -> RunOutcome {
         let index = self.index(name);
-        self.call_index(world, index)
+        // A test's `fixed = 1` stands for the tick now due: the newest one
+        // this object asked for, or the first number when it asked for none.
+        let fixed = world.fixed;
+        if name == "timed_event_p_proc" && fixed == 1 {
+            let own = world.self_obj;
+            let newest = world.timers.iter().rev().find(|t| t.0 == own);
+            world.fixed = newest.map_or(0x20_0000, |t| t.2);
+        }
+        let outcome = self.call_index(world, index);
+        world.fixed = fixed;
+        outcome
     }
 
     fn call_index(&mut self, world: &mut World, index: usize) -> RunOutcome {
+        world.set_off = false;
+        if self.vm.self_stopped() {
+            // SPEC-006 section 3.7: skipped, with no effect.
+            return RunOutcome::Yielded;
+        }
         self.vm.prepare_host_call(index, true).expect("host call");
         run(&mut self.vm, world)
     }

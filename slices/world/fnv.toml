@@ -48,6 +48,12 @@ skip_interiors = [
 start = "Goodsprings"
 start_known = ["Goodsprings"]
 
+# Room for larger circles on the world map (contracts 14.64): "off" leaves
+# every city at its place on the source's map, "small_to_medium" moves only
+# the cities whose circle is Small, as far as a Medium one needs, "large"
+# moves cities until every circle is Large.
+city_spacing = "large"
+
 # Arriving on an exterior map makes its own areas and every area within
 # this many source units of it known (four cells), as walking the source's
 # world reveals the markers near it.
@@ -66,3 +72,17 @@ enable_groups = true
 [[override]]
 area = "Goodsprings"
 layer = "../goodsprings-linked.layer.toml"
+
+# The Fort's landing, which is where the world map puts the player down
+# (contracts 14.57), and the trigger around it (131f98) lie beyond the
+# engine's view border in a window centred as the others are. This point,
+# past them, takes the window far enough south and east. Not one hex further
+# east: the west edge has to keep the gate of the slave pen (136f63) and the
+# way to it, else Melody (122b98) is shut off in the pen; nobody walks along a
+# map's outermost hexes. The point is chosen so that the window moves by 560
+# units, eight hexes: an even number of whole columns looks at the ground at
+# the same points as before. 540 did not, and closed the ramp to the upper
+# camp, whose slope lies at the limit (0.65 to 0.72, limit 0.70).
+[[override]]
+area = "TheFortMapMarker"
+hold = [[97423.0, 36175.0]]

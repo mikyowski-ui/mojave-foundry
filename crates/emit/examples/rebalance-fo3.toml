@@ -9,14 +9,16 @@ weight_scale = 1.0
 cost_scale = 1.0
 
 [damage]
-scale = 1.0
+scale = 0.6
+blast_scale = 0.3
+quest_blast_scale = 1.0
 spread = [0.6, 1.4]
 min = 1
 
 [ap]
-source_divisor = 4.0
-min = 1
-max = 9
+source_divisor = 6.0
+min = 3
+max = 6
 
 [ap.base]
 punch = 3
@@ -45,15 +47,15 @@ max = 50
 [burst]
 seconds = 1.0
 min = 3
-max = 40
+max = 10
 
 [armor]
-dr_scale = 2.0
+dr_scale = 1.0
 dr_per_dt = 0.0
 dt_scale = 0.0
-dt_per_dr = 0.15
+dt_per_dr = 0.0
 ac_base = 0.0
-ac_per_dr = 1.0
+ac_per_dr = 0.5
 ac_per_dt = 0.0
 emp_dr = 100
 size = 10
@@ -107,6 +109,7 @@ min_strength = 3
 size = 2
 burst = 0
 critical_failure = 0
+sound = "A"
 
 [classes.smg]
 code = "smg"
@@ -119,6 +122,7 @@ min_strength = 4
 size = 3
 burst = 10
 critical_failure = 0
+sound = "D"
 
 [classes.rifle]
 code = "shotgun"
@@ -131,6 +135,7 @@ min_strength = 5
 size = 5
 burst = 0
 critical_failure = 0
+sound = "G"
 
 [classes.assault_rifle]
 code = "smg"
@@ -143,6 +148,7 @@ min_strength = 5
 size = 5
 burst = 8
 critical_failure = 0
+sound = "H"
 
 [classes.shotgun]
 code = "shotgun"
@@ -155,6 +161,7 @@ min_strength = 4
 size = 4
 burst = 0
 critical_failure = 2
+sound = "R"
 
 [classes.minigun]
 code = "minigun"
@@ -167,6 +174,7 @@ min_strength = 7
 size = 8
 burst = 30
 critical_failure = 2
+sound = "L"
 
 [classes.flamer]
 code = "minigun"
@@ -179,6 +187,7 @@ min_strength = 6
 size = 7
 burst = 5
 critical_failure = 4
+sound = "I"
 
 [classes.launcher]
 code = "launcher"
@@ -191,6 +200,7 @@ min_strength = 6
 size = 8
 burst = 0
 critical_failure = 4
+sound = "N"
 
 [classes.energy_pistol]
 code = "pistol"
@@ -203,6 +213,7 @@ min_strength = 3
 size = 2
 burst = 0
 critical_failure = 0
+sound = "C"
 
 [classes.energy_rifle]
 code = "laser_rifle"
@@ -215,6 +226,7 @@ min_strength = 6
 size = 6
 burst = 0
 critical_failure = 0
+sound = "J"
 
 [classes.energy_heavy]
 code = "minigun"
@@ -227,6 +239,7 @@ min_strength = 7
 size = 8
 burst = 20
 critical_failure = 0
+sound = "M"
 
 [classes.blade]
 code = "knife"
@@ -239,6 +252,7 @@ min_strength = 2
 size = 1
 burst = 0
 critical_failure = 0
+sound = "3"
 
 [classes.blunt]
 code = "club"
@@ -251,6 +265,7 @@ min_strength = 3
 size = 3
 burst = 0
 critical_failure = 0
+sound = "5"
 
 [classes.heavy_melee]
 code = "hammer"
@@ -263,6 +278,7 @@ min_strength = 6
 size = 5
 burst = 0
 critical_failure = 0
+sound = "7"
 
 [classes.spear]
 code = "spear"
@@ -275,6 +291,7 @@ min_strength = 4
 size = 4
 burst = 0
 critical_failure = 0
+sound = "8"
 
 [classes.unarmed]
 code = "unarmed"
@@ -287,6 +304,7 @@ min_strength = 1
 size = 1
 burst = 0
 critical_failure = 0
+sound = "1"
 
 [classes.thrown]
 code = "unarmed"
@@ -299,6 +317,7 @@ min_strength = 2
 size = 1
 burst = 0
 critical_failure = 0
+sound = "4"
 
 [classes.grenade]
 code = "unarmed"
@@ -311,6 +330,324 @@ min_strength = 3
 size = 1
 burst = 0
 critical_failure = 0
+sound = "O"
+
+[projectiles.rifle.explosion]
+misc = 25
+sound = "N"
+
+[projectiles.minigun.explosion]
+misc = 1
+sound = "N"
+
+[projectiles.flamer.fire]
+misc = 30
+sound = "I"
+
+[projectiles.launcher.electrical]
+misc = 13
+sound = "S"
+
+[projectiles.launcher.explosion]
+misc = 1
+sound = "N"
+
+[projectiles.spear.normal]
+misc = 7
+sound = "8"
+
+[projectiles.thrown.normal]
+misc = 6
+sound = "4"
+
+[projectiles.grenade.emp]
+misc = 25
+sound = "Q"
+
+[projectiles.grenade.explosion]
+misc = 25
+sound = "O"
+
+[projectiles.grenade.normal]
+misc = 26
+sound = "2"
+
+[projectiles.grenade.plasma]
+misc = 25
+sound = "P"
+
+[sounds.pistol]
+127mm = "E"
+12gauge = "R"
+20gauge = "R"
+22lr = "B"
+32 = "E"
+357 = "E"
+44 = "E"
+45 = "B"
+4570 = "E"
+556mm = "E"
+9mm = "B"
+automatic = "D"
+
+[sounds.smg]
+12gauge = "R"
+20gauge = "R"
+
+[sounds.rifle]
+12gauge = "R"
+20gauge = "R"
+automatic = "H"
+bb = "U"
+
+[sounds.assault_rifle]
+12gauge = "R"
+20gauge = "R"
+
+[sounds.minigun]
+electronchargepack = "M"
+flamerfuel = "I"
+
+[sounds.launcher]
+flamerfuel = "I"
+
+[sounds.energy_pistol]
+alienpowercell = "S"
+electrical = "S"
+emp = "#"
+plasma = "F"
+
+[sounds.energy_rifle]
+2mmec = "W"
+alienpowercell = "S"
+electrical = "X"
+emp = "X"
+plasma = "K"
+
+[sounds.energy_heavy]
+plasma = "K"
+
+[voices]
+"alienblaster:S" = "S"
+"bbgun:U" = "U"
+"dartgun:A" = "'"
+"fatman:N" = "["
+"flamer:I" = "I"
+"fx/fire/gas/high:I" = "X"
+"fx/swing/knife:3" = "3"
+"fx/swing/knife:5" = "]"
+"fx/swing/large:7" = "^"
+"fx/swing/medium:3" = "&"
+"fx/swing/medium:5" = "="
+"fx/swing/medium:7" = "7"
+"fx/swing/small:3" = "_"
+"fx/swing/small:5" = "5"
+"fx/swing/small:7" = "~"
+"gatlinglaser:M" = "M"
+"mesmetron:C" = "."
+"mesmetron:N" = "6"
+"minigun:H" = "0"
+"minigun:L" = "L"
+"missilelauncher:N" = "N"
+"npc/antqueen:N" = "B"
+"npc/blowfly/attackdart:A" = "9"
+"npc/mirelurkking:N" = "V"
+"npc/robotlibertyprime:C" = "4"
+"pistol22:D" = "D"
+"pistol32:E" = "E"
+"pistol44magnum:E" = "("
+"pistol_10mm:A" = "-"
+"pistol_10mm_silenced:A" = ")"
+"pistollaser:C" = "C"
+"pistollaser:J" = "Y"
+"pistolmauser:A" = "A"
+"pistolplasma:F" = "F"
+"powerfist:1" = ";"
+"rifleassault:H" = "T"
+"rifleassaultg3:H" = "H"
+"riflehunting:G" = "G"
+"riflelaser:A" = "W"
+"riflelaser:C" = "$"
+"riflelaser:F" = "#"
+"riflelaser:J" = "J"
+"riflelaser:N" = "!"
+"riflelincolns:G" = "{"
+"rifleplasma:F" = "8"
+"rifleplasma:K" = "K"
+"riflerailway:G" = "}"
+"riflesniper:H" = ","
+"ripper:3" = "%"
+"rockitlauncher:L" = "@"
+"shishkebab:3" = "`"
+"shotguncombat:R" = "R"
+"shotgunsawed:R" = "+"
+"swing/fists:1" = "1"
+"swing/one hand:5" = "Z"
+"throw:O" = "O"
+"throw:P" = "P"
+"throw:Q" = "Q"
+"trp:2" = "2"
+
+[openings]
+plain_door = "CC"
+plain_container = "CC"
+
+[openings.doors]
+antmound = "NN"
+bathroomstall = "LL"
+burialmound = "NN"
+cave = "SS"
+clothtent = "PP"
+deathclawcage = "Q."
+elevatorhotel = "K3"
+enclave_large = "J'"
+enclave_ravenrock = "O}"
+enclave_small = "JJ"
+fencepicket = "L8"
+gate_tenpenny = "TT"
+gateaccordion = "FF"
+gatechainlink_01 = "L9"
+gatechainlink_02 = "L1"
+gateoasis_01 = "LL"
+gateoasis_02 = "L["
+geckcontainer = "J~"
+jailcell = "Q("
+lamplightback = "TT"
+lamplightfront = "TT"
+lucky38 = "GG"
+manholesewer = "I5"
+mechanist = "KK"
+mechanist_initial = "K]"
+megatonmaingateload = "T="
+metalgarage_01 = "TT"
+metalheavysingle_01 = "HH"
+metalindustrialsingle = "QX"
+metallight_01 = "QU"
+metallight_02 = "Q%"
+metalofficedouble_01 = "QQ"
+metalofficesingle_01 = "QW"
+metalsheet_01 = "D2"
+metalsheet_02 = "D7"
+metalutilitylarge = "K!"
+metalutilitysmall = "KK"
+monorail = "KK"
+paradisefalls = "T^"
+pipegate = "Q,"
+pittentrance = "T;"
+playpen = "AA"
+podprotectron = "J@"
+projpuritybulkhead = "B`"
+rivetcity_large = "RR"
+rivetcity_small_01 = "Q4"
+rivetcity_small_anim_01 = "Q$"
+rotundasecret_load = "MM"
+sewergrate = "I&"
+sewerladderexit = "II"
+sewerladdersolidexit = "I-"
+shoppingcartcage = "Q+"
+slide_gate = "QQ"
+underworldentrance = "G{"
+vault_blast_01 = "BB"
+vaultcaveentrance = "S)"
+vaultcg04secret = "M_"
+vaultgear = "OO"
+vaultvertical_01 = "AV"
+vaultverticalrusty_01 = "AA"
+vegasdoor = "GG"
+woodlight_01 = "CC"
+woodlight_02 = "CZ"
+woodofficedouble_01 = "EE"
+woodofficesingle_01 = "EY"
+woodofficesinglebroken_01 = "DD"
+woodsingleheavyold = "D6"
+woodsinglelight_01 = "C#"
+woodsinglelightold_01 = "D0"
+
+[openings.containers]
+ammobox = "DF"
+antmound = "E4"
+bodygeneric = "E6"
+burialmound = "E0"
+cabinetfile = "BB"
+cardboardbox = "C5"
+cashregister = "CU"
+clothing = "-S"
+deskdrawer = "CC"
+deskschool = "CT"
+dresser = "CN"
+dumpster = "BQ"
+firstaidkit = "DM"
+footlocker = "DG"
+footlockerenclave = "DW"
+footlockermetal = "DZ"
+gorebag = "EE"
+guncase = "BJ"
+locker01 = "BL"
+locker02 = "BH"
+lockerenclave = "BY"
+mailbox = "DK"
+maildropbox = "BX"
+metalbox = "DD"
+metalsheet_02 = "D1"
+nukacolamachine = "AO"
+ovenrange = "AV"
+refrigerator = "AA"
+rockdrawer = "C2"
+safe = "CP"
+trashcan = "BI"
+woodlight_01 = "C3"
+woodsinglelight_01 = "CR"
+
+[openings.door_meshes]
+cavedoor = "cave"
+dlcpittentrancegate = "pittentrance"
+dundoor = "woodsingleheavyold"
+offdoorhotel = "metalofficesingle_01"
+offdoorsml = "woodofficesingle_01"
+suburbanranchdoor = "woodlight_02"
+vault22geardoor = "vaultgear"
+vdoorsliding = "vaultvertical_01"
+vgeardoor = "vaultgear"
+vplaypendoor = "playpen"
+
+[openings.container_meshes]
+ammobox = "ammobox"
+anteggclutch = "gorebag"
+antrefusepile = "gorebag"
+cabinet = "cabinetfile"
+desk = "deskdrawer"
+dlc03woodencrate = "woodsinglelight_01"
+dlcanchmilitartycrate = "footlocker"
+dufflebag = "clothing"
+dumpster = "dumpster"
+enclavecrate = "footlockerenclave"
+exteriorhiddenchest = "footlocker"
+filingcabinet = "cabinetfile"
+firehosereel = "ammobox"
+firstaidkit = "firstaidkit"
+footlocker = "footlocker"
+fridge = "refrigerator"
+genericsafe = "safe"
+guncabinet = "guncase"
+locker = "locker01"
+lockercabinet = "locker02"
+lockerenclave = "lockerenclave"
+lockervault = "locker02"
+maildropbox = "maildropbox"
+metalbox = "metalbox"
+mirelurkegg = "gorebag"
+nukafridge = "refrigerator"
+nv_gscrate = "woodsinglelight_01"
+nv_mojave-express_dropbox = "maildropbox"
+nvnelliscrate = "woodsinglelight_01"
+range = "locker01"
+refrigerator = "refrigerator"
+schooldesk = "deskschool"
+sscrate = "woodsinglelight_01"
+steamertrunk = "footlocker"
+toolbox = "mailbox"
+vdresser = "dresser"
+vendortrunk = "footlockermetal"
 
 [calibers]
 10mm = 101

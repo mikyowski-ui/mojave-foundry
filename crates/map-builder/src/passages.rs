@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mir::{CellDoc, GroundSampler};
 
+use crate::closers::Sides;
 use crate::cover::Cover;
-use crate::islands::{self, Components, OpenCost, on_border, shortest_passage, widen};
+use crate::islands::{self, Components, OpenCost, Passage, on_border, shortest_passage, widen};
 use crate::walk::{self, Frame, HEXES, Verdict, neighbours};
 use crate::{BuildOptions, IslandReport, PassageReport, Placement, Role};
 
@@ -14,6 +15,47 @@ use crate::{BuildOptions, IslandReport, PassageReport, Placement, Role};
 /// covers islands pushed outside the engine's view border while their partner
 /// arrivals were pulled inside it (`Arrival::find`).
 pub(crate) const LINK_BRIDGE_MAX_LENGTH: usize = 24;
+
+/// Why an island was left alone that only a passage round a thing that closes
+/// a way would join.
+pub(crate) const ROUND: &str =
+    "it is reached through what closes a way; a passage would lead round";
+
+/// [`shortest_passage`], but never round what closes a way
+/// ([`Sides::round`]): from no hex to one that is joined only through it,
+/// nor along the ground of another side.
+fn passage_on_one_side(
+    sides: Option<&(&mut Sides, usize)>,
+    reached: &[bool],
+    target: &[bool],
+    cost: &[Option<OpenCost>],
+    limit: Option<usize>,
+) -> Option<Passage> {
+    let Some((sides, e)) = sides else {
+        return shortest_passage(reached, target, cost, limit);
+    };
+    let round = |a: i32, b: i32| sides.round(*e, a, b);
+    // The sides the target's ground lies on, a hex of each.
+    let mut on: Vec<i32> = Vec::new();
+    for h in (0..HEXES as i32).filter(|h| target[*h as usize]) {
+        if !sides.closed(*e, h) && !on.iter().any(|seed| sides.same(*e, *seed, h)) {
+            on.push(h);
+        }
+    }
+    let found = on.iter().filter_map(|seed| {
+        let of = |mask: &[bool]| -> Vec<bool> {
+            let own = |(h, m): (usize, &bool)| *m && !round(*seed, h as i32);
+            mask.iter().enumerate().map(own).collect()
+        };
+        let cost: Vec<Option<OpenCost>> = cost
+            .iter()
+            .enumerate()
+            .map(|(h, c)| c.filter(|_| !neighbours(h as i32).any(|n| round(*seed, n))))
+            .collect();
+        shortest_passage(&of(reached), &of(target), &cost, limit)
+    });
+    found.min_by_key(|p| (p.hexes.len(), p.off_navmesh))
+}
 
 /// Something a walker must reach: any one of `hexes`, described by `what`.
 #[derive(Debug, Clone)]
@@ -29,20 +71,13 @@ pub(crate) struct Target {
     pub is_entry: bool,
 }
 
-/// Per hex, whether and at what cost it may be opened (crate notes).
-/// `blocks` says whether a placement blocks movement in the walkability
-/// pass.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn open_costs(
-    frame: &Frame,
-    sampler: &GroundSampler,
-    cells: &[CellDoc],
+/// The hexes no passage opens: what blocks, wall strips, doors and what is
+/// beside a door, and those the caller names.
+pub(crate) fn protected(
     options: &BuildOptions,
-    walkable: &[bool],
     placements: &[Placement],
     blocks: impl Fn(&Placement) -> bool,
-    cover: &Cover,
-) -> Vec<Option<OpenCost>> {
+) -> Vec<bool> {
     let mut protected = vec![false; HEXES];
     for placement in placements {
         let hex = placement.hex as usize;
@@ -63,6 +98,24 @@ pub(crate) fn open_costs(
             *slot = true;
         }
     }
+    protected
+}
+
+/// Per hex, whether and at what cost it may be opened (crate notes).
+/// `blocks` says whether a placement blocks movement in the walkability
+/// pass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_costs(
+    frame: &Frame,
+    sampler: &GroundSampler,
+    cells: &[CellDoc],
+    options: &BuildOptions,
+    walkable: &[bool],
+    placements: &[Placement],
+    blocks: impl Fn(&Placement) -> bool,
+    cover: &Cover,
+) -> Vec<Option<OpenCost>> {
+    let protected = protected(options, placements, blocks);
     // Walkability with nothing blocking: what the ground itself allows.
     let (free, _) = walk::verdicts(frame, sampler, cells, &[], options);
     (0..HEXES as i32)
@@ -170,6 +223,7 @@ fn island_of(comps: &Components, main: usize, target: &Target) -> Option<usize> 
 /// opening hexes in `walkable`. `costs` is only called when some island
 /// needs a passage. With `enabled` false nothing is opened and every such
 /// island is reported as left alone.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn reconnect(
     walkable: &mut [bool],
     targets: &[Target],
@@ -178,6 +232,7 @@ pub(crate) fn reconnect(
     options: &BuildOptions,
     enabled: bool,
     hub: Option<i32>,
+    mut sides: Option<(&mut Sides, usize)>,
 ) -> (Vec<PassageReport>, Vec<IslandReport>) {
     let comps = islands::components(|h| walkable[h as usize]);
     let mut passages = Vec::new();
@@ -246,12 +301,13 @@ pub(crate) fn reconnect(
         }
         let reached = current.mask(main_now);
         let target = current.mask(now);
-        let strict = shortest_passage(&reached, &target, &cost, Some(limit));
+        let on = sides.as_ref();
+        let strict = passage_on_one_side(on, &reached, &target, &cost, Some(limit));
         let found = match strict {
             Some(p) => Some((p, false)),
             None if options.bridge_link_islands => {
                 let r = relaxed.get_or_insert_with(|| relaxed_costs(false));
-                shortest_passage(&reached, &target, r, Some(limit))
+                passage_on_one_side(on, &reached, &target, r, Some(limit))
                     .map(|p| (p, true))
                     .or_else(|| {
                         if !link_islands.contains(&id) {
@@ -259,7 +315,8 @@ pub(crate) fn reconnect(
                         }
                         let link_limit = limit.max(LINK_BRIDGE_MAX_LENGTH);
                         let rl = relaxed_link.get_or_insert_with(|| relaxed_costs(true));
-                        shortest_passage(&reached, &target, rl, Some(link_limit)).map(|p| (p, true))
+                        passage_on_one_side(on, &reached, &target, rl, Some(link_limit))
+                            .map(|p| (p, true))
                     })
                     .or_else(|| {
                         // A multi-wing elevation can hold a secondary wing
@@ -284,7 +341,7 @@ pub(crate) fn reconnect(
                             }
                         }
                         any_wing
-                            .then(|| shortest_passage(&wings, &target, r, Some(limit)))
+                            .then(|| passage_on_one_side(on, &wings, &target, r, Some(limit)))
                             .flatten()
                             .map(|p| (p, true))
                     })
@@ -298,8 +355,16 @@ pub(crate) fn reconnect(
                     // the minimal off-navmesh or scenery gap is opened.
                     passage.hexes.clone()
                 } else {
-                    widen(&passage.hexes, options.passage_rings, &reached, &cost)
+                    let mut wide = widen(&passage.hexes, options.passage_rings, &reached, &cost);
+                    if let Some((sides, e)) = &sides {
+                        let round = |h: i32| neighbours(h).any(|n| sides.round(*e, passage.to, n));
+                        wide.retain(|h| passage.hexes.contains(h) || !round(*h));
+                    }
+                    wide
                 };
+                if let Some((sides, e)) = &mut sides {
+                    sides.join(*e, passage.from, passage.to);
+                }
                 for hex in &opened {
                     walkable[*hex as usize] = true;
                     cost[*hex as usize] = None;
@@ -323,6 +388,23 @@ pub(crate) fn reconnect(
                 current = islands::components(|h| walkable[h as usize]);
             }
             None => {
+                // Would there be one round what closes a way?
+                let apart = sides.is_some()
+                    && [
+                        (Some(&cost), limit),
+                        (relaxed.as_ref(), limit),
+                        (relaxed_link.as_ref(), limit.max(LINK_BRIDGE_MAX_LENGTH)),
+                    ]
+                    .into_iter()
+                    .any(|(cost, limit)| {
+                        cost.is_some_and(|c| {
+                            shortest_passage(&reached, &target, c, Some(limit)).is_some()
+                        })
+                    });
+                if apart {
+                    left.push(leave(ROUND.into()));
+                    continue;
+                }
                 let reason = match shortest_passage(&reached, &target, &cost, None) {
                     Some(longer) => format!(
                         "the shortest passage through openable hexes is {} hexes long; the \
@@ -403,6 +485,74 @@ pub(crate) fn targets_with(
 mod tests {
     use super::*;
 
+    /// A room of rows 100 to 104 whose column 110 a gate closes, and an
+    /// island above it that a stair joins to the column `stair` of the room.
+    fn a_gate_and_an_island(stair: i32) -> (Vec<PassageReport>, Vec<IslandReport>) {
+        let mut walkable = vec![false; HEXES];
+        let at = |r: i32, c: i32| r * 200 + c;
+        for c in 100..=120 {
+            for r in 100..=104 {
+                walkable[at(r, c) as usize] = true;
+            }
+        }
+        // Nearer to the room's right side than to its left one.
+        for c in 108..=114 {
+            walkable[at(95, c) as usize] = true;
+        }
+        let gate: BTreeSet<i32> = (100..=104).map(|r| at(r, 110)).collect();
+        let (up, down) = ((0, at(95, 114)), (0, at(102, stair)));
+        let joins = BTreeMap::from([(up, vec![down]), (down, vec![up])]);
+        let mut sides = Sides::new(&[(walkable.clone(), gate)], &joins);
+        let target = Target {
+            hexes: vec![at(95, 114)],
+            what: "stairs".into(),
+            is_link: true,
+            is_entry: true,
+        };
+        let cost: Vec<Option<OpenCost>> = (0..HEXES as i32)
+            .map(|h| (!walkable[h as usize] && !on_border(h)).then_some(OpenCost::Standable))
+            .collect();
+        let options = BuildOptions {
+            passage_rings: 1,
+            ..BuildOptions::default()
+        };
+        let relaxed = |_: bool| vec![None; HEXES];
+        let hub = Some(at(102, 101));
+        let sides = Some((&mut sides, 0));
+        reconnect(
+            &mut walkable,
+            &[target],
+            || cost,
+            relaxed,
+            &options,
+            true,
+            hub,
+            sides,
+        )
+    }
+
+    #[test]
+    fn a_passage_joins_what_lies_on_one_side_of_a_closed_way() {
+        for (stair, right) in [(118, true), (102, false)] {
+            let (passages, left) = a_gate_and_an_island(stair);
+            assert!(left.is_empty(), "{left:?}");
+            let [passage] = passages.as_slice() else {
+                panic!("{passages:?}");
+            };
+            // It starts on the side the stair comes from, and nothing it
+            // opens touches the other.
+            assert_eq!(passage.from % 200 > 110, right, "{passage:?}");
+            for hex in &passage.opened {
+                assert!(
+                    neighbours(*hex)
+                        .filter(|n| *n / 200 >= 100)
+                        .all(|n| (n % 200 > 110) == right && n % 200 != 110),
+                    "{hex}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn bridge_link_islands_opens_narrow_relaxed_passage_when_strict_fails() {
         // Main room at rows 100..104 cols 100..105; island holding an exit at
@@ -442,6 +592,7 @@ mod tests {
             &BuildOptions::default(),
             true,
             None,
+            None,
         );
         assert!(p_off.is_empty());
         assert_eq!(l_off.len(), 1);
@@ -459,6 +610,7 @@ mod tests {
             relaxed,
             &opts,
             true,
+            None,
             None,
         );
         assert_eq!(p_on.len(), 1, "{p_on:?} {l_on:?}");
@@ -516,6 +668,7 @@ mod tests {
             &opts,
             true,
             None,
+            None,
         );
         assert!(p_critter.is_empty());
         assert_eq!(l_critter.len(), 1);
@@ -536,6 +689,7 @@ mod tests {
             relaxed,
             &opts,
             true,
+            None,
             None,
         );
         assert_eq!(p_link.len(), 1, "{p_link:?} {l_link:?}");
@@ -593,8 +747,16 @@ mod tests {
             bridge_link_islands: true,
             ..BuildOptions::default()
         };
-        let (passages, left) =
-            reconnect(&mut walkable, &targets, strict, relaxed, &opts, true, None);
+        let (passages, left) = reconnect(
+            &mut walkable,
+            &targets,
+            strict,
+            relaxed,
+            &opts,
+            true,
+            None,
+            None,
+        );
         // Secondary wing stays separate from the far main wing, while the
         // 16-hex pocket bridges across the 1-hex gap into the secondary wing.
         assert_eq!(passages.len(), 1, "{passages:?} {left:?}");

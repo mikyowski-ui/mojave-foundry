@@ -57,19 +57,31 @@ pub(crate) struct Proc {
     /// Per value above the temporaries, its constant when the code that
     /// pushed it was a `push.i` (else `None`): what the local words read
     /// their index from.
-    known: Vec<Option<i32>>,
+    known: Vec<Option<Known>>,
     /// Per label, the constants every jump to it arrived with (a value
     /// two paths disagree on is `None`).
-    known_at_label: BTreeMap<String, Vec<Option<i32>>>,
+    known_at_label: BTreeMap<String, Vec<Option<Known>>>,
+    /// The same for labels only code that cannot run jumps to (the first
+    /// jump's), so that its local words are read right as well.
+    dead_at_label: BTreeMap<String, Vec<Option<Known>>>,
     /// Labels already placed: a jump arriving later is a backward one.
     placed: std::collections::BTreeSet<String>,
     /// The instance locals the procedure reads or writes.
     locals: LocalUse,
+    /// The lines of `code` that push a local's index ([`Proc::move_locals`]).
+    index_lines: std::collections::BTreeSet<usize>,
     /// Each local call: the procedure called, the expression depth above
     /// the temporaries when the call begins, and, for a dispatching
     /// procedure called with a known choice ([`Proc::call_via`]), the only
     /// procedures it goes on to call.
     calls: Vec<(String, u32, Option<Vec<String>>)>,
+}
+
+/// A constant on the stack: its value and the line of code that pushed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Known {
+    value: i32,
+    line: usize,
 }
 
 /// The instance locals (`local_var`, `set_local_var`) code uses.
@@ -91,9 +103,13 @@ impl LocalUse {
             .map_or(0, |&i| u32::try_from(i).map_or(u32::MAX, |i| i + 1))
     }
 
-    /// Whether every index is a constant inside a slice of `count`.
-    pub fn fits(&self, count: u32) -> bool {
-        !self.dynamic && self.indices.iter().all(|&i| i >= 0 && (i as u32) < count)
+    /// Whether every index is a constant inside `own`.
+    pub fn fits(&self, own: &std::ops::Range<u32>) -> bool {
+        !self.dynamic
+            && self
+                .indices
+                .iter()
+                .all(|&i| u32::try_from(i).is_ok_and(|i| own.contains(&i)))
     }
 
     #[cfg(test)]
@@ -139,8 +155,10 @@ impl Proc {
             max_depth: 0,
             known: Vec::new(),
             known_at_label: BTreeMap::new(),
+            dead_at_label: BTreeMap::new(),
             placed: std::collections::BTreeSet::new(),
             locals: LocalUse::default(),
+            index_lines: std::collections::BTreeSet::new(),
             calls: Vec::new(),
         }
     }
@@ -187,6 +205,19 @@ impl Proc {
         self.next_temp = mark.max(self.floor).min(self.next_temp.max(self.floor));
     }
 
+    /// The allocation point with what is kept, for [`Proc::release_all`].
+    pub fn mark_all(&self) -> (u32, u32) {
+        (self.next_temp, self.floor)
+    }
+
+    /// Frees every temporary handed out since `mark`, the kept ones too:
+    /// the code that used them is one of several alternatives, and nothing
+    /// after it reads them.
+    pub fn release_all(&mut self, (mark, floor): (u32, u32)) {
+        self.floor = floor;
+        self.release(mark);
+    }
+
     /// Never releases `slot` (or anything below it).
     pub fn keep(&mut self, slot: u32) {
         self.floor = self.floor.max(slot + 1);
@@ -195,6 +226,22 @@ impl Proc {
     /// The instance locals the procedure uses.
     pub fn locals(&self) -> &LocalUse {
         &self.locals
+    }
+
+    /// Moves every instance local the procedure uses up by `by`: the
+    /// `push.i` of each index, and the indices recorded.
+    fn move_locals(&mut self, by: u32) {
+        let by = by as i32;
+        for &line in &self.index_lines {
+            let text = &mut self.code[line];
+            let index: i32 = text
+                .trim_start()
+                .strip_prefix("push.i ")
+                .and_then(|n| n.parse().ok())
+                .expect("a local's index is a push.i");
+            *text = format!("    push.i {}", index + by);
+        }
+        self.locals.indices = self.locals.indices.iter().map(|i| i + by).collect();
     }
 
     /// The most values the procedure holds above its frame base.
@@ -233,14 +280,15 @@ impl Proc {
             );
             self.depth = self.depth.saturating_sub(pops) + pushes;
             self.max_depth = self.max_depth.max(self.depth);
-            let keep = self.known.len().saturating_sub(pops as usize);
-            self.known.truncate(keep);
-            self.known.extend((0..pushes).map(|_| None));
         }
+        // Dead code too: its local words carry indices like any other.
+        let keep = self.known.len().saturating_sub(pops as usize);
+        self.known.truncate(keep);
+        self.known.extend((0..pushes).map(|_| None));
     }
 
     /// The constant `below` values under the top, when it is one.
-    fn known_at(&self, below: usize) -> Option<i32> {
+    fn known_at(&self, below: usize) -> Option<Known> {
         self.known
             .len()
             .checked_sub(below + 1)
@@ -250,10 +298,11 @@ impl Proc {
     pub fn push_i(&mut self, value: i32) {
         self.line(format!("push.i {value}"));
         self.change(0, 1);
-        if self.reachable
-            && let Some(top) = self.known.last_mut()
-        {
-            *top = Some(value);
+        if let Some(top) = self.known.last_mut() {
+            *top = Some(Known {
+                value,
+                line: self.code.len() - 1,
+            });
         }
     }
 
@@ -302,12 +351,11 @@ impl Proc {
             "set_local_var" => Some(1),
             _ => None,
         };
-        if let Some(below) = index
-            && self.reachable
-        {
+        if let Some(below) = index {
             match self.known_at(below) {
-                Some(i) => {
-                    self.locals.indices.insert(i);
+                Some(index) => {
+                    self.locals.indices.insert(index.value);
+                    self.index_lines.insert(index.line);
                 }
                 None => self.locals.dynamic = true,
             }
@@ -339,10 +387,11 @@ impl Proc {
     }
 
     fn arrive(&mut self, label: &str) {
+        let known = self.known.clone();
         if !self.reachable {
+            self.dead_at_label.entry(label.to_owned()).or_insert(known);
             return;
         }
-        let known = self.known.clone();
         if self.placed.contains(label) {
             // A backward jump: the code after the label was read with the
             // constants recorded there; if this path disagrees, no index
@@ -424,6 +473,8 @@ impl Proc {
                     self.targets.insert(label.to_owned(), self.depth);
                     self.known_at_label
                         .insert(label.to_owned(), self.known.clone());
+                } else if let Some(known) = self.dead_at_label.get(label) {
+                    self.known.clone_from(known);
                 }
             }
         }
@@ -539,8 +590,125 @@ impl Proc {
     }
 }
 
+/// [`ProgramAsm::longest_run`]'s answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct LongestRun {
+    pub steps: usize,
+    pub loops: bool,
+    pub entry: String,
+}
+
+/// One instruction, as far as a path through it goes.
+enum Step {
+    Plain,
+    /// An unconditional jump to a step.
+    Jump(usize),
+    /// A jump to a step or on to the next.
+    Branch(usize),
+    /// The end of the procedure.
+    End,
+    Call(String),
+}
+
+/// The instructions of a finished procedure ([`Proc::finish`]).
+fn steps(lines: &[String]) -> Vec<Step> {
+    let mut labels = BTreeMap::new();
+    let mut count = 0;
+    for line in lines {
+        match line.strip_suffix(':') {
+            Some(label) if !line.starts_with(' ') => {
+                labels.insert(label, count);
+            }
+            _ => count += 1,
+        }
+    }
+    // The addresses pushed and not yet used. A condition is generated whole
+    // between its address and its `bz`, so in the order of the text the last
+    // one pushed is the first one used.
+    let mut pushed = Vec::new();
+    let mut procedure = "";
+    let mut out = Vec::with_capacity(count);
+    for line in lines.iter().filter(|l| l.starts_with(' ')) {
+        let line = line.trim();
+        if let Some(label) = line.strip_prefix("push.a ") {
+            pushed.push(labels[label]);
+        } else if let Some(name) = line.strip_prefix("push.p ") {
+            procedure = name;
+        }
+        out.push(match line {
+            "jmp" => Step::Jump(pushed.pop().expect("a jump's address")),
+            "bz" => Step::Branch(pushed.pop().expect("a branch's address")),
+            "call" => {
+                pushed.pop().expect("a call's way back");
+                Step::Call(procedure.to_owned())
+            }
+            "ret" => Step::End,
+            _ => Step::Plain,
+        });
+    }
+    out
+}
+
+/// The longest runs worked out so far, by procedure and what it was asked for.
+type Runs = BTreeMap<(String, Option<Vec<String>>), (usize, bool)>;
+
+/// The longest path through procedure `name`, and whether a loop is on it or
+/// in what it calls. `only`: the procedures a dispatching procedure reaches
+/// from here ([`Proc::call_via`]). No procedure calls itself
+/// ([`ProgramAsm::stack_peak`] refuses that before).
+fn run_of(
+    name: &str,
+    only: Option<&Vec<String>>,
+    asm: &ProgramAsm,
+    code: &BTreeMap<&str, Vec<Step>>,
+    memo: &mut Runs,
+) -> (usize, bool) {
+    let key = (name.to_owned(), only.cloned());
+    if let Some(&known) = memo.get(&key) {
+        return known;
+    }
+    let steps = &code[name];
+    let mut calls = asm.proc_stack[name].calls.iter();
+    let inner: Vec<(usize, bool)> = steps
+        .iter()
+        .map(|step| match step {
+            Step::Call(callee) => {
+                // Calls in unreachable code are not recorded.
+                let reaches = (calls.clone().next())
+                    .filter(|(recorded, ..)| recorded == callee)
+                    .and_then(|_| calls.next())
+                    .and_then(|(_, _, reaches)| reaches.as_ref());
+                match only {
+                    Some(only) if !only.contains(callee) => (0, false),
+                    _ => run_of(callee, reaches, asm, code, memo),
+                }
+            }
+            _ => (0, false),
+        })
+        .collect();
+    // From the end: every step but a loop's way back goes forward.
+    let mut from = vec![(0, false); steps.len() + 1];
+    for (at, step) in steps.iter().enumerate().rev() {
+        let to = |next: usize| {
+            if next > at { from[next] } else { (0, true) }
+        };
+        let (rest, loops) = match step {
+            Step::End => (0, false),
+            Step::Jump(next) => to(*next),
+            Step::Branch(next) => {
+                let (a, b) = (to(*next), to(at + 1));
+                (a.0.max(b.0), a.1 || b.1)
+            }
+            Step::Plain | Step::Call(_) => to(at + 1),
+        };
+        from[at] = (1 + inner[at].0 + rest, loops || inner[at].1);
+    }
+    memo.insert(key, from[0]);
+    from[0]
+}
+
 /// The constants two paths agree on, value by value.
-fn merge_known(a: &[Option<i32>], b: &[Option<i32>]) -> Vec<Option<i32>> {
+fn merge_known(a: &[Option<Known>], b: &[Option<Known>]) -> Vec<Option<Known>> {
     debug_assert_eq!(a.len(), b.len(), "paths meet at different depths");
     a.iter()
         .zip(b)
@@ -566,6 +734,8 @@ pub(crate) struct ProgramAsm {
     deepest: (usize, String),
     /// Each procedure's instance locals, by name.
     proc_locals: Vec<(String, LocalUse)>,
+    /// The instance locals before the program's own ([`Self::reserve_locals`]).
+    reserved_locals: u32,
     /// Each procedure's stack use, by name: its frame values, its
     /// temporaries, and its local calls ([`Proc`]'s `calls`).
     proc_stack: BTreeMap<String, ProcStack>,
@@ -587,6 +757,11 @@ impl ProgramAsm {
         }
         self.pvars.push((name.to_owned(), initial));
         (self.pvars.len() - 1) as u32
+    }
+
+    /// Whether a program variable of that name is in use.
+    pub fn has_pvar(&self, name: &str) -> bool {
+        self.pvars.iter().any(|(n, _)| n == name)
     }
 
     /// Declares an external variable name.
@@ -620,9 +795,26 @@ impl ProgramAsm {
         self.procs.iter().any(|(n, _)| n == name)
     }
 
+    /// Leaves the first `count` instance locals to the engine: the
+    /// generator goes on counting the program's own from 0, and every
+    /// procedure added reads and writes them `count` higher. Before the
+    /// first procedure.
+    pub fn reserve_locals(&mut self, count: u32) {
+        debug_assert!(self.procs.is_empty(), "locals reserved too late");
+        self.reserved_locals = count;
+    }
+
+    /// The instance locals the program leaves to the engine.
+    pub fn reserved_locals(&self) -> u32 {
+        self.reserved_locals
+    }
+
     /// Adds a finished procedure (replacing none: names are unique).
-    pub fn add(&mut self, proc: Proc) {
+    pub fn add(&mut self, mut proc: Proc) {
         debug_assert!(!self.has(&proc.name), "procedure {} twice", proc.name);
+        if self.reserved_locals > 0 {
+            proc.move_locals(self.reserved_locals);
+        }
         let name = proc.name.clone();
         if proc.frame_values() > self.deepest.0 {
             self.deepest = (proc.frame_values(), name.clone());
@@ -639,9 +831,58 @@ impl ProgramAsm {
         self.procs.push((name, proc.finish()));
     }
 
+    /// Takes a word without a result out of every procedure: its operands
+    /// are popped instead, so the stack is as it was.
+    pub fn leave_out(&mut self, word: HostWord) {
+        debug_assert!(!word.push, "{} has a result", word.name);
+        let line = format!("    {}", word.name);
+        for (_, lines) in &mut self.procs {
+            *lines = std::mem::take(lines)
+                .into_iter()
+                .flat_map(|l| {
+                    if l == line {
+                        vec!["    pop".to_owned(); usize::from(word.args)]
+                    } else {
+                        vec![l]
+                    }
+                })
+                .collect();
+        }
+    }
+
     /// The largest frame of the procedures, and whose.
     pub fn deepest(&self) -> &(usize, String) {
         &self.deepest
+    }
+
+    /// The most instructions one run of the program can execute, over every
+    /// procedure the host may enter: the longest path through its jumps and
+    /// local calls. Two conditions that never hold together are not known
+    /// to exclude each other, so this is an upper bound; a loop's body
+    /// counts once, and `loops` says that one is on the way.
+    pub fn longest_run(&self) -> LongestRun {
+        let code: BTreeMap<&str, Vec<Step>> = (self.procs.iter())
+            .map(|(name, lines)| (name.as_str(), steps(lines)))
+            .collect();
+        let mut memo = BTreeMap::new();
+        let mut most = LongestRun::default();
+        for (name, _) in &self.procs {
+            let (steps, loops) = run_of(name, None, self, &code, &mut memo);
+            if steps > most.steps {
+                most = LongestRun {
+                    steps,
+                    loops,
+                    entry: name.clone(),
+                };
+            }
+        }
+        most
+    }
+
+    /// The bytes of the longest string.
+    pub fn longest_text(&self) -> usize {
+        let texts = self.literals.iter().map(|(_, text)| text.len());
+        texts.max().unwrap_or(0)
     }
 
     /// The instance locals of all procedures.
@@ -654,10 +895,10 @@ impl ProgramAsm {
         all
     }
 
-    /// The first procedure whose locals do not fit a slice of `count`,
-    /// with what it uses.
-    pub fn local_offender(&self, count: u32) -> Option<&(String, LocalUse)> {
-        self.proc_locals.iter().find(|(_, u)| !u.fits(count))
+    /// The first procedure whose locals do not all lie in `own`, with what
+    /// it uses.
+    pub fn local_offender(&self, own: &std::ops::Range<u32>) -> Option<&(String, LocalUse)> {
+        self.proc_locals.iter().find(|(_, u)| !u.fits(own))
     }
 
     /// The most values the program's value stack can hold while one of its
@@ -878,6 +1119,66 @@ mod stack_tests {
         assert!(peak <= STACK_VALUES, "{peak}");
         let (outcome, findings) = run(&small);
         assert_eq!((outcome, findings), (Ok(()), 0));
+    }
+
+    #[test]
+    fn the_longest_run_is_what_the_machine_executes() {
+        // A dear arm behind a condition, a cheap one, then a call.
+        let program = |taken: i32| {
+            let mut start = Proc::new("start");
+            let slot = start.temp();
+            let (other, done) = (start.label(), start.label());
+            start.branch_false(&other, |p| {
+                p.push_i(taken);
+                p.push_i(1);
+                p.binary("eq");
+            });
+            for value in 0..20 {
+                start.push_i(value);
+                start.store_local(slot);
+            }
+            start.jump(&done);
+            start.place(&other);
+            start.push_i(7);
+            start.store_local(slot);
+            start.place(&done);
+            start.call_stmt("a");
+            let mut asm = ProgramAsm::default();
+            asm.add(start);
+            asm.add(proc_with("a", 3, None));
+            asm
+        };
+        let executed = |asm: &ProgramAsm| {
+            let words = WordSet::FALLOUT2.with_mods(true);
+            let bytes = emit::int::assemble(&asm.text("t"), &super::super::WORDS).unwrap();
+            let mut vm = Vm::new(IntProgram::parse_in(&bytes, &words, false).unwrap());
+            let mut count = 0;
+            while matches!(vm.step(&mut NoHost).unwrap(), RunOutcome::Budget) {
+                count += 1;
+            }
+            count
+        };
+        let (dear, cheap) = (executed(&program(1)), executed(&program(0)));
+        // Both runs have the same start and end round the procedure; the
+        // dear arm is what the longest path takes.
+        let longest = program(0).longest_run();
+        assert_eq!((longest.entry.as_str(), longest.loops), ("start", false));
+        assert_eq!(program(1).longest_run(), longest);
+        assert!(cheap < longest.steps && longest.steps <= dear);
+        assert!(dear - longest.steps < 12, "{dear} {longest:?}");
+    }
+
+    #[test]
+    fn a_loop_on_the_longest_path_is_told() {
+        let mut p = Proc::new("start");
+        let (head, out) = (p.label(), p.label());
+        p.place(&head);
+        p.branch_false(&out, |p| p.push_i(0));
+        p.jump(&head);
+        p.place(&out);
+        let mut asm = ProgramAsm::default();
+        asm.add(p);
+        assert!(asm.longest_run().loops);
     }
 
     #[test]

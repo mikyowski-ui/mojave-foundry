@@ -27,8 +27,9 @@
 //! | `0x0004` | factions | the faction list (`SNAM`) | 500 of 779, 33 of 333 | 1,286 of 2,022, 56 of 594 |
 //! | `0x0010` | AI data | `AIDT` (the three garbage bytes aside) | 674 of 784, 41 of 328 | 1,590 of 1,671, 383 of 945 |
 //!
-//! The other bits (`0x0008` actor effects, `0x0020` AI packages, `0x0200`
-//! script) carry nothing a body or those tables need.
+//! The script (`0x0200`) is followed when the records are read
+//! ([`crate::Templates`]). The other bits (`0x0008` actor effects, `0x0020`
+//! AI packages) carry nothing a body or those tables need.
 //! Each group is followed on its own: from the actor, while the current
 //! actor has the group's bit and a template, move to the template. The
 //! actor reached supplies the group.
@@ -160,6 +161,24 @@ pub fn weapon_family(animation_type: u32) -> Option<&'static str> {
         12 => "1md",
         _ => return None,
     })
+}
+
+/// How good a weapon is to fight with, to compare the weapons of one bag:
+/// guns before blades and fists, those before grenades and mines (which are
+/// spent, and have no armed stance), then the damage of a second (`damage`
+/// a shot, times `fire_rate` where a weapon fires more than once a second).
+pub fn weapon_rank(animation_type: u32, damage: f32, fire_rate: f32) -> (u8, f32) {
+    let kind = match animation_type {
+        3..=9 => 2,
+        0..=2 => 1,
+        _ => 0,
+    };
+    let rate = if fire_rate.is_finite() {
+        fire_rate.max(1.0)
+    } else {
+        1.0
+    };
+    (kind, damage.max(0.0) * rate)
 }
 
 /// Families with aim, attack and equip animations: the ones a critter
@@ -981,9 +1000,11 @@ impl<'i, 'a> Resolver<'i, 'a> {
         }
     }
 
-    /// The first weapon of an inventory, in inventory order, through
-    /// leveled item lists by the same rule as the outfit: what the actor
-    /// is drawn holding.
+    /// The best weapon of an inventory ([`weapon_rank`]; the first of equal
+    /// ones), through leveled item lists by the same rule as the outfit:
+    /// what the actor holds and is drawn holding. The source draws the best
+    /// weapon in a fight; an engine that fights with what is in hand has to
+    /// be given that one.
     fn carried_weapon(&mut self, supplier: Key, notes: &mut Notes) -> Option<ActorWeapon> {
         let (plugin, record) = self.get(supplier).ok()?;
         let inventory = match &record {
@@ -991,6 +1012,7 @@ impl<'i, 'a> Resolver<'i, 'a> {
             _ => return None,
         };
         let owner = self.label(supplier);
+        let mut best: Option<((u8, f32), ActorWeapon)> = None;
         for item in inventory {
             let what = format!("an inventory item of {owner}");
             let Some(key) = self.resolve(plugin, item.item, &what, notes) else {
@@ -1012,23 +1034,32 @@ impl<'i, 'a> Resolver<'i, 'a> {
                     notes.add(format!("weapon {} has no model", self.label(weapon_key)));
                     continue;
                 };
-                let animation_type = weapon.combat().map_or(0, |c| c.animation_type);
-                return Some(ActorWeapon {
-                    form: Some(self.index.form_key(weapon_key)),
-                    editor_id: weapon.common.editor_id.clone(),
-                    path,
-                    mesh: None,
-                    animation_type,
-                    family: weapon_family(animation_type).unwrap_or("").to_owned(),
-                    carried: true,
-                });
+                let combat = weapon.combat().unwrap_or_default();
+                let animation_type = combat.animation_type;
+                let damage = weapon.data.map_or(0.0, |d| f32::from(d.damage));
+                let rank = weapon_rank(animation_type, damage, combat.fire_rate);
+                if best.as_ref().is_some_and(|(held, _)| *held >= rank) {
+                    continue;
+                }
+                best = Some((
+                    rank,
+                    ActorWeapon {
+                        form: Some(self.index.form_key(weapon_key)),
+                        editor_id: weapon.common.editor_id.clone(),
+                        path,
+                        mesh: None,
+                        animation_type,
+                        family: weapon_family(animation_type).unwrap_or("").to_owned(),
+                        carried: true,
+                    },
+                ));
             }
         }
-        None
+        best.map(|(_, weapon)| weapon)
     }
 
-    /// The first weapon of a creature's inventory, as
-    /// [`Resolver::carried_weapon`] finds an NPC's, except that a weapon
+    /// The first weapon of a creature's inventory, reached as
+    /// [`Resolver::carried_weapon`] reaches an NPC's, except that a weapon
     /// without a model is kept (path empty, no mesh): a creature's weapon
     /// is usually part of its body (a robot's laser, a claw).
     fn creature_weapon(&mut self, supplier: Key, notes: &mut Notes) -> Option<ActorWeapon> {
@@ -1391,6 +1422,11 @@ impl<'i, 'a> Resolver<'i, 'a> {
             return;
         };
         if let Some(facts) = &mut facts {
+            // The kind of beast is its body's: a record with statistics of
+            // its own and a template's body leaves its type at 0.
+            if let Some(data) = &c.data {
+                facts.creature_type = data.creature_type;
+            }
             facts.scale = c
                 .base_scale
                 .filter(|s| s.is_finite() && *s > 0.0)
@@ -1618,12 +1654,25 @@ pub(crate) fn build<'r>(
     index: &Index<'_>,
     source: &DataSource,
     references: impl Iterator<Item = &'r Reference>,
+    made: Vec<FormKey>,
 ) -> ActorBuild {
     let mut bases: BTreeMap<FormKey, RefKind> = BTreeMap::new();
     for r in references {
         if matches!(r.kind, RefKind::Npc | RefKind::Creature) {
             bases.entry(r.base.clone()).or_insert(r.kind);
         }
+    }
+    for form in made {
+        let creature = index
+            .key(&form)
+            .and_then(|key| index.get(key))
+            .is_some_and(|r| r.sig().to_string() == "CREA");
+        let kind = if creature {
+            RefKind::Creature
+        } else {
+            RefKind::Npc
+        };
+        bases.entry(form).or_insert(kind);
     }
     let mut resolver = Resolver::new(index);
     let mut out = ActorBuild::default();

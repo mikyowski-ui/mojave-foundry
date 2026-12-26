@@ -418,3 +418,16 @@ fn the_slot_table_names_the_families_asked_for() {
     assert_eq!(mir::weapon_family(4), Some("1hp"));
     assert_eq!(mir::weapon_family(99), None);
 }
+
+#[test]
+fn the_best_weapon_of_a_bag_is_a_gun_then_a_blade_then_what_is_thrown() {
+    let rank = mir::weapon_rank;
+    // A service rifle over a knife, however sharp; a blade over a grenade.
+    assert!(rank(5, 18.0, 1.0) > rank(1, 60.0, 2.0));
+    assert!(rank(1, 5.0, 1.0) > rank(10, 125.0, 1.0));
+    // Among guns, the damage of a second: an automatic's small bullets add
+    // up, and a slow gun counts its whole shot.
+    assert!(rank(6, 12.0, 10.0) > rank(5, 45.0, 0.8));
+    assert_eq!(rank(5, 45.0, 0.8), (2, 45.0));
+    assert_eq!(rank(3, -1.0, f32::NAN), (2, 0.0));
+}

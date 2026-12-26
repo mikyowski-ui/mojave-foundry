@@ -585,7 +585,10 @@ pub(crate) fn resolve(
     let mut doors_at: BTreeMap<String, Vec<DoorAt>> = BTreeMap::new();
     for (m, plan) in plans.iter().enumerate() {
         for (e, elevation) in plan.elevations.iter().enumerate() {
-            for placement in elevation.placements.iter() {
+            // A hidden door counts when it has an exit.
+            let late = elevation.hidden_placements.iter();
+            let late = late.filter(|p| elevation.doors.iter().any(|d| d.door == p.reference));
+            for placement in elevation.placements.iter().chain(late) {
                 if placement.role == crate::Role::Door {
                     doors_at
                         .entry(placement.reference.clone())
@@ -1573,6 +1576,13 @@ fn world_exit(plan: &mut MapPlan) {
     let reach = plan.input.options.door_reach.max(2);
     let e = usize::from(plan.entrance_elevation as u8).min(plan.elevations.len().saturating_sub(1));
     if plan.elevations.is_empty() {
+        return;
+    }
+    if plan.input.options.world_exit_barred {
+        plan.elevations[e].skipped.push(SkippedTeleport {
+            door: "world map exit".into(),
+            reason: "the source lets nobody fast travel from this worldspace".into(),
+        });
         return;
     }
     let source_of = |h: i32| {

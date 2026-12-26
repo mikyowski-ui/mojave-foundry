@@ -886,9 +886,9 @@
     },
     {
       "do": "assert_inventory_has",
-      "name": "its ammunition is carried",
+      "name": "its ammunition is carried (36 rounds: 3 packs)",
       "item": "fallout3.esm:004241",
-      "count": 10
+      "count": 3
     },
     {
       "do": "key",
@@ -2141,6 +2141,648 @@
     {
       "do": "assert_zero_refusals",
       "name": "no refusal through Vault 101 escape"
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (24105)",
+      "hex": 24105,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (23904)",
+      "hex": 23904,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (24103)",
+      "hex": 24103,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (24102)",
+      "hex": 24102,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (24499)",
+      "hex": 24499,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (24696)",
+      "hex": 24696,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (25093)",
+      "hex": 25093,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (25290)",
+      "hex": 25290,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (25688)",
+      "hex": 25688,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (26086)",
+      "hex": 26086,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (26484)",
+      "hex": 26484,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (27084)",
+      "hex": 27084,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (27684)",
+      "hex": 27684,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (28284)",
+      "hex": 28284,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (28884)",
+      "hex": 28884,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (29484)",
+      "hex": 29484,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (30084)",
+      "hex": 30084,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (30684)",
+      "hex": 30684,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (31284)",
+      "hex": 31284,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (31884)",
+      "hex": 31884,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (32484)",
+      "hex": 32484,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (33084)",
+      "hex": 33084,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (33487)",
+      "hex": 33487,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (33690)",
+      "hex": 33690,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (34093)",
+      "hex": 34093,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (33896)",
+      "hex": 33896,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (34299)",
+      "hex": 34299,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (34502)",
+      "hex": 34502,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (34905)",
+      "hex": 34905,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (34708)",
+      "hex": 34708,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (34511)",
+      "hex": 34511,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (34114)",
+      "hex": 34114,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (33917)",
+      "hex": 33917,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (33520)",
+      "hex": 33520,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (33323)",
+      "hex": 33323,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (32926)",
+      "hex": 32926,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (32729)",
+      "hex": 32729,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (32332)",
+      "hex": 32332,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (32135)",
+      "hex": 32135,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (31738)",
+      "hex": 31738,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (31741)",
+      "hex": 31741,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (31944)",
+      "hex": 31944,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (32347)",
+      "hex": 32347,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (32550)",
+      "hex": 32550,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (32753)",
+      "hex": 32753,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (32356)",
+      "hex": 32356,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (32159)",
+      "hex": 32159,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (31762)",
+      "hex": 31762,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (31763)",
+      "hex": 31763,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (31564)",
+      "hex": 31564,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (31565)",
+      "hex": 31565,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (31366)",
+      "hex": 31366,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (31367)",
+      "hex": 31367,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (31167)",
+      "hex": 31167,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (30967)",
+      "hex": 30967,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (30767)",
+      "hex": 30767,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (30567)",
+      "hex": 30567,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (30167)",
+      "hex": 30167,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (29967)",
+      "hex": 29967,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (29767)",
+      "hex": 29767,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (29567)",
+      "hex": 29567,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (29366)",
+      "hex": 29366,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (29365)",
+      "hex": 29365,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (29164)",
+      "hex": 29164,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (29163)",
+      "hex": 29163,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (28963)",
+      "hex": 28963,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (28763)",
+      "hex": 28763,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (28563)",
+      "hex": 28563,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (28363)",
+      "hex": 28363,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (27963)",
+      "hex": 27963,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (27363)",
+      "hex": 27363,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (26763)",
+      "hex": 26763,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (26163)",
+      "hex": 26163,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (25563)",
+      "hex": 25563,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (24963)",
+      "hex": 24963,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (24363)",
+      "hex": 24363,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (23763)",
+      "hex": 23763,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (23163)",
+      "hex": 23163,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (22563)",
+      "hex": 22563,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (21963)",
+      "hex": 21963,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (21363)",
+      "hex": 21363,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (20763)",
+      "hex": 20763,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (20163)",
+      "hex": 20163,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (19563)",
+      "hex": 19563,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (18962)",
+      "hex": 18962,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (18561)",
+      "hex": 18561,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (18159)",
+      "hex": 18159,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (17756)",
+      "hex": 17756,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (17553)",
+      "hex": 17553,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (17150)",
+      "hex": 17150,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (16947)",
+      "hex": 16947,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (16544)",
+      "hex": 16544,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (16341)",
+      "hex": 16341,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (16138)",
+      "hex": 16138,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (16535)",
+      "hex": 16535,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (16732)",
+      "hex": 16732,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (17129)",
+      "hex": 17129,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (17326)",
+      "hex": 17326,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (17723)",
+      "hex": 17723,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (17920)",
+      "hex": 17920,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (18317)",
+      "hex": 18317,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (18514)",
+      "hex": 18514,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (18911)",
+      "hex": 18911,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (18908)",
+      "hex": 18908,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (19105)",
+      "hex": 19105,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (19303)",
+      "hex": 19303,
+      "wait": 200
+    },
+    {
+      "do": "walk",
+      "name": "from the cave to the edge of the wasteland map (19302)",
+      "hex": 19302,
+      "wait": 200
     },
     {
       "do": "travel_area",

@@ -67,7 +67,10 @@ const ANIMATED_STAGE_VERSION: &str = "critters-5";
 /// (`rigs/<game>.toml`) supply ground-foot and rigid-bone rules, and a
 /// creature whose generic ragdoll fails falls back to its death clip or a
 /// side roll instead of static placeholders.
-const CREATURE_RULES: &str = "creatures-4";
+/// `creatures-5` (2026-12-26): the cache of rendered animations tells two
+/// scales of one creature apart; before, the scale rendered first drew
+/// both, so a set written earlier may be of the wrong size.
+const CREATURE_RULES: &str = "creatures-5";
 /// The version of `set.json` written by the levels above minimal. A set
 /// written before has no `schema` field (it reads as 0).
 pub const SET_SCHEMA: u32 = 2;
@@ -509,6 +512,10 @@ pub struct CritterEntry {
     pub name: Option<String>,
     pub female: bool,
     pub health: i32,
+    /// The hit points of a person whose figures the source works out
+    /// (contracts 14.97); `None` when `health` is the whole figure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked_health: Option<i32>,
     /// The sprite set's key; `<key>/set.json` exists when `error` is `None`.
     pub set: Option<String>,
     pub error: Option<String>,
@@ -2734,9 +2741,12 @@ impl Shared<'_> {
                 options.look.key()
             ) + &format!(" stride {:?}", options.stride)
                 + &if body.creature {
-                    // A creature's clips also follow the creature rules
-                    // and its rig; a human's key is as before.
-                    format!(" {CREATURE_RULES} {}", body.rig.key())
+                    // A creature's clips also follow the creature rules,
+                    // its rig and its scale (the set's own key has the
+                    // scale, but the clips are cached by this one, and
+                    // creatures of one look come in several sizes); a
+                    // human's key is as before.
+                    format!(" {CREATURE_RULES} {} scale {}", body.rig.key(), body.scale)
                 } else {
                     String::new()
                 },
@@ -3229,7 +3239,7 @@ pub fn critters_with(
         }
         outcome.insert(key, result.as_ref().err().map(String::as_str));
     }
-    let index: Vec<CritterEntry> = docs
+    let mut index: Vec<CritterEntry> = docs
         .iter()
         .zip(&keys)
         .map(|(doc, key)| {
@@ -3246,11 +3256,14 @@ pub fn critters_with(
                 name: doc.name.clone(),
                 female: doc.female,
                 health: doc.health,
+                worked_health: None,
                 set,
                 error,
             }
         })
         .collect();
+    let records = mir.records().map_err(|e| stage(&e))?;
+    crate::catalogue::work_out_health(&records, &inputs.slice.plugins, &docs, &mut index)?;
     let index_path = dir.join("index.json");
     let text = serde_json::to_string_pretty(&index).expect("plain data");
     std::fs::write(&index_path, text + "\n").map_err(io(&index_path))?;
@@ -3371,6 +3384,7 @@ pub fn placeholder_index(
                 name: doc.name.clone(),
                 female: doc.female,
                 health: doc.health,
+                worked_health: None,
                 set,
                 error,
             }

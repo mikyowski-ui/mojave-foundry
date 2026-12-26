@@ -216,6 +216,32 @@ impl CritterPlacement {
     }
 }
 
+/// Makes a placed critter's record a body (contracts 14.88): the engine's
+/// dead bit `0x80` in the combat result word and no hit points, the lying
+/// art `anim` (its weapon code goes: a lying picture has none), frame 0,
+/// flat and not blocking, as the engine leaves someone who died. Its
+/// inventory stays as it is.
+///
+/// Refused: an object that is no critter, and an animation that is not one
+/// of a body lying still (48 to 63).
+pub fn lay_down(object: &mut MapObject, anim: crate::Anim) -> Result<(), EmitError> {
+    if !(48..=63).contains(&anim.code()) {
+        return Err(EmitError::Critter(format!(
+            "animation {} is not one of a body lying still",
+            anim.code()
+        )));
+    }
+    let ObjectState::Critter(state) = &mut object.state else {
+        return Err(EmitError::Critter("a body must be a critter".to_owned()));
+    };
+    state.results.0 |= 0x80;
+    state.hp = 0;
+    let fid = Fid(object.art_id);
+    object.art_id = Fid::new(CRITTER_CATEGORY, fid.base(), anim.code(), 0, 0).0;
+    object.flags = BasicFlags(object.flags.0 | BasicFlags::FLAT.0 | BasicFlags::NONBLOCKING.0);
+    Ok(())
+}
+
 /// The map record of a placed critter: `placement`'s id, hex, elevation,
 /// orientation, art, PID, flags, AI packet, team and hit points; frame 0,
 /// no displacement, combat id -1, light 0, no script (-1), empty inventory
@@ -745,7 +771,27 @@ pub fn attach_scripts(
     attachments: &[ScriptAttachment],
     map_script: Option<u32>,
 ) -> Result<Vec<u8>, EmitError> {
+    attach_scripts_and_open(map, prototypes, attachments, map_script, &[])
+}
+
+/// [`attach_scripts`], and the objects with the ids in `low`, wherever they
+/// stand, block no way from now on: the object's own flag, not its
+/// prototype's. Refused for an id that is not on the map.
+pub fn attach_scripts_and_open(
+    map: &[u8],
+    prototypes: &impl PrototypeLookup,
+    attachments: &[ScriptAttachment],
+    map_script: Option<u32>,
+    low: &[u32],
+) -> Result<Vec<u8>, EmitError> {
     let mut parsed = MapFile::parse_for(map, prototypes, GameProfile::Fallout2)?;
     attach_scripts_to(&mut parsed, attachments, map_script)?;
+    for id in low {
+        let mut all = parsed.objects.elevations.iter_mut().flatten();
+        let Some(object) = all.find(|o| o.id == *id) else {
+            return Err(EmitError::Map(format!("object id {id} is not on the map")));
+        };
+        object.flags.0 |= vault_formats::pro::BasicFlags::NONBLOCKING.0;
+    }
     Ok(parsed.write()?)
 }

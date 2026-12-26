@@ -3,7 +3,7 @@
 
 use emit::map::{
     CritterPlacement, ObjectScript, ScriptAttachment, ScriptSite, attach_scripts,
-    attach_scripts_to, critter_object, empty_map, plain_object,
+    attach_scripts_and_open, attach_scripts_to, critter_object, empty_map, plain_object,
 };
 use emit::objects::{ItemState, LockState, ProtoSet, Stack, container_object, item_object};
 use emit::proto::{
@@ -375,4 +375,17 @@ fn a_saved_map_keeps_the_local_count() {
         attach_scripts(&out, &set, &[object(10, ObjectScript::Item, 7, 2)], None).unwrap(),
         out
     );
+}
+
+#[test]
+fn a_low_object_blocks_no_way() {
+    const OPEN: u32 = vault_formats::pro::BasicFlags::NONBLOCKING.0;
+    let (bytes, set) = map_with(3);
+    let site = [object(11, ObjectScript::Item, 3, 0)];
+    let out = attach_scripts_and_open(&bytes, &set, &site, None, &[11]).unwrap();
+    let (before, map) = (read(&bytes, &set), read(&out, &set));
+    assert_eq!(find(&before, 11).flags.0 & OPEN, 0);
+    assert_eq!(find(&map, 11).flags.0, find(&before, 11).flags.0 | OPEN);
+    assert_eq!(find(&map, 12).flags, find(&before, 12).flags);
+    assert!(attach_scripts_and_open(&bytes, &set, &site, None, &[999]).is_err());
 }

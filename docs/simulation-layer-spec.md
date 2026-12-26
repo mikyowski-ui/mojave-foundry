@@ -720,7 +720,7 @@ serves package and stage conditions.
 | 74 | `GetGlobalValue` | 18 | `global_var(G)` |
 | 71 | `GetInFaction` | 17 | static, or a faction-override global (section 4.2) |
 | 161 | `GetIsCurrentPackage` | 16 | runner local `L_PKG == ordinal` |
-| 431 | `GetHealthPercentage` | 14 | `100 * current / maximum hit points` (`get_critter_stat`, SPEC-003 stat numbers) |
+| 431 | `GetHealthPercentage` | 14 | current over maximum hit points as a float, 0 to 1 as in the source (`get_critter_stat` 35 and 7; contracts 14.73) |
 | 1 | `GetDistance` | 13 | `tile_distance_objs(a, b) * 70`: a hex is half a floor square of 140 source units (contracts section 4) |
 | 35 | `GetDisabled` | 9 | group state (section 8) or `obj_is_visible_flag` |
 | 446 | `GetInZone` | 9 | fallback 0 |
@@ -963,6 +963,9 @@ The program (`codegen::programs`, `trigger_program`):
   never steps in.
 - **Disabled.** A rule of the volume's groups that hides it (8) stops
   every pass: a disabled volume does nothing.
+- **`OnLoad`** blocks run in `map_enter_p_proc`, before anybody is looked
+  for; a disabled volume's wait until a script switches it on, and run in
+  the update that asks for (contracts 14.149).
 - **Inside.** A mover is inside when `tile_distance` from its hex to the
   centre is at most the covering radius.
 - **Enter and leave.** For each distinct mover filter of the blocks
@@ -982,9 +985,10 @@ The program (`codegen::programs`, `trigger_program`):
 - **Known gaps.** No Fallout 2 word reads an object's hidden flag, so a
   hidden presence copy standing on its hex counts as inside when looked
   for (sfall's `get_object_data` could; the lowering emits plain words
-  only). A volume's box is approximated by its covering circle. Other
-  blocks of a volume's script (`GameMode`, `OnLoad`) are not run: no
-  object stands for it (counted as dropped).
+  only). A volume's box is approximated by its covering circle. Blocks
+  other than the trigger blocks, `GameMode`, `OnActivate` (contracts 14.142)
+  and `OnLoad` are not run: no object stands for the volume (counted as
+  dropped).
 
 ### 5.8 References at run time
 
@@ -1016,7 +1020,7 @@ well inside the 1,013-name registry.
 
 | Source | Engine |
 |---|---|
-| `SetStage q s` | set stage global (max), stage-done bit, pending bit (section 6.2) |
+| `SetStage q s` | set stage global (max), stage-done bit, pending bit (section 6.2); nothing for a done stage of a quest without "allow repeated stages" |
 | `GetStage`, `GetStageDone` | globals (section 6.1) |
 | `StartQuest`, `StopQuest`, `GetQuestRunning` | running bit |
 | `SetObjectiveDisplayed q n f`, `SetObjectiveCompleted q n f`, `GetObjective*` | objective global 0/1/2 (section 6.3) |
@@ -1111,7 +1115,9 @@ reactions to theft). Each appears in `sim-report.md` with counts.
 
 `SetStage q s` at any call site sets `G_q_STAGE` to `max`, the done bit
 and the pending bit, at once, so `GetStage` and `GetStageDone` read the
-new value immediately. The stage's log-entry scripts run in the
+new value immediately. A quest without the data flag "allow repeated
+stages" (0x08) does nothing for a stage whose done bit is set: no script,
+log entry or objective (contracts 14.91). The stage's log-entry scripts run in the
 dispatcher (cross-program calls are unreliable, E3): at its next run, or
 at once when dialogue closes (section 5.11). For each pending stage, in
 ascending stage order, every log entry of the stage whose condition passes

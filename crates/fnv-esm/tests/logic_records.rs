@@ -242,6 +242,45 @@ fn a_reference_keeps_what_a_patroller_does_there() {
     assert_eq!(odd.unknown_subrecords().len(), 3);
 }
 
+#[test]
+fn a_reference_keeps_its_activation_parents() {
+    let xapr = |form: u32, delay: f32| {
+        let mut data = form.to_le_bytes().to_vec();
+        data.extend(delay.to_le_bytes());
+        data
+    };
+    let record = decode(
+        b"ACRE",
+        0x0100_2B00,
+        vec![
+            sub(b"XAPD", &[0xCD]),
+            sub(b"XAPR", &xapr(0x0100_2B01, 1.5)),
+            sub(b"XAPR", &xapr(0x0100_2B02, 0.0)),
+            sub(b"XAPR", &[0; 7]),
+        ],
+    );
+    let Record::Placed(placed) = &record else {
+        panic!("not a reference")
+    };
+    let parents: Vec<(FormId, f32)> = placed
+        .activate_parents
+        .iter()
+        .map(|p| (p.reference, p.delay))
+        .collect();
+    assert_eq!(
+        parents,
+        [(FormId(0x0100_2B01), 1.5), (FormId(0x0100_2B02), 0.0)]
+    );
+    assert!(placed.is_parent_activate_only(), "bit 0 alone decides");
+    assert_eq!(placed.activate_flags, Some(0xCD), "kept as stored");
+    assert_eq!(record.unknown_subrecords().len(), 1, "one of another size");
+    let loose = decode(b"REFR", 0x0100_2B03, vec![sub(b"XAPD", &[0xCC])]);
+    let Record::Placed(placed) = &loose else {
+        panic!("not a reference")
+    };
+    assert!(!placed.is_parent_activate_only());
+}
+
 // ---------------------------------------------------------------- dialogue
 
 #[test]

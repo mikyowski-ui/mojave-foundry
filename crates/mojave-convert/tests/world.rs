@@ -15,7 +15,7 @@ use mojave_convert::world::facts::{
 use mojave_convert::world::partition::{
     self, Entry, Limits, OverrideLayer, PartitionError, Request,
 };
-use mojave_convert::world::{self, project};
+use mojave_convert::world::{self, project, spacing};
 
 const MAIN: &str = "test.esm:000001";
 const INNER: &str = "test.esm:000002";
@@ -118,6 +118,7 @@ fn facts() -> WorldFacts {
         name: Some(name.into()),
         world: MAIN.into(),
         at,
+        ..MarkerRow::default()
     };
     let a = [-20000.0, 0.0];
     let b = [20000.0, 0.0];
@@ -452,6 +453,36 @@ fn areas_keep_their_geography_on_the_world_map() {
     }
 }
 
+/// `city_spacing`: off leaves the plan and its report as they are, byte for
+/// byte; `large` gives the two areas that share a spot a large circle each
+/// and says so.
+#[test]
+fn city_spacing_is_off_unless_the_world_file_asks_for_it() {
+    use mojave_convert::world::config::CitySpacing;
+    use vault_formats::fallout2::city::AreaSize;
+    let f = facts();
+    let world = [1400, 1500];
+    let mut p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let mut report = project::project(&mut p, &f, world);
+    let seen = |p: &partition::Partition, r: &project::Projection| {
+        (serde_json::to_string(p).unwrap(), format!("{r:?}"))
+    };
+    let before = seen(&p, &report);
+    assert_eq!(config().city_spacing, CitySpacing::Off);
+    spacing::space(&mut p, &mut report, world, config().city_spacing);
+    assert_eq!(seen(&p, &report), before);
+
+    let sizes = |p: &partition::Partition| {
+        let points: Vec<[i32; 2]> = p.areas.iter().map(|a| a.map_xy).collect();
+        project::area_sizes(&points, world)
+    };
+    assert!(sizes(&p).contains(&AreaSize::Small));
+    spacing::space(&mut p, &mut report, world, CitySpacing::Large);
+    assert!(sizes(&p).iter().all(|s| *s == AreaSize::Large));
+    assert!(report.spacing.unwrap().starts_with("large: "));
+    assert!(area(&p, "Alpha Town").map_xy[0] < area(&p, "Beta Town").map_xy[0]);
+}
+
 #[test]
 fn a_world_over_the_map_cap_fails_naming_the_limit() {
     let f = facts();
@@ -554,7 +585,7 @@ fn overrides_set_the_kind_and_plug_in_a_layers_maps() {
             area: "TownAMarker".into(),
             kind: Some(Kind::Open),
             name: Some("Alpha".into()),
-            layer: None,
+            ..Override::default()
         },
         Override {
             area: "TownBMarker".into(),
@@ -729,6 +760,61 @@ fn a_view_border_refusal_names_every_map() {
     assert!(text.contains("storeys = \"one\""));
 }
 
+/// A marker the player never sees (contracts 14.107) gives no area: not in
+/// another marker's window, and not on empty ground. Where the only door of
+/// a stretch stands it keeps the window, named after what is behind the
+/// door. An interior anchored to one of them goes to the nearest shown one.
+#[test]
+fn a_marker_the_player_never_sees_gives_no_area_but_at_a_door_of_its_own() {
+    let far = [0.0, -90_000.0];
+    let mut f = facts();
+    for (n, at) in [
+        (0x20, [-18_500.0, 500.0]),
+        (0x21, [60_000.0, 60_000.0]),
+        (0x22, far),
+    ] {
+        f.markers.push(MarkerRow {
+            form: key(n),
+            editor_id: Some(format!("QX{n:02x}")),
+            world: MAIN.into(),
+            at,
+            never_shown: true,
+            ..MarkerRow::default()
+        });
+    }
+    f.exterior_refs
+        .push(reference(0x9000, MAIN, far, false, true));
+    f.interiors.insert(key(0x190), interior(0x190, "Hut", 4));
+    f.clusters.push(ClusterRow {
+        root: key(0x190),
+        cells: vec![key(0x190)],
+        exits: vec![exit(0x190, MAIN, far, 0x9000, false)],
+        anchor_world: Some(MAIN.into()),
+        anchor_marker: Some(key(0x13)),
+    });
+    let p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let before = run(&facts(), &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    assert!(p.areas.iter().all(|a| !a.name.starts_with("QX")));
+    assert!(!p.marker_areas.contains_key(&key(0x20)));
+    assert!(!p.marker_areas.contains_key(&key(0x21)));
+    let hut = area(&p, "Hut");
+    assert_eq!(hut.markers, vec![key(0x22)]);
+    assert_eq!(hut.maps.len(), 2, "the window and the interior");
+    // Nothing else moves, comes or goes.
+    assert_eq!(p.areas.len(), before.areas.len() + 1);
+    let centre = |p: &partition::Partition, name: &str| {
+        let stem = &area(p, name).entrances[0];
+        p.maps.iter().find(|m| &m.stem == stem).unwrap().centre
+    };
+    for a in &before.areas {
+        assert_eq!(centre(&p, &a.name), centre(&before, &a.name), "{}", a.name);
+    }
+    // Shown after all: an area like any other.
+    f.markers.iter_mut().for_each(|m| m.never_shown = false);
+    let p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    assert_eq!(p.areas.len(), before.areas.len() + 3);
+}
+
 #[test]
 fn a_marker_in_another_markers_window_has_its_own_area() {
     let f = facts();
@@ -782,6 +868,43 @@ fn a_marker_in_another_markers_window_has_its_own_area() {
     assert_eq!(file.areas[g].marker.as_deref(), Some(key(0x11).as_str()));
 }
 
+#[test]
+fn a_satellite_keeps_the_interiors_whose_doors_stand_on_no_map() {
+    let before = run(&facts(), &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let far = [60_000.0, 0.0];
+    let with = |locked: bool| {
+        let mut f = facts();
+        f.exterior_refs
+            .push(reference(0x9000, MAIN, far, false, true));
+        f.interiors.insert(key(0x190), interior(0x190, "Hut", 4));
+        f.clusters.push(ClusterRow {
+            root: key(0x190),
+            cells: vec![key(0x190)],
+            exits: vec![exit(0x190, MAIN, far, 0x9000, locked)],
+            anchor_world: Some(MAIN.into()),
+            anchor_marker: Some(key(0x11)),
+        });
+        run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap()
+    };
+    let p = with(false);
+    let gate = area(&p, "Alpha Gate");
+    assert!(gate.satellite_of.is_some());
+    // The window's map first, where the marker is; the hut behind it.
+    assert_eq!(gate.entrances[0], area(&before, "Alpha Gate").entrances[0]);
+    assert_eq!(gate.entrances[1..], gate.maps[..]);
+    assert_eq!(gate.maps.len(), 1);
+    // No other area changes.
+    assert_eq!(p.areas.len(), before.areas.len());
+    for a in before.areas.iter().filter(|a| a.name != "Alpha Gate") {
+        assert_eq!(area(&p, &a.name).entrances, a.entrances, "{}", a.name);
+    }
+    // A locked door is not passed.
+    let p = with(true);
+    let gate = area(&p, "Alpha Gate");
+    assert_eq!(gate.entrances, area(&before, "Alpha Gate").entrances);
+    assert_eq!(gate.no_entrance.len(), 1);
+}
+
 /// Two marker windows close beside each other (the gap between them
 /// narrower than a window) and quest anchors (`ExteriorRef::quests`): one
 /// alone in the wilderness, one just past the first window's edge, in the
@@ -808,6 +931,7 @@ fn anchor_world(anchors: &[[f32; 2]]) -> WorldFacts {
         name: Some(name.into()),
         world: MAIN.into(),
         at,
+        ..MarkerRow::default()
     };
     f.markers = vec![
         marker(0x10, "West", [0.0, 0.0]),
@@ -1029,7 +1153,16 @@ fn arriving_on_an_exterior_makes_the_areas_around_it_known() {
         assert!(!marks.contains_key(&by_stem[&m.stem].0));
     }
     // The program assembles for the Fallout 2 words.
-    let source = world::discovery_source(&marks);
+    let (first, behind) = (*marks.keys().next().unwrap(), 4_321);
+    let finds = BTreeMap::from([(first, BTreeSet::from([behind]))]);
+    let source = world::discovery_source(&marks, &finds);
+    // An entrance that is found on a map shows with it, all others are.
+    let shown =
+        "    push.i 104\n    push.i 4321\n    push.i 1\n    push.i -1\n    metarule3\n    pop\n";
+    assert_eq!(source.matches(shown).count(), 1);
+    let at = source.find(shown).unwrap();
+    assert!(source[..at].contains(&format!("push.a not_{first}\n")));
+    assert!(source[at..].contains(&format!("not_{first}:\n")));
     assert!(source.contains("map_enter_p_proc"));
     assert!(source.contains("mark_area_known"));
     // Each mark only for an area not known yet (metarule 17 reads 0): a
@@ -1125,6 +1258,7 @@ fn a_coupled_nudge_shifts_a_movable_neighbour_to_take_a_quest_anchor() {
         name: Some(name.into()),
         world: MAIN.into(),
         at,
+        ..MarkerRow::default()
     };
     // Two movable windows only 600 units apart: West at 0 (right edge +7,000)
     // and East at 14,600 (left edge +7,600). Anchor at 7,300 stands in the
@@ -1182,6 +1316,7 @@ fn a_gap_between_fixed_windows_gets_a_narrower_anchor_window_with_valid_readabil
         name: Some(name.into()),
         world: MAIN.into(),
         at,
+        ..MarkerRow::default()
     };
     // West fixed at [0, 0] (right edge 7,000), East fixed at [21,000, 0]
     // (left edge 14,000): 7,000-unit gap between two immovable override windows.
@@ -1298,6 +1433,7 @@ fn anchor_nudge_keeps_exterior_door_in_camera_margin() {
         name: Some(name.into()),
         world: MAIN.into(),
         at,
+        ..MarkerRow::default()
     };
     f.markers = vec![
         marker(0x10, "Substation", [0.0, 0.0]),
@@ -2511,4 +2647,68 @@ fn skip_interiors_globs_exclude_matching_test_cells_only() {
         "left_out must record Pack01CorpseDump as skip_interiors: {:?}",
         p.left_out.interiors
     );
+}
+
+/// `[[override]] hold`: the window moves by the least that takes the point
+/// inside by the marker margin, its marker stays inside, and a point no
+/// window with the marker can hold is an error.
+#[test]
+fn an_override_can_make_a_window_hold_a_point_past_its_edge() {
+    let side = 14_000.0f32;
+    let mut f = facts();
+    f.exterior_refs = vec![reference(0x100, MAIN, [0.0, 0.0], false, false)];
+    f.clusters = Vec::new();
+    f.markers = vec![MarkerRow {
+        form: key(0x10),
+        editor_id: Some("CitadelMarker".into()),
+        name: Some("Citadel".into()),
+        world: MAIN.into(),
+        at: [0.0, 0.0],
+        ..MarkerRow::default()
+    }];
+    let lim = Limits {
+        first_map: 100,
+        base_areas: BTreeSet::new(),
+        window_side: side,
+    };
+    let centre = |hold: Vec<[f32; 2]>| {
+        let mut cfg = anchor_config("");
+        cfg.start = Some("Citadel".into());
+        cfg.overrides = vec![Override {
+            area: "Citadel".into(),
+            hold,
+            ..Override::default()
+        }];
+        run(&f, &cfg, &lim, &BTreeMap::new(), &[]).map(|p| p.maps[0].centre.expect("exterior"))
+    };
+    assert_eq!(centre(Vec::new()).unwrap(), [0.0, 0.0]);
+    // A point inside already moves nothing.
+    assert_eq!(centre(vec![[3_000.0, -3_000.0]]).unwrap(), [0.0, 0.0]);
+    let reach = side * (0.5 - world::partition::MARKER_MARGIN_SHARE);
+    let c = centre(vec![[500.0, 7_100.0]]).unwrap();
+    assert_eq!(c[0], 0.0);
+    assert!((c[1] - (7_100.0 - reach)).abs() < 1.0, "{c:?}");
+    let error = centre(vec![[0.0, 20_000.0]]).unwrap_err().to_string();
+    assert!(error.contains("cannot hold"), "{error}");
+}
+
+/// Each area arrives by its marker; only a satellite falls back to the
+/// marker's own place.
+#[test]
+fn every_area_has_an_arrival_point() {
+    let f = facts();
+    let p = run(&f, &config(), &limits(), &BTreeMap::new(), &[]).unwrap();
+    let text = serde_json::to_string(&p).unwrap();
+    let points = world::arrival_points(&text);
+    let with_marker = p.areas.iter().filter(|a| !a.markers.is_empty()).count();
+    assert_eq!(points.len(), with_marker);
+    let of = |marker: u32| {
+        points
+            .iter()
+            .find(|a| a.marker == key(marker))
+            .unwrap_or_else(|| panic!("no arrival for {marker:x}"))
+    };
+    assert!(!of(0x10).at_marker, "Alpha Town: else its map's entrance");
+    assert!(of(0x11).at_marker, "Alpha Gate: else its marker");
+    assert_eq!(of(0x10).stem, of(0x11).stem);
 }

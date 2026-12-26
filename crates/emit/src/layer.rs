@@ -677,8 +677,11 @@ impl ModLayer {
         write_mod_folder(dir, &self.manifest, &files).map_err(|error| EmitError::io(dir, error))
     }
 
-    /// Leave `dir` absent or empty, or refuse it.
-    fn prepare(&self, dir: &Path) -> Result<(), EmitError> {
+    /// Verify that `dir` is safe to write a layer with `expected_id` into,
+    /// without removing or modifying any files: passes when `dir` is absent,
+    /// an empty directory, or a directory whose `vault-mod.toml` carries
+    /// `expected_id`; refuses anything else with [`EmitError::ForeignOutput`].
+    pub fn check_output_dir(dir: &Path, expected_id: &str) -> Result<(), EmitError> {
         let foreign = |reason: String| EmitError::ForeignOutput {
             dir: dir.to_path_buf(),
             reason,
@@ -691,11 +694,13 @@ impl ModLayer {
         if !metadata.is_dir() {
             return Err(foreign("it is not a plain directory".into()));
         }
-        let entries: Vec<_> = std::fs::read_dir(dir)
+        let mut entries = std::fs::read_dir(dir).map_err(|error| EmitError::io(dir, error))?;
+        if entries
+            .next()
+            .transpose()
             .map_err(|error| EmitError::io(dir, error))?
-            .collect::<Result<_, _>>()
-            .map_err(|error| EmitError::io(dir, error))?;
-        if entries.is_empty() {
+            .is_none()
+        {
             return Ok(());
         }
         let manifest_path = dir.join(MANIFEST);
@@ -708,13 +713,25 @@ impl ModLayer {
         };
         let existing = ModManifest::parse(&text)
             .map_err(|error| foreign(format!("its {MANIFEST} does not parse: {error}")))?;
-        if existing.id.as_deref() != Some(self.id()) {
+        if existing.id.as_deref() != Some(expected_id) {
             return Err(foreign(format!(
                 "its {MANIFEST} has id {:?}, and this layer is {:?}",
-                existing.id,
-                self.id()
+                existing.id, expected_id
             )));
         }
+        Ok(())
+    }
+
+    /// Leave `dir` absent or empty, or refuse it.
+    fn prepare(&self, dir: &Path) -> Result<(), EmitError> {
+        Self::check_output_dir(dir, self.id())?;
+        let entries: Vec<_> = match std::fs::read_dir(dir) {
+            Ok(rd) => rd
+                .collect::<Result<_, _>>()
+                .map_err(|error| EmitError::io(dir, error))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(EmitError::io(dir, error)),
+        };
         // Ours: empty it, in sorted order.
         let mut paths: Vec<_> = entries.into_iter().map(|entry| entry.path()).collect();
         paths.sort();

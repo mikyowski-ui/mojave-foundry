@@ -210,11 +210,13 @@ fn render_window(
 }
 
 /// How a mesh is drawn beyond its own materials (the wire rule,
-/// [`crate::WireRule`]): every face, and an alpha cutoff of its own.
+/// [`crate::WireRule`], and the empty-sprite fallback, contracts 14.209):
+/// every face, an alpha cutoff of its own, and a resolve coverage threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct Look {
     pub two_sided: bool,
     pub alpha_cutoff: Option<f32>,
+    pub alpha_threshold: Option<f32>,
 }
 
 /// Renders one mesh with `transform` in a scene anchored at the origin,
@@ -276,7 +278,8 @@ pub(crate) fn render_canonical_with(
         instances: vec![
             Instance::new(mesh, transform, textures)
                 .with_two_sided(look.two_sided)
-                .with_alpha_cutoff(look.alpha_cutoff),
+                .with_alpha_cutoff(look.alpha_cutoff)
+                .with_alpha_threshold(look.alpha_threshold),
         ],
     };
     render_pieces(renderer, &scene, rect, side, &mut |out| {

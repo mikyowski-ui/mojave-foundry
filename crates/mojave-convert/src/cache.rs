@@ -639,6 +639,9 @@ impl<'a> CachedRenderer<'a> {
                 Some(c) => h.bool(true).f32(c),
                 None => h.bool(false),
             };
+            if let Some(t) = instance.alpha_threshold {
+                h.str("alpha_threshold").f32(t);
+            }
             for path in instance.mesh.texture_paths() {
                 h.str(&path);
                 h.str((self.texture_id)(&path).as_deref().unwrap_or("missing"));
@@ -1022,9 +1025,10 @@ pub fn cached_ground<E>(
 /// A records file's length and modification time.
 type RecordsStamp = (u64, Option<std::time::SystemTime>);
 type Memoized = std::sync::Arc<dyn std::any::Any + Send + Sync>;
-/// What [`records_memo`] keeps: per records file and query, its stamp and
-/// the answer.
-type RecordsMemo = BTreeMap<(PathBuf, &'static str), (RecordsStamp, Memoized)>;
+type MemoSlot = std::sync::Arc<std::sync::Mutex<Option<(RecordsStamp, Memoized)>>>;
+/// What [`records_memo`] keeps: per records file and query, a single-flight
+/// slot holding its stamp and the memoized answer.
+type RecordsMemo = BTreeMap<(PathBuf, &'static str), MemoSlot>;
 
 static RECORDS_MEMO: std::sync::Mutex<RecordsMemo> = std::sync::Mutex::new(BTreeMap::new());
 
@@ -1032,8 +1036,10 @@ static RECORDS_MEMO: std::sync::Mutex<RecordsMemo> = std::sync::Mutex::new(BTree
 /// for as long as the records file keeps its length and modification time.
 /// A layer's plan asks the same whole-records questions once per map (the
 /// referenced set, the naming facts, the quest items), and each scans every
-/// record. The answer is the same as a fresh one's; nothing reaches a file
-/// through this cache.
+/// record. Concurrent callers for the same `(records.sqlite, what)` wait on
+/// the first caller's slot instead of running duplicate SQLite scans. The
+/// answer is the same as a fresh one's; nothing reaches a file through this
+/// cache.
 pub fn records_memo<T: std::any::Any + Send + Sync>(
     mir: &mir::Mir,
     what: &'static str,
@@ -1044,23 +1050,26 @@ pub fn records_memo<T: std::any::Any + Send + Sync>(
         .ok()
         .map(|m| (m.len(), m.modified().ok()));
     let key = (path, what);
-    {
-        let memo = RECORDS_MEMO
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let (Some(stamp), Some((s, answer))) = (stamp, memo.get(&key))
-            && *s == stamp
-            && let Ok(answer) = answer.clone().downcast::<T>()
-        {
-            return Ok(answer);
-        }
-    }
-    let answer = std::sync::Arc::new(query(&mir.records()?)?);
-    if let Some(stamp) = stamp {
+    let slot = {
         let mut memo = RECORDS_MEMO
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        memo.insert(key, (stamp, answer.clone() as Memoized));
+        memo.entry(key)
+            .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(None)))
+            .clone()
+    };
+    let mut guard = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let (Some(stamp), Some((s, answer))) = (stamp, guard.as_ref())
+        && *s == stamp
+        && let Ok(answer) = answer.clone().downcast::<T>()
+    {
+        return Ok(answer);
+    }
+    let answer = std::sync::Arc::new(query(&mir.records()?)?);
+    if let Some(stamp) = stamp {
+        *guard = Some((stamp, answer.clone() as Memoized));
     }
     Ok(answer)
 }
@@ -1271,6 +1280,14 @@ mod tests {
                 &base_mesh,
                 "c",
                 &id_a,
+                &|i| i.alpha_threshold = Some(0.0),
+                [0.0; 3],
+                window,
+            ),
+            key(
+                &base_mesh,
+                "c",
+                &id_a,
                 &|i| i.shading = foundry_render::Shading::Unlit,
                 [0.0; 3],
                 window,
@@ -1373,5 +1390,59 @@ mod tests {
         let mut b = KeyHasher::new("k");
         b.str("a").str("bc");
         assert_ne!(a.finish(), b.finish());
+    }
+
+    #[test]
+    fn records_memo_runs_query_once_under_concurrent_callers() {
+        use fnv_esm::World;
+        use fnv_esm::fixture::{PluginBuilder, WorldSpec};
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let data = dir.path().join("Data");
+        let mir_dir = dir.path().join("mir");
+        std::fs::create_dir_all(&data).unwrap();
+        let mut plugin = PluginBuilder::new();
+        plugin.master_file(true).version(1.34);
+        plugin.world(WorldSpec::new(World::new(0x810, "TestWorld")));
+        std::fs::write(data.join("Test.esm"), plugin.build()).unwrap();
+        mir::extract(&mir::ExtractOptions {
+            data_dir: data,
+            plugins: vec!["Test.esm".to_owned()],
+            out: mir_dir.clone(),
+            slice: mir::Slice {
+                name: "test".to_owned(),
+                worldspace: "TestWorld".to_owned(),
+                x: 0..=0,
+                y: 0..=0,
+                interior_depth: 0,
+            },
+            jobs: 1,
+            raw_store: mir::RawStore::All,
+        })
+        .unwrap();
+        let mir = mir::Mir::open(&mir_dir).unwrap();
+        let runs = AtomicUsize::new(0);
+        let barrier = Barrier::new(8);
+        let answers: Vec<usize> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        let v = records_memo(&mir, "single_flight_test", |_| {
+                            let n = runs.fetch_add(1, Ordering::SeqCst) + 1;
+                            std::thread::sleep(Duration::from_millis(25));
+                            Ok(n * 42)
+                        })
+                        .unwrap();
+                        *v
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert_eq!(answers, vec![42; 8]);
     }
 }

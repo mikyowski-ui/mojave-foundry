@@ -12,9 +12,10 @@ use std::sync::Arc;
 use common::mart::*;
 use common::saloon::form;
 use common::{critter, placement};
+use map_builder::closers::Closer;
 use map_builder::{BuiltLayer, Role, build_layer};
 use vault_formats::map::{MapFile, MapObject, ObjectDetail, ObjectState};
-use vault_formats::pro::{BasicFlags, LockFlags};
+use vault_formats::pro::{BasicFlags, ExtendedFlags, LockFlags, Prototype};
 use vault_formats::{ByteSource, GameProfile, LayeredVfs, LocalPrototypeCatalog, MemoryDir, Vfs};
 
 /// The enable group's children and the hidden item and container.
@@ -280,6 +281,89 @@ fn hidden_critters_are_hidden_copies_that_count_for_nothing() {
     assert!(!visible.contains(&person.placed.hex));
 }
 
+/// The clerk's copy with seven who follow it, one of them (the second) with a
+/// follower of its own; `with` says whether the copies say so.
+fn with_company(with: bool) -> Mart {
+    let mut mart = with_group(true);
+    // On open ground: every hex within three steps can be stood on.
+    let ground = build(&mart).maps[0].walkable[0].clone();
+    let hex = (0..40_000)
+        .find(|h| {
+            map_builder::exits::hexes_around(*h, 3, false)
+                .iter()
+                .all(|n| ground[*n as usize])
+        })
+        .unwrap();
+    let lot = &mut mart.lot;
+    let position = common::hex_point(&lot.frame(), hex);
+    let leader = lot.critters.last_mut().unwrap();
+    leader.position = position;
+    let leader = leader.clone();
+    for n in 0..8 {
+        let mut copy = leader.clone();
+        copy.reference = format!("synthetic.esm:00830{n}@lot");
+        copy.presence_of = Some(form(0x8300 + n));
+        let whom = if n == 7 {
+            "synthetic.esm:008301@lot"
+        } else {
+            COPY
+        };
+        copy.with = with.then(|| whom.to_owned());
+        lot.critters.push(copy);
+    }
+    mart
+}
+
+/// The hexes of the hidden people of the lot, by reference, and the steps
+/// the leader and the follower who is followed have open.
+fn company(built: &BuiltLayer) -> (BTreeMap<String, i32>, Vec<usize>) {
+    let lot = &built.maps[0];
+    let at: BTreeMap<String, i32> = lot
+        .report
+        .hidden_critters
+        .iter()
+        .map(|c| (c.placed.reference.clone(), c.placed.hex))
+        .collect();
+    let open = [COPY, "synthetic.esm:008301@lot"]
+        .map(|r| {
+            map_builder::walk::neighbours(at[r])
+                .filter(|h| lot.walkable[0][*h as usize] && !at.values().any(|x| x == h))
+                .count()
+        })
+        .to_vec();
+    (at, open)
+}
+
+#[test]
+fn who_is_followed_is_not_walled_in() {
+    // Asked for at one place, they stand all round the leader.
+    let (crowd, open) = company(&build(&with_company(false)));
+    assert_eq!(crowd.len(), 9);
+    assert_eq!(open[0], 0, "{crowd:?}");
+    // Those who come along leave every hex beside a leader free, all of them
+    // stand somewhere, and the leader stands where it stood.
+    let mart = with_company(true);
+    let built = build(&mart);
+    let (apart, _) = company(&built);
+    assert_eq!(apart.len(), 9);
+    assert_eq!(apart.values().collect::<BTreeSet<_>>().len(), 9);
+    assert_eq!(apart[COPY], crowd[COPY]);
+    for leader in [COPY, "synthetic.esm:008301@lot"] {
+        for near in map_builder::walk::neighbours(apart[leader]) {
+            assert!(!apart.values().any(|h| *h == near), "{leader}: {apart:?}");
+        }
+    }
+    // From the leader's hex everything is still reached.
+    let lot = &built.maps[0];
+    let ground = |h: i32| lot.walkable[0][h as usize];
+    let all = map_builder::walk::reachable(apart[COPY], ground);
+    let round = map_builder::walk::reachable(apart[COPY], |h| {
+        ground(h) && (h == apart[COPY] || !apart.values().any(|x| *x == h))
+    });
+    let count = |r: Vec<bool>| r.into_iter().filter(|b| *b).count();
+    assert_eq!(count(round) + 8, count(all));
+}
+
 #[test]
 fn the_object_map_is_exact() {
     let mart = with_group(true);
@@ -401,4 +485,157 @@ fn without_hidden_nothing_changes() {
     assert_eq!(a.layer.files(), b.layer.files());
     assert!(a.maps.iter().all(|m| m.report.hidden_critters.is_empty()));
     assert!(a.maps.iter().all(|m| m.report.hidden_objects.is_empty()));
+}
+
+/// Things that close a way (`map_builder::closers`).
+const ROCKS: u32 = 0x8710;
+const GATE: u32 = 0x8711;
+
+/// A wall over the whole width of the store, from `low` to `high` over its
+/// floor.
+fn barrier(low: f32, high: f32) -> Vec<[[f32; 3]; 3]> {
+    let at = |x: f32, z: f32| [x, -70.0, FLOOR_Z + z];
+    vec![
+        [at(-420.0, low), at(420.0, low), at(420.0, high)],
+        [at(-420.0, low), at(420.0, high), at(-420.0, high)],
+    ]
+}
+
+/// Whether somebody walks from the entrance to the back of the shop floor.
+fn walks_through(store: &map_builder::BuiltMap, map: &MapFile, back: i32) -> bool {
+    let blocked = map_builder::islands::engine_blocked(&map.objects.elevations[0]);
+    let start = store.report.entry_hex;
+    let mut seen = BTreeSet::from([start]);
+    let mut queue = vec![start];
+    while let Some(hex) = queue.pop() {
+        for n in map_builder::walk::neighbours(hex) {
+            let free = store.walkable[0][n as usize] && !blocked[n as usize];
+            if free && seen.insert(n) {
+                queue.push(n);
+            }
+        }
+    }
+    seen.contains(&back)
+}
+
+/// The mart with a sprite each of the rocks and the gate, where they stand.
+fn with_closers_drawn(drawn: bool) -> Mart {
+    let mut mart = mart();
+    if drawn {
+        let hex = mart.mart.frame().hex_of_source(0.0, -70.0).unwrap();
+        for reference in [ROCKS, GATE] {
+            let sprite = placement(4, hex, Role::Scenery, false, &form(reference));
+            mart.mart.placements.push(sprite);
+        }
+        mart.mart.placements.sort_by_key(|p| p.hex);
+    }
+    mart
+}
+
+#[test]
+fn what_closes_a_way_has_a_blocker_on_every_hex_of_it() {
+    for (open, low, drawn, closes, played) in [
+        (false, 0.0, true, true, false),
+        (true, 0.0, true, true, false),
+        // Only a script moves the gate.
+        (false, 0.0, true, true, true),
+        (false, 130.0, true, false, false),
+        // Nothing to see: no wall either.
+        (false, 0.0, false, false, false),
+    ] {
+        let mut mart = with_closers_drawn(drawn);
+        let plain = build(&mart);
+        let body = barrier(low, 200.0);
+        for (reference, opens) in [(ROCKS, false), (GATE, true)] {
+            let closer = Closer {
+                body: body.clone(),
+                open,
+                opens,
+                played: opens && played,
+            };
+            mart.mart.options.closers.insert(form(reference), closer);
+        }
+        let built = build(&mart);
+        let store = &built.maps[1];
+        let map = parsed(&built, &mart.base, "maps/mart.map");
+        let frame = mart.mart.frame();
+        let back = frame.hex_of_source(0.0, 20.0).unwrap();
+        assert_eq!(walks_through(store, &map, back), open || !closes);
+
+        // The report names a gate only a script plays, and nothing else.
+        let mut named = store.report.notes.iter();
+        let named = named.find(|n| n.starts_with("a gate only a script plays: "));
+        assert_eq!(named.is_some(), played && closes);
+        assert!(named.is_none_or(|n| n.contains(&form(GATE))));
+
+        let own = |reference: u32| -> Vec<_> {
+            let mut out = store.objects.clone();
+            out.retain(|o| o.reference == form(reference) && o.closes.is_some());
+            out
+        };
+        let (rocks, gate) = (own(ROCKS), own(GATE));
+        assert_eq!(rocks.is_empty(), !closes);
+        assert_eq!(rocks.len(), gate.len());
+        for (a, b) in rocks.iter().zip(&gate) {
+            // Two things on one hex: a script tells their blockers apart.
+            assert_eq!(a.hex, b.hex);
+            assert_ne!(a.pid, b.pid);
+            assert_eq!(
+                (a.closes.unwrap().opens, b.closes.unwrap().opens),
+                (false, true)
+            );
+            let object = by_id(&map, a.id);
+            assert_eq!(object.hex, Some(a.hex));
+            assert_eq!(
+                (a.hidden, object.flags.contains(BasicFlags::HIDDEN)),
+                (open, open)
+            );
+            // Whoever stands there gets off it.
+            let out = a.closes.unwrap().out.expect("a hex outside");
+            assert!(store.walkable[0][out as usize]);
+            assert!(rocks.iter().all(|r| r.hex != out));
+        }
+        // What opens answers the hand, a rock fall does not.
+        let protos: Vec<Prototype> = built
+            .layer
+            .files()
+            .iter()
+            .filter(|(p, _)| p.starts_with("proto/") && p.ends_with(".pro"))
+            .filter_map(|(_, bytes)| Prototype::parse_for(bytes, GameProfile::Fallout2).ok())
+            .collect();
+        let used = |reference: u32| {
+            let key = form(reference);
+            let mut own = store.objects.iter().filter(|o| o.closes.is_none());
+            own.find(|o| o.reference == key).map(|o| {
+                let proto = protos.iter().find(|p| p.pid == o.pid).unwrap();
+                proto.extended.contains(ExtendedFlags::USE)
+            })
+        };
+        assert_eq!(used(GATE), drawn.then_some(closes && !played));
+        assert_eq!(used(ROCKS), drawn.then_some(false));
+        // Nobody and nothing else moved, but off the closed hexes.
+        for object in &plain.maps[1].objects {
+            if rocks.iter().all(|r| r.hex != object.hex) {
+                // The gate has a prototype of its own now, that can be used.
+                let same = |o: &&map_builder::ObjectRef| {
+                    (&o.reference, o.hex, o.elevation, o.hidden)
+                        == (
+                            &object.reference,
+                            object.hex,
+                            object.elevation,
+                            object.hidden,
+                        )
+                };
+                assert!(store.objects.iter().any(|o| same(&o)), "{object:?}");
+            }
+        }
+        assert!(
+            store
+                .report
+                .critters
+                .iter()
+                .all(|c| rocks.iter().all(|r| r.hex != c.hex)),
+            "nobody stands on a closed hex"
+        );
+    }
 }

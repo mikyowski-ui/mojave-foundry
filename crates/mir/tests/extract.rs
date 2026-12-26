@@ -180,6 +180,13 @@ fn records_sqlite_has_the_typed_rows() {
     let counts = records.record_counts().unwrap();
     let count = |sig: &str| counts.get(sig).copied().unwrap_or(0);
     assert_eq!(count("WRLD"), 1);
+    // Its worldspace is not marked "can't fast travel"; none of that name is.
+    for name in [mir::fixture::WORLDSPACE, "NoSuchWorld"] {
+        assert!(
+            !records.worldspace_bars_fast_travel(name).unwrap(),
+            "{name}"
+        );
+    }
     assert_eq!(count("CELL"), 11); // 9 grid cells, the persistent cell, the interior
     assert_eq!(count("LAND"), 9);
     assert_eq!(count("NAVM"), 1);

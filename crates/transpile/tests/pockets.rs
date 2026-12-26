@@ -184,7 +184,12 @@ fn with_a_copy_the_copy_above_takes_the_door_and_both_pockets_lower() {
     // With a copy the presence rows decide: no exit place below.
     let maps: Vec<&str> = slot.places.iter().map(|p| p.map.as_str()).collect();
     assert_eq!(maps, vec![UPPER]);
-    assert_eq!(slot.places[0].anchor, Anchor::Ref(key(R_DOOR)));
+    // The target is a door: the place beside it (contracts 14.180).
+    let beside = HexAt {
+        elevation: 0,
+        hex: 9_806,
+    };
+    assert_eq!(slot.places[0].anchor, Anchor::Hex(beside));
     assert!(slot.places[0].exit_to.is_none() && slot.places[0].arrive.is_none());
     assert_eq!(guard.presence, vec![GROUND.to_owned(), UPPER.to_owned()]);
     // Below, the package puts it elsewhere: it leaves by the nearest way

@@ -686,7 +686,14 @@ impl Renderer for GpuRenderer {
     fn render(&mut self, scene: &Scene, window: Window) -> Result<RenderOutput, RenderError> {
         let prepared = prepare(&self.calibration, &self.projection, scene, window)?;
         let samples = self.draw(&prepared)?;
-        Ok(finish(&self.calibration, prepared, &samples, Backend::Gpu))
+        let alpha_threshold = crate::cpu::scene_alpha_threshold(&self.calibration, scene);
+        Ok(finish(
+            &self.calibration,
+            prepared,
+            &samples,
+            alpha_threshold,
+            Backend::Gpu,
+        ))
     }
 
     fn backend(&self) -> Backend {

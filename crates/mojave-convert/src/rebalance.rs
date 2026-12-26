@@ -95,6 +95,12 @@ pub struct Hostility {
     /// (`map_builder::critters::choose_ai_packet`: the most careful packet
     /// of the base table).
     pub friendly_packet: String,
+    /// A whole world's friendly packets by the actor's confidence (`AIDT`:
+    /// 0 cowardly, 1 cautious, 2 average, 3 brave, 4 foolhardy), by name:
+    /// how a person fights once someone makes them an enemy. An empty name,
+    /// one the base table lacks, and an actor without AI data take
+    /// `friendly_packet`.
+    pub confidence_packets: Vec<String>,
 }
 
 /// One refinement of a weapon's class (`[[convert.weapons.rules]]`): when
@@ -145,6 +151,38 @@ pub struct LootRules {
     pub max_contents: usize,
 }
 
+/// The level an area's people and creatures are met at (contracts 14.59):
+/// which entry of a leveled actor list stands there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LevelRule {
+    /// The area's name in the world plan, or a map's stem ([`glob`]).
+    pub area: String,
+    /// Attributes, skills, hit points and level come from the list entry of
+    /// the highest level not above this. 1: the lowest entry, as without a
+    /// rule.
+    #[serde(default = "one")]
+    pub level: i32,
+    /// Draw outfit, goods and the weapon in hand at that level too.
+    #[serde(default)]
+    pub goods: bool,
+    /// Raise `level` to the least level of the encounter zone the actor
+    /// stands in, but not above this. 0: the zone does not count.
+    #[serde(default)]
+    pub zone_up_to: i32,
+}
+
+fn one() -> i32 {
+    1
+}
+
+impl LevelRule {
+    /// The level the rule gives in a zone of least level `zone`.
+    pub fn level_in(&self, zone: i32) -> i32 {
+        self.level.max(zone.min(self.zone_up_to))
+    }
+}
+
 /// The converter's own tables.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -152,6 +190,10 @@ pub struct ConvertTables {
     pub hostility: Hostility,
     pub weapons: WeaponTable,
     pub loot: LootRules,
+    /// Levels by area, the first rule that names a place counting. An area
+    /// no rule names stays at the lowest entries.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<LevelRule>,
 }
 
 impl Default for ConvertTables {
@@ -209,6 +251,13 @@ impl Hostility {
             hostile_packet_number: 136,
             friendly_team: 0,
             friendly_packet: String::new(),
+            confidence_packets: strings(&[
+                "",
+                "Peasants",
+                "Caravan Guard",
+                "Vault Guard",
+                "Merc Raider",
+            ]),
         }
     }
 }
@@ -302,7 +351,16 @@ impl ConvertTables {
             hostility: Hostility::for_game(game),
             weapons: WeaponTable::for_game(game),
             loot: LootRules::default(),
+            levels: Vec::new(),
         }
+    }
+
+    /// The first level rule that names one of `places` (an area's name, a
+    /// map's stem).
+    pub fn level_rule(&self, places: &[String]) -> Option<&LevelRule> {
+        self.levels
+            .iter()
+            .find(|rule| places.iter().any(|place| glob(&rule.area, place)))
     }
 }
 
@@ -365,6 +423,9 @@ impl LoadedRebalance {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if let Some(problem) = self.table.openings.problem() {
+            return Err(problem);
+        }
         let h = &self.convert.hostility;
         if h.hostile_team <= 0 {
             return Err(
@@ -397,15 +458,28 @@ impl LoadedRebalance {
         if self.convert.loot.max_carried == 0 || self.convert.loot.max_contents == 0 {
             return Err("convert.loot: max_carried and max_contents must be at least 1".into());
         }
+        for rule in &self.convert.levels {
+            if rule.area.trim().is_empty() {
+                return Err("convert.levels: a rule names no area".into());
+            }
+            if rule.level < 1 || rule.zone_up_to < 0 {
+                return Err(format!(
+                    "convert.levels: {:?}: level must be at least 1 and zone_up_to at least 0",
+                    rule.area
+                ));
+            }
+        }
         Ok(())
     }
 
     /// A content hash of the effective tables (not of the file): equal
-    /// tables from any source give the same digest.
+    /// tables from any source give the same digest. Without a level rule it
+    /// is the digest from before there were any, so nothing is rebuilt.
     pub fn digest(&self) -> String {
         let mut hasher = Sha256::new();
         hasher.update(format!("{:?}", self.table).as_bytes());
-        hasher.update(format!("{:?}", self.convert).as_bytes());
+        let convert = format!("{:?}", self.convert);
+        hasher.update(convert.replace(", levels: [] }", " }").as_bytes());
         hasher
             .finalize()
             .iter()
@@ -524,6 +598,39 @@ mod tests {
             assert_eq!(loaded.convert, built_in.convert, "{game:?}");
             assert_eq!(loaded.digest(), built_in.digest());
             assert!(shipped.starts_with("# "), "a header says how to tune");
+        }
+    }
+
+    #[test]
+    fn level_rules_are_read_in_order_and_leave_the_digest_alone_when_absent() {
+        let game = GameVariant::FalloutNewVegas;
+        let base = LoadedRebalance::built_in(game);
+        assert!(base.convert.levels.is_empty());
+        // The digest hashes the tables as if the key did not exist.
+        let convert = format!("{:?}", base.convert);
+        assert!(convert.ends_with(", levels: [] }"), "{convert}");
+        let text = "[[convert.levels]]\narea = \"Vault 3\"\nlevel = 5\n\n\
+                    [[convert.levels]]\narea = \"*\"\nzone_up_to = 5\n";
+        let loaded = LoadedRebalance::from_text(game, text, "t").expect("parses");
+        assert_ne!(loaded.digest(), base.digest());
+        let rule = |places: &[&str]| {
+            let places: Vec<String> = places.iter().map(|p| (*p).to_owned()).collect();
+            loaded.convert.level_rule(&places).expect("a rule")
+        };
+        assert_eq!(rule(&["vault3a", "Vault 3"]).level, 5);
+        assert!(!rule(&["vault3a", "Vault 3"]).goods);
+        // Another area's zone counts, up to 5; the first rule's does not.
+        assert_eq!(rule(&["vault3a", "Vault 3"]).level_in(12), 5);
+        assert_eq!(rule(&["vault34"]).level_in(12), 5);
+        assert_eq!(rule(&["vault34"]).level_in(3), 3);
+        assert_eq!(rule(&["vault34"]).level_in(0), 1);
+        assert!(base.convert.level_rule(&["Vault 3".to_owned()]).is_none());
+        for wrong in ["area = \"\"", "area = \"a\"\nlevel = 0", "level = 3"] {
+            let text = format!("[[convert.levels]]\n{wrong}\n");
+            assert!(
+                LoadedRebalance::from_text(game, &text, "t").is_err(),
+                "{wrong}"
+            );
         }
     }
 

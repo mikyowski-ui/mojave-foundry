@@ -1,6 +1,6 @@
 //! The mojave-convert command line.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
@@ -478,6 +478,11 @@ enum Command {
     /// (`mods/<game>-overland`) with reciprocal cardinal `[[seamless_edges]]`
     /// tiles, Target B ground backdrops, and linked base-world entrances.
     Overland(OverlandArgs),
+    /// Build the optional layer `mods/mojave-source-sounds` of a converted
+    /// world: the source game's own weapon sounds in place of Fallout 2's.
+    /// It is listed in `load_order.toml` switched off; the engine's launcher
+    /// switches it on.
+    SourceSounds(SourceSoundsArgs),
     /// The parity scoreboard of a built world (parity plan §3): eleven
     /// dimensions per content file, from the world's own outputs, the
     /// scenario files and the evidence of story runs. Writes
@@ -642,6 +647,20 @@ struct HdWorldmapArgs {
     /// Worker threads for reading the master plugin.
     #[arg(long)]
     jobs: Option<usize>,
+}
+
+#[derive(Args)]
+struct SourceSoundsArgs {
+    /// The source install directory (or its Data directory).
+    #[arg(long, value_name = "DIR")]
+    game_dir: PathBuf,
+    /// The converted world (it has `mir/` and `mods/mojave`).
+    #[arg(long, value_name = "DIR")]
+    out: PathBuf,
+    /// The rebalance file the world was built with, when it was not the
+    /// built-in one.
+    #[arg(long, value_name = "FILE")]
+    rebalance: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1194,6 +1213,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::HdWorldmap(args) => hd_worldmap_cli(&args),
         Command::Slides(args) => slides_cli(&args),
         Command::Install(args) => install_cli(&args),
+        Command::SourceSounds(args) => source_sounds_cli(&args),
         Command::Overland(args) => overland_cli(&args),
         Command::Parity(args) => parity_cli(&args),
     }
@@ -1398,6 +1418,12 @@ fn install_cli(args: &InstallArgs) -> Result<(), String> {
     std::fs::write(&load_order_path, load_order_text)
         .map_err(|e| format!("write {}: {e}", load_order_path.display()))?;
 
+    println!("install: the source game's own weapon sounds (a layer switched off)");
+    source_sounds(&resolved.data_dir, &args.out, None)?;
+    let listed = format!("mods/{}", mojave_convert::weapon_sounds::LAYER_ID);
+    mojave_convert::world::overland::add_to_load_order(&args.out, &listed, false)
+        .map_err(|e| e.to_string())?;
+
     println!("load_order: {}", load_order_path.display());
     println!(
         "play: vault-platform --game-profile fallout2 --master-dat \"{}\" --critter-dat \"{}\" --mod-list \"{}\"",
@@ -1475,6 +1501,36 @@ fn slides_cli(args: &SlidesArgs) -> Result<(), String> {
     }
     println!("manifest: {}", summary.manifest_path.display());
     println!("time: {:.2} s", started.elapsed().as_secs_f64());
+    Ok(())
+}
+
+/// Builds the source's own weapon sounds beside a world and lists them, off.
+fn source_sounds_cli(args: &SourceSoundsArgs) -> Result<(), String> {
+    let install = Install::any(&args.game_dir, None);
+    let resolved = mojave_convert::source::resolve(&install, None).map_err(|e| e.to_string())?;
+    source_sounds(&resolved.data_dir, &args.out, args.rebalance.as_deref())?;
+    let listed = format!("mods/{}", mojave_convert::weapon_sounds::LAYER_ID);
+    let path = mojave_convert::world::overland::add_to_load_order(&args.out, &listed, false)
+        .map_err(|e| e.to_string())?;
+    println!("load_order: {}", path.display());
+    Ok(())
+}
+
+fn source_sounds(data: &Path, out: &Path, rebalance: Option<&Path>) -> Result<(), String> {
+    let made =
+        mojave_convert::weapon_sounds::build(data, out, rebalance).map_err(|e| e.to_string())?;
+    println!(
+        "  source sounds: {} letters, {} figures, {} files, {:.1} MB ({:.1} MB stored) -> {}",
+        made.report.letters.len(),
+        made.report.figures.len(),
+        made.files,
+        made.bytes as f64 / 1e6,
+        made.stored as f64 / 1e6,
+        made.mod_dir.display()
+    );
+    for note in &made.report.notes {
+        println!("  left out: {note}");
+    }
     Ok(())
 }
 
@@ -1616,6 +1672,9 @@ fn world_cli(
     areas: &[String],
     plan_only: bool,
 ) -> Result<(), String> {
+    if !plan_only {
+        mojave_convert::map::check_output_dir(&common.out).map_err(|e| e.to_string())?;
+    }
     let install = common.install().map_err(|e| e.to_string())?;
     let jobs = common
         .jobs

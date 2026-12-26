@@ -30,16 +30,27 @@ const fn w(name: &'static str, args: u8, push: bool) -> HostWord {
 
 /// `give_exp_points(points)`
 pub const GIVE_EXP_POINTS: HostWord = w("give_exp_points", 1, false);
+/// `terminate_combat()`: the fight ends for everybody at the next turn;
+/// nothing outside a fight.
+pub const TERMINATE_COMBAT: HostWord = w("terminate_combat", 0, false);
 /// `get_pc_stat(stat)`
 pub const GET_PC_STAT: HostWord = w("get_pc_stat", 1, true);
 /// `tile_contains_pid_obj(hex, elevation, pid)`
 pub const TILE_CONTAINS_PID_OBJ: HostWord = w("tile_contains_pid_obj", 3, true);
+/// `tile_num_in_direction(hex, direction, steps)`: the hex so many steps
+/// from one, in a direction 0 to 5.
+pub const TILE_NUM_IN_DIRECTION: HostWord = w("tile_num_in_direction", 3, true);
 /// `has_skill(object, skill)`
 pub const HAS_SKILL: HostWord = w("has_skill", 2, true);
 /// `random(min, max)`
 pub const RANDOM: HostWord = w("random", 2, true);
+/// `metarule(rule, value)`
+pub const METARULE: HostWord = w("metarule", 2, true);
 /// `move_to(object, hex, elevation)`
 pub const MOVE_TO: HostWord = w("move_to", 3, true);
+/// `critter_attempt_placement(critter, hex, elevation)`: onto the hex or a
+/// free one beside it; 0 when it found one, else the critter is on hex 0.
+pub const CRITTER_ATTEMPT_PLACEMENT: HostWord = w("critter_attempt_placement", 3, true);
 /// `create_object_sid(pid, hex, elevation, script)`
 pub const CREATE_OBJECT_SID: HostWord = w("create_object_sid", 4, true);
 /// `display_msg(text)`
@@ -99,14 +110,30 @@ pub const ANIM_BUSY: HostWord = w("anim_busy", 1, true);
 pub const CRITTER_HEAL: HostWord = w("critter_heal", 2, true);
 /// `game_time`
 pub const GAME_TIME: HostWord = w("game_time", 0, true);
+/// `game_time_advance(ticks)`: the time passes, what is due in it happens;
+/// it heals nobody and does not run the hook of a rest (SPEC-005).
+pub const GAME_TIME_ADVANCE: HostWord = w("game_time_advance", 1, false);
+/// `gfade_out(1)`: the screen to black; the world waits.
+pub const GFADE_OUT: HostWord = w("gfade_out", 1, false);
+/// `gfade_in(1)`: and back.
+pub const GFADE_IN: HostWord = w("gfade_in", 1, false);
 /// `elevation(object)`
 pub const ELEVATION: HostWord = w("elevation", 1, true);
 /// `kill_critter(object, animation)`
 pub const KILL_CRITTER: HostWord = w("kill_critter", 2, false);
 /// `add_timer_event(object, ticks, parameter)`
 pub const ADD_TIMER_EVENT: HostWord = w("add_timer_event", 3, false);
+/// `debug_msg(text)`: the engine's log, when its script messages are on.
+pub const DEBUG_MSG: HostWord = w("debug_msg", 1, false);
 /// `destroy_object(object)`
 pub const DESTROY_OBJECT: HostWord = w("destroy_object", 1, false);
+/// `explosion(hex, elevation, damage)`: a picture, and up to so much damage
+/// on that hex; thrown away in a fight (SPEC-013 section 3.10).
+pub const EXPLOSION: HostWord = w("explosion", 3, false);
+/// `play_sfx(name)`
+pub const PLAY_SFX: HostWord = w("play_sfx", 1, false);
+/// `metarule3(rule, a, b, c)`
+pub const METARULE3: HostWord = w("metarule3", 4, true);
 /// `game_time_hour`
 pub const GAME_TIME_HOUR: HostWord = w("game_time_hour", 0, true);
 /// `fixed_param`
@@ -169,6 +196,8 @@ pub const MOVE_OBJ_INVEN_TO_OBJ: HostWord = w("move_obj_inven_to_obj", 2, false)
 pub const CRITTER_ADD_TRAIT: HostWord = w("critter_add_trait", 4, true);
 /// `anim(object, animation, direction)`
 pub const ANIM: HostWord = w("anim", 3, false);
+/// `rotation_to_tile(from, to)`: the direction from one hex to another.
+pub const ROTATION_TO_TILE: HostWord = w("rotation_to_tile", 2, true);
 /// `endgame_slideshow`
 pub const ENDGAME_SLIDESHOW: HostWord = w("endgame_slideshow", 0, false);
 /// `get_month`
@@ -179,12 +208,17 @@ pub const GET_DAY: HostWord = w("get_day", 0, true);
 /// Every word above, for the table test.
 pub const ALL: &[HostWord] = &[
     GIVE_EXP_POINTS,
+    ROTATION_TO_TILE,
+    TILE_NUM_IN_DIRECTION,
     ENDGAME_SLIDESHOW,
     GET_PC_STAT,
     TILE_CONTAINS_PID_OBJ,
+    TILE_NUM_IN_DIRECTION,
     HAS_SKILL,
     RANDOM,
+    METARULE,
     MOVE_TO,
+    CRITTER_ATTEMPT_PLACEMENT,
     CREATE_OBJECT_SID,
     DISPLAY_MSG,
     SCRIPT_OVERRIDES,
@@ -210,11 +244,18 @@ pub const ALL: &[HostWord] = &[
     SET_OBJ_VISIBILITY,
     ANIM_BUSY,
     CRITTER_HEAL,
+    GAME_TIME_ADVANCE,
+    GFADE_OUT,
+    GFADE_IN,
     GAME_TIME,
     ELEVATION,
     KILL_CRITTER,
     ADD_TIMER_EVENT,
+    DEBUG_MSG,
     DESTROY_OBJECT,
+    EXPLOSION,
+    PLAY_SFX,
+    METARULE3,
     GAME_TIME_HOUR,
     FIXED_PARAM,
     ACTION_BEING_USED,
@@ -249,6 +290,15 @@ pub const ALL: &[HostWord] = &[
     GET_DAY,
 ];
 
+/// `mod_critter_heal_injury(critter, mask)`: clears `mask & 0x7C` of a
+/// living critter's injury bits (legs 4 and 8, arms 0x10 and 0x20, blind
+/// 0x40; SPEC-024a Revision 12 section 7.3); returns the bits cleared.
+pub const MOD_CRITTER_HEAL_INJURY: HostWord = w("mod_critter_heal_injury", 2, true);
+/// `mod_set_sleeping(critter, on)`: lays a critter down or wakes it
+/// (SPEC-024a section 7.8); refused for one in the combat list.
+pub const MOD_SET_SLEEPING: HostWord = w("mod_set_sleeping", 2, true);
+/// `mod_is_sleeping(critter)`
+pub const MOD_IS_SLEEPING: HostWord = w("mod_is_sleeping", 1, true);
 /// `mod_reader_open(id, object)`: opens reader `id` on `object` as a modal
 /// screen; the program waits and gets the reader's result (SPEC-024a
 /// Revision 7 section 2.6.5): a terminal's closing entry's `result`, 0 for
@@ -274,20 +324,32 @@ pub const MOD_CHARACTER_EDITOR: HostWord = w("mod_character_editor", 1, true);
 /// broadcast. Pushes 1 when scheduled, 0 when no map is loaded.
 pub const MOD_REQUEST_MAP_UPDATE: HostWord = w("mod_request_map_update", 0, true);
 
+/// `mod_speak(object, sound)`: plays the layer's voice clip
+/// `sound/speech/<sound>` at the object, on the effect channel; prints
+/// nothing (SPEC-024a Revision 10 section 7.7). 1 when issued. Emitted only
+/// in a shared bark program (`codegen::barks`) of a layer with clips.
+pub const MOD_SPEAK: HostWord = w("mod_speak", 2, true);
+
 /// `mod_get_hook_arg(index)`: that argument of the innermost hook chain, or
 /// 0 out of range or outside a chain (SPEC-024a section 7.3).
 pub const MOD_GET_HOOK_ARG: HostWord = w("mod_get_hook_arg", 1, true);
+/// `mod_set_hook_arg(index, value)`: what later members of the chain read
+/// as that argument; the engine does not (SPEC-024a section 7.3).
+pub const MOD_SET_HOOK_ARG: HostWord = w("mod_set_hook_arg", 2, false);
 /// `mod_set_hook_return(index, value)`: sets return `index` of the
 /// innermost hook chain (SPEC-024a section 7.3).
 pub const MOD_SET_HOOK_RETURN: HostWord = w("mod_set_hook_return", 2, false);
 
 /// The manifest scripting words of a hook procedure, emitted only in a layer
-/// with an item that is used (`crate::item_events`).
-pub const HOOK: &[HostWord] = &[MOD_GET_HOOK_ARG, MOD_SET_HOOK_RETURN];
+/// with an item that is used (`crate::item_events`) or a note that is an
+/// item (`crate::recordings`), or with a creature that cannot move
+/// (`crate::immobile`).
+pub const HOOK: &[HostWord] = &[MOD_GET_HOOK_ARG, MOD_SET_HOOK_ARG, MOD_SET_HOOK_RETURN];
 
 /// The manifest scripting words code generation emits.
 pub const MOD: &[HostWord] = &[
     MOD_REQUEST_MAP_UPDATE,
+    MOD_CRITTER_HEAL_INJURY,
     MOD_READER_OPEN,
     MOD_READER_LAST,
     MOD_READER_EXISTS,

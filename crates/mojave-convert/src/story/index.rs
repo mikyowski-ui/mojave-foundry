@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use vault_formats::fallout2::city::AreaSize;
 use vault_formats::map::{MapFile, ObjectDetail, ObjectState};
 use vault_formats::pro::BasicFlags;
 use vault_formats::{
@@ -138,6 +139,10 @@ pub struct IndexAreaEntrance {
     pub hex: i32,
     /// It has a town map marker (its picture position is not -1, -1).
     pub marker: bool,
+    /// Off at the start, and shown once the player was where he finds it
+    /// (`found_on` of `world-areas.json`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub found: bool,
 }
 
 /// One world map area of the layer's `data/city.txt`.
@@ -148,6 +153,8 @@ pub struct IndexArea {
     pub name: String,
     /// `start_state=On`: known on the world map from the start.
     pub start_known: bool,
+    /// The radius of its circle on the world map, in pixels (`size`).
+    pub radius: i32,
     pub entrances: Vec<IndexAreaEntrance>,
     /// From `world-areas.json`: the map marker's form key and editor id.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -171,7 +178,9 @@ impl IndexArea {
     }
     /// The town map marker an entrance's slot has: its position among the
     /// entrances on at the start that have a marker (the town map shows
-    /// the known ones), or why it has none.
+    /// the known ones), or why it has none. One that is found on the way is
+    /// taken to be shown, and behind those that always are: the travel fails
+    /// when it is not.
     pub fn marker_of(&self, slot: usize) -> Result<usize, String> {
         let entrance = self
             .entrances
@@ -184,7 +193,7 @@ impl IndexArea {
                 self.number
             ));
         }
-        if !entrance.on {
+        if !entrance.on && !entrance.found {
             return Err(format!(
                 "entrance {slot} of area {} is Off at the start: the town map shows no marker \
                  for it",
@@ -221,6 +230,15 @@ struct WorldArea {
     marker: Option<String>,
     #[serde(default)]
     editor_id: Option<String>,
+    #[serde(default)]
+    entrances: Vec<WorldEntrance>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct WorldEntrance {
+    index: usize,
+    #[serde(default)]
+    found_on: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -232,12 +250,28 @@ pub struct IndexReaderEntry {
     /// Shown only while a global holds a value (`condition_gvar`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub conditional: bool,
+    /// That global and the least value that shows the entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition: Option<(u32, i32)>,
+}
+
+/// A terminal's skill lock.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct IndexLock {
+    pub skill: u32,
+    /// The global that is 1 once the lock is passed.
+    pub unlocked: u32,
+    /// Failed attempts before the lockout.
+    pub attempts: u32,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct IndexReader {
     pub id: String,
     pub kind: String,
+    /// Its skill lock, when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock: Option<IndexLock>,
     pub entries: Vec<IndexReaderEntry>,
 }
 
@@ -271,8 +305,26 @@ pub struct StoryIndex {
     /// the first one loaded after the new game (map id to engine id; only
     /// those that differ): [`engine_ids`].
     pub first_load_ids: BTreeMap<String, BTreeMap<u32, u32>>,
+    /// Per map stem and written object id, the script list index of the
+    /// program on the object (not written): a terminal's reader is named
+    /// after it.
+    #[serde(skip)]
+    pub programs: BTreeMap<(String, u32), i32>,
+    /// The PIDs of the layer's weapons without a second attack mode (not
+    /// written): the engine refuses such an attack as out of range.
+    #[serde(skip)]
+    pub one_mode: BTreeSet<u32>,
     /// Notes on what could not be read (written).
     pub notes: Vec<String>,
+}
+
+/// The PID of a weapon prototype whose second attack mode is none (SPEC-003
+/// 2.6: item subtype 3, the second nibble of the extended flags).
+fn one_mode(pro: &[u8]) -> Option<u32> {
+    let word = |at: usize| Some(u32::from_be_bytes(pro.get(at..at + 4)?.try_into().ok()?));
+    (word(32)? == 3 && word(24)? & 0xf0 == 0)
+        .then(|| word(0))
+        .flatten()
 }
 
 /// Parses `vault13.gam`'s global lines (`NAME := value;` or
@@ -379,6 +431,8 @@ pub struct CityArea {
     pub number: u32,
     pub name: String,
     pub start_on: bool,
+    /// `size`: the radius of its circle on the world map, in pixels.
+    pub radius: i32,
     /// slot, on, lookup name, elevation, hex, town map marker.
     pub entrances: Vec<(usize, bool, String, i32, i32, bool)>,
 }
@@ -396,6 +450,7 @@ pub fn parse_city_areas(text: &str) -> Vec<CityArea> {
                     number,
                     name: String::new(),
                     start_on: false,
+                    radius: AreaSize::default().radius(),
                     entrances: Vec::new(),
                 });
             }
@@ -414,6 +469,14 @@ pub fn parse_city_areas(text: &str) -> Vec<CityArea> {
             area.name = value.to_owned();
         } else if key == "start_state" {
             area.start_on = value.eq_ignore_ascii_case("on");
+        } else if key == "size" {
+            let sizes = [AreaSize::Small, AreaSize::Medium, AreaSize::Large];
+            if let Some(size) = sizes
+                .into_iter()
+                .find(|s| value.eq_ignore_ascii_case(&format!("{s:?}")))
+            {
+                area.radius = size.radius();
+            }
         } else if let Some(slot) = key
             .strip_prefix("entrance_")
             .and_then(|s| s.parse::<usize>().ok())
@@ -497,6 +560,9 @@ pub fn parse_msg(text: &str) -> BTreeMap<u32, String> {
     out
 }
 
+/// The attempts of a reader file that names none (SPEC-024a 2.6.3).
+const DEFAULT_ATTEMPTS: u32 = 3;
+
 /// One reader's file and messages.
 pub fn parse_reader(
     id: &str,
@@ -533,12 +599,35 @@ pub fn parse_reader(
                 id,
                 label,
                 conditional: e.get("condition_gvar").is_some(),
+                condition: e
+                    .get("condition_gvar")
+                    .and_then(toml::Value::as_integer)
+                    .and_then(|g| u32::try_from(g).ok())
+                    .map(|g| {
+                        let min = e.get("condition_min").and_then(toml::Value::as_integer);
+                        (g, min.and_then(|m| i32::try_from(m).ok()).unwrap_or(0))
+                    }),
             });
         }
     }
+    let number = |key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_integer)
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    let lock = match (number("lock_skill"), number("unlocked_gvar")) {
+        (Some(skill), Some(unlocked)) => Some(IndexLock {
+            skill,
+            unlocked,
+            attempts: number("attempts").unwrap_or(DEFAULT_ATTEMPTS),
+        }),
+        _ => None,
+    };
     Ok(IndexReader {
         id: id.to_owned(),
         kind,
+        lock,
         entries,
     })
 }
@@ -573,6 +662,17 @@ impl StoryIndex {
             layer: index.layer.clone(),
             ..StoryIndex::default()
         };
+        let items = layer.join("proto").join("items");
+        if items.is_dir() {
+            for entry in std::fs::read_dir(&items).map_err(|e| e.to_string())? {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                if path.extension().is_some_and(|e| e == "pro") {
+                    let pro =
+                        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    out.one_mode.extend(one_mode(&pro));
+                }
+            }
+        }
         out.maps = index
             .maps
             .iter()
@@ -671,6 +771,7 @@ impl StoryIndex {
                     number: a.number,
                     name: a.name,
                     start_known: a.start_on,
+                    radius: a.radius,
                     entrances: a
                         .entrances
                         .into_iter()
@@ -683,6 +784,7 @@ impl StoryIndex {
                                 elevation,
                                 hex,
                                 marker,
+                                found: false,
                             },
                         )
                         .collect(),
@@ -733,10 +835,11 @@ impl StoryIndex {
         }
         // Exit grids, read back from the written maps.
         match read_maps(&layer, f2, &out.maps) {
-            Ok((exits, ids, occupied)) => {
-                out.exits = exits;
-                out.first_load_ids = ids;
-                out.occupied = occupied;
+            Ok(read) => {
+                out.exits = read.exits;
+                out.first_load_ids = read.ids;
+                out.occupied = read.occupied;
+                out.programs = read.programs;
             }
             Err(e) => out
                 .notes
@@ -773,6 +876,15 @@ impl StoryIndex {
                 Some(a) => {
                     a.marker = w.marker.filter(|m| !m.is_empty());
                     a.editor_id = w.editor_id.filter(|e| !e.is_empty());
+                    let found: BTreeSet<usize> = w
+                        .entrances
+                        .iter()
+                        .filter(|e| e.found_on.is_some())
+                        .map(|e| e.index)
+                        .collect();
+                    for e in &mut a.entrances {
+                        e.found = found.contains(&e.index);
+                    }
                 }
                 None => missing.push(w.area.to_string()),
             }
@@ -848,6 +960,20 @@ impl StoryIndex {
             .iter()
             .filter(|x| ref_matches(x, r))
             .collect()
+    }
+
+    /// The placed entry the engine's object `id` is, on the map the game
+    /// started on, in words (`None`: no placed entry has that id).
+    pub fn name_of_object(&self, id: u32) -> Option<&str> {
+        self.references
+            .iter()
+            .find(|r| {
+                r.object_id.is_some_and(|written| {
+                    self.engine_id(&r.map, written, &self.start_map)
+                        .is_ok_and(|engine| engine == id)
+                })
+            })
+            .map(|r| r.reference.as_str())
     }
 
     pub fn map_number(&self, stem: &str) -> Option<u32> {
@@ -978,6 +1104,21 @@ impl StoryIndex {
             .or_else(|| self.near_hex(map, elevation, hex))
     }
 
+    /// Who or what the written map puts on a hex, so that a walk ends
+    /// beside it.
+    pub fn taker(&self, map: &str, elevation: u8, hex: i32) -> Option<String> {
+        let placed = self.references.iter().find(|r| {
+            r.map.eq_ignore_ascii_case(map) && r.elevation == elevation && r.hex == hex && !r.hidden
+        });
+        if let Some(r) = placed {
+            return Some(format!("`{}`", r.reference));
+        }
+        self.occupied
+            .get(&(map.to_owned(), elevation))
+            .is_some_and(|o| o.contains(&hex))
+            .then(|| "a blocking object".to_owned())
+    }
+
     /// A walkable hex of `map` on `elevation` near `hex` (1 to 4 steps,
     /// nearest first, then lowest), not `hex` itself, no exit grid and no
     /// hex a blocking object stands on.
@@ -1034,6 +1175,39 @@ impl StoryIndex {
             ));
         }
         Ok(id)
+    }
+
+    /// The skill lock of a placed terminal: that of the first reader of its
+    /// program (`r<script list index>-1`); why it has none.
+    pub fn terminal_lock(&self, terminal: &IndexRef) -> Result<IndexLock, String> {
+        let name = &terminal.reference;
+        let program = terminal
+            .object_id
+            .and_then(|id| self.programs.get(&(terminal.map.clone(), id)))
+            .ok_or_else(|| format!("`{name}` has no program: it is no terminal"))?;
+        let id = format!("r{program}-1");
+        let reader = self
+            .readers
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| format!("`{name}` opens no reader (no {id}): it is no terminal"))?;
+        reader
+            .lock
+            .ok_or_else(|| format!("`{name}` (reader {id}) has no skill lock: open it with `use`"))
+    }
+
+    /// The entry of that label, when one reader alone has it and a global
+    /// decides whether it is shown.
+    pub(super) fn offered(&self, label: &str) -> Option<super::plan::Offered> {
+        let (reader, position) = self.reader_entry(label).ok()?;
+        let found = self.readers.iter().find(|r| r.id == reader)?;
+        let (global, min) = found.entries.get(position as usize - 1)?.condition?;
+        Some(super::plan::Offered {
+            reader,
+            label: label.to_owned(),
+            global,
+            min,
+        })
     }
 
     /// The reader entry a label names: (reader id, number key) when the
@@ -1229,16 +1403,19 @@ fn tree_ids(o: &vault_formats::map::MapObject, out: &mut Vec<u32>) {
     }
 }
 
-/// Every exit grid of the layer's maps, per map its engine ids when it is
-/// the first map loaded, and per map and elevation the hexes blocking
-/// objects stand on.
-type FirstLoadIds = BTreeMap<String, BTreeMap<u32, u32>>;
-type Occupied = BTreeMap<(String, u8), BTreeSet<i32>>;
-fn read_maps(
-    layer: &Path,
-    f2: &Path,
-    maps: &[IndexMap],
-) -> Result<(Vec<IndexExit>, FirstLoadIds, Occupied), String> {
+/// What the layer's written maps say: every exit grid, per map its engine
+/// ids when it is the first map loaded, per map and elevation the hexes
+/// blocking objects stand on, and the objects' programs.
+#[derive(Default)]
+struct WrittenMaps {
+    exits: Vec<IndexExit>,
+    ids: BTreeMap<String, BTreeMap<u32, u32>>,
+    occupied: BTreeMap<(String, u8), BTreeSet<i32>>,
+    /// Per map stem and object id, the object's script list index.
+    programs: BTreeMap<(String, u32), i32>,
+}
+
+fn read_maps(layer: &Path, f2: &Path, maps: &[IndexMap]) -> Result<WrittenMaps, String> {
     let open = |p: &Path| Dat2Archive::open(p).map_err(|e| format!("{}: {e}", p.display()));
     let mut masters = vec![Arc::new(open(&f2.join("master.dat"))?)];
     let patch = f2.join("patch000.dat");
@@ -1255,9 +1432,12 @@ fn read_maps(
             .find(|m| i64::from(m.number) == i64::from(number))
             .map(|m| m.stem.clone())
     };
-    let mut out = Vec::new();
-    let mut ids = BTreeMap::new();
-    let mut occupied: Occupied = BTreeMap::new();
+    let WrittenMaps {
+        exits: mut out,
+        mut ids,
+        mut occupied,
+        mut programs,
+    } = WrittenMaps::default();
     for m in maps {
         let path = layer.join(&m.file);
         let Ok(bytes) = std::fs::read(&path) else {
@@ -1289,6 +1469,9 @@ fn read_maps(
         }
         for (elevation, objects) in map.objects.elevations.iter().enumerate() {
             for o in objects {
+                if o.script_id != -1 {
+                    programs.insert((m.stem.clone(), o.id), o.cached_script_file);
+                }
                 let ObjectState::Other {
                     detail:
                         ObjectDetail::ExitGrid {
@@ -1325,12 +1508,33 @@ fn read_maps(
         }
     }
     out.sort_by(|a, b| (&a.map, a.elevation, a.hex).cmp(&(&b.map, b.elevation, b.hex)));
-    Ok((out, ids, occupied))
+    Ok(WrittenMaps {
+        exits: out,
+        ids,
+        occupied,
+        programs,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_weapon_without_a_second_mode_is_known_by_its_prototype() {
+        let pro = |kind: u32, flags: u32| {
+            let mut b = vec![0; 122];
+            b[..4].copy_from_slice(&534u32.to_be_bytes());
+            b[24..28].copy_from_slice(&flags.to_be_bytes());
+            b[32..36].copy_from_slice(&kind.to_be_bytes());
+            b
+        };
+        assert_eq!(one_mode(&pro(3, 0x206)), Some(534));
+        // A burst, an item that is no weapon, half a file.
+        assert_eq!(one_mode(&pro(3, 0x276)), None);
+        assert_eq!(one_mode(&pro(5, 0)), None);
+        assert_eq!(one_mode(&pro(3, 6)[..30]), None);
+    }
 
     #[test]
     fn the_gam_lines_parse_in_order() {
@@ -1405,13 +1609,15 @@ mod tests {
 
     #[test]
     fn city_areas_parse_and_resolve_by_number_name_and_marker() {
-        let city = "[Area 00]                ; c\narea_name=Alpha\nstart_state=Off\n\
+        let city = "[Area 00]                ; c\narea_name=Alpha\nstart_state=Off\nsize=Large\n\
                     entrance_0=On,1,2,Alpha Gate,-1,-1,3\nentrance_1=Off,3,4,Alpha Hut,0,200,0\n\
                     [Area 49]\narea_name=Town\nstart_state=On\nentrance_0=On,286,0,Town Plaza,0,19501,1\n";
         let areas = parse_city_areas(city);
         assert_eq!(areas.len(), 2);
         assert_eq!((areas[0].number, areas[0].name.as_str()), (0, "Alpha"));
         assert!(!areas[0].start_on && areas[1].start_on);
+        // Without a `size` the engine's own default, else the size's radius.
+        assert_eq!((areas[0].radius, areas[1].radius), (20, 13));
         assert_eq!(
             areas[0].entrances[1],
             (1, false, "Alpha Hut".to_owned(), 0, 200, true)
@@ -1423,6 +1629,7 @@ mod tests {
                     number: a.number,
                     name: a.name,
                     start_known: a.start_on,
+                    radius: a.radius,
                     entrances: a
                         .entrances
                         .into_iter()
@@ -1435,6 +1642,7 @@ mod tests {
                                 elevation,
                                 hex,
                                 marker,
+                                found: false,
                             },
                         )
                         .collect(),
@@ -1493,6 +1701,44 @@ mod tests {
         );
     }
 
+    /// An entrance off at the start is taken only when the build says where
+    /// the player finds it; its marker is behind those always shown.
+    #[test]
+    fn an_entrance_found_on_the_way_has_a_marker() {
+        let entrance = |index: usize, on: bool| IndexAreaEntrance {
+            index,
+            on,
+            label: format!("E{index}"),
+            map: None,
+            elevation: 0,
+            hex: 20100,
+            marker: true,
+            found: false,
+        };
+        let mut index = StoryIndex {
+            areas: vec![IndexArea {
+                number: 49,
+                name: "Town".to_owned(),
+                start_known: true,
+                radius: 7,
+                entrances: vec![entrance(0, true), entrance(1, true), entrance(2, false)],
+                marker: None,
+                editor_id: None,
+            }],
+            ..StoryIndex::default()
+        };
+        let why = index.areas[0].marker_of(2).unwrap_err();
+        assert!(why.contains("Off at the start"), "{why}");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(WORLD_AREAS);
+        let text = r#"{"schema_version": 1, "areas": [{"area": 49, "entrances": [
+            {"index": 0}, {"index": 2, "found_on": "yard"}]}]}"#;
+        std::fs::write(&path, text).unwrap();
+        index.read_world_areas(&path).unwrap();
+        assert_eq!(index.areas[0].marker_of(2), Ok(2));
+        assert_eq!(index.areas[0].marker_of(1), Ok(1));
+    }
+
     #[test]
     fn readers_resolve_labels_only_when_the_number_is_certain() {
         let toml = "kind = \"terminal\"\n[[entry]]\nid = \"i1\"\ntext = 105\naction = \"result\"\n[[entry]]\nid = \"i2\"\ntext = 106\naction = \"page\"\n[[entry]]\nid = \"i3\"\ntext = 107\ncondition_gvar = 4\ncondition_min = 1\n[[entry]]\nid = \"i4\"\ntext = 108\n";
@@ -1515,5 +1761,17 @@ mod tests {
                 .contains("conditional")
         );
         assert!(index.reader_entry("Nothing").is_err());
+    }
+
+    #[test]
+    fn a_reader_file_says_its_skill_lock() {
+        let with = "kind = \"terminal\"\nlock_skill = 12\nunlocked_gvar = 700\nattempts = 4\n";
+        let lock = parse_reader("r1-1", with, None).unwrap().lock.unwrap();
+        assert_eq!((lock.skill, lock.unlocked, lock.attempts), (12, 700, 4));
+        let short = "kind = \"terminal\"\nlock_skill = 12\nunlocked_gvar = 700\n";
+        let lock = parse_reader("r1-1", short, None).unwrap().lock.unwrap();
+        assert_eq!(lock.attempts, DEFAULT_ATTEMPTS);
+        let open = parse_reader("r1-1", "kind = \"terminal\"\n", None).unwrap();
+        assert_eq!(open.lock, None);
     }
 }

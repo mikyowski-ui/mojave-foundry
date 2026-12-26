@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::activation::OwnKey;
 use super::asm::{Proc, ProgramAsm};
 use super::words::{self as hw};
 use crate::diag::{Category, Diag};
@@ -39,8 +40,18 @@ pub(crate) enum Section {
 /// running object, k > 0 slot k.
 pub(crate) type RefCode = i32;
 
-/// System locals of every object program (spec 5.4).
+/// System locals of every object program (spec 5.4). A critter program's
+/// begin after the engine's: its local `n` here is the instance's
+/// [`ENGINE`](locals::ENGINE)` + n` (`ProgramAsm::reserve_locals`).
 pub(crate) mod locals {
+    /// The first locals of a critter's script are the engine's, not ours.
+    /// Fallout 2 keeps the person's reaction to the player there (SPEC-006,
+    /// "Initial NPC reaction"): 0 the number, 1 its category, 2 whether it
+    /// is worked out, 3 the sign reputation counts with. The engine fills
+    /// them at the first trade, and writes 1 to local 0 when the player
+    /// attacks the critter (SPEC-009 section 3.4). No critter program reads
+    /// or writes them (`codegen::check_locals`).
+    pub const ENGINE: u32 = 4;
     pub const SLOT: u32 = 0;
     pub const INIT: u32 = 1;
     pub const TALKED: u32 = 2;
@@ -92,6 +103,14 @@ pub(crate) mod locals {
     /// `set_obj_visibility` until the load ends, `map_enter_p_proc`
     /// included.
     pub const ENTERED: i32 = 512;
+    /// The `L_FLAGS` bit of a dead person whose death has run (the `_DEAD`
+    /// flag, the count, the `OnDeath` blocks), in a fight or by script, or
+    /// who was placed dead: nothing runs it again (`codegen::deaths`).
+    pub const DIED: i32 = 1024;
+    /// The `L_FLAGS` bit of an actor whose script switches him off, once
+    /// his `GameMode` blocks have run (14.176). `LAST_GM` does not tell: a
+    /// map entry sets it.
+    pub const PASSED: i32 = 2048;
     /// System and runner locals of a critter program.
     pub const CRITTER: u32 = 13;
 }
@@ -107,6 +126,14 @@ pub(crate) struct Ctx<'a> {
     pub hoisted: BTreeMap<(SimId, u32), FormKey>,
     /// The codes each `ref` variable can hold, module-wide.
     pub ref_codes: BTreeMap<VarRef, BTreeSet<RefCode>>,
+    /// The things made for `ref` variables ([`super::made`]).
+    pub made: BTreeMap<VarRef, super::made::Made>,
+    /// The scripts whose calls make nobody ([`super::made::held_back`]).
+    pub held_back: Vec<super::made::HeldBack>,
+    /// What each `ref` variable can hold ([`crate::ref_flow`]).
+    pub flow: crate::ref_flow::RefFlow,
+    /// The placed references whose base runs each script.
+    pub running: BTreeMap<SimId, Vec<FormKey>>,
     /// `ref` variables that only ever hold the action reference of the
     /// block that reads them ([`passing_refs`]), by (script, index): they
     /// are temporaries holding the object itself.
@@ -136,6 +163,8 @@ pub(crate) struct Ctx<'a> {
     /// [`Gen::own_references`] and [`Gen::program_maps`] do not rescan the
     /// whole placement table on every call.
     pub objects_by_program: BTreeMap<ProgramKey, Vec<usize>>,
+    /// The references some trigger volume waits for ([`super::look_again`]).
+    pub waited_for: BTreeSet<FormKey>,
 }
 
 impl<'a> Ctx<'a> {
@@ -192,19 +221,7 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        loop {
-            let mut changed = false;
-            for (to, from) in &copies {
-                let codes = ref_codes.get(from).cloned().unwrap_or_default();
-                let entry = ref_codes.entry(to.clone()).or_default();
-                for code in codes {
-                    changed |= entry.insert(code);
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+        spread(&mut ref_codes, &copies);
         let mut group_of_parent = BTreeMap::new();
         let mut groups_of_child: BTreeMap<FormKey, Vec<(SimId, bool)>> = BTreeMap::new();
         for (id, group) in &module.groups {
@@ -217,7 +234,15 @@ impl<'a> Ctx<'a> {
             }
         }
         let settings = module.settings.clone();
-        let activated = activated(module, numbers, &walk, &ref_codes);
+        let mut activated = activated(module, numbers, &walk, &ref_codes);
+        // An actor another object's activation activates (`XAPR`).
+        activated.extend(
+            module
+                .activations
+                .parents
+                .keys()
+                .filter_map(|form| critter_base(numbers, form)),
+        );
         let mut objects_by_program: BTreeMap<ProgramKey, Vec<usize>> = BTreeMap::new();
         for (i, object) in facts.placement.objects.iter().enumerate() {
             let key = if object.kind == crate::ir::PlacedKind::Critter {
@@ -229,13 +254,57 @@ impl<'a> Ctx<'a> {
                 objects_by_program.entry(key).or_default().push(i);
             }
         }
+        let mut running: BTreeMap<SimId, Vec<FormKey>> = BTreeMap::new();
+        for object in &facts.placement.objects {
+            if let (Some(base), Some(reference)) = (&object.base, &object.reference)
+                && let Some(script) = script_of(module, facts, base)
+            {
+                let list = running.entry(script.clone()).or_default();
+                if list.last() != Some(reference) {
+                    list.push(reference.clone());
+                }
+            }
+        }
+        let flow = crate::ref_flow::RefFlow::of(
+            module,
+            &crate::ref_flow::Env {
+                linked: &|r| linked_target(module, facts, r),
+                running: &|s| running.get(s).cloned().unwrap_or_default(),
+                activators: &module.activators,
+            },
+        );
+        // The things scripts make, and the variables that take them.
+        let maps_of = |script: &SimId, on: &Option<RefExpr>| -> BTreeSet<u32> {
+            let own = RefExpr::SelfRef;
+            let env = crate::ref_flow::Env {
+                linked: &|r| linked_target(module, facts, r),
+                running: &|s| running.get(s).cloned().unwrap_or_default(),
+                activators: &module.activators,
+            };
+            flow.references(script, on.as_ref().unwrap_or(&own), &env)
+                .iter()
+                .flat_map(|r| facts.placement.of_reference(r))
+                .map(|o| o.map_number)
+                .collect()
+        };
+        let held_back = super::made::held_back(module, numbers);
+        let made = super::made::made_things(module, numbers, &copies, &held_back, &maps_of);
+        for (var, made) in &made {
+            let numbers = made.numbers.iter().map(|n| *n as RefCode);
+            ref_codes.entry(var.clone()).or_default().extend(numbers);
+        }
+        spread(&mut ref_codes, &copies);
         Self {
+            held_back,
+            made,
             module,
             numbers,
             facts,
             settings,
             hoisted,
             ref_codes,
+            flow,
+            running,
             passing: passing_refs(module),
             group_of_parent,
             groups_of_child,
@@ -244,8 +313,27 @@ impl<'a> Ctx<'a> {
             message_readers: BTreeMap::new(),
             activated,
             objects_by_program,
+            waited_for: super::look_again::waited_for(module, facts),
         }
     }
+}
+
+/// The script a base runs, actor or object.
+fn script_of<'m>(module: &'m Module, facts: &'m LowerFacts, base: &FormKey) -> Option<&'m SimId> {
+    facts
+        .base_scripts
+        .get(base)
+        .or_else(|| module.actors.get(base).and_then(|a| a.script.as_ref()))
+}
+
+/// A reference's linked reference: the placement index's, else the
+/// module's (`Module::linked`).
+fn linked_target(module: &Module, facts: &LowerFacts, of: &FormKey) -> Option<FormKey> {
+    facts
+        .placement
+        .of_reference(of)
+        .find_map(|o| o.linked_ref.clone())
+        .or_else(|| module.linked.get(of).cloned())
 }
 
 /// The `ref` variables `set X to GetActionRef` alone writes, where every
@@ -290,7 +378,7 @@ fn passing_refs(module: &Module) -> BTreeSet<(SimId, u32)> {
 
 /// Every `set` target of a statement list, and whether it takes the action
 /// reference.
-fn sets_in<'s>(stmts: &'s [Stmt], out: &mut Vec<(&'s VarRef, bool)>) {
+pub(crate) fn sets_in<'s>(stmts: &'s [Stmt], out: &mut Vec<(&'s VarRef, bool)>) {
     for stmt in stmts {
         match stmt {
             Stmt::Set(var, value) => {
@@ -305,6 +393,16 @@ fn sets_in<'s>(stmts: &'s [Stmt], out: &mut Vec<(&'s VarRef, bool)>) {
     }
 }
 
+/// The base of a placed critter with a slot.
+fn critter_base(numbers: &Numbering, form: &FormKey) -> Option<FormKey> {
+    numbers
+        .slots
+        .get(form)
+        .and_then(|s| s.placed.as_ref())
+        .filter(|o| o.kind == crate::ir::PlacedKind::Critter)
+        .and_then(|o| o.base.clone())
+}
+
 /// The actor bases an `Activate` of another program's code may reach: a
 /// placed reference it names, the references a `ref` variable it runs on
 /// can hold, and, for one run on a variable or a linked reference, every
@@ -315,14 +413,7 @@ fn activated(
     walk: &crate::numbering::Walk<'_>,
     ref_codes: &BTreeMap<VarRef, BTreeSet<RefCode>>,
 ) -> BTreeSet<FormKey> {
-    let critter_base = |form: &FormKey| {
-        numbers
-            .slots
-            .get(form)
-            .and_then(|s| s.placed.as_ref())
-            .filter(|o| o.kind == crate::ir::PlacedKind::Critter)
-            .and_then(|o| o.base.clone())
-    };
+    let critter_base = |form: &FormKey| critter_base(numbers, form);
     let mut out = BTreeSet::new();
     for call in &walk.calls {
         let crate::ir::Func::Known(id) = &call.func else {
@@ -362,6 +453,24 @@ pub(crate) fn var_ty(var: &VarRef) -> Option<VarTy> {
 }
 
 /// The code of a reference value known at build time.
+/// Every code a `ref` variable can hold into those that copy it (taker,
+/// giver).
+fn spread(codes: &mut BTreeMap<VarRef, BTreeSet<RefCode>>, copies: &[(VarRef, VarRef)]) {
+    loop {
+        let mut changed = false;
+        for (to, from) in copies {
+            let given = codes.get(from).cloned().unwrap_or_default();
+            let entry = codes.entry(to.clone()).or_default();
+            for code in given {
+                changed |= entry.insert(code);
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 fn static_code(expr: &Expr, numbers: &Numbering) -> Option<RefCode> {
     match expr {
         Expr::Ref(RefExpr::Player) => Some(-1),
@@ -406,6 +515,10 @@ pub(crate) struct Scope {
     pub seconds_const: f32,
     /// Inside a dialogue callback (barter allowed).
     pub dialogue: bool,
+    /// Compiling the condition of a talk (an INFO's): the player's health
+    /// that the engine cannot answer counts as lightly hurt, not whole
+    /// (contracts 14.73).
+    pub talk_condition: bool,
     /// The report owner.
     pub owner: String,
     /// The report section of statements and conditions.
@@ -414,16 +527,45 @@ pub(crate) struct Scope {
     pub temps: BTreeMap<TempKey, u32>,
     /// Inside a critter's `use_p_proc`: another object activated it.
     pub scripted_use: bool,
+    /// Inside [`Gen::appearing`], which asks the triggers to look again
+    /// itself.
+    pub judging: bool,
     /// Inside a floated line's scripts (`fl_<t>`): a `Say` there is not
     /// lowered, so that a line cannot say itself.
     pub in_float: bool,
+    /// Inside the result scripts of a line said in a talk window: the
+    /// engine takes no attack there (`super::fights`).
+    pub in_window: bool,
     /// Inside an object's scripted activation (`act_p`): the instance
     /// local holding the action reference (the actor another script, or
     /// the object's own, named).
     pub action_local: Option<u32>,
+    /// There, the instance local with the action reference's number
+    /// ([`Gen::act_code`]).
+    pub action_code: Option<u32>,
+    /// Inside a trigger volume's look for its movers: the temporary holding
+    /// the one found, who is the action reference (nobody stepped, so the
+    /// engine names no source object).
+    pub action_mover: Option<u32>,
+    /// Inside the lines a bystander stops a fight with (`super::fights`):
+    /// `StopCombat` ends it for everybody.
+    pub ends_fight: bool,
     /// Inside a critter's `talk_p_proc`: the player is the action
     /// reference (the engine runs it with no source object).
     pub action_player: bool,
+    /// The blocks running are a body's `OnActivate`, before the search
+    /// ([`super::bodies`]).
+    pub searching: bool,
+    /// The message boxes several blocks of the running event open, each with
+    /// the temporary that says it has been shown ([`Gen::run_blocks`]).
+    pub shown: BTreeMap<SimId, u32>,
+    /// Inside a use with a weapon in hand, which is the hit: the temporary
+    /// holding the weapon's animation type as the source's
+    /// `GetWeaponAnimType` gives it, and the one holding its PID
+    /// (`super::hit_by_use`, contracts 14.118).
+    pub hit_weapon: Option<(u32, u32)>,
+    /// Inside an `OnDeath` block: who killed (`super::deaths`).
+    pub killer: Option<super::deaths::Killer>,
 }
 
 /// One program being generated.
@@ -448,15 +590,21 @@ pub(crate) struct Gen<'c, 'a> {
     pub actor: Option<FormKey>,
     /// Procedures generated on demand (group appliers), by name.
     pub pending_procs: BTreeSet<String>,
+    /// What the procedures `mp_<n>` find the place of ([`super::made`]).
+    pub place_subjects: Vec<RefExpr>,
+    /// The explosions its code asks for ([`super::blasts`]).
+    pub blast_sites: Vec<super::blasts::BlastSite>,
+    /// Whom the procedures `mk_<n>` make: PID, program row, goods.
+    pub made_people: Vec<(u32, i32, super::made::Kit)>,
     /// The speaker's dialogue, in a critter program.
     pub dialogue: Option<super::DialoguePlan>,
     /// Procedures made while another is open, added after it.
     pub polls: Vec<Proc>,
     /// Topics (plan indices) a `Say` floats from, generated as `fl_<t>`
     /// after the rest of a critter program.
-    pub pending_floats: BTreeSet<usize>,
+    pub pending_floats: BTreeSet<(usize, Option<usize>)>,
     /// The `fl_<t>` procedures already emitted ([`Self::float_procs`]).
-    pub floats_emitted: BTreeSet<usize>,
+    pub floats_emitted: BTreeSet<(usize, Option<usize>)>,
     /// The critter program runs `SayToDone` blocks after a floated line.
     pub say_done_live: bool,
     /// The program's readers and their message file, when it has any.
@@ -472,10 +620,72 @@ pub(crate) struct Gen<'c, 'a> {
     /// An object program's scripted activation (`act_p`): the instance
     /// local its caller stores the actor in.
     pub act_local: Option<u32>,
+    /// The instance local with the number of who did it, in a program whose
+    /// script asks for one who has a number (`Module::activators`).
+    pub act_code: Option<u32>,
+    /// A program of doors with a script and a lock: the instance local that
+    /// says the activation running is the player's own step up to the door,
+    /// which its lock stops (contracts 14.124); a script's goes through.
+    pub step_local: Option<u32>,
+    /// An object or terminal program whose `GameMode` runs on its own
+    /// timer: the instance local that numbers the tick now due
+    /// ([`Gen::arm_tick`]).
+    pub tick_local: Option<u32>,
+    /// The death local of a person some script can kill (`super::deaths`):
+    /// 0, or the killer's number and what is done.
+    pub doom_local: Option<u32>,
+    /// Set while [`Self::object_there`] looks for somebody: who is only a
+    /// hidden copy here is no object.
+    who_is_there: bool,
+    /// While the packages of somebody with copies are chosen: the local that
+    /// says to answer as one who has come here ([`Self::pick_procedure`]).
+    pub arrived: Option<u32>,
+    /// While the first tick after a map entry decides who is there.
+    pub first_tick: bool,
+    /// The local with an own team lent to somebody guarded (`guards`).
+    pub side_local: Option<u32>,
+    /// Where somebody who may help the player stands in a fight
+    /// (`super::helpers`).
+    pub help_local: Option<u32>,
+    /// The first of the two locals of an actor who lets a script's
+    /// package go (`super::let_go`).
+    pub ended_local: Option<u32>,
+    /// The victims whose free `OnDeath` blocks run here, with the killer's
+    /// number: `dk_f<n>` (`super::deaths`).
+    pub free_deaths: Vec<(FormKey, i32)>,
+    /// The locals an object program keeps its things' damage in
+    /// (`super::destruction`).
+    pub damage: Option<super::destruction::DamageLocals>,
+    /// The local an object program keeps a thing's destroyed state in, for
+    /// those with no global of it.
+    pub destroyed: Option<u32>,
     /// A critter program with scripted conversations
     /// (`super::conversation`): its state and next-line-time locals.
     pub cv_local: Option<(u32, u32)>,
+    /// The local of the game time at which a talk of the actor's own holds
+    /// nobody any more (`super::conversation`, "Who talks stays").
+    pub cv_limit: Option<u32>,
+    /// While a sandbox shared by several references is written
+    /// (`super::packages`): who draws from which hexes.
+    pub(super) drawn: Option<Vec<super::packages::Drawn>>,
+    /// A critter program with both a greeting of the player and
+    /// `OnActivate` blocks: the greeting marks the talk it asks for
+    /// (`super::conversation`, "The greeting mark").
+    pub greet_mark: bool,
+    /// A critter program with barks (`super::barks`): the first of its
+    /// three timer locals.
+    pub bk_local: Option<u32>,
+    /// What this program's `ref` variables can hold ([`Gen::held`]), made
+    /// on first use: `None` inside when the program runs no script of a
+    /// base.
+    flow: std::cell::OnceCell<Option<crate::ref_flow::RefFlow>>,
 }
+
+/// The fixed parameters of a program's own ticks: below a death's timer
+/// (`super::deaths`), apart from the small numbers other events carry.
+const TICK: i32 = 0x20_0000;
+/// How many tick numbers there are before they repeat.
+const TICK_NUMBERS: i32 = 1000;
 
 impl<'c, 'a> Gen<'c, 'a> {
     pub fn new(ctx: &'c Ctx<'a>, key: ProgramKey, list: i32) -> Self {
@@ -494,6 +704,9 @@ impl<'c, 'a> Gen<'c, 'a> {
             scope: Scope::default(),
             actor: None,
             pending_procs: BTreeSet::new(),
+            place_subjects: Vec::new(),
+            blast_sites: Vec::new(),
+            made_people: Vec::new(),
             dialogue: None,
             polls: Vec::new(),
             pending_floats: BTreeSet::new(),
@@ -502,7 +715,25 @@ impl<'c, 'a> Gen<'c, 'a> {
             compact: false,
             book: None,
             act_local: None,
+            act_code: None,
+            step_local: None,
+            tick_local: None,
+            doom_local: None,
+            who_is_there: false,
+            arrived: None,
+            first_tick: false,
+            side_local: None,
+            help_local: None,
+            ended_local: None,
+            free_deaths: Vec::new(),
+            damage: None,
+            destroyed: None,
             cv_local: None,
+            cv_limit: None,
+            drawn: None,
+            greet_mark: false,
+            bk_local: None,
+            flow: std::cell::OnceCell::new(),
         }
     }
 
@@ -669,6 +900,48 @@ impl<'c, 'a> Gen<'c, 'a> {
         p.host(hw::LOCAL_VAR);
     }
 
+    /// Asks for the program's next tick in 10 ticks, and makes every tick
+    /// asked for before it stale. The engine drops a timed event that falls
+    /// due while the program waits in a modal screen or a talk (its queue
+    /// entry is gone, the request is skipped), so this follows every word
+    /// that can wait. Nothing for a program without a tick of its own.
+    pub fn arm_tick(&mut self, p: &mut Proc) {
+        let Some(slot) = self.tick_local else {
+            return;
+        };
+        self.set_local_with(p, slot, |g, p| {
+            g.get_local(p, slot);
+            p.push_i(1);
+            p.binary("add");
+            p.push_i(TICK_NUMBERS);
+            p.binary("mod");
+        });
+        self.self_obj(p);
+        p.push_i(10);
+        self.tick_param(p, slot);
+        p.host(hw::ADD_TIMER_EVENT);
+    }
+
+    /// In `timed_event_p_proc`: jumps to `skip` unless this is the tick
+    /// now due.
+    pub fn unless_tick_due(&mut self, p: &mut Proc, skip: &str) {
+        let Some(slot) = self.tick_local else {
+            return;
+        };
+        p.branch_false(skip, |p| {
+            p.host(hw::FIXED_PARAM);
+            self.tick_param(p, slot);
+            p.binary("eq");
+        });
+    }
+
+    /// The fixed parameter of the tick now due.
+    pub fn tick_param(&mut self, p: &mut Proc, slot: u32) {
+        p.push_i(TICK);
+        self.get_local(p, slot);
+        p.binary("add");
+    }
+
     /// Sets an instance local to the value `value` pushes.
     pub fn set_local_with(
         &mut self,
@@ -698,7 +971,7 @@ impl<'c, 'a> Gen<'c, 'a> {
     /// The temporary key of a variable that lives in the procedure: a
     /// `Temp`, a variable of a result script this program has no local for,
     /// or one that only passes the action reference on ([`passing_refs`]).
-    fn temp_key(&self, var: &VarRef) -> Option<TempKey> {
+    pub(crate) fn temp_key(&self, var: &VarRef) -> Option<TempKey> {
         match var {
             VarRef::Temp(n) => Some(TempKey::Temp(*n)),
             VarRef::Local { script, index, .. }
@@ -814,7 +1087,7 @@ impl<'c, 'a> Gen<'c, 'a> {
     }
 
     /// Pushes a variable's raw stored value (a reference variable's code).
-    fn load_raw(&mut self, p: &mut Proc, var: &VarRef) -> Ty {
+    pub(super) fn load_raw(&mut self, p: &mut Proc, var: &VarRef) -> Ty {
         match self.clock_global(var) {
             Some("GAMEHOUR") => {
                 // game_time_hour is HHMM.
@@ -896,6 +1169,17 @@ impl<'c, 'a> Gen<'c, 'a> {
     /// `set var to value`.
     pub fn store(&mut self, p: &mut Proc, var: &VarRef, value: &Expr) {
         let ty = self.stored_ty(var);
+        if ty == VarTy::Ref && matches!(var, VarRef::Quest { .. }) && self.can_be_self(value) {
+            self.store_as_placed(p, var, value);
+            return;
+        }
+        if ty == VarTy::Ref
+            && let Expr::Call(call) = value
+            && super::made::makes(call)
+        {
+            self.store_made(p, var, call);
+            return;
+        }
         let storage = match self.storage(var) {
             Some(s) => s,
             None => {
@@ -924,6 +1208,39 @@ impl<'c, 'a> Gen<'c, 'a> {
             Storage::Frame(j) => {
                 self.expr(p, value);
                 p.store_local(j);
+            }
+        }
+        self.count(Outcome::Compiled, "");
+    }
+
+    /// Whether this program can read a variable.
+    pub(super) fn has_storage(&mut self, var: &VarRef) -> bool {
+        self.storage(var).is_some()
+    }
+
+    /// The object in temporary `object` into a procedure's own `ref`
+    /// variable; false when `var` is none.
+    pub(super) fn store_object(&mut self, p: &mut Proc, var: &VarRef, object: u32) -> bool {
+        let Some(key) = self.temp_key(var) else {
+            return false;
+        };
+        let slot = self.temp_of(p, key);
+        p.fetch_local(object);
+        p.store_local(slot);
+        true
+    }
+
+    /// The code in temporary `code` into a stored `ref` variable.
+    pub(super) fn store_code(&mut self, p: &mut Proc, var: &VarRef, code: u32) {
+        match self.storage(var) {
+            Some(Storage::Global(i)) => self.set_global_with(p, i, |_, p| p.fetch_local(code)),
+            Some(Storage::Local(s)) => self.set_local_with(p, s, |_, p| p.fetch_local(code)),
+            Some(Storage::Frame(_)) | None => {
+                self.fallback(&format!(
+                    "set {}: no storage in this program; dropped",
+                    var_name(var)
+                ));
+                return;
             }
         }
         self.count(Outcome::Compiled, "");
@@ -981,8 +1298,18 @@ impl<'c, 'a> Gen<'c, 'a> {
 
     // ---- references --------------------------------------------------------
 
+    /// Pushes the code of a reference expression, as a `ref` variable
+    /// would hold it.
+    pub(crate) fn stored_ref(&mut self, p: &mut Proc, r: &RefExpr) {
+        self.ref_code(p, &Expr::Ref(r.clone()));
+    }
+
     /// Pushes the code of a reference value for a `ref` variable.
     fn ref_code(&mut self, p: &mut Proc, value: &Expr) {
+        if let Some(code) = self.scope.action_code.filter(|_| self.is_action(value)) {
+            self.get_local(p, code);
+            return;
+        }
         match value {
             // An object at run time: the player, or nobody a code names.
             Expr::Ref(RefExpr::Action) => self.player_code(p, |g, p| {
@@ -994,6 +1321,21 @@ impl<'c, 'a> Gen<'c, 'a> {
             Expr::Ref(RefExpr::Var(other)) | Expr::Var(other) => {
                 self.load_raw(p, other);
             }
+            Expr::Ref(RefExpr::Linked(inner)) => {
+                self.linked_choice(
+                    p,
+                    inner,
+                    &|g, p, target| match g.ctx.numbers.slots.get(target) {
+                        Some(slot) => p.push_i(slot.k as i32),
+                        None => {
+                            g.fallback(
+                                "a reference stored in a variable that has no slot; stored as none",
+                            );
+                            p.push_i(0);
+                        }
+                    },
+                );
+            }
             other => match static_code(other, self.ctx.numbers) {
                 Some(code) => p.push_i(code),
                 None => {
@@ -1004,6 +1346,175 @@ impl<'c, 'a> Gen<'c, 'a> {
                 }
             },
         }
+    }
+
+    /// Whether a value is the action reference, itself or in a variable
+    /// that takes nothing else.
+    fn is_action(&self, value: &Expr) -> bool {
+        match value {
+            Expr::Ref(RefExpr::Action) => true,
+            Expr::Ref(RefExpr::Var(var)) | Expr::Var(var) => match var {
+                VarRef::Local { script, index, .. } => {
+                    self.ctx.passing.contains(&(script.clone(), *index))
+                        && self.temp_key(var).is_some()
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Pushes the number of a reference value: as [`Self::ref_code`], and
+    /// the running object as the placed reference it is, when it has a slot
+    /// (contracts 14.106).
+    pub(crate) fn identity(&mut self, p: &mut Proc, value: &Expr) {
+        if !self.can_be_self(value) {
+            self.ref_code(p, value);
+            return;
+        }
+        let code = p.temp();
+        self.code_as_placed(p, value, code);
+        p.fetch_local(code);
+    }
+
+    /// Whether a reference is a trigger volume with a number.
+    pub(crate) fn is_numbered_volume(&self, r: &FormKey) -> bool {
+        let slot = self.ctx.numbers.slots.get(r);
+        let mut placed = self.ctx.facts.placement.of_reference(r);
+        slot.is_some_and(|s| s.placed.is_none()) && placed.any(|o| o.trigger.is_some())
+    }
+
+    /// Whether a reference is a marker with a number: one a variable holds.
+    fn is_numbered_marker(&self, r: &FormKey) -> bool {
+        let slot = self.ctx.numbers.slots.get(r);
+        let mut placed = self.ctx.facts.placement.of_reference(r);
+        slot.is_some_and(|s| s.placed.is_none()) && placed.any(|o| o.marker)
+    }
+
+    /// Whether a reference value can be a thing with a number and no object:
+    /// a trigger volume (contracts 14.142) or a marker (14.163).
+    fn can_be_no_object(&self, value: &Expr) -> bool {
+        let volume = |r: &FormKey| self.is_numbered_volume(r) || self.is_numbered_marker(r);
+        match value {
+            Expr::Ref(RefExpr::Placed(form)) => volume(form),
+            Expr::Ref(RefExpr::SelfRef) => {
+                matches!(self.key, ProgramKey::Trigger(_))
+                    && self.own_references().iter().any(volume)
+            }
+            Expr::Ref(RefExpr::Var(var)) | Expr::Var(var) => {
+                self.stored_ty(var) == VarTy::Ref && self.held(var).refs.iter().any(volume)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `a` and `b` are told apart by their numbers, not by their
+    /// objects: who activated the running thing, against one with a number,
+    /// wherever they are; and a trigger volume or a marker, which is no object.
+    fn compared_by_number(&self, a: &Expr, op: CmpOp, b: &Expr) -> bool {
+        if !matches!(op, CmpOp::Eq | CmpOp::Ne) {
+            return false;
+        }
+        let numbered = |e: &Expr| match e {
+            Expr::Int(0) => true,
+            Expr::Ref(RefExpr::Placed(form)) => self.ctx.numbers.slots.contains_key(form),
+            Expr::Ref(RefExpr::Player | RefExpr::SelfRef) => true,
+            Expr::Ref(RefExpr::Var(var)) | Expr::Var(var) => {
+                self.stored_ty(var) == VarTy::Ref
+                    && (self.temp_key(var).is_none()
+                        || self.scope.action_code.is_some() && self.is_action(e))
+            }
+            Expr::Ref(RefExpr::Action) => self.scope.action_code.is_some(),
+            _ => false,
+        };
+        let who = |e: &Expr| self.scope.action_code.is_some() && self.is_action(e);
+        numbered(a)
+            && numbered(b)
+            && (who(a) || who(b) || self.can_be_no_object(a) || self.can_be_no_object(b))
+    }
+
+    /// Whether a reference value can be the running object, itself or out of
+    /// a variable of its own.
+    fn can_be_self(&self, value: &Expr) -> bool {
+        self.scope.has_self
+            && match value {
+                Expr::Ref(RefExpr::SelfRef) => true,
+                Expr::Ref(RefExpr::Var(var)) | Expr::Var(var) => {
+                    self.temp_key(var).is_none() && !self.held(var).own.is_empty()
+                }
+                _ => false,
+            }
+    }
+
+    /// Stores a reference that can be the running object in a quest's
+    /// variable: as the placed reference it is, since "the running object"
+    /// is another one, or none, to whoever reads it (contracts 14.106). One
+    /// with no slot stays "the running object".
+    fn store_as_placed(&mut self, p: &mut Proc, var: &VarRef, value: &Expr) {
+        let Some(Storage::Global(global)) = self.storage(var) else {
+            self.fallback("a reference for a quest's variable with no storage; dropped");
+            return;
+        };
+        let code = p.temp();
+        self.code_as_placed(p, value, code);
+        self.set_global_with(p, global, |_, p| p.fetch_local(code));
+        self.count(Outcome::Compiled, "");
+    }
+
+    /// The code of a value that can be the running object into the
+    /// temporary `code`: that of the placed reference it is.
+    fn code_as_placed(&mut self, p: &mut Proc, value: &Expr, code: u32) {
+        self.ref_code(p, value);
+        p.store_local(code);
+        let end = p.label();
+        p.branch_false(&end, |p| {
+            p.fetch_local(code);
+            p.push_i(-2);
+            p.binary("eq");
+        });
+        if self.actor.is_some() {
+            // A person's program keeps its slot, a presence copy's too.
+            let none = p.label();
+            p.branch_false(&none, |p| self.get_local(p, locals::SLOT));
+            self.get_local(p, locals::SLOT);
+            p.store_local(code);
+            p.place(&none);
+        } else {
+            let own = self.slots_by_spot();
+            if own.is_empty() {
+                self.fallback(
+                    "GetSelf for a quest's variable, of a thing with no slot; stored as self",
+                );
+            }
+            for (at, slot) in own {
+                let next = p.label();
+                if let Some(at) = at {
+                    Self::unless_self_at(p, &at, &next);
+                }
+                p.push_i(slot as i32);
+                p.store_local(code);
+                p.jump(&end);
+                p.place(&next);
+            }
+        }
+        p.place(&end);
+    }
+
+    /// The slots of an object program's own references, by where each stands
+    /// (`None`: it has only one). Two on one spot are not told apart and are
+    /// left out.
+    fn slots_by_spot(&self) -> Vec<(Option<super::activation::Spot>, u32)> {
+        let own = self.own_references();
+        let slot = |r: &FormKey| self.ctx.numbers.slots.get(r).map(|s| s.k);
+        if let [only] = own.as_slice() {
+            return slot(only).map(|k| (None, k)).into_iter().collect();
+        }
+        let spots: Vec<_> = own.iter().map(|r| (r, self.spot_of(r))).collect();
+        spots
+            .iter()
+            .filter(|(r, at)| !spots.iter().any(|(o, a)| o != r && a == at))
+            .filter_map(|(r, at)| Some((Some((*at)?), slot(r)?)))
+            .collect()
     }
 
     /// Pushes the code of an object known at run time only: -1 for the
@@ -1024,12 +1535,25 @@ impl<'c, 'a> Gen<'c, 'a> {
             p.fetch_local(slot);
             return;
         }
-        let codes: Vec<RefCode> = self
+        let mut codes: BTreeSet<RefCode> = self
             .ctx
             .ref_codes
             .get(var)
             .map(|c| c.iter().copied().filter(|c| *c != 0).collect())
             .unwrap_or_default();
+        codes.extend(
+            self.held(var)
+                .refs
+                .iter()
+                .filter_map(|r| self.ctx.numbers.slots.get(r))
+                .map(|s| s.k as i32),
+        );
+        // A place has a number and no object.
+        for slot in self.ctx.numbers.slots.values() {
+            if slot.placed.is_none() {
+                codes.remove(&(slot.k as i32));
+            }
+        }
         let t = p.temp();
         self.load_raw(p, var);
         p.store_local(t);
@@ -1043,7 +1567,8 @@ impl<'c, 'a> Gen<'c, 'a> {
             });
             match code {
                 -1 => p.host(hw::DUDE_OBJ),
-                -2 => self.self_obj(p),
+                -2 => self.object(p, &RefExpr::SelfRef),
+                k if self.made_object(p, k) => {}
                 k => {
                     let form = self
                         .ctx
@@ -1096,6 +1621,119 @@ impl<'c, 'a> Gen<'c, 'a> {
     /// variable when the current map is the slot's map or a map holding a
     /// presence copy of it, else 0 (E16).
     pub fn slot_object(&mut self, p: &mut Proc, form: &FormKey) {
+        if !self.who_is_there || self.copy_places(form).is_empty() {
+            self.slot_variable(p, form);
+            return;
+        }
+        // Somebody with copies (contracts 14.174): in the player's party the
+        // party's own object, else the one that is shown, else nobody.
+        let t = p.temp();
+        let end = p.label();
+        let away = p.label();
+        if let Some(pid) = self.unique_actor_pid(form) {
+            let absent = p.label();
+            p.push_i(pid as i32);
+            p.host(super::runtime::words::PARTY_MEMBER_OBJ);
+            p.store_local(t);
+            p.branch_false(&absent, |p| p.fetch_local(t));
+            p.fetch_local(t);
+            p.jump(&end);
+            p.place(&absent);
+        }
+        self.slot_variable(p, form);
+        p.store_local(t);
+        p.branch_false(&away, |p| p.fetch_local(t));
+        let hidden = p.label();
+        let here = p.label();
+        Self::unless_hidden(p, t, &hidden);
+        p.jump(&here);
+        p.place(&hidden);
+        self.unless_switched_off_at_home(p, form, &away);
+        p.place(&here);
+        p.fetch_local(t);
+        p.jump(&end);
+        p.place(&away);
+        p.push_i(0);
+        p.place(&end);
+    }
+
+    /// Jumps to `label` unless `form` is switched off and this is its own
+    /// map: it stands there unseen, and the source measures to it.
+    fn unless_switched_off_at_home(&mut self, p: &mut Proc, form: &FormKey, label: &str) {
+        // Who has copies alone is at home on no map.
+        let slot = self.ctx.numbers.slots.get(form);
+        let home = slot.and_then(|s| s.placed.as_ref().filter(|o| !o.presence));
+        let Some(home) = home.map(|o| o.map_number as i32) else {
+            p.jump(label);
+            return;
+        };
+        let groups = self.memberships(form);
+        if !self.push_hidden(p, &groups) {
+            p.jump(label);
+            return;
+        }
+        let off = p.temp();
+        p.store_local(off);
+        p.branch_false(label, |p| {
+            p.host(hw::CUR_MAP_INDEX);
+            p.push_i(home);
+            p.binary("eq");
+        });
+        p.branch_false(label, |p| p.fetch_local(off));
+    }
+
+    /// As [`Self::object`], but of a person with presence copies only the one
+    /// who is really there (contracts 14.174): 0 when a hidden copy is all
+    /// that is on the map. For questions about where somebody is.
+    pub fn object_there(&mut self, p: &mut Proc, r: &RefExpr) {
+        let before = std::mem::replace(&mut self.who_is_there, true);
+        self.object(p, r);
+        self.who_is_there = before;
+    }
+
+    /// As [`Self::subject`], by [`Self::object_there`].
+    pub fn subject_there(&mut self, p: &mut Proc, on: &Option<RefExpr>) {
+        self.object_there(p, on.as_ref().unwrap_or(&RefExpr::SelfRef));
+    }
+
+    /// Pushes `self_obj`, or 0 when it is only a hidden copy of somebody who
+    /// is elsewhere: his packages ask where he is himself, also in the
+    /// program of the copy (contracts 14.174).
+    fn self_there(&mut self, p: &mut Proc) {
+        if !self.scope.has_self || !self.copied() {
+            self.self_obj(p);
+            return;
+        }
+        let t = p.temp();
+        let here = p.label();
+        let away = p.label();
+        let end = p.label();
+        p.host(hw::SELF_OBJ);
+        p.store_local(t);
+        // Of several references of one base only some may have copies.
+        self.unless_has_copies(p, &here);
+        let hidden = p.label();
+        Self::unless_hidden(p, t, &hidden);
+        p.jump(&here);
+        p.place(&hidden);
+        match self.own_references().as_slice() {
+            [only] => {
+                let only = only.clone();
+                self.unless_switched_off_at_home(p, &only, &away);
+            }
+            _ => p.jump(&away),
+        }
+        p.place(&here);
+        p.fetch_local(t);
+        p.jump(&end);
+        p.place(&away);
+        p.push_i(0);
+        p.place(&end);
+    }
+
+    /// Pushes the variable of a placed reference's slot
+    /// ([`Self::slot_object`]).
+    fn slot_variable(&mut self, p: &mut Proc, form: &FormKey) {
         let Some(slot) = self.ctx.numbers.slots.get(form) else {
             self.fallback(&format!("reference {form} has no slot"));
             p.push_i(0);
@@ -1146,10 +1784,13 @@ impl<'c, 'a> Gen<'c, 'a> {
     pub fn object(&mut self, p: &mut Proc, r: &RefExpr) {
         match r {
             RefExpr::Player => p.host(hw::DUDE_OBJ),
+            RefExpr::SelfRef if self.who_is_there => self.self_there(p),
             RefExpr::SelfRef => self.self_obj(p),
             RefExpr::Action => {
                 if self.scope.action_player {
                     p.host(hw::DUDE_OBJ);
+                } else if let Some(mover) = self.scope.action_mover {
+                    p.fetch_local(mover);
                 } else if let Some(slot) = self.scope.action_local {
                     p.push_i(slot as i32);
                     p.host(hw::LOCAL_VAR);
@@ -1168,12 +1809,7 @@ impl<'c, 'a> Gen<'c, 'a> {
     /// A reference's linked reference: the placement index's, else the
     /// module's (`Module::linked`).
     pub fn linked_target(&self, of: &FormKey) -> Option<FormKey> {
-        self.ctx
-            .facts
-            .placement
-            .of_reference(of)
-            .find_map(|o| o.linked_ref.clone())
-            .or_else(|| self.ctx.module.linked.get(of).cloned())
+        linked_target(self.ctx.module, self.ctx.facts, of)
     }
 
     /// Placed objects that run this program, in placement order.
@@ -1200,8 +1836,9 @@ impl<'c, 'a> Gen<'c, 'a> {
     }
 
     /// The linked target of the running object, by its own reference:
-    /// one target for all of them, or per slot in a critter program.
-    pub fn own_linked(&self) -> Result<Vec<(Option<u32>, FormKey)>, &'static str> {
+    /// one target for all of them, per slot in a critter program, or per
+    /// spot in an object program ([`Self::linked_by_spot`]).
+    pub fn own_linked(&self) -> Result<Vec<(OwnKey, FormKey)>, &'static str> {
         let own: Vec<(FormKey, Option<FormKey>)> = self
             .own_references()
             .into_iter()
@@ -1216,19 +1853,23 @@ impl<'c, 'a> Gen<'c, 'a> {
         }
         if targets.len() == 1 && own.iter().all(|(_, t)| t.is_some()) {
             let target = (*targets.iter().next().unwrap_or(&&own[0].0)).clone();
-            return Ok(vec![(None, target)]);
+            return Ok(vec![(OwnKey::Any, target)]);
         }
         if self.actor.is_none() {
-            return Err(
-                "the program's references have different linked references and no slot to tell \
-                 them apart; read as none",
-            );
+            let by_spot = self.linked_by_spot();
+            if by_spot.is_empty() {
+                return Err(
+                    "the program's references have different linked references and stand on one \
+                     spot; read as none",
+                );
+            }
+            return Ok(by_spot);
         }
         Ok(own
             .iter()
             .filter_map(|(r, t)| {
                 let k = self.ctx.numbers.slots.get(r)?.k;
-                Some((Some(k), t.clone()?))
+                Some((OwnKey::Slot(k), t.clone()?))
             })
             .collect())
     }
@@ -1236,9 +1877,21 @@ impl<'c, 'a> Gen<'c, 'a> {
     /// Pushes the object of the linked reference of `inner` (spec 5.8:
     /// a placed reference's slot).
     fn linked_object(&mut self, p: &mut Proc, inner: &RefExpr) {
+        self.linked_choice(p, inner, &|g, p, target| g.slot_object(p, target));
+    }
+
+    /// Pushes, by `push`, the linked reference of `inner`: a known one, the
+    /// running instance's, or the one of the reference a variable holds
+    /// ([`Self::held`]); 0 for none.
+    fn linked_choice(
+        &mut self,
+        p: &mut Proc,
+        inner: &RefExpr,
+        push: &dyn Fn(&mut Self, &mut Proc, &FormKey),
+    ) {
         match inner {
             RefExpr::Placed(form) => match self.linked_target(form) {
-                Some(target) => self.slot_object(p, &target),
+                Some(target) => push(self, p, &target),
                 None => {
                     self.fallback(
                         "a reference with no linked reference in the slice; read as none",
@@ -1247,22 +1900,17 @@ impl<'c, 'a> Gen<'c, 'a> {
                 }
             },
             RefExpr::SelfRef if self.scope.has_self => match self.own_linked() {
-                Ok(targets) if targets.len() == 1 && targets[0].0.is_none() => {
+                Ok(targets) if targets.len() == 1 && targets[0].0 == OwnKey::Any => {
                     let target = targets[0].1.clone();
-                    self.slot_object(p, &target);
+                    push(self, p, &target);
                 }
                 Ok(targets) => {
                     let end = p.label();
-                    for (k, target) in targets {
+                    let place = Self::own_place(p, targets.iter().map(|(k, _)| *k));
+                    for (key, target) in targets {
                         let next = p.label();
-                        let k = k.unwrap_or(0) as i32;
-                        p.branch_false(&next, |p| {
-                            p.push_i(locals::SLOT as i32);
-                            p.host(hw::LOCAL_VAR);
-                            p.push_i(k);
-                            p.binary("eq");
-                        });
-                        self.slot_object(p, &target);
+                        Self::unless_own(p, key, place, &next);
+                        push(self, p, &target);
                         p.jump(&end);
                         p.place(&next);
                     }
@@ -1274,6 +1922,44 @@ impl<'c, 'a> Gen<'c, 'a> {
                     p.push_i(0);
                 }
             },
+            RefExpr::Var(var) => {
+                let held = self.held(var);
+                let pairs: Vec<(FormKey, FormKey)> = held
+                    .refs
+                    .iter()
+                    .filter(|r| self.ctx.numbers.slots.contains_key(*r))
+                    .filter_map(|r| Some((r.clone(), self.linked_target(r)?)))
+                    .collect();
+                let own = !held.own.is_empty() && self.scope.has_self;
+                if pairs.is_empty() && !own {
+                    self.fallback(
+                        "the linked reference of a variable that holds no reference with one; \
+                         read as none",
+                    );
+                    p.push_i(0);
+                    return;
+                }
+                let t = p.temp();
+                let object = self.held_value(p, var);
+                p.store_local(t);
+                let end = p.label();
+                for (holder, target) in pairs {
+                    let next = p.label();
+                    self.unless_held(p, object, t, Some(&holder), &next);
+                    push(self, p, &target);
+                    p.jump(&end);
+                    p.place(&next);
+                }
+                if own {
+                    let next = p.label();
+                    self.unless_held(p, object, t, None, &next);
+                    self.linked_choice(p, &RefExpr::SelfRef, push);
+                    p.jump(&end);
+                    p.place(&next);
+                }
+                p.push_i(0);
+                p.place(&end);
+            }
             _ => {
                 self.fallback(
                     "the linked reference of a reference known only at run time; read as none",
@@ -1281,6 +1967,93 @@ impl<'c, 'a> Gen<'c, 'a> {
                 p.push_i(0);
             }
         }
+    }
+
+    // ---- a reference held in a variable ------------------------------------
+    //
+    // A `ref` variable stores a code (a slot number, -1, -2) or, for a
+    // procedure's own, the object. A call that needs to know the reference
+    // itself (its enable group, its linked reference) becomes a choice over
+    // the references the variable can hold (`crate::ref_flow`), a program's
+    // own script narrowed to what its own references store.
+
+    /// What a `ref` variable can hold in this program.
+    pub(crate) fn held(&self, var: &VarRef) -> crate::ref_flow::Held {
+        let mut held = self
+            .flow
+            .get_or_init(|| self.own_flow())
+            .as_ref()
+            .unwrap_or(&self.ctx.flow)
+            .of_var(var);
+        // Whoever stored itself in a quest's variable is there as the placed
+        // reference it is ([`Self::store_as_placed`]), and in the copies.
+        for script in &held.placed {
+            let running = self.ctx.running.get(script).into_iter().flatten();
+            held.refs.extend(running.cloned());
+        }
+        held
+    }
+
+    /// The flow with this program's script narrowed to its own references.
+    fn own_flow(&self) -> Option<crate::ref_flow::RefFlow> {
+        let base = self.program_objects().find_map(|o| o.base.as_ref())?;
+        let script = script_of(self.ctx.module, self.ctx.facts, base)?;
+        let own = self.own_references();
+        Some(self.ctx.flow.narrowed(
+            self.ctx.module,
+            script,
+            &crate::ref_flow::Env {
+                linked: &|r| self.linked_target(r),
+                running: &|s| {
+                    if s == script {
+                        own.clone()
+                    } else {
+                        self.ctx.running.get(s).cloned().unwrap_or_default()
+                    }
+                },
+                activators: &self.ctx.module.activators,
+            },
+        ))
+    }
+
+    /// Pushes what tells the held references apart: the variable's code,
+    /// or a procedure variable's object (true).
+    pub(crate) fn held_value(&mut self, p: &mut Proc, var: &VarRef) -> bool {
+        let object = self.temp_key(var).is_some();
+        if object {
+            self.deref(p, var);
+        } else {
+            self.load_raw(p, var);
+        }
+        object
+    }
+
+    /// Jumps to `label` unless temporary `t` ([`Self::held_value`]: a code,
+    /// or an object) is `form`, or the running object for `None`.
+    pub(crate) fn unless_held(
+        &mut self,
+        p: &mut Proc,
+        object: bool,
+        t: u32,
+        form: Option<&FormKey>,
+        label: &str,
+    ) {
+        if object {
+            p.branch_false(label, |p| p.fetch_local(t));
+        }
+        p.branch_false(label, |p| {
+            p.fetch_local(t);
+            match form {
+                Some(form) if object => self.slot_object(p, form),
+                Some(form) => {
+                    let k = self.ctx.numbers.slots.get(form).map_or(0, |s| s.k);
+                    p.push_i(k as i32);
+                }
+                None if object => self.self_obj(p),
+                None => p.push_i(-2),
+            }
+            p.binary("eq");
+        });
     }
 
     /// Pushes the object a call runs on: its `on`, else the running object.
@@ -1473,9 +2246,7 @@ impl<'c, 'a> Gen<'c, 'a> {
             }
             other => {
                 let mark = p.mark();
-                p.branch_false(label, |p| {
-                    self.expr(p, other);
-                });
+                p.branch_false(label, |p| self.truth(p, other, CmpOp::Ne));
                 self.free_test(p, mark);
             }
         }
@@ -1487,6 +2258,14 @@ impl<'c, 'a> Gen<'c, 'a> {
     pub fn free_test(&self, p: &mut Proc, mark: u32) {
         if self.compact {
             p.release(mark);
+        }
+    }
+
+    /// In compact code, frees the temporaries one of several alternatives
+    /// took (from `mark`), the kept ones too.
+    pub fn free_alternative(&self, p: &mut Proc, mark: (u32, u32)) {
+        if self.compact {
+            p.release_all(mark);
         }
     }
 
@@ -1511,12 +2290,22 @@ impl<'c, 'a> Gen<'c, 'a> {
             }
             other => {
                 let mark = p.mark();
-                p.branch_false(label, |p| {
-                    self.expr(p, other);
-                    p.unary("not");
-                });
+                p.branch_false(label, |p| self.truth(p, other, CmpOp::Eq));
                 self.free_test(p, mark);
             }
+        }
+    }
+
+    /// Pushes whether a bare condition is not zero ([`CmpOp::Ne`]) or is
+    /// (`Eq`). A marker or a trigger volume is told by its number.
+    fn truth(&mut self, p: &mut Proc, value: &Expr, op: CmpOp) {
+        if self.compared_by_number(value, op, &Expr::Int(0)) && self.can_be_no_object(value) {
+            self.compare(p, value, op, &Expr::Int(0));
+            return;
+        }
+        self.expr(p, value);
+        if op == CmpOp::Eq {
+            p.unary("not");
         }
     }
 
@@ -1530,6 +2319,19 @@ impl<'c, 'a> Gen<'c, 'a> {
             p.push_i(i32::from(holds));
             return;
         }
+        if self.compared_by_number(a, op, b) {
+            for side in [a, b] {
+                match side {
+                    Expr::Int(v) => p.push_i(*v),
+                    side => self.identity(p, side),
+                }
+            }
+            p.binary(cmp_word(op));
+            return;
+        }
+        // A whole percent beside GetHealthPercentage (0 to 1) is a percent
+        // (contracts 14.73).
+        let (a, b) = (&percent_of(a, b), &percent_of(b, a));
         self.expr(p, a);
         self.expr(p, b);
         p.binary(cmp_word(op));
@@ -1619,8 +2421,10 @@ impl<'c, 'a> Gen<'c, 'a> {
     pub fn block(&mut self, p: &mut Proc, body: &[Stmt]) {
         let end = p.label();
         let saved = self.scope.return_label.replace(end.clone());
+        let blasts = self.blast_sites.len();
         self.stmts(p, body);
         p.place(&end);
+        self.set_off(p, blasts);
         self.scope.return_label = saved;
     }
 
@@ -1720,5 +2524,17 @@ pub(crate) fn var_name(var: &VarRef) -> String {
         VarRef::Global(id) => id.to_string(),
         VarRef::Hoisted { owner, index, .. } => format!("{owner}.var {index}"),
         VarRef::Temp(n) => format!("temp {n}"),
+    }
+}
+
+/// `x`, or when `x` is a number above 1 beside a `GetHealthPercentage`
+/// call `other`, `x` as a fraction of 100.
+fn percent_of(x: &Expr, other: &Expr) -> Expr {
+    let is_health = matches!(other, Expr::Call(c)
+        if matches!(&c.func, crate::ir::Func::Known(id) if id.name() == "GetHealthPercentage"));
+    match x {
+        Expr::Int(v) if is_health && *v > 1 => Expr::Float(*v as f32 / 100.0),
+        Expr::Float(v) if is_health && *v > 1.0 => Expr::Float(*v / 100.0),
+        _ => x.clone(),
     }
 }

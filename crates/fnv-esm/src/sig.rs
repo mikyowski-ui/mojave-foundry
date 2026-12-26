@@ -101,6 +101,7 @@ pub mod sigs {
         REFR = b"REFR";
         ACHR = b"ACHR";
         ACRE = b"ACRE";
+        PGRE = b"PGRE";
         STAT = b"STAT";
         DOOR = b"DOOR";
         CONT = b"CONT";
@@ -133,5 +134,7 @@ pub mod sigs {
         GMST = b"GMST";
         MESG = b"MESG";
         FACT = b"FACT";
+        PROJ = b"PROJ";
+        EXPL = b"EXPL";
     }
 }

@@ -83,6 +83,10 @@
 //!   idle, topic, script_source)`, what a patrolling actor does at a placed
 //!   reference ([`Records::patrol_point`]), its script under the context
 //!   `"patrol"` in the script tables; `packages.patrol_repeats`.
+//! - Since [`RECORDS_REVISION`] 5: `activate_parents(reference, seq,
+//!   parent, delay, parent_only)`, the activation parents (`XAPR`) of each
+//!   placed reference with any, in file order
+//!   ([`Records::activate_parents`]).
 //!
 //! # Load order
 //!
@@ -116,6 +120,7 @@ pub mod ground;
 mod index;
 mod landscape;
 mod logic;
+mod made;
 mod model;
 mod naming;
 mod paths;
@@ -124,13 +129,14 @@ mod report;
 mod simlogic;
 mod source;
 pub mod storeys;
+mod templates;
 mod yaw;
 
 pub use actors::{
     ARMED_FAMILIES, DEFAULT_FAMILIES, DEFAULT_WEAPONS, HUMAN_ANIMATIONS, HUMAN_SKELETON,
     HUMAN_STAND, HUMAN_WALK_FEMALE, HUMAN_WALK_MALE, MAX_CHAIN, USE_AI_DATA, USE_BASE_DATA,
     USE_FACTIONS, USE_INVENTORY, USE_MODEL, USE_STATS, USE_TRAITS, creature_animation_slots,
-    human_animation_slots, weapon_family,
+    human_animation_slots, weapon_family, weapon_rank,
 };
 pub use assets::AssetCounts;
 pub use error::MirError;
@@ -142,12 +148,14 @@ pub use ground::{GroundSampler, MAP_SIDE_SQUARES, MapWindow};
 pub use index::content_hash;
 pub use landscape::{DEFAULT_LAND_TEXTURE, DefaultLandTexture, default_land_texture};
 pub use logic::{
-    ConditionRow, NoteRow, PackageEventRow, PackageLocationRow, PackageRow, PackageTargetRow,
-    PatrolPointRow, QuestTargetRow, RefReason, Referral, TerminalItemRow, TerminalRow,
+    ActivateParentRow, ConditionRow, NoteRow, PackageEventRow, PackageLocationRow, PackageRow,
+    PackageTargetRow, PatrolPointRow, QuestTargetRow, QuestVariables, RefReason, Referral,
+    TerminalItemRow, TerminalRow,
 };
+pub use made::{containers_by_scripts, made_by_scripts};
 pub use model::{
     ActorAnimations, ActorDoc, ActorEntry, ActorKind, ActorPart, ActorTint, ActorWeapon,
-    AnimationInfo, ArchiveEntry, AssetEntry, AssetStatus, CELL_UNITS, CellDoc, CellKey,
+    AnimationInfo, ArchiveEntry, ArmedDoc, AssetEntry, AssetStatus, CELL_UNITS, CellDoc, CellKey,
     CellLocation, CellRef, CreatureFacts, EnableParentDoc, Image, InteriorEntry, Issue, LAND_GRID,
     LAND_SPACING, LandDefault, LandDoc, LandLayer, LayerOpacity, LockDoc, Manifest, MeshInfo,
     NavDoorLinkDoc, NavExternalLinkDoc, NavTriangleDoc, NavmeshDoc, PartRole, PluginEntry,
@@ -156,22 +164,23 @@ pub use model::{
 };
 pub use naming::{
     GET_IS_ID, GET_IS_REFERENCE, NamingCondition, NamingFacts, PresentNames, QUEST_ITEM_FLAG,
-    QUEST_ITEM_KINDS,
+    QUEST_ITEM_KINDS, param_form,
 };
 pub use paths::{
     FormKey, MESH_ROOT, TEXTURE_ROOT, creature_model_path, form_file_stem, normalize_mesh_path,
     normalize_texture_path,
 };
 pub use reader::{
-    BadRecordRow, BaseObject, ContainerInfo, DoorInfo, Mir, NpcAppearance, PlacedRow,
+    BadRecordRow, BaseObject, ContainerInfo, DoorInfo, Mir, NpcAppearance, PlacedPerson, PlacedRow,
     QuestStageRow, RecordRow, Records, ScriptRow,
 };
 pub use report::{ART_LIST_LIMIT, MAP_SQUARES, ReportParams, SCENERY_KINDS, report};
 pub use simlogic::{
-    ActorAiRow, ActorFactionRow, DecodeSkipRow, FactionRelationRow, FactionRow, GameSettingRow,
-    GlobalRow, InfoResponseRow, InfoRow, MessageButtonRow, MessageRow, ScriptContextRow,
-    ScriptLocalRow, ScriptRefKind, ScriptRefRow,
+    ActorAiRow, ActorFactionRow, BorrowedLine, DecodeSkipRow, FactionRelationRow, FactionRow,
+    GameSettingRow, GlobalRow, InfoResponseRow, InfoRow, MessageButtonRow, MessageRow,
+    ScriptContextRow, ScriptLocalRow, ScriptRefKind, ScriptRefRow,
 };
 pub use source::DataSource;
 pub use storeys::{DEFAULT_STOREY_GAP, Storey, navmesh_storeys, storeys, storeys_with_gap};
+pub use templates::{Templates, USE_SCRIPT};
 pub use yaw::WorldYaw;

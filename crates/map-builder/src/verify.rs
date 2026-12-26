@@ -386,6 +386,14 @@ pub fn verify_layer(
                         .iter()
                         .any(|g| g.file.eq_ignore_ascii_case(file))
                 }) => {}
+            // A weapon's second attack mode (contracts 14.189) or a sound letter
+            // of its own (14.198): a file of the player's install under another
+            // name, not read here.
+            // So a door's or container's letter (14.218).
+            Some("acm")
+                if ["sound/sfx/w", "sound/sfx/s", "sound/sfx/i"]
+                    .iter()
+                    .any(|start| path.starts_with(start)) => {}
             _ => return Err(BuildError::verify(path, "is not a file this layer writes")),
         }
     }
@@ -514,7 +522,22 @@ pub fn verify_layer(
                         format!("{at}: PID {:#010x} is not a critter prototype", object.pid),
                     ));
                 }
-                if state.hp <= 0 {
+                let body = state.results.0 & crate::DEAD != 0;
+                if body {
+                    let lying = (48..=63).contains(&fid.animation());
+                    let clear = object.flags.contains(BasicFlags::NONBLOCKING)
+                        && object.flags.contains(BasicFlags::FLAT);
+                    if state.hp != 0 || !lying || !clear {
+                        return Err(BuildError::verify(
+                            path,
+                            format!(
+                                "{at}: a body with {} hit points, art {:#010x} and flags {:#x}; \
+                                 one lies, blocks nothing and has none",
+                                state.hp, fid.0, object.flags.0
+                            ),
+                        ));
+                    }
+                } else if state.hp <= 0 {
                     return Err(BuildError::verify(
                         path,
                         format!("{at}: {} hit points; at 0 the critter is dead", state.hp),

@@ -273,6 +273,9 @@ fn absorb(
     for (id, e) in part.editor_ids.drain() {
         merged.editor_ids.insert(r.id(id), e);
     }
+    for id in std::mem::take(&mut part.radio_stations) {
+        merged.radio_stations.insert(r.id(id));
+    }
     for (id, s) in part.scripts_of.drain() {
         merged.scripts_of.insert(r.id(id), r.id(s));
     }
@@ -809,20 +812,20 @@ mod tests {
             .iter()
             .map(|c| (c.plugin.as_str(), c.records, c.overrides))
             .collect();
-        assert_eq!(shares[1], ("townaddona.esm", 5, 0));
+        assert_eq!(shares[1], ("townaddona.esm", 6, 0));
         assert_eq!(shares[2], ("townaddonb.esm", 8, 3));
         assert_eq!(shares[0].0, "minitown.esm");
         assert_eq!(count_lines(&counts).len(), 3);
         assert_eq!(facts.plugin, "minitown.esm");
 
-        // A's interior is a cell of the world, with both its references,
+        // A's interior is a cell of the world, with its three references,
         // keyed and named by its own file.
         let vault = facts
             .interiors
             .get(&dlc.vault_a.to_string())
             .expect("A's vault");
         assert_eq!(vault.id, "addonavault");
-        assert_eq!(vault.references, 2);
+        assert_eq!(vault.references, 3);
         // B's reference stands in the town's worldspace, its own key; the
         // town's references are all there too.
         let world = FormKey::new(mir::fixture::PLUGIN, 0x800).to_string();
@@ -970,6 +973,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_further_map_joins_its_first_ones_area_and_name() {
+        let mut p = plan(vec![
+            planned("museumam", 0, None),
+            planned("museum02", 0, Some("base.esm:000a03")),
+            planned("museum03", 0, Some("base.esm:000a01")),
+        ]);
+        p.maps[1].label = "Upper Hall".to_owned();
+        let two = [("museum02", "muse02u2"), ("museum02", "muse02u3")];
+        let two = two.map(|(a, b)| (a.to_owned(), b.to_owned()));
+        super::super::add_further(&mut p, &two);
+        assert_eq!(
+            p.areas[0].maps,
+            ["museumam", "museum02", "muse02u2", "muse02u3", "museum03"]
+        );
+        assert_eq!(p.areas[0].entrances, ["museumam"]);
+        let stems: Vec<&str> = p.maps[3..].iter().map(|m| m.stem.as_str()).collect();
+        assert_eq!(stems, ["muse02u2", "muse02u3"]);
+        assert!(
+            p.maps[3..]
+                .iter()
+                .all(|m| m.label == "Upper Hall" && m.area == Some(0))
+        );
+    }
+
     /// The case of a DLC whose quest windows join a base area and take the
     /// next stems before the base interiors are named.
     #[test]
@@ -1056,6 +1084,7 @@ mod tests {
             name: name.map(str::to_owned),
             world: world.to_owned(),
             at,
+            never_shown: false,
         };
         let reference = |form: &str, at: [f32; 2], quest: bool| facts::ExteriorRef {
             form: form.to_owned(),

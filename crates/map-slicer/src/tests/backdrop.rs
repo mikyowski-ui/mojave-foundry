@@ -1737,3 +1737,474 @@ fn a_cut_wall_is_drawn_solid_with_a_capped_top() {
     }
     assert!(lifted > 20, "{lifted}");
 }
+
+#[test]
+fn thin_and_rear_facing_sprites_rescue_empty_render_while_invisible_still_skips() {
+    let ground = flat();
+    let walkers = hexes_in_box([-900.0, 900.0], [-900.0, 900.0]);
+    // 1. Sub-pixel thin utensil (0.8 units wide x 12 units long x 0.2 units thick).
+    let thin_mesh = mesh(&nif::fixture::box_mesh([0.8, 12.0, 0.2], WALL));
+    // 2. Single-sided open-backed vertical picture frame facing -Y in local space;
+    //    rotated pi around Z so it faces +Y (away from the isometric camera).
+    let frame_mesh = nif::StaticMesh {
+        primitives: vec![nif::Primitive {
+            positions: vec![
+                [-12.0, 0.0, -12.0],
+                [12.0, 0.0, -12.0],
+                [12.0, 0.0, 12.0],
+                [-12.0, 0.0, 12.0],
+            ],
+            normals: Some(vec![[0.0, -1.0, 0.0]; 4]),
+            colors: Some(vec![[0.7, 0.5, 0.3, 1.0]; 4]),
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..nif::Primitive::default()
+        }],
+        ..nif::StaticMesh::default()
+    };
+    // 3. Fully alpha-zero mesh (opacity 0.0, Mask): still renders empty.
+    let mut invisible_mesh = mesh(&nif::fixture::box_mesh([20.0, 20.0, 20.0], WALL));
+    invisible_mesh.primitives[0].material.alpha = nif::AlphaMode::Mask { cutoff: 0.5 };
+    invisible_mesh.primitives[0].material.opacity = 0.0;
+
+    let thin_ref = reference(
+        0x9001,
+        "MISC",
+        "meshes\\clutter\\thin.nif",
+        "thin",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.4,
+    );
+    let frame_ref = reference(
+        0x9002,
+        "CONT",
+        "meshes\\clutter\\frame.nif",
+        "frame",
+        &ground,
+        [140.0, 0.0],
+        60.0,
+        std::f32::consts::PI,
+    );
+    let invis_ref = reference(
+        0x9003,
+        "MISC",
+        "meshes\\clutter\\invis.nif",
+        "invis",
+        &ground,
+        [-140.0, 0.0],
+        0.0,
+        0.0,
+    );
+
+    let refs = [thin_ref.clone(), frame_ref.clone(), invis_ref.clone()];
+    let mut cfg = config_with(walkers, BackdropConfig::default());
+    cfg.item_kinds.push("MISC".to_owned());
+    let sliced = painted_on(
+        &[
+            ("thin", thin_mesh.clone()),
+            ("frame", frame_mesh.clone()),
+            ("invis", invisible_mesh.clone()),
+        ],
+        &refs,
+        &ground,
+        &cfg,
+    );
+
+    let thin_key = thin_ref.form.to_string();
+    let frame_key = frame_ref.form.to_string();
+    let invis_key = invis_ref.form.to_string();
+
+    assert!(
+        sliced.placements.iter().any(|p| p.reference == thin_key),
+        "thin MISC prop must be rescued by single-subsample fallback"
+    );
+    assert!(
+        sliced.placements.iter().any(|p| p.reference == frame_key),
+        "rear-facing single-sided CONT must be rescued by two-sided fallback"
+    );
+    assert!(
+        sliced
+            .skipped
+            .iter()
+            .any(|s| s.reference == invis_key && s.reason == SkipReason::EmptyRender),
+        "fully invisible mesh must still skip as EmptyRender"
+    );
+
+    // Target A (`backdrop: None`) keeps the default threshold so frozen reference builds do not change.
+    let mut target_a_cfg = cfg.clone();
+    target_a_cfg.backdrop = None;
+    let target_a = painted_on(
+        &[
+            ("thin", thin_mesh),
+            ("frame", frame_mesh),
+            ("invis", invisible_mesh),
+        ],
+        &refs,
+        &ground,
+        &target_a_cfg,
+    );
+    assert!(
+        target_a
+            .skipped
+            .iter()
+            .any(|s| s.reference == frame_key && s.reason == SkipReason::EmptyRender),
+        "Target A keeps original single-sided EmptyRender behavior for reference baselines"
+    );
+}
+
+#[test]
+fn target_b_interactive_scenery_drops_triangles_below_floor_band() {
+    let ground = flat();
+    let walkers = hexes_in_box([-900.0, 900.0], [-900.0, 900.0]);
+    // A floor-mounted desk [0, +48] with a deep underground shaft [-140, -30].
+    let mut top = mesh(&nif::fixture::box_mesh([60.0, 60.0, 48.0], WALL));
+    let mut shaft = mesh(&nif::fixture::box_mesh([40.0, 40.0, 110.0], WALL));
+    for p in &mut shaft.primitives[0].positions {
+        p[2] -= 140.0;
+    }
+    top.primitives.extend(shaft.primitives);
+
+    let desk_ref = reference(
+        0x9010,
+        "ACTI",
+        "meshes\\dungeons\\desk.nif",
+        "desk",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    let desk_key = desk_ref.form.to_string();
+    let mut cfg = config_with(
+        walkers,
+        BackdropConfig {
+            interactive: BTreeSet::from([desk_key.clone()]),
+            ..BackdropConfig::default()
+        },
+    );
+    cfg.interior = Some(crate::InteriorSlice::at(100.0));
+
+    let sliced = painted_on(&[("desk", top)], &[desk_ref], &ground, &cfg);
+    let placed = sliced
+        .placements
+        .iter()
+        .find(|p| p.reference == desk_key)
+        .expect("interactive desk placed on its floor");
+    let art = &sliced.art[placed.art];
+    // Without below-floor trimming, the 140-unit shaft adds ~45 pixels of height
+    // below the floor; trimmed to [0, 48] the sprite stays compact (< 70 px tall).
+    assert!(
+        art.height < 70,
+        "below-floor shaft must be trimmed from interactive scenery sprite; got height {}",
+        art.height
+    );
+}
+
+/// A flat horizontal helper quad (`PWAT`-like: no texture, no shader, no alpha).
+fn flat_water_quad(half: f32) -> nif::StaticMesh {
+    nif::StaticMesh {
+        primitives: vec![nif::Primitive {
+            positions: vec![
+                [-half, -half, 0.0],
+                [half, -half, 0.0],
+                [half, half, 0.0],
+                [-half, half, 0.0],
+            ],
+            normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+            uvs: Some(vec![[0.0, 0.0]; 4]),
+            colors: None,
+            indices: vec![0, 1, 2, 0, 2, 3],
+            material: nif::Material::default(),
+            ..nif::Primitive::default()
+        }],
+        collision: None,
+        skipped_blocks: std::collections::BTreeMap::new(),
+    }
+}
+
+#[test]
+fn target_b_pwat_paints_coloured_translucent_water_only_where_ground_is_below() {
+    // Sloped ground: z = 90 on the west (x < 0), rising to z = 130 on the east.
+    let ground = super::sampler(|x, _| if x < 0.0 { 90.0 } else { 130.0 });
+
+    let mut pwat = reference(
+        0x9100,
+        "PWAT",
+        "meshes\\water_placeable\\puddle.nif",
+        "pwat",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    pwat.transform.position = [0.0, 0.0, 105.0];
+    let look = foundry_render::WaterLook {
+        shallow_rgb: [30, 80, 120],
+        deep_rgb: [10, 40, 80],
+        reflection_rgb: [40, 90, 130],
+        opacity: 80,
+        reflectivity: 0.4,
+        fresnel: 0.02,
+        fog_near: 0.0,
+        fog_far: 30.0,
+    };
+    let mut water_types = std::collections::BTreeMap::new();
+    water_types.insert(pwat.base.to_string(), look);
+
+    let walkers = hexes_in_box([-900.0, 900.0], [-900.0, 900.0]);
+    let cfg = config_with(
+        walkers,
+        BackdropConfig {
+            water_types,
+            ..BackdropConfig::default()
+        },
+    );
+    let sliced = painted_on(
+        &[("pwat", flat_water_quad(200.0))],
+        &[pwat.clone()],
+        &ground,
+        &cfg,
+    );
+    assert!(sliced.placements.is_empty(), "PWAT places no map object");
+    assert!(sliced.blocked_hexes.is_empty(), "PWAT blocks no hexes");
+    assert!(
+        !sliced.overlays.is_empty(),
+        "exterior PWAT emits a translucent overlay"
+    );
+
+    // Every drawn overlay pixel must be coloured (not white) and translucent
+    // (alpha < 255), and the east half (z_land = 130 > z_pwat = 105) must not
+    // be painted at all.
+    let mut drawn = 0usize;
+    let mut transparent = 0usize;
+    for o in &sliced.overlays {
+        for px in o.rgba.as_chunks::<4>().0 {
+            if px[3] == 0 {
+                transparent += 1;
+                continue;
+            }
+            drawn += 1;
+            assert!(
+                px[3] < 255,
+                "water overlay must stay see-through, got alpha {}",
+                px[3]
+            );
+            assert!(
+                px[2] > px[0] && px[0] < 120,
+                "water pixel must carry blue WATR tint, not white: {:?}",
+                px
+            );
+        }
+    }
+    assert!(
+        drawn > 50,
+        "west basin below z_pwat must be painted, got {drawn}"
+    );
+    assert!(
+        transparent > 0,
+        "east ground above z_pwat must be clipped out"
+    );
+
+    // Target A (backdrop: None) stays unchanged (still draws its white fallback).
+    let target_a = SlicerConfig {
+        skip_helper_shapes: true,
+        ..SlicerConfig::default()
+    };
+    let sliced_a = painted_on(
+        &[("pwat", flat_water_quad(200.0))],
+        &[pwat],
+        &ground,
+        &target_a,
+    );
+    let white_a = sliced_a
+        .overlays
+        .iter()
+        .flat_map(|o| o.rgba.as_chunks::<4>().0)
+        .any(|px| px[3] == 255 && px[0] > 200 && px[1] > 200 && px[2] > 200);
+    assert!(white_a, "Target A must remain unchanged");
+}
+
+#[test]
+fn target_b_indoor_pwat_tints_submerged_floor_at_depth_zero_and_keeps_actor_visible() {
+    let ground = flat();
+    let walkers = hexes_in_box([-900.0, 900.0], [-900.0, 900.0]);
+    // Indoor floor slab at z = 100.
+    let floor_mesh = mesh(&nif::fixture::box_mesh([500.0, 500.0, 4.0], WALL));
+    let mut floor_ref = reference(
+        0x9200,
+        "STAT",
+        "meshes\\dungeons\\floor.nif",
+        "floor",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    floor_ref.transform.position = [0.0, 0.0, 96.0];
+    // Waist-deep indoor PWAT at z = 180 (+80 above floor_z=100, below cut_z=250).
+    let mut pwat = reference(
+        0x9201,
+        "PWAT",
+        "meshes\\water_placeable\\sewer.nif",
+        "pwat",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    pwat.transform.position = [0.0, 0.0, 180.0];
+    let look = foundry_render::WaterLook {
+        shallow_rgb: [15, 70, 20],
+        deep_rgb: [10, 90, 25],
+        reflection_rgb: [20, 60, 20],
+        opacity: 60,
+        reflectivity: 0.1,
+        fresnel: 0.02,
+        fog_near: 0.0,
+        fog_far: 120.0,
+    };
+    let mut water_types = std::collections::BTreeMap::new();
+    water_types.insert(pwat.base.to_string(), look);
+
+    let mut cfg = config_with(
+        walkers,
+        BackdropConfig {
+            water_types,
+            ..BackdropConfig::default()
+        },
+    );
+    let mut interior = crate::InteriorSlice::at(100.0);
+    interior.cut_height = 150.0;
+    cfg.interior = Some(interior);
+
+    let sliced = painted_on(
+        &[("floor", floor_mesh), ("pwat", flat_water_quad(180.0))],
+        &[floor_ref, pwat],
+        &ground,
+        &cfg,
+    );
+    assert!(
+        sliced.blocked_hexes.is_empty(),
+        "indoor PWAT blocks no hexes"
+    );
+    let b = sliced.backdrop.as_ref().expect("backdrop painted");
+    assert!(b.wall_hexes.is_empty(), "indoor PWAT adds no wall hexes");
+    // Every painted pixel over the flooded floor must remain at depth 0 so a
+    // person standing in the water stays visible (never upright depth B + 1).
+    let painted_px = b.colour.iter().filter(|&&c| c != 0).count();
+    let upright_px = b
+        .colour
+        .iter()
+        .zip(&b.depth)
+        .filter(|&(&c, &d)| c != 0 && d != 0)
+        .count();
+    assert!(painted_px > 100);
+    assert_eq!(
+        upright_px, 0,
+        "waist-deep indoor PWAT must stay at depth 0, not upright"
+    );
+}
+
+#[test]
+fn target_b_indoor_cell_water_ignores_levels_under_floor_or_above_cut_and_keeps_void_empty() {
+    let ground = flat();
+    let walkers = hexes_in_box([-900.0, 900.0], [-900.0, 900.0]);
+    // An interior room piece tall enough to classify as `Class::Sliced`:
+    // floor slab at local z = 0..4 plus a low side wall at local z = 0..100
+    // so Target B paints its floor into `BackdropStatics` (floor layer).
+    let mut room_mesh = mesh(&nif::fixture::box_mesh([300.0, 300.0, 4.0], WALL));
+    let mut wall_side = mesh(&nif::fixture::box_mesh([20.0, 300.0, 100.0], WALL));
+    for p in &mut wall_side.primitives[0].positions {
+        p[0] -= 140.0;
+    }
+    room_mesh.primitives.extend(wall_side.primitives);
+    let mut room_ref = reference(
+        0x9300,
+        "STAT",
+        "meshes\\dungeons\\room.nif",
+        "room",
+        &ground,
+        [0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    room_ref.transform.position = [0.0, 0.0, 100.0];
+    let look = foundry_render::WaterLook {
+        shallow_rgb: [20, 80, 120],
+        deep_rgb: [10, 50, 110],
+        reflection_rgb: [40, 100, 140],
+        opacity: 50,
+        reflectivity: 0.2,
+        fresnel: 0.02,
+        fog_near: 0.0,
+        fog_far: 80.0,
+    };
+
+    let run_with = |height: Option<f32>| {
+        let mut cfg = config_with(
+            walkers.clone(),
+            BackdropConfig {
+                cell_water: height.map(|h| {
+                    foundry_render::CellWaterMap::Interior(foundry_render::CellWater {
+                        height: h,
+                        look,
+                    })
+                }),
+                ..BackdropConfig::default()
+            },
+        );
+        let mut interior = crate::InteriorSlice::at(100.0);
+        interior.cut_height = 150.0;
+        cfg.interior = Some(interior);
+        painted_on(
+            &[("room", room_mesh.clone())],
+            &[room_ref.clone()],
+            &ground,
+            &cfg,
+        )
+    };
+
+    let dry = run_with(None);
+    let under_floor = run_with(Some(90.0));
+    let above_cut = run_with(Some(400.0));
+    let flooded = run_with(Some(140.0));
+
+    let b_dry = dry.backdrop.as_ref().unwrap();
+    let b_under = under_floor.backdrop.as_ref().unwrap();
+    let b_above = above_cut.backdrop.as_ref().unwrap();
+    let b_flooded = flooded.backdrop.as_ref().unwrap();
+
+    assert!(
+        b_dry.colour.iter().any(|&c| c != 0),
+        "room floor must be painted in BackdropStatics"
+    );
+    assert_eq!(
+        b_under.colour, b_dry.colour,
+        "indoor cell water below the floor must paint nothing"
+    );
+    assert_eq!(
+        b_above.colour, b_dry.colour,
+        "indoor cell water above the ceiling cut must paint nothing"
+    );
+    assert_eq!(
+        (b_flooded.width, b_flooded.height),
+        (b_dry.width, b_dry.height),
+        "indoor cell water must never paint empty void outside the floor"
+    );
+    let floor_diff = b_flooded
+        .colour
+        .iter()
+        .zip(&b_dry.colour)
+        .zip(&b_flooded.depth)
+        .filter(|&((a, b), &d)| d == 0 && a != b)
+        .count();
+    assert!(
+        floor_diff > 100,
+        "flooded indoor floor (depth 0) must be tinted by cell water, got {floor_diff}"
+    );
+    assert_eq!(
+        b_flooded.depth, b_dry.depth,
+        "cell water must not change pixel depths so actors standing in it stay visible"
+    );
+}

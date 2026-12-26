@@ -423,6 +423,7 @@ fn town_layer<'a>(t: &'a Town, entrance: Option<[f32; 2]>) -> LayerInput<'a> {
         },
     };
     LayerInput {
+        landing: None,
         layer_id: "synthetic-town",
         layer_name: "Synthetic town",
         base_files: &t.base,

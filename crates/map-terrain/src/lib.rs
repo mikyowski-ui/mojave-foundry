@@ -178,6 +178,10 @@ pub struct GroundPaint<'a> {
     /// (`foundry_render::FloorplateShade`), on every drawn pixel after the
     /// walkway tone: the same shade the painted statics give their floor.
     pub floorplate: Option<&'a Floorplate>,
+    /// Exterior cell water (`CELL` `HAS_WATER` + `XCLW`/`XCWT`, contracts
+    /// 14.227): painted only where the land lies strictly below the cell's
+    /// water level (`z_land < height`). `None` on Target A.
+    pub water: Option<&'a foundry_render::CellWaterMap>,
 }
 
 /// Most fixed-point steps of [`GroundPaint::flatten`] per pixel.
@@ -1219,6 +1223,9 @@ fn evaluate(
         )
     });
 
+    let water_cos = foundry_render::water_view_cos(projection);
+    let cell_water = paint.water.filter(|w| !w.is_empty());
+
     let started = Instant::now();
     let grid = HexGrid::default();
     let dither = Dither::Ordered {
@@ -1246,6 +1253,8 @@ fn evaluate(
                 flatten.as_ref(),
                 plate.as_ref(),
                 exits.as_ref(),
+                cell_water,
+                water_cos,
             )
         },
     );
@@ -1367,6 +1376,8 @@ fn evaluate_square(
     flatten: Option<&Flatten>,
     plate: Option<&FloorplateShade>,
     exits: Option<&ExitStamp>,
+    cell_water: Option<&foundry_render::CellWaterMap>,
+    water_cos: f32,
 ) -> Result<SquareTile, TerrainError> {
     let corner = grid
         .square_corner(square, false)
@@ -1392,8 +1403,15 @@ fn evaluate_square(
     let mut missing = 0;
     let mut defaulted = 0;
     let mut drawn = 0u64;
+    struct LandPixel {
+        px: i32,
+        py: i32,
+        rgb: [f32; 3],
+        blank: bool,
+        src_xy: [f32; 2],
+    }
     // Pass 1: the land colour of every pixel of the square.
-    let mut land_pixels: Vec<(i32, i32, [f32; 3], bool)> = Vec::new();
+    let mut land_pixels: Vec<LandPixel> = Vec::new();
     for py in 0..th {
         for px in 0..tw {
             let point = [corner[0] + px, corner[1] + py];
@@ -1416,7 +1434,13 @@ fn evaluate_square(
             } else {
                 sample.rgb.map(|c| c.clamp(0.0, 255.0))
             };
-            land_pixels.push((px, py, rgb, blank));
+            land_pixels.push(LandPixel {
+                px,
+                py,
+                rgb,
+                blank,
+                src_xy: [x as f32, y as f32],
+            });
         }
     }
     // The land tone, on the land colour only (crate notes on
@@ -1424,23 +1448,31 @@ fn evaluate_square(
     if let Some(tone) = tone {
         let mut buffer: Vec<u8> = land_pixels
             .iter()
-            .flat_map(|(_, _, rgb, blank)| {
-                let [r, g, b] = rgb.map(|c| (c + 0.5) as u8);
-                [r, g, b, if *blank { 0 } else { 255 }]
+            .flat_map(|p| {
+                let [r, g, b] = p.rgb.map(|c| (c + 0.5) as u8);
+                [r, g, b, if p.blank { 0 } else { 255 }]
             })
             .collect();
         tone.apply(&mut buffer);
         for (pixel, toned) in land_pixels.iter_mut().zip(buffer.as_chunks::<4>().0) {
-            if !pixel.3 {
-                pixel.2 = [toned[0], toned[1], toned[2]].map(f32::from);
+            if !pixel.blank {
+                pixel.rgb = [toned[0], toned[1], toned[2]].map(f32::from);
             }
         }
     }
     // Pass 2: the overlays over it.
-    for (px, py, land_rgb, blank) in land_pixels {
+    for LandPixel {
+        px,
+        py,
+        rgb: land_rgb,
+        blank,
+        src_xy,
+    } in land_pixels
+    {
         let point = [corner[0] + px, corner[1] + py];
         let mut rgb = land_rgb;
         let mut covered = false;
+        let mut translucent_overlay = false;
         for overlay in &touching {
             let ox = i64::from(point[0]) - i64::from(overlay.origin[0]);
             let oy = i64::from(point[1]) - i64::from(overlay.origin[1]);
@@ -1451,6 +1483,7 @@ fn evaluate_square(
             let at = ((oy * i64::from(overlay.width) + ox) * 4) as usize;
             let px = &overlay.rgba[at..at + 4];
             covered |= px[3] > 0;
+            translucent_overlay |= px[3] > 0 && px[3] < 255;
             let alpha = f32::from(px[3]) / 255.0;
             for k in 0..3 {
                 rgb[k] += (f32::from(px[k]) - rgb[k]) * alpha;
@@ -1462,6 +1495,20 @@ fn evaluate_square(
         if blank && !covered {
             // Not drawn: index 0.
             continue;
+        }
+        // Cell water (`CELL` `HAS_WATER` + `XCLW`/`XCWT`, contracts 14.227):
+        // tint terrain pixels strictly below the cell's water height, skipping
+        // pixels already tinted by a translucent `PWAT` water overlay.
+        if !blank
+            && !translucent_overlay
+            && let Some(cw) = cell_water.and_then(|w| w.at(src_xy[0], src_xy[1]))
+            && let Some(z_land) = sampler.height(src_xy[0], src_xy[1])
+            && z_land < cw.height
+        {
+            let (w_rgb, alpha) = cw.look.shade(cw.height - z_land, water_cos, true);
+            for k in 0..3 {
+                rgb[k] += (f32::from(w_rgb[k]) - rgb[k]) * alpha;
+            }
         }
         drawn += 1;
         let at = (py * tw + px) as usize * 4;
