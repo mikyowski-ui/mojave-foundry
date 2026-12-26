@@ -867,7 +867,7 @@ pub fn dominant_floor_z(cells: &[CellDoc]) -> Option<f32> {
         .iter()
         .filter(|(z, _)| *z >= low && *z < high)
         .fold((0.0, 0.0), |(s, w), (z, a)| (s + z * a, w + a));
-    (weight > 0.0).then(|| (sum / weight) as f32)
+    (weight > 0.0).then_some((sum / weight) as f32)
 }
 
 /// The area-weighted centre `(x, y)` of the interior cells' navmesh

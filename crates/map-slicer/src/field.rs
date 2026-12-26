@@ -281,7 +281,7 @@ impl FloorField {
             sum += w * f64::from(h);
             weight += w;
         }
-        (weight > 1.0e-9).then(|| (sum / weight) as f32)
+        (weight > 1.0e-9).then_some((sum / weight) as f32)
     }
 }
 

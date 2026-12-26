@@ -241,7 +241,7 @@ pub fn lower_layer(
         // A trigger volume: a spatial script one hex wider than the
         // volume, so that the step out of it is seen (spec 5.7).
         if let Some(radius) = object.trigger {
-            let program = object_key(module, facts, object).as_ref().and_then(&row_of);
+            let program = object_key(module, facts, object).as_ref().and_then(row_of);
             if let (Some(program), Some(plan)) = (program, maps.get_mut(&object.map)) {
                 plan.attachments.push(ScriptAttachment {
                     site: ScriptSite::Spatial {
@@ -256,7 +256,7 @@ pub fn lower_layer(
                 for elevation in &object.trigger_storeys {
                     let volume = object.reference.clone().map(|r| (r, *elevation));
                     let key = volume.map(|(r, e)| ProgramKey::Storey(r, e));
-                    if let Some(program) = key.as_ref().and_then(&row_of) {
+                    if let Some(program) = key.as_ref().and_then(row_of) {
                         plan.attachments.push(ScriptAttachment {
                             site: ScriptSite::Spatial {
                                 hex: object.hex as i32,

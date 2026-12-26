@@ -133,72 +133,6 @@ fn by_blocks(ranges: &[[i32; 2]]) -> Option<Vec<([i32; 2], [i32; 2])>> {
     (blocks.len() * 3 < ranges.len()).then_some(blocks)
 }
 
-#[cfg(test)]
-mod block_tests {
-    use super::{ROW, blocks};
-
-    /// How many blocks hold `hex`.
-    fn holding(found: &[([i32; 2], [i32; 2])], hex: i32) -> usize {
-        let (row, column) = (hex / ROW, hex % ROW);
-        let half = 2 * row - column % 2;
-        found
-            .iter()
-            .filter(|(c, h)| (c[0]..=c[1]).contains(&column) && (h[0]..=h[1]).contains(&half))
-            .count()
-    }
-
-    fn check(ranges: &[[i32; 2]]) -> usize {
-        let found = blocks(ranges);
-        for hex in 0..40_000 {
-            let inside = ranges.iter().any(|[a, b]| (*a..=*b).contains(&hex));
-            assert_eq!(holding(&found, hex), usize::from(inside), "{hex}");
-        }
-        found.len()
-    }
-
-    #[test]
-    fn a_cell_with_zigzag_edges_is_one_block_and_no_hex_is_lost() {
-        // Rows 10 to 67 of columns 0 to 58, and the odd columns of row 68;
-        // then the cell below it, from the even columns of row 68 on.
-        let mut upper: Vec<[i32; 2]> = (10..68).map(|r| [r * 200, r * 200 + 58]).collect();
-        let mut lower: Vec<[i32; 2]> = Vec::new();
-        for c in 0..=58 {
-            let cell = if c % 2 == 1 { &mut upper } else { &mut lower };
-            cell.push([68 * 200 + c, 68 * 200 + c]);
-        }
-        lower.extend((69..127).map(|r| [r * 200, r * 200 + 58]));
-        assert_eq!(check(&upper), 1);
-        assert_eq!(check(&lower), 1);
-        // Side by side with another column span they stay two.
-        let mut two = upper.clone();
-        two.extend((30..40).map(|r| [r * 200 + 59, r * 200 + 80]));
-        two.sort_unstable();
-        assert_eq!(check(&two), 2);
-    }
-
-    #[test]
-    fn any_ranges_keep_their_hexes() {
-        check(&[[400, 850], [1003, 1003], [1100, 1110], [1203, 1203]]);
-        check(&[[0, 39_999]]);
-        check(&[[0, 0], [2, 2], [201, 201], [39_999, 39_999]]);
-        // A scattered pattern, the same on every run.
-        let mut seed = 7u32;
-        let mut scattered = Vec::new();
-        let mut at = 0;
-        loop {
-            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            let first = at + 1 + (seed >> 16) as i32 % 300;
-            let last = first + (seed >> 8) as i32 % 250;
-            if last >= 40_000 {
-                break;
-            }
-            scattered.push([first, last]);
-            at = last;
-        }
-        check(&scattered);
-    }
-}
-
 /// What a place test asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlaceKind {
@@ -994,5 +928,71 @@ impl Gen<'_, '_> {
             p.binary("mul");
             p.binary("add");
         }
+    }
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::{ROW, blocks};
+
+    /// How many blocks hold `hex`.
+    fn holding(found: &[([i32; 2], [i32; 2])], hex: i32) -> usize {
+        let (row, column) = (hex / ROW, hex % ROW);
+        let half = 2 * row - column % 2;
+        found
+            .iter()
+            .filter(|(c, h)| (c[0]..=c[1]).contains(&column) && (h[0]..=h[1]).contains(&half))
+            .count()
+    }
+
+    fn check(ranges: &[[i32; 2]]) -> usize {
+        let found = blocks(ranges);
+        for hex in 0..40_000 {
+            let inside = ranges.iter().any(|[a, b]| (*a..=*b).contains(&hex));
+            assert_eq!(holding(&found, hex), usize::from(inside), "{hex}");
+        }
+        found.len()
+    }
+
+    #[test]
+    fn a_cell_with_zigzag_edges_is_one_block_and_no_hex_is_lost() {
+        // Rows 10 to 67 of columns 0 to 58, and the odd columns of row 68;
+        // then the cell below it, from the even columns of row 68 on.
+        let mut upper: Vec<[i32; 2]> = (10..68).map(|r| [r * 200, r * 200 + 58]).collect();
+        let mut lower: Vec<[i32; 2]> = Vec::new();
+        for c in 0..=58 {
+            let cell = if c % 2 == 1 { &mut upper } else { &mut lower };
+            cell.push([68 * 200 + c, 68 * 200 + c]);
+        }
+        lower.extend((69..127).map(|r| [r * 200, r * 200 + 58]));
+        assert_eq!(check(&upper), 1);
+        assert_eq!(check(&lower), 1);
+        // Side by side with another column span they stay two.
+        let mut two = upper.clone();
+        two.extend((30..40).map(|r| [r * 200 + 59, r * 200 + 80]));
+        two.sort_unstable();
+        assert_eq!(check(&two), 2);
+    }
+
+    #[test]
+    fn any_ranges_keep_their_hexes() {
+        check(&[[400, 850], [1003, 1003], [1100, 1110], [1203, 1203]]);
+        check(&[[0, 39_999]]);
+        check(&[[0, 0], [2, 2], [201, 201], [39_999, 39_999]]);
+        // A scattered pattern, the same on every run.
+        let mut seed = 7u32;
+        let mut scattered = Vec::new();
+        let mut at = 0;
+        loop {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let first = at + 1 + (seed >> 16) as i32 % 300;
+            let last = first + (seed >> 8) as i32 % 250;
+            if last >= 40_000 {
+                break;
+            }
+            scattered.push([first, last]);
+            at = last;
+        }
+        check(&scattered);
     }
 }

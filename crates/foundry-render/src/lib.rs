@@ -108,6 +108,9 @@ pub struct Instance<'a> {
     /// pixel to be opaque. `Some(0.0)` resolves any pixel with at least one
     /// covered sub-sample, rescuing sub-pixel thin props without darkening
     /// their colour. `None` (the default) keeps the calibration's threshold.
+    /// The resolve runs once for the whole scene, with the lowest override any
+    /// of its instances sets: give all instances of a scene the same value (a
+    /// sprite's scene holds one look, so it always does).
     pub alpha_threshold: Option<f32>,
 }
 

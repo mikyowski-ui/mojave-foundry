@@ -527,7 +527,7 @@ pub fn split_levels(
                 min,
                 max,
                 hexes: covered.len(),
-                above_terrain: (above.1 > 0.0).then(|| (above.0 / above.1) as f32),
+                above_terrain: (above.1 > 0.0).then_some((above.0 / above.1) as f32),
                 split: *split,
             }
         })

@@ -362,7 +362,7 @@ pub(crate) fn compile(pass: &mut Pass<'_>) {
             }
             for call in found {
                 if is_named(call, "PlayBink")
-                    && let Some(file) = call.args.first().and_then(&text)
+                    && let Some(file) = call.args.first().and_then(text)
                 {
                     let file = file.to_ascii_lowercase();
                     if !binks.contains(&file) {
